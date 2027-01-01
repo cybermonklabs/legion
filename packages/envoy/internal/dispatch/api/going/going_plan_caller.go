@@ -366,7 +366,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return err
 		}
 	}
-	mutation.Keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
+	mutation.Keep = func(ctx context.Context, tx pgx.Tx, kept core.GoingKept) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
@@ -410,10 +410,12 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		kept := landing
-		kept.Answer = goingLandedAnswer(status, effect)
-		kept.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, kept, "done")
+		landed := landing
+		landed.Answer, landed.Effect = goingLandedAnswer(kept.Status, kept.Effect), kept.Effect
+		if kept.Body != nil {
+			landed.Answer.Body = kept.Body
+		}
+		return goingplan.KeepLanding(ctx, tx, request.Run, landed, "done")
 	}
 	writing, written := goingWriteTime(core.WithoutAuthTime(writeCtx), try)
 	defer written()

@@ -217,6 +217,8 @@ _ENDED_RIGHTS_LIVE_TESTS = [
     "TestARevokedRightIsCutWithinTenSeconds",
     "TestAReadThatHangsHoldsUpNoOtherService",
     "TestServicesThatSignInAtTheSameMomentAreAllLetIn",
+    "TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName",
+    "TestSessionsThatSignInWhileTheCommitsStandStillAreAllLetIn",
 ]
 
 _FROZEN_SERVER_LIVE_TESTS = [
@@ -454,6 +456,7 @@ go_test(
         "judge_serving_s1_test.go",
         "judge_timeouts_test.go",
         "kms_boot_test.go",
+        "legacy_move_cut_live_test.go",
         "list_look_live_test.go",
         "login_database_live_test.go",
         "login_reads_live_test.go",

@@ -163,6 +163,7 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerPlainHook("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/room-faults", map[string]any{}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/version-pass", nil),
+	callerPlainHook("POST /api/v1/artifacts/_test/recovery-holds", map[string]any{"artifact_id": "00000000-0000-4000-8000-000000000000", "delay_ms": 0}),
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/newer-content", nil),
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/outside-schema", nil),
 	callerHook("POST /api/v1/artifacts/{id}/_test/block-cut", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {

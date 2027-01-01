@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import type { DispatchEvent, EventType, ReferenceQuestions } from "@legion/contracts";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
+
+import { doneIssuesKey } from "./done-issues";
 import { eventRefreshTargets, QUESTION_MAP_RULES, questionMapTargets } from "./event-refresh";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 
@@ -179,7 +181,7 @@ test("a group's write invalidates cached question maps and leaves unrelated read
 });
 
 // If this test fails because it is brittle, delete it.
-test("a group's write rereads question maps, navigation, Finished, Steps, and every open run", () => {
+test("a group's write rereads question maps, navigation, Done, Steps, and every open run", () => {
   expect(QUESTION_MAP_RULES["access_group.changed"]).toBe("access");
   const written = eventOf(
     "access_group.changed",
@@ -196,7 +198,11 @@ test("a group's write rereads question maps, navigation, Finished, Steps, and ev
       { exact: false, queryKey: ["projects"], tested: false },
     ])
   );
-  expect(targets.find(({ queryKey }) => queryKey[0] === "project-plans")?.discardData).toBe(true);
+  const lists = targets.find(
+    ({ queryKey, discardData }) => queryKey[1] === "project" && discardData
+  );
+  expect(lists?.matchesKey?.(doneIssuesKey("CORE"))).toBe(true);
+  expect(lists?.matchesKey?.(["issues", "project", "CORE", "open"])).toBe(false);
   const steps = targets.find(({ queryKey, discardData }) => queryKey[0] === "issue" && discardData);
   expect(steps?.matchesKey?.(["issue", "CORE-1", "steps"])).toBe(true);
   expect(steps?.matchesKey?.(["issue", "CORE-1"])).toBe(false);

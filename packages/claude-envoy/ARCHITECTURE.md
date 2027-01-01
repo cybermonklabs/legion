@@ -50,6 +50,13 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - An opt-in native Codex implementer runs a separate `legion` MCP server bundled with the worker's Claude Envoy build.
   Codex Envoy owns its thread's Envoy registration and Dispatch identity, and attaches the worker's role to that registration from a receipt containing the thread and role IDs.
 
+- For GitHub events that Envoy cannot replay, the Claude Code server writes one pending file per interruption under `notices/` in the plugin data directory.
+  `src/session-state.ts` keys files by session and claims one by renaming it.
+  At `UserPromptSubmit`, `hooks/prompt-notice-hook.ts` sends the warning as a system message and as context for that prompt.
+  It removes the claim after writing the output and returns it for retry if the write fails.
+  Codex stores the warning as a status item in its thread's inbox for a prompt or tool hook.
+  Neither host requests a turn for the warning.
+
 ## Invariants
 
 - A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
@@ -411,6 +418,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The notes of a take go once the message has its row, or once it goes back.
   A take that cannot be looked up keeps its notes for a later look, and holds back no other message (`clearShown` in `src/codex/codex-takes.ts`).
   A message that goes back from a hook, or that Codex's queue no longer holds and no row shows, says in its last line that it may be a repeat (`mayBeRepeat` in `src/codex/codex-inbox.ts`).
+  A text that a session has saved keeps the words of the release that wrote it, so each reader of saved texts looks for every line of `REPEAT_LINES` in `packages/envoy-client/src/host/identity.ts`, and a new wording keeps the earlier ones there.
   A managed worker's message that Codex never admitted comes again without that line, since the handoff journal says that no turn had it.
   One that was taken unread out of an older thread's queue says so only where the last line of the copy there did, since a message can quote that line, and one that comes from the session before by a move never does, since that is another conversation.
   One case can still show a card twice: in code mode, another plugin's hook on the same tool that has a limit of more than ten minutes and still runs after that time.

@@ -11,12 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/definitions", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/definitions", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file " +
@@ -52,13 +53,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
 			"test model.",
-		Handler:  (&Server{Server: s}).createDefinition,
+		Recovery: core.RecoverableWrite[core.DefinitionRecovery]{Write: (&Server{Server: s}).createDefinition, Replay: (&Server{Server: s}).replayDefinition}.On(s),
 		Going:    goingapi.Declared{Records: map[string]string{"ask_id": "GET /asks"}, Row: "Define selected words", Words: map[string]string{"document": "document", "version": "version"}, Example: "define rollout window as the hours between 9 and 11"},
-		Resource: "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: graphkit.DefineInput{}},
-		Shape:  core.RouteShape{Status: http.StatusCreated, Response: graphkit.DefinitionRead{}},
-		Scope:  core.ScopeSessionForAPI,
-		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayDefinition),
+		Resource: "definitions", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: graphkit.DefineInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: graphkit.DefinitionRead{}},
+		Scope: routing.ScopeSession,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, core.DocumentMissingRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,

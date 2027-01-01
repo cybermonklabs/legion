@@ -1,14 +1,6 @@
 package apicode
 
-var (
-	// CapabilityCallInvalid is a capability check whose call the going caller would refuse
-	// before it sends anything: a value its tool spec's schema refuses, a call naming more or
-	// fewer than one of a set of arguments its tool takes one of, or an argument named in both
-	// targets and policy; or a check that names no command, or that names actor in targets, since
-	// the acting session is policy.actor alone (POST /api/v2/me/capability-checks).
-	CapabilityCallInvalid = Condition{"capability call invalid"}
-	GoingRequestMissing   = shared("going request missing", GoingRequestNotFound)
-)
+var GoingRequestMissing = shared("going request missing", GoingRequestNotFound)
 
 var (
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
@@ -35,6 +27,9 @@ var (
 	GoingReversalFromEarlierServer = Condition{"going reversal of a change an earlier server landed in a form this one cannot reverse"}
 	GoingPlanSignInRequired        = Condition{"going review or reversal without the person's current sign-in"}
 	GoingReversalBeforeEnd         = Condition{"going reversal before the run ends"}
+	// GoingReversalMetAnotherWrite is a reversal that Postgres ended for another write after it had
+	// reversed some of the run's rows, or whose write of one row met others at each of its attempts.
+	GoingReversalMetAnotherWrite = Condition{"going reversal that met another write in the database"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.

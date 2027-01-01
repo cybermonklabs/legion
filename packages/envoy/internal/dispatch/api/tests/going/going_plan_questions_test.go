@@ -303,6 +303,66 @@ func TestTheApprovalOfAClaimRowAsksTheListenerNothing(t *testing.T) {
 	}
 }
 
+func TestAnApprovedClaimAsksTheListenerWithNoTransactionOpen(t *testing.T) {
+	t.Parallel()
+	const renamed = "Renamed while the listener is asked"
+	for _, tc := range []struct {
+		name   string
+		moves  []string
+		lands  bool
+		holder string
+		asked  []string
+	}{
+		{"the holder stays gone", nil, true, apitest.CommandWitnessAlice, []string{"s-gone"}},
+		{"the holder releases the issue", []string{""}, true, apitest.CommandWitnessAlice, []string{"s-gone"}},
+		{"a live session takes the issue", []string{"session:s-live"}, false, "s-live", []string{"s-gone", "s-live"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newClaimQuestionListener(t)
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Held by a session that is gone")
+			apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
+			path, client := w.Propose(t, "Claim the issue", e4Claim(t, issue))
+			plan := w.ReadPlan(t, path)
+			apitest.RequireCommandStatus(t, "approve the claim", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			listener.requireAsked(t)
+			run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+			listener.watch(t, w.Db, plan.Run, issue, tc.moves)
+			watched := *listener.hook.Load()
+			hook := func(ctx context.Context, session string) error {
+				rename := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]string{"title": renamed}, "")
+				answer := httptest.NewRecorder()
+				w.Alice.ServeHTTP(answer, rename.WithContext(ctx))
+				if answer.Code != http.StatusOK {
+					t.Errorf("rename the issue while the listener is asked: HTTP %d %s", answer.Code, answer.Body)
+				}
+				return watched(ctx, session)
+			}
+			listener.hook.Store(&hook)
+			row := run.Rows[0]
+			answer, err := client.Call(testwait.Context(t), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			if !tc.lands {
+				apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+				if shown := w.ReadPlan(t, path); shown.State != "waiting" || shown.Rows[0].Claim == nil || shown.Rows[0].Claim.ID != tc.holder {
+					t.Errorf("the plan is %s with the claim %+v, want it waiting again with the holder %s", shown.State, shown.Rows[0].Claim, tc.holder)
+				}
+			} else if err != nil || answer.Status != http.StatusOK {
+				t.Fatalf("run the approved claim: HTTP %d %s, %v", answer.Status, answer.Body, err)
+			}
+			var title, holder string
+			if err := w.Db.Pool.QueryRow(t.Context(), `select title, coalesce(claimed_by->>'id', '') from issues where key = $1`, issue).Scan(&title, &holder); err != nil {
+				t.Fatal(err)
+			}
+			if title != renamed || holder != tc.holder {
+				t.Errorf("the issue is %q with the holder %q, want %q with %q", title, holder, renamed, tc.holder)
+			}
+			listener.requireAsked(t, tc.asked...)
+		})
+	}
+}
+
 // TestAClaimRowRefusedForAHolderThatMovedRunsBeforeALaterRowsFailedRead: approved claim rows run
 // in their order, each judged by its own holder, and the second row cannot run first. The first
 // row's holder moves from a gone session to a live one while the listener is asked, so the route

@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"in the same words whatever the cause, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"ISSUE_NOT_FOUND.",
 		Going:    goingapi.Declared{Row: "Ask about", Words: goingAskWords, Example: "ask Sam on this issue whether the API is frozen"},
-		Handler:  (&Server{Server: s}).openIssueAskV2,
+		Recovery: core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openIssueAskV2, Replay: (&Server{Server: s}).replayIssueAskV2, KeepsAnswer: true}.On(s),
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.CreateAskInput{}},
 		Shape: core.RouteShape{
@@ -39,7 +39,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(),
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Replay: core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayIssueAskV2),
 		Refusals: AskOpenRefusals(
 			documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal, core.RetiredDecisionsWrittenRefusal,
 			conversationkit.UnderRefusal, conversationkit.AfterRefusal, conversationkit.RespondsToRefusal,

@@ -925,6 +925,15 @@ func verifierRows() []verifierRow {
 		{"planned-static-user-publishes-a-catchup-session", containment, func(_ *testing.T, in *Input) {
 			in.Grants[plannedStatic] = wideGrant()
 		}, RuleCatchupSessionPublish, "static/role-marker-collector", false},
+		{"static-user-asks-as-the-operator", firstHold, func(_ *testing.T, in *Input) {
+			in.Grants[wideStatic] = natsgrant.Permissions{Publish: []string{"envoy.catchup.v1.give_again.operator"}}
+		}, RuleCatchupOperatorPublish, "static/fixture-wide", false},
+		{"session-asks-as-the-operator", containment, func(_ *testing.T, in *Input) {
+			session := natslayout.Occupant{Kind: natslayout.KindSession}
+			grant := in.Grants[session]
+			grant.Publish = append(slices.Clone(grant.Publish), "envoy.catchup.v1.*.operator")
+			in.Grants[session] = grant
+		}, RuleCatchupOperatorPublish, "session/", false},
 		{"planned-static-user-names-no-consumer", containment, func(_ *testing.T, in *Input) {
 			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{notificationsCreate}}
 		}, RuleFiveTokenCreate, notificationsCreate, false},

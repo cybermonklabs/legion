@@ -147,6 +147,8 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, undoneGoingField(field))
 		}
+	case code == apicode.WriteConflict:
+		return line, false, &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother)}
 	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut || code == apicode.KeyInFlight:
 		return line, false, fmt.Errorf("the write route did not reverse row %d (HTTP %d %s)", l.Row, answer.Status, goingCodeWords(code))
 	case call.IfMatch != "" && code == apicode.PreconditionFailed:

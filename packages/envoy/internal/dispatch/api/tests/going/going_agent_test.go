@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -993,6 +994,29 @@ func TestTheBarHoldsNoReadOfTheGitHubAccountItIsAlwaysRefused(t *testing.T) {
 		return out.Name == http.MethodGet+" "+account && strings.Contains(out.Reason, "browser sign-in")
 	}) {
 		t.Errorf("the catalogue does not leave out GET %s for want of a browser sign-in", account)
+	}
+}
+
+func TestTheCommandBarReadsNoPodAndNoAskCountInTheListOfAgents(t *testing.T) {
+	t.Parallel()
+	listenerURL, _ := testserver.NewFakeListener(t, nil, []map[string]any{
+		apitest.StatesSession("ses-a-older", apitest.StatesSeen), apitest.StatesSession("ses-b-newer", apitest.StatesSeen+1)})
+	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-a-older": {Pod: "example-pod-a"}}}
+	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL, PodView: reader})
+	get := func(handler http.Handler, query string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+query, nil, "alice")
+	}
+	bar := *api.ServerAgentReadsForTest(served)
+	for _, query := range []string{"include=pod&ids=ses-a-older", "include=asks", "include=asks,pod&ids=ses-a-older", "include="} {
+		if code, _ := testserver.RefusalOf(t, get(bar, query)); code != apicode.InvalidQuery.Name() {
+			t.Errorf("the command bar reads GET /api/v2/agents?%s: %s, want INVALID_QUERY", query, get(bar, query).Body)
+		}
+	}
+	if response := get(bar, "ids=ses-a-older"); response.Code != http.StatusOK || strings.Contains(response.Body.String(), "example-pod-a") {
+		t.Errorf("the command bar reads the plain list as %d %s, want 200 without a pod", response.Code, response.Body)
+	}
+	if response := get(mux, "include=pod,asks&ids=ses-a-older"); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "example-pod-a") {
+		t.Errorf("a person reads the pod as %d %s, want 200 with it, or the bar's refusal proves nothing", response.Code, response.Body)
 	}
 }
 

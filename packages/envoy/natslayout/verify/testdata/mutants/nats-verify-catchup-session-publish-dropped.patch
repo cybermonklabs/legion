@@ -9,6 +9,6 @@
  	flowControlExport,
  	catchupSessionImport,
 -	catchupSessionPublish,
+ 	catchupOperatorPublish,
  	catchupLiveExport,
  	fanoutCrossing,
- 	fanoutStaticUser,

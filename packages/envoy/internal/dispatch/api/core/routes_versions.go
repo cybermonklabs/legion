@@ -1,7 +1,6 @@
 package core
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -151,10 +150,9 @@ type RouteRow struct {
 	WithholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
-	Replay                 KeyedReplay
+	Recovery               RecoveryRoute
 	Reread                 keyedReread
 	Resumes                bool
-	RefuseKey              func(*Server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	KeyedFor               func(*http.Request) (KeyedRoute, bool)
 	AnswerHoldsSecret      bool
 	CacheControl           string

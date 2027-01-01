@@ -824,7 +824,7 @@ func (s *Server) HiddenSources(ctx context.Context, reader model.Actor, wanted g
 	if len(sessions) == 0 {
 		return hidden, nil
 	}
-	roster, err := s.AgentRosterVisibility(core.WithHeldViewer(ctx, viewer), nil, sessions, false)
+	roster, err := s.AgentRosterVisibility(core.WithHeldViewer(ctx, viewer), nil, sessions, nil)
 	if err != nil {
 		return nil, err
 	}

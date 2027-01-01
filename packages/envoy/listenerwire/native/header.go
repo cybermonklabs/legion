@@ -185,15 +185,11 @@ func ValidGapLossHeader(value string) bool {
 }
 
 func validOriginSubject(value string) bool {
-	if value == "" || len(value) > SubjectMaxBytes {
+	if len(value) > SubjectMaxBytes {
 		return false
 	}
-	for token := range strings.SplitSeq(value, ".") {
-		if !ValidSubjectToken(token) {
-			return false
-		}
-	}
-	return true
+	_, refused := RefusedSubjectPart(value)
+	return !refused
 }
 
 func validOriginProject(value string) bool {

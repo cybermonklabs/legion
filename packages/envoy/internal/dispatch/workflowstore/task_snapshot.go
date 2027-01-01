@@ -770,7 +770,8 @@ func (w *TaskWorkflow) MatchTask(key string) (*TaskSlot, *PlanTask) {
 func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) error {
 	issue := w.Issue
 	w.PlanCustody = &TaskSlot{ID: PlanningTaskKey, Key: PlanningTaskKey, Role: "planner", ReadinessRevision: 1}
-	if w.Plan.TaskForm() {
+	taskForm := w.Plan.TaskForm()
+	if taskForm {
 		for i := range w.Plan.Tasks {
 			w.bySlug[w.Plan.Tasks[i].ID] = i
 		}
@@ -825,6 +826,13 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		       ), exists (
 		          select 1 from workflow_task_failure_rounds released
 		          where released.issue_key = a.issue_key and a.id = any(released.released)
+		       ), exists (
+		          select 1 from workflow_task_imports i
+		          cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
+		          where i.issue_key = a.issue_key and imported.attempt->>'id' = a.id::text
+		       ) or exists (
+		          select 1 from workflow_task_import_continuations c
+		          where c.issue_key = a.issue_key and c.run_id = a.id
 		       )
 		from workflow_task_attempts a left join workflow_task_failure_rounds round
 		  on round.issue_key = a.issue_key and round.id = a.failure_round
@@ -832,27 +840,25 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		var a TaskAttempt
 		var stored storedTaskDefinition
 		var round string
-		var custodyReleased bool
+		var custodyReleased, imported bool
 		if err := row.Scan(&a.ID, &a.Task, &a.TaskKey, &a.TeamRun, &a.TeamProject, &a.PlanID, &a.PlanVersion, &stored, &a.Previous,
-			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased); err != nil {
+			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased, &imported); err != nil {
 			return err
 		}
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes,
-			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold}
+			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold,
+			imported: imported && taskForm}
 		w.addAttempt(a)
 		return nil
 	}); err != nil {
 		return err
 	}
-	if w.Plan.TaskForm() {
+	if taskForm {
 		if err := w.readPreparedTaskPlacements(ctx, q); err != nil {
 			return err
 		}
 		if err := w.readImportedLegacyReviewIDs(ctx, q); err != nil {
-			return err
-		}
-		if err := w.readImportedAttempts(ctx, q); err != nil {
 			return err
 		}
 	}
@@ -955,31 +961,6 @@ func (w *TaskWorkflow) readImportedLegacyReviewIDs(ctx context.Context, q store.
 			return err
 		}
 		w.Attempt(id).LegacyReviewID = review
-		return nil
-	})
-}
-
-func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer) error {
-	return readTaskRows(ctx, q, w.Issue, `
-		select a.id::text
-		from workflow_task_attempts a
-		where a.issue_key = $1 and (exists (
-			select 1 from workflow_task_imports i
-			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
-			where i.issue_key = a.issue_key and imported.attempt->>'id' = a.id::text
-		) or exists (
-			select 1 from workflow_task_import_continuations c
-			where c.issue_key = a.issue_key and c.run_id = a.id
-		))`, func(row pgx.Rows) error {
-		var id string
-		if err := row.Scan(&id); err != nil {
-			return err
-		}
-		if w.Attempt(id) != nil {
-			state := w.byAttempt[id]
-			state.imported = true
-			w.byAttempt[id] = state
-		}
 		return nil
 	})
 }
@@ -1868,7 +1849,7 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt, usePublishedScope bo
 	if slot.ClosedAt != nil {
 		return false
 	}
-	return fix.Previous == input.ID && fix.FixCheck != "" && fix.Report != nil &&
+	return w.reportedBefore(fix) == input && fix.FixCheck != "" && fix.Report != nil &&
 		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
 }
 
@@ -1883,6 +1864,32 @@ func (w *TaskWorkflow) testPassBeforeScopeSettlement(a *TaskAttempt) bool {
 	}
 	decision, serial, _ := w.testingDecision(a, launch.Placement, testedHead(a, launch.Placement), true)
 	return decision == report.TaskPass && serial >= a.CheckSerial
+}
+
+// reportedBefore returns the nearest attempt before a, of a's task, that has a report, or the first
+// attempt of another task on the way. It returns nil when no such attempt precedes a.
+func (w *TaskWorkflow) reportedBefore(a *TaskAttempt) *TaskAttempt {
+	for previous := range w.earlierAttempts(a) {
+		if previous.Report != nil || previous.TaskKey != a.TaskKey {
+			return previous
+		}
+	}
+	return nil
+}
+
+// earlierAttempts yields the attempts that a follows through Previous, nearest first. An import
+// can store attempts that name each other as their previous attempt, as it checks only that both
+// are attempts of one task, so the walk ends at an attempt it has already passed.
+func (w *TaskWorkflow) earlierAttempts(a *TaskAttempt) iter.Seq[*TaskAttempt] {
+	return func(yield func(*TaskAttempt) bool) {
+		passed := map[string]bool{a.ID: true}
+		for previous := w.Attempt(a.Previous); previous != nil && !passed[previous.ID]; previous = w.Attempt(previous.Previous) {
+			passed[previous.ID] = true
+			if !yield(previous) {
+				return
+			}
+		}
+	}
 }
 
 // holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the
@@ -2205,6 +2212,17 @@ func (w *TaskWorkflow) derive() {
 			}
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
+	}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if a.Definition.Role != "merger" && !GeneratedMerger(a.TaskKey) {
+			continue
+		}
+		held := ""
+		if work := w.HeldWork(a); work != nil {
+			held = work.ID
+		}
+		a.HeldWork = &held
 	}
 }
 

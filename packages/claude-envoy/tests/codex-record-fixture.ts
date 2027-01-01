@@ -449,6 +449,7 @@ export function codexConversations() {
     let hasGapWithoutKey = false
     let firstRegistration = 0
     let refusesRegistrations = false
+    let refusedCount = 0
     let refusesReleases = false
     const services = Bun.serve({
       port: 0,
@@ -521,6 +522,7 @@ export function codexConversations() {
         }
         if (pathname === "/v1/interests/subscribe") {
           if (refusesRegistrations) {
+            refusedCount += 1
             return Response.json({ error: "the listener takes no session" }, { status: 409 })
           }
           const asking = read.body["session_id"] as string
@@ -1341,11 +1343,18 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       recorded,
       dispatch,
       outage: async (): Promise<void> => {
-        const before = waiting()
+        const beforeRefused = refusedCount
+        const beforeAccepted = registrations.length
         refusesRegistrations = true
-        await waitUntil("the outage to wait for the hook", () => waiting() === before + 1)
+        await waitUntil(
+          "the outage to refuse at least one registration",
+          () => refusedCount > beforeRefused,
+        )
         refusesRegistrations = false
-        await waitUntil("the end of the outage to wait as well", () => waiting() === before + 2)
+        await waitUntil(
+          "the recovery to accept a registration",
+          () => registrations.length > beforeAccepted,
+        )
       },
       unstage: (): void => rmSync(join(inbox(), "waiting"), { recursive: true }),
       until: waitUntil,

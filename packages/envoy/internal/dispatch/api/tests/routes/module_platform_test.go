@@ -24,6 +24,10 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerPlainHook("POST /api/v1/live/_test/disconnect", nil),
 	callerPlainHook("POST /api/v1/live/_test/rotate", nil),
 	callerPlainHook("POST /api/v1/writes/_test/slow", map[string]any{"method": "POST", "path": "/api/v1/issues", "delay_ms": 0}),
+	callerPlainHook("POST /api/v1/writes/_test/conflicts", map[string]any{"method": "POST", "path": "/api/v1/no-such-write", "sqlstate": "40001", "attempts": 1, "place": "commit"}),
+	callerHook("DELETE /api/v1/writes/_test/conflicts/{id}", func(_ *testing.T, _ *testserver.RouteTour, pattern string) callerSend {
+		return callerSend{target: strings.ReplaceAll(pattern, "{id}", "no-such-conflict")}
+	}),
 )
 
 var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(callerRequest) callerRequest{

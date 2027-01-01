@@ -73,9 +73,11 @@ func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers lo
 			"the outbox":                 state.wakes.outboxEvents,
 		},
 		queue: map[string]<-chan struct{}{
-			"the search items' worker": state.wakes.searchItemsQueue,
-			"the new files' text":      state.wakes.fileText.Fresh,
-			"the older files' text":    state.wakes.fileText.Backlog,
+			"the search items' worker":  state.wakes.searchItemsQueue,
+			"the new files' text":       state.wakes.fileText.Fresh,
+			"the older files' text":     state.wakes.fileText.Backlog,
+			"the first words' builder":  state.wakes.versionWords[0],
+			"the second words' builder": state.wakes.versionWords[1],
 		},
 	}, func() { runInBackground(t, "the process's read of the event log", state.logWaker.Run) }
 }

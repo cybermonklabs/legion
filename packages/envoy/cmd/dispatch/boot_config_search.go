@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type searchBootConfig struct {
@@ -147,8 +148,8 @@ func parseGraphBuildMemory(raw string) (int64, error) {
 	if parts == nil {
 		return 0, fmt.Errorf("the build memory %q is no PostgreSQL size: write a whole number and kB, MB, GB or TB, such as 44GB", raw)
 	}
-	number, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || number > maxMaintenanceWorkMemKB/graphBuildMemoryUnitsKB[parts[2]] {
+	number, read := text.Digits(parts[1])
+	if !read || number > maxMaintenanceWorkMemKB/graphBuildMemoryUnitsKB[parts[2]] {
 		return 0, fmt.Errorf("the build memory %q is more than PostgreSQL's largest maintenance_work_mem, %dkB", raw, int64(maxMaintenanceWorkMemKB))
 	}
 	return number * graphBuildMemoryUnitsKB[parts[2]] << 10, nil

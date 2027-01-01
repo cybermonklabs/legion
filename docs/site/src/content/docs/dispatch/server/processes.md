@@ -15,10 +15,8 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v64.4.0` or a later release, which holds the room bus bridge, to every serving Dispatch process.
-The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
-Check each process's commit through `/healthz` to confirm that every process runs the bridge.
-This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
+Before deploying this version, deploy `legion-envoy-v65.6.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
+An earlier release can lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
@@ -99,6 +97,7 @@ What several processes share, and what each keeps of its own:
   It holds one connection of the shared pool while it reads.
   `duty_passes` records the pass by the time at which the database started, so a process that starts later does not repeat it.
   A process that stops before its pass has ended records nothing, and the next one begins again.
+  A pass in which a read fails is not recorded either, and a process tries three times at most for one start of the database.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
@@ -157,7 +156,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 - **Lost messages.**
   Every process rereads the stored state of its loaded rooms and room records in one statement every 10 seconds (`roomRereadInterval`): the head, the oldest row, the generation, the owner, whether the document still stands and whether its issue is open.
   It also rereads when its bus or its Postgres listener connection comes back, and when a full receiving queue dropped a signal; a dropped append makes it read that document's rows alone.
-  So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails waits for the next interval.
+  So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails runs again after 250 ms, and then after pauses that double up to 2 seconds.
+  Where NATS refuses a process's subscription to the room bus, the process hears no message of that kind until its next connection: its rooms follow stored changes through the reread, and the cursors of other processes are missing on its pages.
+  The process then logs `envoy nats async error` at error level, with the name `dispatch-rooms` and the refused subject.
   The signal and the reread apply an issue's current state through the same admission rule; neither writes the document's editor.
   Awareness is not stored, so no reread repairs it.
   No message announces a fold of a document's rows: a fold deletes the oldest row, so a reread that finds another oldest row reads that document's charge against the limit on open documents anew.
@@ -185,20 +186,24 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   The question names the ownership fence the asker read, so a late copy gives up no later ownership.
 
 - **The Postgres channels.**
-  Room state and query traffic uses the room bus alone: Dispatch neither sends nor listens on `dispatch_doc_head`, `dispatch_doc_changed`, `dispatch_doc_removed`, `dispatch_doc_query`, `dispatch_doc_answer` or `dispatch_issue_open_changed`.
-  Room coordination reads no membership from `pg_stat_activity` and opens no dedicated PostgreSQL sender connection.
-  The migrated schema has neither the `issues_open_notify` trigger nor its function.
-  A close or reopen written by SQL alone reaches the rooms through their stored-state reread.
+  State changes and document queries use only the room bus, and awareness is all that a room sends over Postgres, on `dispatch_doc_awareness` as described below.
+  A close or reopen written by SQL alone sends no signal and reaches the rooms through their stored-state reread.
 
 Awareness uses the bus alone while connected, except when answering another process's marked outage.
 A process with no bus connection sends only on `dispatch_doc_awareness` through the shared pool and marks each message with `o`.
 Every login that can connect to the database can listen and send on that channel, so each message there is sealed under the room bus's keys.
 A process drops one that none of its keys opens, or that was sealed more than a minute ahead of its own clock or behind it.
 While a release from before this seal runs beside a later one, neither shows the other's cursors while the bus is down.
+A planned renewal of the process's NATS login cuts the connection too, for a moment, and is no outage until it has lasted 500 ms (`RoomRenewalLimit`).
+Until then the process holds the states and questions it has to send, and sends them on the bus once the connection is back.
+A renewal that lasts longer is an outage.
 During the outage it asks again for each open room every 15 seconds, including rooms whose pages send no awareness, to renew the mark before a connected process's 25-second answer window ends.
 A connected process that hears a mark sends the states and awareness queries of every room on both paths, without `o`, for 25 seconds after the last marked message.
 Those replies include subsequent local cursor and presence changes and do not extend the outage window.
-A page that leaves a connected process between another process's disconnection and its first mark can stay visible on the disconnected process for up to 30 seconds, until its cursor expires.
+A page that leaves a connected process between another process's disconnection and its first mark, or shortly before or during another process's renewal of its login, can stay visible on that other process for up to 30 seconds, until its cursor expires, because that process does not hear the leave.
+A page that leaves just before its own process starts such a renewal can stay visible on every other process in the same way, because the bus refuses the leave and the process does not send it again.
+A receiver gives its browsers each removal in an update of its own.
+ygo encodes an update again when its room does not take every entry as sent, and writes clock 0 for a browser that the room has already forgotten, which the other browsers ignore.
 Each process sends its Postgres awareness one message at a time, using at most one shared-pool connection for it.
 Browsers renew their states every 15 seconds, and Postgres awareness falls silent within 30 seconds after recovery.
 A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.
@@ -207,6 +212,7 @@ The others then ignore a removal from the process that such a browser left, unle
 Only one message carries the browser-move mark; where that message goes on both paths, both copies carry it.
 Where every copy is lost, the removal can hide the browser's cursor until its next state.
 A process whose bus connection changed asks again for the readers of each room that a browser has open there.
+Once it is connected again it also sends the states of its own readers, because one sent as the connection went can be lost.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
@@ -425,9 +431,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds in a roll must read and write the document's room state row (`doc_room_state`) and enforce its `owner` and `owner_fence` when compacting, pruning or rebuilding.
   Each transaction that moves the head or replaces the history writes the row, and publishes on the room bus after commit.
   A room compares the history generation before applying relayed rows, so an equal version number cannot apply an edit to a replaced history.
-  Readers also keep the stored-history bounds check and read the history wherever its head differs from the recorded head.
+  Readers take the head from the stored history, never from the row, and keep the bounds check of the stored versions beside the generation.
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
-  Deploy the compatible bridge to every serving process before applying the cutover, and keep rollback targets at a release that holds the bridge or later.
 
 - Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.

@@ -61,3 +61,28 @@ func TestOnlyTheStorageLoginWritesListsAndNeitherBarrier(t *testing.T) {
 		})
 	}
 }
+
+func TestTheReadServiceAnswersTheOperatorInItsOwnPart(t *testing.T) {
+	t.Parallel()
+	var users []testnats.GrantedUser
+	var seeds []string
+	for _, grant := range []natsgrant.Permissions{natsgrant.CatchupAnswer(), natsgrant.Operator(natsgrant.OperatorPhaseReleased)} {
+		seed, public := testnats.User(t)
+		seeds, users = append(seeds, seed), append(users, testnats.GrantedUser{Public: public, Grant: intakeTestGrant(grant)})
+	}
+	server := testnats.StartGranted(t, users...)
+	service, refusals := intakeSeedConnection(t, server.URL(), seeds[0], nats.CustomInboxPrefix(natsgrant.CatchupAnswerInbox))
+	for _, call := range natsgrant.CatchupOperatorCalls() {
+		_, err := service.QueueSubscribe(call, natsgrant.CatchupQueue, func(msg *nats.Msg) { _ = msg.Respond([]byte(msg.Subject)) })
+		require.NoError(t, err)
+	}
+	require.NoError(t, service.FlushWithContext(testnats.Context(t)))
+	operator, errs := intakeSeedConnection(t, server.URL(), seeds[1], nats.CustomInboxPrefix(natsgrant.CatchupOperatorInbox))
+	for _, call := range natsgrant.CatchupOperatorCalls() {
+		answer := publishAnswer(t, operator, errs, call, "operator")
+		require.NotNil(t, answer, "the hub refuses the operator %s", call)
+		require.Equal(t, call, string(answer.Data))
+	}
+	require.Empty(t, refusals)
+	intakePublishRefused(t, service, refusals, natsgrant.OperatorInbox+".other.1", "an answer")
+}

@@ -3,11 +3,12 @@ import { PersonAvatar } from "@legion/design/forms";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import { issuePriority } from "../../components/list/issue-priority";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
+import { useReadAgainFocus } from "../../components/read-again-focus";
 import { ListMoreControl } from "../../components/ShowMore";
 import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
@@ -28,7 +29,7 @@ import { AgentName } from "../refs/AgentName";
 import { IssueLabels } from "../refs/IssueLabels";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildIssuePath } from "../refs/page-routes";
-import { EVENT_FRESH } from "../refs/reference-queries";
+import { EVENT_FRESH, referencesOfKindQuery } from "../refs/reference-queries";
 import { standsFailed } from "../refs/reference-target";
 import { referencedByWindow, useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
@@ -168,6 +169,7 @@ export function IssueMarginPanel({
   const [referencesOpen, setReferencesOpen] = useState(false);
   const pullRequestPages = useListPages<HTMLDivElement>();
   const linkPages = useListPages<HTMLDivElement>();
+  const blocksPages = useListPages<HTMLDivElement>();
   const componentPages = useListPages<HTMLDivElement>();
   const [referencePages] = useState(() => ({
     window: referencedByWindow(),
@@ -230,10 +232,9 @@ export function IssueMarginPanel({
   });
   const titleOf = (key: string) => issueTitleIn(blockerTitles.data, key);
   const blocking = useQuery({
-    enabled: readingDevelopment,
-    queryFn: () => api.getReferences(issueReference, { kind: "blocked_by" }),
-    queryKey: ["references", "to", issueReference, "blocked_by"],
+    ...referencesOfKindQuery(issueReference, "blocked_by"),
     ...EVENT_FRESH,
+    enabled: readingDevelopment,
   });
   const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
     edge.kind !== "blocked_by" || edge.node.issue_key === undefined ? [] : [edge.node.issue_key]
@@ -260,6 +261,12 @@ export function IssueMarginPanel({
   );
   const blocksValue = useRef<HTMLDivElement>(null);
   const blocksNone = useRef<HTMLSpanElement>(null);
+  const blocksFocus = useReadAgainFocus({
+    attribute: "data-issue-line",
+    holder: blocksValue,
+    readingAgain: blocking.isPending,
+    rows: blocksValue,
+  });
   const firstWaiting = () => blocksValue.current?.querySelector<HTMLElement>("a[href]");
   const blockingRetry = useRetryHandOff(() => firstWaiting() ?? blocksNone.current);
   const waitingRetry = useTitlesRetry(waitingTitles, waitingRead.queryKey, firstWaiting);
@@ -474,7 +481,12 @@ export function IssueMarginPanel({
           ) : null}
         </Row>
         {}
-        <Row glyph={CIRCLED_DOT} label={PROPERTY_LABELS.blocks} valueRef={blocksValue}>
+        <Row
+          glyph={CIRCLED_DOT}
+          label={PROPERTY_LABELS.blocks}
+          valueFocus={blocksFocus}
+          valueRef={blocksValue}
+        >
           {standsFailed(blocking) ? (
             <DetailsErrorLine
               error={blocking.error}
@@ -495,7 +507,7 @@ export function IssueMarginPanel({
             </span>
           ) : (
             <>
-              <IssueList issues={blocks} />
+              <IssueList issues={blocks} pages={blocksPages} />
               {standsFailed(waitingTitles) ? (
                 <DetailsErrorLine
                   error={waitingTitles.error}

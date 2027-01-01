@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -60,6 +61,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apilegion.ProjectPlansRead{}):             "ProjectPlans",
 	reflect.TypeOf(apilegion.FinishedIssueRead{}):            "FinishedIssue",
 	reflect.TypeOf(core.Page[apilegion.FinishedIssueRead]{}): "PageOfFinishedIssue",
+	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
 	reflect.TypeOf(conversations.AcceptedDelivery{}):     "AcceptedMessageDelivery",
@@ -95,9 +97,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(graph.GraphEdgeRead{}):                   "GraphEdgeWithTrees",
 	reflect.TypeOf(displaymodel.GraphNodeWithTree{}):        "GraphNodeWithTrees",
 	reflect.TypeOf(core.RunReportRead{}):                    "ReceiptWithTrees",
-	reflect.TypeOf(apilegion.PlanRecordRead{}):              "PlanRecordWithTrees",
-	reflect.TypeOf(apilegion.PlanTaskRead{}):                "PlanTaskWithTrees",
-	reflect.TypeOf(apilegion.AttemptPlanTaskRead{}):         "AttemptPlanTaskWithTrees",
+	reflect.TypeOf(legionkit.PlanRecordRead{}):              "PlanRecordWithTrees",
+	reflect.TypeOf(legionkit.PlanTaskRead{}):                "PlanTaskWithTrees",
+	reflect.TypeOf(legionkit.AttemptPlanTaskRead{}):         "AttemptPlanTaskWithTrees",
 	reflect.TypeOf(displaymodel.AskRewriteRead{}):           "TextRewriteWithTrees",
 	reflect.TypeOf(displaymodel.RewriteWordingRead{}):       "TextWordingWithTrees",
 	reflect.TypeOf(checks.ArchitectureTreeRead{}):           "ArchitectureTree",

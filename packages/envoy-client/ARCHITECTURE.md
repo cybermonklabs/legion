@@ -1677,6 +1677,9 @@ The search here goes broad over both halves together: two events from 51 starts,
 A longer order that no start stands for and no walk met has not been played.
 `bun test/native/session-orders/run-controls.ts` plants one fault at a time in a copy of the library and shows by which order the search finds it.
 `native-session-steady.test.ts` gives one kind of answer, or two in turn, for ten minutes and looks whether a call goes on without its pause; `test/native/session-steady-wide.ts` does so for each pair of answers.
+`native-session-replaced-plays.test.ts` plays what the order search leaves out: sessions that have replaced others, and a message of a replaced session that the host has open while that session runs again.
+Its tables vary where the message lies, what the host says of it and when, which sessions run again, which calls or answers are lost or late, where the connection breaks and whether the message's project goes.
+In each play the mail behind that message has to come in order, once, or twice where an operator gives it again, and the place has to reach the end.
 
 ### What a host relies on
 

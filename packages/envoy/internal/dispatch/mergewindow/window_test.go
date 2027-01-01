@@ -2253,9 +2253,9 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	t.Run("a single pull request whose rank cannot be read gets no new success while the rest is read", func(t *testing.T) {
 		requireKind(t, evaluate(snapshotOf(fresh, now, linked(1, "", nil), q)), 1, mergewindow.NotJudged, "Not judged: #1 waits for its Dispatch issue")
 	})
-	t.Run("a head a conflicting queue entry of lower rank holds gives way in the gap", func(t *testing.T) {
+	t.Run("a conflicting queue entry of lower rank holds nobody, and in the gap the head gives way", func(t *testing.T) {
 		above, entry := linked(1, "ACME-1", &read), linked(2, "ACME-2", &read, queued)
-		requireKind(t, evaluate(snapshotOf(fresh, now, above, entry)), 1, mergewindow.Held, "Held by #2", 2)
+		requireKind(t, evaluate(snapshotOf(fresh, now, above, entry)), 1, mergewindow.Free, freeTitle(1))
 		verdicts := evaluate(snapshotOf(stale, now, above, entry))
 		requireGiveWayVerdict(t, verdicts, 1, why)
 		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
@@ -2607,7 +2607,7 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 				unreadReview(p)
 				p.UnreadCauses = map[string]string{mergewindow.UnreadReviews: long}
 			}),
-			pull(3, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
+			pull(3, issueAt("ACME", 25), func(p *mergewindow.PullRequest) {
 				reviewRequired(p)
 				p.Unread = []string{mergewindow.UnreadQueue}
 				p.UnreadCauses = map[string]string{mergewindow.UnreadQueue: queue}

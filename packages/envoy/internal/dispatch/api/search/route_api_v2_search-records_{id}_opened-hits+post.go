@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.WebPage}, Method: http.MethodPatch, Pattern: "/search-records/{id}"},
 		Sight:    routing.SightFiltered,
 		Description: "Record a hit the caller opened from one of its own searches, the search whose answer carried " +

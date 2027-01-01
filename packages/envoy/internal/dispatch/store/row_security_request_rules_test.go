@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -28,7 +29,7 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 	for file, render := range map[string]func() (string, error){
 		"20261229080307_check_result_supersession_keys.up":   RowSecuritySupersessionsSQL,
 		"20261229080307_check_result_supersession_keys.down": RowSecuritySupersessionsDownSQL,
-		"20261229080519_content_key_lookups.up":              func() (string, error) { return RowSecurityKeyLookupSQL(RowSecurityClasses) },
+		"20261229080519_content_key_lookups.up":              func() (string, error) { return RowSecurityKeyLookupSQL(beforeDirectPosts(RowSecurityClasses)) },
 		"20261229080519_content_key_lookups.down":            func() (string, error) { return RowSecurityKeyLookupDownSQL(), nil },
 		"20261231190002_missing_issue_names.up":              func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
 		"20261231190002_missing_issue_names.down":            func() (string, error) { return RowSecurityIssueNamesDownSQL(RowSecurityClasses) },
@@ -105,7 +106,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 		if name == "retired_content" && err != nil {
 			t.Fatalf("retired partition prevents rollout: %v", err)
 		}
-		if name == "required_content" && !ReadSQLState(err).Is("42P01") {
+		if name == "required_content" && !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			t.Fatalf("missing required table = %v, want SQLSTATE 42P01", err)
 		}
 	}
@@ -134,7 +135,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runScript(ctx, database, sql); !ReadSQLState(err).Is("42P01") {
+	if err := runScript(ctx, database, sql); !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		t.Fatalf("retired partition without its required parent = %v, want SQLSTATE 42P01", err)
 	}
 }

@@ -403,7 +403,7 @@ test("the lines of an outage start no turn and leave no record, and a restart th
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the message's answer", () => sent.answers().includes("done"))
-  expect(run.waiting()).toBe(2)
+  expect(run.waiting()).toBe(0)
 
   await run.kill()
   await run.start(journal)
@@ -530,7 +530,7 @@ handles.sync = async function () {
   await run.end()
 })
 
-test("the lines of an outage during a turn go to the hook with the message behind them, and only the message is recorded", async () => {
+test("an outage during a turn leaves no notice in the hook, and only the message behind it is recorded", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   journal.append(turnStarted)
@@ -538,11 +538,10 @@ test("the lines of an outage during a turn go to the hook with the message behin
   await run.outage()
   const asked = run.person(FIRST_SEND, "Ship it.")
   const sent = run.send(asked)
-  await run.until("the message to wait behind the lines", () => run.waiting() === 3)
+  await run.until("the message to wait for the hook", () => run.waiting() === 1)
   const context = await run.postToolUse()
-  expect(context).toMatch(
-    /notice: Envoy inbound unavailable[\s\S]*notice: Envoy inbound restored[\s\S]*Ship it\.$/,
-  )
+  expect(context).toMatch(/Ship it\.$/)
+  expect(context).not.toMatch(/Envoy inbound unavailable/)
   journal.append(hookContextRow(context))
   await run.until("the message's answer", () => sent.answers().includes("done"))
 

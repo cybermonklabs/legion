@@ -303,13 +303,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL"
 		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
 			boot := resolveWith(t, map[string]string{name: raw})
-			if boot.RoomOutageRenewalOff != want {
-				t.Errorf("%s=%q: RoomOutageRenewalOff = %t, want %t", name, raw, boot.RoomOutageRenewalOff, want)
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.OutageRenewalOff; got != want {
+				t.Errorf("%s=%q: the document service's RoomFaults.OutageRenewalOff = %t, want %t", name, raw, got, want)
 			}
 		}
 		for _, invalid := range []string{"1", "false", "Off"} {
-			refusedWith(t, map[string]string{name: invalid},
-				fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
 		}
 	},
 	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": func(t *testing.T) {
