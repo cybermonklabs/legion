@@ -115,8 +115,8 @@ type stepModelsEvent struct {
 }
 
 type stepModelsCopyRun struct {
-	command, branch, output string
-	isError, ran            bool
+	command, branch, shell, output string
+	isError, ran                   bool
 }
 
 type stepModelsStandin struct {
@@ -140,6 +140,7 @@ type stepModelsStandin struct {
 	next, step, inStep    int
 	inTurn                bool
 	identity, workingCopy string
+	pullCopy              string
 	copies                []stepModelsCopyRun
 	list                  []servedResponse
 	asking                int
@@ -382,10 +383,22 @@ func (s *stepModelsStandin) identityOf() string {
 	return s.identity
 }
 
-func (s *stepModelsStandin) workingCopyOf() string {
+func (s *stepModelsStandin) shellOf() (said, command string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.workingCopy
+	switch {
+	case s.workingCopy != "":
+		return "I will open this task's working copy, as the brief says.", s.workingCopy
+	case s.step < len(s.copies) && s.copies[s.step].shell != "":
+		return "I will move the issue's working copy to the head branch of the pull request, as the brief says.", s.copies[s.step].shell
+	}
+	return "I will run the scratch check of this step.", "true"
+}
+
+func (s *stepModelsStandin) setPullCopy(command string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pullCopy = command
 }
 
 func (s *stepModelsStandin) keepCopyResult(step int, result *requestBlock) {
@@ -418,7 +431,10 @@ func stepModelsWorkingCopyIn(text string) string {
 	return text[open+1 : at+end]
 }
 
-const stepModelsBranchLine = "Your task's branch is "
+const (
+	stepModelsBranchLine = "Your task's branch is "
+	stepModelsPullBranch = "the head branch of "
+)
 
 func stepModelsBranchIn(text string) string {
 	_, rest, found := strings.Cut(text, stepModelsBranchLine)
@@ -455,10 +471,7 @@ const stepModelsIdentityLine = "Task report identity: "
 func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int, report, identity string) (answer stepModelsAnswer, stoppedTurnEnded bool) {
 	switch {
 	case place == 1:
-		said, command := "I will run the scratch check of this step.", "true"
-		if brief := s.workingCopyOf(); brief != "" {
-			said, command = "I will open this task's working copy, as the brief says.", brief
-		}
+		said, command := s.shellOf()
 		return s.blocks("tool_use", anthropicText(said),
 			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": command}))), false
 	case place == 2:
@@ -518,7 +531,11 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 		}
 		s.step, s.inStep, s.inTurn = s.next, 0, true
 		s.identity, s.workingCopy = stepModelsIdentityIn(turn.text), stepModelsWorkingCopyIn(turn.text)
-		s.copies = append(s.copies, stepModelsCopyRun{command: s.workingCopy, branch: stepModelsBranchIn(turn.text)})
+		run := stepModelsCopyRun{command: s.workingCopy, branch: stepModelsBranchIn(turn.text), shell: s.workingCopy}
+		if run.shell == "" && strings.HasPrefix(run.branch, stepModelsPullBranch) {
+			run.shell = s.pullCopy
+		}
+		s.copies = append(s.copies, run)
 		s.next++
 	} else if !s.inTurn {
 		return -1, stepModelsStep{}, 0
@@ -1268,6 +1285,9 @@ func (r *stepModelsLive) initWorkspace(issue *stepModelsIssue, seed string) {
 	}
 	r.note("%s's working copy %s is a workspace of the shared clone %s on %s, the commit %s holds; %s on origin holds the implementer's commit %s, a child of it, which the shared clone does not hold until the brief's working-copy command fetches it",
 		issue.key, issue.workspace, clone, issue.base, branch, own, issue.head)
+	issueCopy := shellprefix.Word(issue.workspace)
+	r.panes[issue.implementer].setPullCopy(fmt.Sprintf("jj -R %[1]s git fetch --branch %[2]s && jj -R %[1]s new %[3]s && jj -R %[1]s log -r @- --no-graph -T commit_id",
+		issueCopy, shellprefix.Word(branch), shellprefix.Word(branch+"@origin")))
 }
 
 func (r *stepModelsLive) workspaceJJ(issue *stepModelsIssue, args ...string) string {
@@ -1722,6 +1742,9 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 		word = "test"
 	} else {
 		r.checkTaskCopy(issue, event.step)
+		if event.step == 0 {
+			r.pushPullHead(issue)
+		}
 	}
 	r.keepSession(event.token, held)
 	r.note("%s's step %d calls handoff_complete next, as session %s, with a %s report naming head %s",
@@ -1742,6 +1765,16 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 	return string(body)
 }
 
+func (r *stepModelsLive) pushPullHead(issue *stepModelsIssue) {
+	r.t.Helper()
+	head, seed := claim.IssueBranch(issue.key), filepath.Join(r.work, "seed")
+	if _, err := r.within("the step's report", seed, "git", "push", "--quiet", "origin", issue.head+":refs/heads/"+head); err != nil {
+		r.fails("the step's report", "push %s to %s on origin from %s: %v%s", issue.head, head, seed, err, stepModelsStderr(err))
+	}
+	r.note("%s's implementer report links pull request #%d, whose head branch %s now holds %s on origin, the commit the report names",
+		issue.key, issue.number, head, issue.head)
+}
+
 func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
 	r.t.Helper()
 	branch := claim.TaskBranch(issue.key, stepModelsTask)
@@ -1750,15 +1783,14 @@ func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
 		r.fails("the brief's working copy", "the daemon's layout names no working copy of %s: %v", branch, err)
 	}
 	run, found := r.panes[issue.implementer].copyRunOf(step)
-	pull := fmt.Sprintf("the head branch of %s#%d", liveRepo, issue.number)
-	switch {
-	case !found:
+	if !found {
 		r.fails("the brief's working copy", "the stand-in of %s's implementer saw no brief of step %d", issue.key, step+1)
-	case step > 0:
-		if run.branch != pull || run.command != "" {
-			r.fails("the brief's working copy", "the brief of %s's implementer step %d names the branch %q and the working-copy command %q; want %q and no command: each implementer report links the open pull request #%d, and a retry keeps the head branch of the pull request an earlier attempt reported",
-				issue.key, step+1, run.branch, run.command, pull, issue.number)
-		}
+	}
+	if step > 0 {
+		r.checkPullCopy(issue, step, run, dir, branch)
+		return
+	}
+	switch {
 	case run.command == "" || run.branch != "`"+branch+"`":
 		r.fails("the brief's working copy", "the brief of %s's implementer step %d names the branch %q and the working-copy command %q; want `%s` and its working-copy command",
 			issue.key, step+1, run.branch, run.command, branch)
@@ -1768,35 +1800,71 @@ func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
 		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, which returned error %t and printed %q; want a line that is the directory %s",
 			issue.key, step+1, run.command, run.isError, run.output, dir)
 	}
-	read := func(in string, argv ...string) string {
-		call, cancel := context.WithTimeout(r.budget, stepModelsRead)
-		defer cancel()
-		command := exec.CommandContext(call, argv[0], argv[1:]...)
-		command.Dir, command.Env, command.WaitDelay = in, r.gitRunner.Env, time.Second
-		out, err := command.Output()
-		if call.Err() != nil {
-			r.fails("the brief's working copy", "run %s in %s: gave up waiting for it to exit when its bound ended: %v; one read has %s, inside the test's budget of %s",
-				strings.Join(argv, " "), in, err, stepModelsRead, stepModelsBudget)
-		}
-		if err != nil {
-			return fmt.Sprintf("<%s: %v>", strings.Join(argv, " "), err)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	pushed := read(dir, "jj", "log", "-r", stepModelsPushed(branch), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
-	stands := read(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
-	issueStands := read(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	pushed := r.copyRead(dir, "jj", "log", "-r", stepModelsPushed(branch), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	stands := r.copyRead(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	issueStands := r.copyRead(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
 	if stands != pushed || pushed != issue.head || issueStands != issue.base {
 		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names. The issue's working copy %s stands on %s; want %s. Before its report the implementer runs the working-copy command of its brief, which fetches %s and makes its own copy on it",
 			issue.key, dir, stands, branch, pushed, issue.head, issue.workspace, issueStands, issue.base, branch)
 	}
-	if step > 0 {
-		r.note("the brief of %s's implementer step %d names %s and no working-copy command; the copy %s that step 1 made stands on %s, the commit %s@origin holds, and the issue's working copy stands on %s",
-			issue.key, step+1, pull, dir, stands, branch, issueStands)
-		return
-	}
 	r.note("%s's implementer step %d ran its brief's `%s`, which printed %s; that copy stands on %s, the commit %s@origin holds, and the issue's working copy stands on %s",
 		issue.key, step+1, run.command, dir, stands, branch, issueStands)
+}
+
+func (r *stepModelsLive) checkPullCopy(issue *stepModelsIssue, step int, run stepModelsCopyRun, dir, own string) {
+	r.t.Helper()
+	pull, head := stepModelsPullBranch+fmt.Sprintf("%s#%d", liveRepo, issue.number), claim.IssueBranch(issue.key)
+	switch {
+	case run.branch != pull || run.command != "":
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d names the branch %q and the working-copy command %q; want %q and no command: each implementer report links the open pull request #%d, and a retry keeps the head branch of the pull request an earlier attempt reported",
+			issue.key, step+1, run.branch, run.command, pull, issue.number)
+	case !run.ran:
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, and its stand-in saw no result of that shell call", issue.key, step+1, run.shell)
+	case run.isError || !slices.ContainsFunc(stepModelsOutputLines(run.output), func(line string) bool { return strings.TrimSpace(line) == issue.head }):
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, which returned error %t and printed %q; want a line that is %s, the commit %s, the head branch of pull request #%d, holds",
+			issue.key, step+1, run.shell, run.isError, run.output, issue.head, head, issue.number)
+	}
+	issuePushed := r.copyRead(issue.workspace, "jj", "log", "-r", stepModelsPushed(head), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	issueStands := r.copyRead(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	pushed := r.copyRead(dir, "jj", "log", "-r", stepModelsPushed(own), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	stands := r.copyRead(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	if issueStands != issuePushed || issuePushed != issue.head || stands != pushed || pushed != issue.head {
+		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names and the head of pull request #%d. The copy %s that step 1 made stands on %s, and its %s@origin is %s; want both at %s. Before its report a retry moves the issue's working copy onto the head branch of the pull request its brief names",
+			issue.key, issue.workspace, issueStands, head, issuePushed, issue.head, issue.number, dir, stands, own, pushed, issue.head)
+	}
+	r.note("the brief of %s's implementer step %d names %s and no working-copy command; its stand-in ran `%s`, and the issue's working copy %s then stands on %s, the commit %s@origin holds; the copy %s that step 1 made stands on %s, the commit %s@origin holds",
+		issue.key, step+1, pull, run.shell, issue.workspace, issueStands, head, dir, stands, own)
+}
+
+func (r *stepModelsLive) within(stage, in string, argv ...string) (string, error) {
+	r.t.Helper()
+	call, cancel := context.WithTimeout(r.budget, stepModelsRead)
+	defer cancel()
+	command := exec.CommandContext(call, argv[0], argv[1:]...)
+	command.Dir, command.Env, command.WaitDelay = in, r.gitRunner.Env, time.Second
+	out, err := command.Output()
+	if call.Err() != nil {
+		r.fails(stage, "run %s in %s: gave up waiting for it to exit when its bound ended: %v; one read has %s, inside the test's budget of %s",
+			strings.Join(argv, " "), in, err, stepModelsRead, stepModelsBudget)
+	}
+	return strings.TrimSpace(string(out)), err
+}
+
+func (r *stepModelsLive) copyRead(in string, argv ...string) string {
+	r.t.Helper()
+	out, err := r.within("the brief's working copy", in, argv...)
+	if err != nil {
+		return fmt.Sprintf("<%s: %v%s>", strings.Join(argv, " "), err, stepModelsStderr(err))
+	}
+	return out
+}
+
+func stepModelsStderr(err error) string {
+	var exited *exec.ExitError
+	if errors.As(err, &exited) && len(exited.Stderr) > 0 {
+		return ": " + strings.TrimSpace(string(exited.Stderr))
+	}
+	return ""
 }
 
 func stepModelsPushed(branch string) string {
