@@ -6,40 +6,6 @@ load(":defs.bzl", "dead_code_report")  # keep
 
 all_files()
 
-_PENDING = [
-    # keep: small-hooks
-    "internal/dispatch/access",
-    "internal/dispatch/rank",
-    # keep: dead-only-legion
-    "internal/dispatch/legion",
-    "internal/dispatch/roles",
-    "internal/dispatch/rolesend",
-    # keep: dead-only-search
-    "internal/dispatch/graphstore",
-    "internal/dispatch/text",
-    "internal/dispatch/versions",
-    # keep: dead-only-platform
-    "internal/dispatch/asks",
-    "internal/dispatch/envoy",
-    "internal/dispatch/subjectnames",
-    # keep: delivery
-    "internal/dispatch/delivery",
-    # keep: embedqueue
-    # keep: outbox
-    # keep: store
-    "internal/dispatch/store",
-    "internal/dispatch/store/advisorystore",
-    "internal/dispatch/store/internal/sqlclass",
-    # keep: pmdoc
-    # keep: refs
-    "internal/dispatch/model",
-    # keep: mergewindow
-    "internal/dispatch/mergebot",
-    # keep: server-command
-    # keep: api
-    # keep: apirefusal
-]
-
 _PROGRAMS = [
     "cmd/architecture-check",
     "cmd/ci-report",
@@ -72,7 +38,6 @@ dead_code_report(
     flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
             ["./" + program for program in _PROGRAMS],
     memory = 7000,
-    pending = _PENDING,
     tool = "@org_golang_x_tools//cmd/deadcode",
 )
 
@@ -128,7 +93,6 @@ dead_code_report(
         "./internal/dispatch/...",
     ],
     memory = 5000,
-    pending = _PENDING,
     seed = ":unused_seed",
     tool = "//bazel/tools:golangci_lint",
 )

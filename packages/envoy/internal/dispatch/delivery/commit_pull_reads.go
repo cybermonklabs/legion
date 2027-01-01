@@ -425,7 +425,7 @@ func chargeCommitPull(ctx context.Context, tx pgx.Tx, share githubsend.Share, mi
 		if err := githubsend.Count(ctx, tx, minute, share); err != nil {
 			return false, err
 		}
-	} else if refused, err := githubsend.Take(ctx, tx, minute, share); err != nil || len(refused) > 0 {
+	} else if taken, err := githubsend.Take(ctx, tx, minute, share); err != nil || !taken {
 		return false, err
 	}
 	if !from.IsZero() {
