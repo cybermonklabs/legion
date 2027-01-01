@@ -1,4 +1,0 @@
--- replaces: 20261116112354_events_refused_destinations.up.sql sha256:08499011d1457d024b5f8ffe52700dbb804521827fbfcdc0b569429fcc90fe63
--- replaces: 20261116112354_events_refused_destinations.up.sql sha256:050f671b1cb656e3b4f1e9888a02de1f261ecea69cb7f13f563ba5f8363ed993
--- replaces: 20261116112354_events_refused_destinations.up.sql sha256:eb17ba31c6235b51eeaf9fa5022ca9069a37b28088a49e737564573c08f38afc
-alter table events add column refused_destinations jsonb;
