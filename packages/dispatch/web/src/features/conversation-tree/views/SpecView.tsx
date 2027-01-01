@@ -1,12 +1,14 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
-import { firstLineIn, type TreeRow } from "../assemble";
-import { specGroups, stands } from "./tree-views";
+import { chosenWords, firstLineIn, type TreeRow } from "../assemble";
+import { furtherSources, specGroups, stands } from "./tree-views";
 import {
   COLUMNS_WIDE_FIRST,
   Empty,
+  INLINE_LINK,
   Item,
+  OpenLink,
   SaidWords,
   STRUCK,
   useView,
@@ -44,14 +46,36 @@ function Source({ row }: { readonly row: TreeRow }): ReactNode {
   );
 }
 
+function Informed({ id }: { readonly id: string }): ReactNode {
+  const { tree } = useView();
+  const row = tree.rows.get(id);
+  if (row === undefined) return null;
+  const words = chosenWords(row) || firstLineIn(tree, row, 120);
+  return (
+    <div className="truncate text-xs text-page-quiet" data-view-informed={id}>
+      <OpenLink className={INLINE_LINK} id={id} label={VIEW_WORDS.open(words)}>
+        {words}
+      </OpenLink>
+    </div>
+  );
+}
+
 function Requirement({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
   if (row === undefined) return null;
+  const further = furtherSources(tree, row);
   return (
     <Item data-view-requirement={id} row={row}>
       <Words row={row} tone="text-page-ink" />
       <WaitLine row={row} />
+      {further.length === 0 ? null : (
+        <div className="mt-1 flex flex-col gap-1">
+          {further.map((source) => (
+            <Informed id={source} key={source} />
+          ))}
+        </div>
+      )}
     </Item>
   );
 }

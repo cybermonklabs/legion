@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { answerRowId, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
-import { answered, READER, treeNode } from "../tree-fixtures";
+import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -232,6 +232,51 @@ test("each group reads statement first: its statements, then each of their decis
   }
 });
 
+test("each statement keeps a link to each of its further decisions at its own end, before the next statement, also where two share one block", () => {
+  const further = [
+    `dispatch://${KEY}/ask/${VIEW_IDS.q2}`,
+    `dispatch://${KEY}/comment/${VIEW_IDS.post}`,
+  ];
+  const nodes = viewNodes().map((node) =>
+    node.id === VIEW_IDS.r1 || node.id === VIEW_IDS.r2
+      ? ({ ...node, informed_by: further } as ConversationNode)
+      : node
+  );
+  const view = drawView("spec", { nodes });
+  try {
+    const order = [
+      ...view.container.querySelectorAll("[data-view-requirement], [data-view-informed]"),
+    ].map(
+      (each) =>
+        each.getAttribute("data-view-requirement") ??
+        `link ${each.getAttribute("data-view-informed")}`
+    );
+    expect(order).toEqual([
+      VIEW_ROWS.r1,
+      `link ${VIEW_ROWS.answer2}`,
+      `link ${VIEW_ROWS.post}`,
+      VIEW_ROWS.r2,
+      `link ${VIEW_ROWS.answer2}`,
+      `link ${VIEW_ROWS.post}`,
+      VIEW_ROWS.r3,
+      `link ${VIEW_ROWS.constraint}`,
+      VIEW_ROWS.r4,
+    ]);
+    for (const statement of [VIEW_ROWS.r1, VIEW_ROWS.r2]) {
+      expect(view.ids("data-view-informed", view.part("data-view-requirement", statement))).toEqual(
+        [VIEW_ROWS.answer2, VIEW_ROWS.post]
+      );
+    }
+    expect(view.ids("data-view-source").slice(0, 3)).toEqual([
+      VIEW_ROWS.answer1,
+      VIEW_ROWS.answer2,
+      VIEW_ROWS.post,
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("beside a statement under only an agent's post or an open question the Spec keeps that row, and a statement with nothing above has no block at all", () => {
   const agentPost = treeNode({
     id: "c-agent-top",
@@ -375,7 +420,30 @@ test("a further answer that informed a statement stands beside it in full: its q
     if (link === null) throw new Error("the decision has no link to its place");
     await userEvent.setup().click(link);
     expect(view.opened).toEqual([VIEW_ROWS.answer2]);
-    expect(view.ids("data-view-informed")).toEqual([]);
+    expect(
+      view.ids("data-view-informed", view.part("data-view-requirement", VIEW_ROWS.r2))
+    ).toEqual([VIEW_ROWS.answer2]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a further answer that informed a requirement is one line under it: the chosen words, as a link that opens its place", async () => {
+  const view = drawView("spec");
+  try {
+    const requirement = view.part("data-view-requirement", VIEW_ROWS.r2);
+    expect(view.ids("data-view-informed", requirement)).toEqual([VIEW_ROWS.answer2]);
+    const informed = view.part("data-view-informed", VIEW_ROWS.answer2);
+    expect(words(informed).trim()).toBe("Side by side");
+    const link = informed.querySelector<HTMLAnchorElement>(
+      `a[data-view-open="${VIEW_ROWS.answer2}"]`
+    );
+    if (link === null) throw new Error("the further source has no link to its place");
+    await userEvent.setup().click(link);
+    expect(view.opened).toEqual([VIEW_ROWS.answer2]);
+    expect(
+      view.ids("data-view-informed", view.part("data-view-requirement", VIEW_ROWS.r1))
+    ).toEqual([]);
   } finally {
     view.unmount();
   }
