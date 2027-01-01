@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"sort"
 	"testing"
 	"time"
 
@@ -314,6 +315,74 @@ func TestTwoReadersOfAProjectFindEveryRowThatChoosesTheirWay(t *testing.T) {
 					t.Errorf("%s: with %d rows and wide from %d on, the path is %q, want %q", viewer.Person, len(rows), limit, got, path)
 				}
 			})
+		}
+	}
+}
+
+// TestARowWhoseItemLeftTheProjectIsNotInTheNumberThatChoosesTheWay searches one project before the search
+// items worker takes a change, and after it: comments written anew, comments deleted, and documents moved
+// to another project. Each change is made twice, so the worker owes a row two reads. The number of rows
+// that the choice between the narrow and the wide read goes by is the one that the project has after the
+// worker. At a limit that the project reaches only with the rows that wait, both searches list the same
+// items.
+//
+// Control: before the worker, search_items still holds the deleted and the moved rows in the project, and
+// the wide read lists 5 comments more than the narrow one.
+func TestARowWhoseItemLeftTheProjectIsNotInTheNumberThatChoosesTheWay(t *testing.T) {
+	t.Parallel()
+	const beyond = 5
+	var rows []keywordRow
+	for n := range contracts.SearchKindDepth + beyond {
+		rows = append(rows, keywordRow{kind: "comment", project: "HOME", text: "aurora over the harbour", at: keywordRowsEpoch.Add(time.Duration(n) * time.Minute)})
+	}
+	for range 9 {
+		for _, quiet := range []keywordRow{{kind: "comment", project: "HOME"}, {kind: "document", project: "HOME"}, {kind: "comment", project: "SIDE"}} {
+			quiet.text, quiet.at = "quiet water", keywordRowsEpoch
+			rows = append(rows, quiet)
+		}
+	}
+	database := newKeywordListWorld(t, rows, "HOME", "SIDE")
+	held := func() (rows int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_items where project_key = 'HOME' and length(search) > 0`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	search := func(limit int) pathAnswer {
+		t.Helper()
+		fields := searchkit.SearchParametersFieldsForTest{Text: "aurora", Viewer: readerOf("HOME", "SIDE"), Project: "HOME", WideRows: limit}
+		return readPathAnswer(t, database, keywordListSearch{fields: fields}.parameters(t, oneList))
+	}
+	if wide, narrow := search(1), search(held()+1); len(wide.list) != contracts.SearchKindDepth+beyond || len(narrow.list) != contracts.SearchKindDepth {
+		t.Fatalf("control: the wide read lists %d comments and the narrow one %d, want %d and %d", len(wide.list), len(narrow.list), contracts.SearchKindDepth+beyond, contracts.SearchKindDepth)
+	}
+	for _, change := range []struct {
+		name, statement string
+		leaves          bool
+	}{
+		{"comments written anew", `update comments set body = body || ' again' where issue_key = 'HOME-1' and body like 'quiet%'`, false},
+		{"deleted comments", `update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'
+			where id in (select id from comments where issue_key = 'HOME-1' and (body like 'quiet%' or deleted_at is not null) order by id limit 3)`, true},
+		{"comments of SIDE written anew", `update comments set body = body || ' again' where issue_key = 'SIDE-1' and body like 'quiet%'`, false},
+		{"documents in another project", `update artifacts set project_key = 'SIDE' where project_key = 'HOME'`, true},
+	} {
+		for range 2 {
+			apitest.SeedExec(t, database, change.name, change.statement)
+		}
+		before := held()
+		number := sort.Search(before+1, func(rows int) bool { return search(rows+1).path == pathOneNarrow })
+		waiting := search(before)
+		apitest.DrainSearchItems(t, t.Context(), database)
+		after, settled := held(), search(before)
+		if number != after {
+			t.Errorf("%s: before the worker the way is chosen by %d rows, want the %d of after it", change.name, number, after)
+		}
+		if waiting.matched != settled.matched || !slices.Equal(waiting.list, settled.list) {
+			t.Errorf("%s: at a limit of %d rows the search lists %d of %d matches before the worker and %d of %d after it, want the same list", change.name, before, len(waiting.list), waiting.matched, len(settled.list), settled.matched)
+		}
+		if left := after < before; left != change.leaves {
+			t.Errorf("control: %s: search_items holds %d rows of the project before the worker and %d after, want fewer after: %t", change.name, before, after, change.leaves)
 		}
 	}
 }

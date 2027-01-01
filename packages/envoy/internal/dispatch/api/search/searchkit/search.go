@@ -83,7 +83,12 @@ func (scope searchProjectScope) ofReadable(column string) string {
 	return scope.ofReadableBy(column, searchViewer)
 }
 
+const searchPlaceAlone = ""
+
 func (scope searchProjectScope) ofReadableBy(column, viewer string) string {
+	if viewer == searchPlaceAlone {
+		return scope.of(column)
+	}
 	return scope.of(column) + " and " + searchPlanNeutral(access.ProjectClause(column, viewer))
 }
 
@@ -92,6 +97,9 @@ func (scope searchProjectScope) ofOwnedReadable(column, session string) string {
 }
 
 func (scope searchProjectScope) ofOwnedReadableBy(column, session, viewer string) string {
+	if viewer == searchPlaceAlone {
+		return scope.of(column)
+	}
 	return scope.of(column) + " and " + searchPlanNeutral(access.OwnedRowClause(column, session, viewer))
 }
 

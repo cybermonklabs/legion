@@ -130,8 +130,9 @@ func SearchKeywordListHoldsAll(matches string, cutoff int) string {
 	return "(select count(*) from " + matches + ") <= " + strconv.Itoa(cutoff)
 }
 
-const SearchKeywordListRowsKept = `select coalesce(sum(items), 0) >= $2, coalesce(bool_or(listed), false)
-  from search_word_projects where project_key = any($1::text[])`
+const SearchKeywordListRowsKept = `select kept.items, kept.listed, exists (select from search_items_queue offset greatest(kept.items - $2, 0))
+  from (select coalesce(sum(items), 0)::bigint as items, coalesce(bool_or(listed), false) as listed
+          from search_word_projects where project_key = any($1::text[])) kept`
 
 const SearchKeywordListRowsReached = `select count(*) >= $2
   from (select from search_items s where s.project_key = any($1::text[]) limit $2) counted`

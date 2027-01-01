@@ -431,18 +431,35 @@ select titled.*, false as open, null as matched` + sure + ` from (` + strings.Jo
 		best, searchKeywordListScore(), store.QuoteLiteral(searchListKeyword), title, rough)
 }
 
+var searchKeywordListRowsLeft = `select count(*) = $1::bigint
+  from (select from (select distinct q.kind, q.item_id as id from search_items_queue q) s
+         where not ` + searchBM25OwnerFilter(searchSeveralProjects, searchPlaceAlone) + `
+           and exists (select from search_items held
+                        where held.kind = s.kind and held.id = s.id and held.project_key = any($2::text[]) and length(held.search) > 0)
+         limit $1::bigint) gone`
+
 func (p SearchParameters) keywordListPath(ctx context.Context, tx pgx.Tx, projects []string, deadline time.Time) (searchBM25Path, error) {
-	limit := cmp.Or(p.wideRows, core.SearchKeywordListWideRows)
-	var wide, recounted bool
-	kept := tx.QueryRow(ctx, core.SearchKeywordListRowsKept, projects, limit)
-	if err := p.scanThenSetBound(ctx, tx, kept, deadline, "read the number of search_items rows of the search's projects", &wide, &recounted); err != nil {
+	limit := int64(cmp.Or(p.wideRows, core.SearchKeywordListWideRows))
+	var kept int64
+	var recounted, queued bool
+	held := tx.QueryRow(ctx, core.SearchKeywordListRowsKept, projects, limit)
+	if err := p.scanThenSetBound(ctx, tx, held, deadline, "read the number of search_items rows of the search's projects", &kept, &recounted, &queued); err != nil {
 		return 0, err
 	}
-	if recounted {
+	wide := kept >= limit
+	switch {
+	case recounted:
 		reached := tx.QueryRow(ctx, core.SearchKeywordListRowsReached, projects, limit)
 		if err := p.scanThenSetBound(ctx, tx, reached, deadline, "count the search_items rows of the search's projects", &wide); err != nil {
 			return 0, err
 		}
+	case wide && queued:
+		var left bool
+		gone := tx.QueryRow(ctx, searchKeywordListRowsLeft, kept-limit+1, projects)
+		if err := p.scanThenSetBound(ctx, tx, gone, deadline, "count the search_items rows whose item left the search's projects", &left); err != nil {
+			return 0, err
+		}
+		wide = !left
 	}
 	if wide {
 		return searchBM25Wide, nil

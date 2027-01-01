@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, the choice between the two ways to read a large project
+  leaves out items that were deleted, or moved to another project, and that the search index still
+  holds. Before, such an item counted until the search items worker took it.
+time: 2027-01-01T00:00:00Z
+custom:
+  Issue: INFRA-7302
