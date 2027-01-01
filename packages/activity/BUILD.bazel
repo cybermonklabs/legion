@@ -37,11 +37,27 @@ _MARKER_TESTS = [
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
+# The sweep that asks every route in every cell of its selection forms runs alone: its requests
+# take longer than the rest of bun_test together on a loaded machine.
+_READS_STORE_TESTS = ["server/reads-store.test.ts"]
+
+# The model's refresh rows (surface history, surface steps, and the model's file, locks and
+# publication), which open a migrated model in each row, run apart from the other model rows, so
+# each run stays under half its time limit on a loaded machine.
+_MODEL_REFRESH_TESTS = [
+    "server/model/model.test.ts",
+    "server/model/surface-history.test.ts",
+    "server/model/surface-steps.test.ts",
+]
+
 # The tests in no list above and in no surface run by folder, so each run takes at most about half
 # its 60 s limit on CI's runner and a new file joins the run of its folder: each folder's in
 # bun_test_<lane>, and the rest in bun_test.
 _FOLDER_LANES = {
+    "compare": "server/compare/",
     "model": "server/model/",
+    "perf": "perf/",
+    "scripts": "scripts/",
     "sources": "server/sources/",
     "web": "web/",
 }
@@ -90,6 +106,8 @@ _COLLIDING_SURFACE_LANES = [
         "bun_test_warming",
         "bun_test_markers",
         "bun_test_source_names",
+        "bun_test_reads_store",
+        "bun_test_model_refresh",
     ] + ["bun_test_" + lane for lane in _FOLDER_LANES] or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
@@ -122,7 +140,7 @@ _SURFACE_LANES = {
     for name, paths in _SURFACE_TESTS.items()
 }
 
-_LISTED_TESTS = _POOL_TESTS + _POOL_WORKER_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS
+_LISTED_TESTS = _POOL_TESTS + _POOL_WORKER_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _READS_STORE_TESTS + _MODEL_REFRESH_TESTS
 
 _UNLISTED_TESTS = [path for path in _BUN_TESTS if path not in _LISTED_TESTS]
 
@@ -301,6 +319,16 @@ activity_bun_tests(
             "name": "bun_test_warming",
             "srcs": _WARMING_TESTS,
             "data": _TEST_DATA,
+        },
+        {
+            "name": "bun_test_reads_store",
+            "srcs": _READS_STORE_TESTS,
+            "data": _UNLISTED_DATA,
+        },
+        {
+            "name": "bun_test_model_refresh",
+            "srcs": _MODEL_REFRESH_TESTS,
+            "data": _UNLISTED_DATA,
         },
         {
             "name": "bun_test_markers",
