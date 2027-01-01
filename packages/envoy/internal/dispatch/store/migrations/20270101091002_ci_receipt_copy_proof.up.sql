@@ -25,20 +25,30 @@ $$;
 -- ci_receipt_uncovered names its columns and adds copy_seq as its last, so the repair can place an
 -- uncovered receipt in a loss range by its exact copy sequence (ci_receipt_exact_copy_seq). The rows
 -- it holds are as 20261224000932_ci_receipt_copy_stream made them, less a row with no accepted copy
--- (copy_seq 0) that a need-12 read answered (answered_without_copy) or whose copy stream the copy
--- intake no longer reads (its dispatch-ci-copies position names another epoch): no stream can accept
--- that copy now, and main holds no receipt for a copy its stream never accepted. A star would also
--- take the columns that ci_receipt_debts got since, and then none of those could be dropped while
--- the view stands.
+-- (copy_seq 0), whose raw_seq is a lower bound of its copy's sequence, where main holds no receipt:
+-- - no loss range of its stream ends at or past that bound, so no range can hold its copy. Main
+--   writes its one receipt after the broker accepts the copy; until the copy is accepted (the
+--   receipt that names it sets copy_seq), such a row holds no context, as main's missing receipt
+--   holds none. A range that can hold the copy needs the row, the only receipt of a copy it lost
+--   that the receipt intake must have applied before the range counts as covered;
+-- - a need-12 read answered it (answered_without_copy);
+-- - its copy stream is older than the one the copy intake reads (the dispatch-ci-copies position
+--   names a later epoch; an epoch is its stream's creation time): no stream can accept that copy
+--   now. A row of a later stream than the intake still reads stays: the receipt intake can pass a
+--   replacement before the copy intake does.
+-- A star would also take the columns that ci_receipt_debts got since, and then none of those could
+-- be dropped while the view stands.
 create or replace view ci_receipt_uncovered with (security_invoker = on) as
 select d.repo, d.repository_id, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid,
     d.stream_epoch, d.raw_seq, d.received_at, d.claimed_through, d.answered_through, d.receipt_seq,
     d.recovery_checked, d.raw_stream, d.copy_seq
 from ci_receipt_debts d
 where d.raw_seq > d.answered_through
-    and not (d.copy_seq = 0 and (d.answered_without_copy or d.stream_epoch <> coalesce(
-        (select p.stream_epoch from ci_event_positions p where p.durable = 'dispatch-ci-copies' and p.worker = 0),
-        d.stream_epoch)))
+    and not (d.copy_seq = 0 and (d.answered_without_copy
+        or not exists (select 1 from ci_loss_recovery l where l.stream_epoch = d.stream_epoch and l.last_seq >= d.raw_seq)
+        or d.stream_epoch < coalesce(
+            (select p.stream_epoch from ci_event_positions p where p.durable = 'dispatch-ci-copies' and p.worker = 0),
+            d.stream_epoch)))
     and not exists (
         select 1 from applied_deliveries a
         where a.delivery_id = d.delivery_guid and a.effect = 'ci_' || d.kind

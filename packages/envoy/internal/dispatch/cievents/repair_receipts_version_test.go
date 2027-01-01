@@ -1549,18 +1549,26 @@ func copyFirstStatusReceiptRaw(t *testing.T, delivery string, epoch int64, rawSe
 }
 
 // A receipt stored before its copy names a copy that only the copy stream of its epoch can accept. Once
-// the copy intake reads a replaced stream, a row of an earlier stream with no accepted copy can get none,
+// the copy intake reads a later stream, a row of an earlier stream with no accepted copy can get none,
 // and main holds no receipt for a copy that its stream never accepted: the row keeps no context of the head
 // from serving, so a status that a later read repairs serves before the redelivery comes. A row of the
-// stream that the intake reads still does, and so does one where the intake has no position.
-// Mutant: a row with no accepted copy held whatever its epoch (ci/x still reads ci_copy_not_applied once
-// the intake reads the replaced stream; fails).
+// stream that the intake reads still does, and so does one where the intake has no position, and one of a
+// later stream than the intake still reads (the receipt intake passed the replacement first; main's
+// receipt of the new copy holds the context while the copy is not applied). A loss range that can hold
+// B's copy makes the row one that holds its context (TestAnUnacceptedReceiptHoldsItsContextOnlyWhereALossRangeCanHoldItsCopy).
+// Mutants: a row with no accepted copy held whatever its epoch (ci/x still reads ci_copy_not_applied once
+// the intake reads the replaced stream; fails); a row dropped at any other epoch than the intake's (ci/x
+// serves while the intake still reads the stream before B's; fails).
 func TestAnIntentOfAReplacedCopyStreamHoldsNoContext(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
 	applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
 	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 5, 1, stamp(40), 102, false))[0]; r.Refused != "" || r.Parked != "" {
 		t.Fatalf("apply B's first receipt: %+v", r)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
+		values ($1, 1, 6, 6, now(), now(), 'ready')`, testEpoch); err != nil {
+		t.Fatal(err)
 	}
 	notApplied := func() bool {
 		t.Helper()
@@ -1584,6 +1592,10 @@ func TestAnIntentOfAReplacedCopyStreamHoldsNoContext(t *testing.T) {
 	if !notApplied() {
 		t.Fatalf("control: while the copy intake reads B's stream, ci/x with B's unanswered first receipt does not read %s", GapCICopyNotApplied)
 	}
+	position(testEpoch - 1)
+	if !notApplied() {
+		t.Errorf("while the copy intake still reads the stream before B's, ci/x with B's unanswered first receipt does not read %s", GapCICopyNotApplied)
+	}
 	position(testEpoch + 1)
 	if notApplied() {
 		t.Errorf("once the copy intake reads a replaced stream, ci/x reads %s for a first receipt whose copy no stream can accept now", GapCICopyNotApplied)
@@ -1591,6 +1603,64 @@ func TestAnIntentOfAReplacedCopyStreamHoldsNoContext(t *testing.T) {
 	var rows int
 	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where delivery_guid = 'status-b' and copy_seq = 0`).Scan(&rows); err != nil || rows != 1 {
 		t.Errorf("B's first receipt is stored %d times (%v), want its row kept", rows, err)
+	}
+}
+
+// A receipt stored before its copy names only a lower bound of its copy's sequence until the broker
+// accepts the copy. Main writes its one receipt after that, so until then main holds no receipt, and the
+// context serves the status the record holds: a need-12 answer that GitHub gave before a newer status was
+// created, and that proved the stored status after a gap, serves as it does on main. The row holds its
+// context only where a loss range of its stream ends at or past its bound: such a range can hold its copy,
+// and the row is then the only receipt of that copy that the range's receipt coverage proves was applied.
+// A receipt that names the accepted copy holds the context as main's one receipt does, range or none.
+// Mutant: a row with no accepted copy held with no range that can hold its copy (ci/x reads
+// ci_copy_not_applied with no loss range; fails).
+func TestAnUnacceptedReceiptHoldsItsContextOnlyWhereALossRangeCanHoldItsCopy(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
+	if _, err := pool.Exec(ctx, `delete from ci_event_positions where durable = $1 and worker = 0`, copyPositionKey(cievidence.CopiesStream)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, $2, 1, now(), now())`, copyPositionKey(cievidence.CopiesStream), testEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 5, 1, stamp(40), 102, false))[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply B's first receipt: %+v", r)
+	}
+	notApplied := func() bool {
+		t.Helper()
+		gap, ok := readHead(t, pool, testRepo, readerSHA).Touched("ci/x")
+		return ok && gap.Reason == GapCICopyNotApplied
+	}
+	lossRange := func(epoch, first, last int64) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
+			values ($1, $2, $3, $3, now(), now(), 'ready')`, epoch, first, last); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if notApplied() {
+		t.Errorf("with no loss range, ci/x with B's first receipt alone reads %s; want it served, as main, which holds no receipt before the copy is accepted, serves it", GapCICopyNotApplied)
+	}
+	lossRange(testEpoch, 1, 4)
+	lossRange(testEpoch-1, 1, 9)
+	if notApplied() {
+		t.Errorf("with loss ranges that end before B's bound or lie in another stream, ci/x reads %s; want it served", GapCICopyNotApplied)
+	}
+	lossRange(testEpoch, 5, 5)
+	if !notApplied() {
+		t.Fatalf("control: with a loss range that can hold B's copy, ci/x does not read %s", GapCICopyNotApplied)
+	}
+	if _, err := pool.Exec(ctx, `delete from ci_loss_recovery`); err != nil {
+		t.Fatal(err)
+	}
+	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 7, 2, stamp(40), 102, true))[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply B's accepted receipt: %+v", r)
+	}
+	if !notApplied() {
+		t.Errorf("once B's receipt names its accepted copy, ci/x does not read %s; want it held until the copy applies, as main's receipt holds it", GapCICopyNotApplied)
 	}
 }
 
