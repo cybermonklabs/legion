@@ -13,6 +13,8 @@ package legionacp
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -188,6 +190,11 @@ func StopReason(code string) (acp.StopReason, bool) {
 		return acp.StopReasonEndTurn, false
 	}
 	return reason, true
+}
+
+// StopReasonCodes lists the turn codes StopReason's table holds, in sorted order.
+func StopReasonCodes() []string {
+	return slices.Sorted(maps.Keys(stopReasons))
 }
 
 // Delta is KeyDelta's value. After is the seq of the last committed event the stream sent before
