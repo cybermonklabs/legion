@@ -201,7 +201,7 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 // taskReportDecision keeps the scheduler's rules (production checks on their recorded merge,
 // review commits, held retros) and ReportCustody's rule that every current non-testing checker
 // names the commit bound to its launch. The recorded checks decide a testing task, whatever verdict
-// its report states. A live report that names no commit is judged at its pull request's head now.
+// its report states. A live report may omit the commit, in which case the launch determines it.
 func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
 	task := workflowstore.PlanTask(a.Definition)
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
@@ -257,7 +257,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		}
 		head := workflowstore.TestedHead(placement, facts.Commit)
 		if liveSubmission && !historical {
-			head = workflow.CompletionHead(placement, facts.Commit)
+			head = workflow.CompletionHead(a, placement, facts.Commit)
 		}
 		result.Decision, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head)
 		if facts.Verdict != "" {

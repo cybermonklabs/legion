@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -150,8 +151,9 @@ func TestFreshJoinedTesterRefusesMovedPullWhenNumberIsOmitted(t *testing.T) {
 	r.Run(t, "right", "session-moved-pull-right", right, 0, "{}")
 	join := r.Run(t, "join", "session-moved-pull-join", joined, pull, "{}")
 	before := r.Take(t, "before", r.Team)
+	beforeWorker := r.Worker(t, "session-moved-pull-control")
 	control := report.Binding{
-		Session: r.Worker(t, "session-moved-pull-control").Token, TeamRun: r.Team, BindingID: uuid.NewString(),
+		Session: beforeWorker.Token, TeamRun: r.Team, BindingID: uuid.NewString(),
 		Repository: mergewindowtest.Repo, Revision: left, ReadinessRevision: r.LaunchRevision(t, before),
 	}
 	path := "/runs/" + before + "/launches/1" + apitest.DurableReportBind
@@ -186,6 +188,20 @@ func TestFreshJoinedTesterRefusesMovedPullWhenNumberIsOmitted(t *testing.T) {
 			reply.Code, joined, moved, got.LatestLaunch())
 	}
 	apitest.RequireRefused(t, reply, http.StatusConflict, "RUN_REPORT_CONFLICT")
+
+	r.Settler = apiDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	pass := *apiDelivery.NewCheckStateAtForTest(apiDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	set := *apiDelivery.NewHeadStatesForTest(apiDelivery.HeadStatesFieldsForTest{
+		Repo: mergewindowtest.Repo, Head: moved, PullRequests: []int{pull}, States: []apiDelivery.CheckStateAtForTest{pass},
+	})
+	*apiDelivery.HeadStatesChecksForTest(&set) = []string{"proof"}
+	publishTesterHeads(t, r.TaskSettlementFixture, set)
+	receipt := r.ReportFor(t, before, control.BindingID, beforeWorker, report.Facts{Summary: "Ran the checks at the bound join", Body: "{}"})
+	got := apitest.TaskAttemptIn(t, r.Workflow(t), before)
+	if got.Report == nil || got.Report.ID != receipt.ID || got.Decision != report.TaskWaiting || got.PassStands || got.TestedCommit != joined {
+		t.Fatalf("an omitted commit on the joined pull gave report %s a %s decision at %s (pass stands: %t); want waiting at the bound join %s before untested head %s",
+			receipt.ID, got.Decision, got.TestedCommit, got.PassStands, joined, moved)
+	}
 }
 
 func TestReviewWaitsForChecksOnTheJoinListedInNeeds(t *testing.T) {
@@ -301,6 +317,12 @@ func TestJoinedCheckReplaysOnlyItsOriginalNormalizedRequest(t *testing.T) {
 }
 
 func TestJoinedCheckKeepsItsBasisOnOrdinaryRelaunch(t *testing.T) {
+	t.Run("next launch", func(t *testing.T) { testJoinedCheckRelaunch(t, 2) })
+	t.Run("after a sealed launch", func(t *testing.T) { testJoinedCheckRelaunch(t, 3) })
+}
+
+func testJoinedCheckRelaunch(t *testing.T, number int64) {
+	t.Helper()
 	f, join := pullFreeJoin(t, false)
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-first-normalized-launch")
@@ -315,6 +337,9 @@ func TestJoinedCheckKeepsItsBasisOnOrdinaryRelaunch(t *testing.T) {
 	retire := f.RequestFor(t, http.MethodDelete, path+"1", f.Daemon, nil)
 	retire.Header.Set("X-Dispatch-Task-Binding", request.BindingID)
 	apitest.WantStatus(t, "retire the launch after ordinary exit", f.Serve(retire), http.StatusOK)
+	if number == 3 {
+		apitest.WantStatus(t, "seal the number Dispatch never launched", f.Call(t, http.MethodDelete, path+"2?downgrade=true", f.Daemon, nil), http.StatusOK)
+	}
 
 	next := request
 	next.Session = f.Worker(t, "session-second-normalized-launch").Token
@@ -322,13 +347,15 @@ func TestJoinedCheckKeepsItsBasisOnOrdinaryRelaunch(t *testing.T) {
 	next.ReadinessRevision = f.LaunchRevision(t, attempt)
 	changed := next
 	changed.Revision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	apitest.RequireRefused(t, f.Call(t, http.MethodPut, path+"2"+apitest.DurableReportBind, f.Daemon, changed), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	nextPath := fmt.Sprintf("%s%d%s", path, number, apitest.DurableReportBind)
+	apitest.RequireRefused(t, f.Call(t, http.MethodPut, nextPath, f.Daemon, changed), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	second := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm a new worker on the same joined checkout",
-		f.Call(t, http.MethodPut, path+"2"+apitest.DurableReportBind, f.Daemon, next), http.StatusOK))
+		f.Call(t, http.MethodPut, nextPath, f.Daemon, next), http.StatusOK))
 	confirmed := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
 	if !reflect.DeepEqual(first.Placement, second.Placement) || confirmed.JoinedInputAttempt != join ||
-		len(confirmed.Launches) != 2 || !confirmed.Launches[0].Retired || confirmed.Launches[1].Session != next.Session {
-		t.Fatalf("the second launch did not retain the captured join and start the new worker: %+v", confirmed)
+		len(confirmed.Launches) != 2 || !confirmed.Launches[0].Retired || confirmed.Launches[1].Session != next.Session ||
+		confirmed.Launches[1].Number != number {
+		t.Fatalf("launch %d did not retain the captured join and start the new worker: %+v", number, confirmed)
 	}
 }
 

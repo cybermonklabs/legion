@@ -95,11 +95,10 @@ func PullFreeTestingPlacements(ctx context.Context, db interface {
 	return placements, nil
 }
 
-// CompletionHead is the commit whose checks decide a testing report that arrives now: the commit
-// it names, or else the current head of the launch's own pull request. A pull request that a
-// repository rename or reuse put under the launch's name is not the launch's own.
-func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string) string {
-	if commit == "" && placement.PullRequest > 0 {
+// CompletionHead uses the revision bound to a joined launch when its report names no commit.
+// An ordinary testing report can use the current head of the pull request bound to its launch.
+func (w *TaskWorkflow) CompletionHead(attempt *TaskAttempt, placement *report.Placement, commit string) string {
+	if commit == "" && placement.PullRequest > 0 && w.joinedBasisForPlacement(attempt, placement).Attempt == "" {
 		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil && commitid.Valid(pull.Head) && !commitid.Zero(pull.Head) {
 			facts := w.pullFacts(pull)
 			if (report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}).MatchesIdentity(facts.repositoryID, facts.pullRequestID) {
