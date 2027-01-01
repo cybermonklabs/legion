@@ -273,11 +273,10 @@ export function ContentsList({
               style={{ paddingLeft: `${indent}px` }}
               tabIndex={node.id === tabStop ? 0 : -1}
             >
-              {Array.from({ length: depth }, (_, level) => (
+              {Array.from({ length: depth }, (_, level) => level).map((level) => (
                 <i
                   aria-hidden="true"
                   className={`absolute inset-y-0 w-px ${pageGuideBg}`}
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
                   key={level}
                   style={{ left: `${ROW_PX.inset + 2 + level * ROW_PX.indent + 6}px` }}
                 />

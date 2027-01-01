@@ -96,14 +96,8 @@
     }
   },
   "packages/dispatch/web/src/components/MultiSelect.tsx": {
-    "react-hooks/exhaustive-deps": {
-      "count": 2
-    },
     "react-hooks/refs": {
       "count": 1
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 2
     }
   },
   "packages/dispatch/web/src/components/PanelPopoverBody.tsx": {
@@ -630,11 +624,6 @@
       "count": 2
     }
   },
-  "packages/dispatch/web/src/features/conversation/textarea-history.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/conversation/use-follow-latest.ts": {
     "react-hooks/set-state-in-effect": {
       "count": 1
@@ -712,7 +701,7 @@
   },
   "packages/dispatch/web/src/features/doc/ApprovalChip.tsx": {
     "react-hooks/refs": {
-      "count": 5
+      "count": 3
     },
     "react-hooks/set-state-in-effect": {
       "count": 1
@@ -1865,16 +1854,6 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/shell/useQueriesOnScreen.ts": {
-    "react-hooks/exhaustive-deps": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/shell/userPreference.ts": {
-    "react-hooks/refs": {
-      "count": 2
-    }
-  },
   "packages/dispatch/web/src/features/threads/quote-reply.ts": {
     "react-hooks/refs": {
       "count": 2
@@ -1926,14 +1905,29 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/hooks/textarea-history.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/hooks/useMarkedKeys.ts": {
     "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/hooks/useQueriesOnScreen.ts": {
+    "react-hooks/exhaustive-deps": {
       "count": 1
     }
   },
   "packages/dispatch/web/src/hooks/useReadAgainOnFocus.ts": {
     "react-hooks/refs": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/hooks/userPreference.ts": {
+    "react-hooks/refs": {
+      "count": 2
     }
   },
   "packages/dispatch/web/src/lib/near-cards.test.tsx": {
