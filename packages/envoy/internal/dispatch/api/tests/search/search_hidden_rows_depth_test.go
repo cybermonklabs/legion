@@ -58,6 +58,23 @@ type depthWorld struct {
 	crowd    map[string][]string
 	paths    map[string]int
 	lists    core.SearchKeywordListsForTest
+	reader   depthReader
+}
+
+type depthReader struct {
+	name     string
+	wideRows int
+	targets  func(query, suffix string) []depthTarget
+}
+
+var depthFullMember = depthReader{name: hiddenRowsReader, targets: depthTargets}
+
+func (w *depthWorld) requireReached(t *testing.T, target depthTarget, answer depthAnswer, least int) {
+	t.Helper()
+	t.Logf("REACHED %s: %s as %s on %s: %s, want at least %d", w.side, target.target, w.reader.name, pathOf(w.lists, target.path), answer.rendering, least)
+	if answer.reachable < least {
+		t.Errorf("%s: %s reached %d rows, want at least %d: the fixture does not fill the depth, so it tests nothing", w.side, target.target, answer.reachable, least)
+	}
 }
 
 func depthFilled(t *testing.T, key string, extra func(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps)) storetest.Filled {
@@ -93,7 +110,7 @@ func depthWorldOn(t *testing.T, side string, database *store.Store, options test
 	options.Store, options.Embedder, options.SearchItemsWorkerRuns = database, hiddenRowsEmbedder{}, true
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
 	w := &depthWorld{side: side, handler: handler, database: database, served: served, deps: deps, hidden: map[string]bool{}, crowd: map[string][]string{},
-		paths: map[string]int{}, lists: lists}
+		paths: map[string]int{}, lists: lists, reader: depthFullMember}
 	w.readable = w.comments(t, `select 'comment ' || id::text from comments where strpos(body, 'harbour log') > 0 order by id`)
 	if len(w.readable) != depthReadings {
 		t.Fatalf("%s holds %d readable comments, want %d", side, len(w.readable), depthReadings)
@@ -211,7 +228,7 @@ type depthAnswer struct {
 func (w *depthWorld) search(t *testing.T, target depthTarget) depthAnswer {
 	t.Helper()
 	what := w.side + ": GET " + target.target
-	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, w.handler, http.MethodGet, target.target, nil, hiddenRowsReader), http.StatusOK)
+	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, w.handler, http.MethodGet, target.target, nil, w.reader.name), http.StatusOK)
 	var answer depthAnswer
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target.target, "/api/v2/") {
@@ -251,21 +268,23 @@ type depthStep struct {
 	crowds        []string
 }
 
-func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep, lists core.SearchKeywordListsForTest) {
+func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep, lists core.SearchKeywordListsForTest, reader depthReader) {
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		options.KeywordListWideRows = reader.wideRows
 		fixture := depthWorldOn(t, "fixture", options.Store, options, lists)
 		twinDatabase := storetest.OpenFilled(t, filled)
 		if options.MeaningVectorArms {
 			apitest.FillMeaningVectors(t, t.Context(), twinDatabase)
 		}
 		twin := depthWorldOn(t, "twin", twinDatabase, options, lists)
+		fixture.reader, twin.reader = reader, reader
 		compareDepthWalk(t, fixture, twin, steps)
 	}, func(t *testing.T) *store.Store { return storetest.OpenFilled(t, filled) })
 }
 
 func compareDepthWalk(t *testing.T, fixture, twin *depthWorld, steps []depthStep) {
 	t.Helper()
-	targets := depthTargets(depthQuery, "&keywords_only=true")
+	targets := fixture.reader.targets(depthQuery, "&keywords_only=true")
 	read := func(phase string, below bool) {
 		t.Run(phase, func(t *testing.T) {
 			var answered, wanted []depthAnswer
@@ -296,6 +315,8 @@ func compareDepthWalk(t *testing.T, fixture, twin *depthWorld, steps []depthStep
 					t.Errorf("%s answered %s where the twin answered %s", target.target, got.rendering, want.rendering)
 				}
 				if !below {
+					fixture.requireReached(t, target, got, depthsOfLists[fixture.lists].reachable[target.path])
+					twin.requireReached(t, target, want, depthsOfLists[twin.lists].reachable[target.path])
 					continue
 				}
 				readable := slices.Sorted(slices.Values(fixture.readable))
@@ -407,7 +428,7 @@ func hiddenRowsTakeNoPlaceInTheKeywordDepth(t *testing.T, lists core.SearchKeywo
 			},
 			twin: func(w *depthWorld, t *testing.T) { w.deleteCrowd(t, relayCrowd(w, t)) }},
 		{name: "delete PRIV's crowd", crowds: []string{"REVK"}, fixture: func(w *depthWorld, t *testing.T) { w.deleteCrowd(t, w.crowd["private"]) }},
-	}, lists)
+	}, lists, depthFullMember)
 }
 
 // TestACrowdMadeReadableFillsAKindsKeywordDepth is the control of
@@ -472,7 +493,7 @@ func rowsDeletedWhileReadableTakeNoPlace(t *testing.T, lists core.SearchKeywordL
 	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	w := &depthWorld{side: "fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
-		paths: map[string]int{}, lists: lists}
+		paths: map[string]int{}, lists: lists, reader: depthFullMember}
 	host := apitest.CreateInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
 	for index := range depthReadings {
 		w.readable = append(w.readable, "comment "+apitest.CreateThreadComment(t, handler, host, map[string]any{"body": fmt.Sprintf(depthReadable, index+1)}, "alice").ID)
@@ -549,7 +570,12 @@ func hiddenRowsChangeNoCountPastTheKeywordDepth(t *testing.T, lists core.SearchK
 	t.Helper()
 	pastDepthReadable := depthsOfLists[lists].past
 	filled := pastDepthFilled(t, pastDepthReadable)
-	fixture, twin := newDepthWorld(t, "fixture", filled, lists), newDepthWorld(t, "twin", filled, lists)
+	hiddenRowsChangeNoCountOf(t, newDepthWorld(t, "fixture", filled, lists), newDepthWorld(t, "twin", filled, lists), lists)
+}
+
+func hiddenRowsChangeNoCountOf(t *testing.T, fixture, twin *depthWorld, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	pastDepthReadable := depthsOfLists[lists].past
 	const hiddenIssues = 30
 	steps := []struct {
 		name  string
@@ -577,8 +603,15 @@ func hiddenRowsChangeNoCountPastTheKeywordDepth(t *testing.T, lists core.SearchK
 				apitest.DrainSearchItems(t, t.Context(), twin.database)
 			}
 			t.Run(step.name+", "+phase, func(t *testing.T) {
-				for _, target := range depthTargets("lighthouse", "&keywords_only=true") {
+				for _, target := range fixture.reader.targets("lighthouse", "&keywords_only=true") {
 					got, want := fixture.search(t, target), twin.search(t, target)
+					least := depthsOfLists[lists].reachable[target.path]
+					if target.path == hiddenRowsNarrow {
+						least *= 2
+					}
+					fixture.requireReached(t, target, got, least)
+					twin.requireReached(t, target, want, least)
+					t.Logf("FIRST_PAGE the same as the twin's: %t; reachable %d, the twin's %d", slices.Equal(got.hits, want.hits), got.reachable, want.reachable)
 					for _, hit := range got.hits {
 						if fixture.hidden[hit] {
 							t.Errorf("%s answered %s, which the reader may not read", target.target, hit)
@@ -631,21 +664,32 @@ func theCountCapCountsOnlyRowsItsReaderMayRead(lists core.SearchKeywordListsForT
 
 func requireTheCountCapOfReadableRows(t *testing.T, options testserver.TestServerOptions, lists core.SearchKeywordListsForTest) {
 	t.Helper()
+	requireTheCountCapOf(t, options, lists, depthFullMember)
+}
+
+func requireTheCountCapOf(t *testing.T, options testserver.TestServerOptions, lists core.SearchKeywordListsForTest, reader depthReader) {
+	t.Helper()
+	options.KeywordListWideRows = reader.wideRows
 	options.Embedder = hiddenRowsEmbedder{}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	w := &depthWorld{side: "the cap fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
-		paths: map[string]int{}, lists: lists}
+		paths: map[string]int{}, lists: lists, reader: depthFullMember}
 	host := apitest.CreateInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
 	private := apitest.CreateInteractionIssue(t, handler, "PRIV", hiddenRowsPrivateTitle, "").Key
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 	testserver.SeedMember(t, database, deps, hiddenRowsReader, "full", "")
+	if reader.name != hiddenRowsReader {
+		testserver.SeedMember(t, database, deps, reader.name, "restricted", "HOME")
+	}
+	w.reader = reader
 	seedSextantMessagesBySQL(t, database, host, capReadable)
 	seedSextantMessagesBySQL(t, database, private, capReadable+2)
 	apitest.DrainThenAnalyze(t, t.Context(), database, "analyze search_items")
 	check := func(state string, capped bool) {
 		t.Helper()
-		for _, target := range append(depthTargets("sextant", "&keywords_only=true"), depthTargets("sextant", "")...) {
+		for _, target := range append(w.reader.targets("sextant", "&keywords_only=true"), w.reader.targets("sextant", "")...) {
 			got := w.search(t, target)
+			w.requireReached(t, target, got, depthsOfLists[lists].reachable[target.path])
 			if got.total != capReadable || got.capped != capped {
 				t.Errorf("%s, %s answered %s, want total %d and total_capped %t", state, target.target, got.rendering, capReadable, capped)
 			}
