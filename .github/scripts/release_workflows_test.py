@@ -68,6 +68,127 @@ JOB_KEYS = {"name", "if", "needs", "uses", "with", "secrets", "permissions", "ca
 STEP_KEYS = {"id", "name", "if", "uses", "with", "run", "env", "shell", "working-directory", "continue-on-error"}
 
 
+def _exactly(*values):
+    return lambda value, ctx: value in values
+
+
+def _integer(low, high):
+    return lambda value, ctx: isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+# The `with:` inputs of each action a step may use. An input maps to None when the action's model
+# below (WorkflowRun.run_step) reads it, or to a check of the one value (or form) the simulator
+# accepts for an input whose effect lies outside one simulated run. A step that gives an action an
+# input outside its set, or a value its check refuses, or that uses an action outside this table,
+# fails the run and names itself: the simulator does not know what that input or action does.
+ACTION_INPUTS = {
+    "actions/checkout": dict.fromkeys(
+        ("ref", "path", "fetch-depth", "filter", "persist-credentials", "sparse-checkout", "sparse-checkout-cone-mode")),
+    "actions/upload-artifact": {
+        "name": None, "path": None,
+        # The model fails the run on an upload with no file, as "error" does.
+        "if-no-files-found": _exactly("error"),
+        # How long GitHub keeps the artifact and how hard it compresses it: no job of one run sees either.
+        "retention-days": _integer(1, 90), "compression-level": _integer(0, 9),
+    },
+    # Artifacts of this run only, by name or pattern: `run-id`, `github-token` and `repository` would
+    # read another run's or repository's artifacts, which the simulator does not hold.
+    "actions/download-artifact": dict.fromkeys(("name", "pattern", "path", "merge-multiple")),
+    "actions/attest-build-provenance": dict.fromkeys(("subject-name", "subject-digest", "subject-path")),
+    "actions/setup-go": {
+        "go-version-file": None, "go-version": None,
+        # No module or build cache, no token and Go's own download site: nothing carried between runs.
+        "cache": _exactly(False, "false"), "token": _exactly(""), "go-download-base-url": _exactly("https://go.dev/dl"),
+    },
+    "docker/build-push-action": {
+        **dict.fromkeys(("context", "file", "build-args", "labels", "tags", "build-contexts", "load", "outputs", "target")),
+        # One Linux platform per build, and provenance the registry stores beside the image, not in it.
+        "platforms": _exactly("linux/amd64", "linux/arm64"), "provenance": _exactly(False, "false", "mode=min"),
+    },
+    # Builds run on the builder the runner starts; keeping it (cleanup false) and its driver options
+    # change no byte the simulated build writes, and no later step reads the builder.
+    "docker/setup-buildx-action": {
+        "cleanup": _exactly(False, "false"),
+        "driver-opts": lambda value, ctx: all(re.fullmatch(r"[a-z-]+=\S+", line) for line in value.splitlines()),
+    },
+    # The job's own token for ghcr.io. No simulated push authenticates, so no later step reads the login.
+    "docker/login-action": {
+        "registry": _exactly("ghcr.io"),
+        "username": lambda value, ctx: value == ctx["github"]["actor"],
+        "password": lambda value, ctx: value == ctx["github"]["token"],
+    },
+    # Node for npm, and an .npmrc for the registry the simulated npm stands for. The npm fakes read neither.
+    "actions/setup-node": {
+        "node-version": lambda value, ctx: re.fullmatch(r"[1-9][0-9]*", str(value)) is not None,
+        "package-manager-cache": _exactly(False, "false"), "registry-url": _exactly("https://registry.npmjs.org"),
+    },
+    "./.github/actions/worker-notice-sources": {
+        "source-directory": None,
+        # The repository cache lives between runs.
+        "save-repository-cache": _exactly(False, "false"),
+    },
+    # Each puts one pinned tool on PATH for the job's later steps; the model puts a stand-in there.
+    "./.github/actions/install-changie": {},
+    "./.github/actions/install-pulumi": {},
+}
+# Local composite actions the simulator runs as no step at all. Each stays a stub only because a
+# real check runs it on every pull request that changes it: the named workflow fails when it breaks.
+LOCAL_STUBS = {
+    "./.github/actions/setup-bun": ({}, "release-legion-cli.yaml (pull_request paths .github/actions/setup-bun/**)"),
+    "./.github/actions/legion-cli-release": (
+        {"source-directory": None}, "release-legion-cli.yaml (pull_request paths .github/actions/legion-cli-release/**)"),
+    "./.github/actions/setup-bazel": ({"restore-repository-cache": _exactly(False, "false")}, "ci.yaml (every pull request)"),
+}
+# The run steps the simulator does not run, by (workflow, job, step), each with the first 16 hex
+# digits of the sha256 of its exact `run:` text, the effect the simulation assumes in its place and
+# why it cannot run. Each returns success and no output, and writes nothing: no later step reads
+# what it would write, and no test compares it. A step whose text changed fails the run until its
+# row is re-checked; every other run step runs.
+_GO_MODULE = "it compiles and runs the real Go module with the real toolchain; the simulated checkout holds neither"
+UNRUNNABLE = {
+    **{("aws-provider.yaml", job, "Free disk space"): (
+        "709e83b3a73631bf", "none: the runner's disk is not simulated",
+        "it runs `sudo rm -rf` over the host's /usr/local/lib/android, /usr/share/dotnet, /opt/ghc and "
+        "/opt/hostedtoolcache/CodeQL") for job in ("prepare", "build")},
+    ("release.yaml", "infra_check", "Vet envoy-infra, its live-test tags included"): (
+        "ed2e87decdd4660b", "none: a check that writes nothing", _GO_MODULE),
+    ("release.yaml", "infra_check", "Unit test envoy-infra"): ("b3a16153371bc253", "none: a check that writes nothing", _GO_MODULE),
+    ("release.yaml", "claude_envoy_build", "Build, check and pack the plugin"): (
+        "b41b979c57e832a8", "none: the fixture plugin has no build, so the pack step packs its manifest and bin/ only",
+        "it builds the plugin with its real sources, dependencies and Bun, and checks the build"),
+    ("release.yaml", "claude_envoy_build", "Put the checked build into the checkout"): (
+        "e51dc3b1e6e180b1", "none: see the build step above, whose archive it unpacks",
+        "it unpacks the archive the build step above writes, which does not run"),
+    ("release-envoy-image.yaml", "image", "Generate Go contracts"): (
+        "756a39205473025f", "none: the simulated image build reads no generated file",
+        "it runs the repository's contract generators with Bun over the real sources"),
+    ("release-envoy-image.yaml", "image", "Container smoke test (testcontainers)"): (
+        "7b8d5f528e138a13", "none: a check that writes nothing",
+        "it runs the real Go smoke tests against a Docker daemon and the image the step before it loads"),
+}
+
+
+def step_where(workflow, job_id, key):
+    return f"{workflow} job {job_id} step {key}"
+
+
+def refuse_unread_inputs(where, action, options, ctx):
+    """Fails the run when a step uses an action the simulator neither models nor stubs, or gives it
+    an input (or a value) the simulator does not read."""
+    if action in LOCAL_STUBS:
+        inputs = LOCAL_STUBS[action][0]
+    elif action in ACTION_INPUTS:
+        inputs = ACTION_INPUTS[action]
+    else:
+        raise AssertionError(f"{where}: uses {action}, which the simulator neither models nor stubs with a named check")
+    unread = sorted(set(options) - set(inputs))
+    if unread:
+        raise AssertionError(f"{where}: gives {action} the inputs {unread}, which the simulator does not read")
+    for name, value in options.items():
+        if inputs[name] is not None and not inputs[name](value, ctx):
+            raise AssertionError(f"{where}: gives {action} {name}={value!r}, a value the simulator does not model")
+
+
 def refuse_unmodeled(workflow, document):
     """The simulator reads only these keys, and runs a run step as a Linux runner does: `bash -e`, or
     `bash --noprofile --norc -eo pipefail` for `shell: bash`, in the job's default working directory.
@@ -404,6 +525,7 @@ program=${0##*/}
 if [ -n "${DEPLOY_KEY+x}" ] && [ "$program ${1:-}" != 'release-push.sh push-pin' ]; then event exposed "$program"; exit 1; fi
 case $program in
   release-plan.sh)
+    command -v changie > /dev/null || { echo 'release-plan.sh: changie is not on PATH' >&2; exit 1; }
     printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
     if [ "${REAL_PLAN:-false}" = true ] && [ "$1" = pi-envoy-v ]; then
       exec "$REAL_SCRIPTS/release-plan.sh" "$@"
@@ -456,7 +578,7 @@ case $program in
     : > "$RELEASES/$1"
     event assets "$1" "${@:3}"
     event release "$1" ;;
-  release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json)" ;;
+  release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json | jq -c .)" ;;
   release-npm-package-exists.sh)
     [[ $1 == @sjawhar/pi-dispatch || $1 == @sjawhar/legion-cli-* ]]
     if [[ $1 == "${FIXTURE_MISSING_NPM:-}" ]]; then echo false; else echo true; fi ;;
@@ -516,12 +638,28 @@ case $program in
       *) exit 2 ;;
     esac ;;
   bun)
-    if [[ $1 == scripts/build.ts && ${2:-} == --codex-out ]]; then
-      mkdir -p "$3"
-      echo '{"name": "@sjawhar/codex-envoy"}' > "$3/package.json"
-    elif [[ $* == "pm pack --destination "* ]]; then
-      cp "$RUNNER_TEMP"/codex-envoy-packed/*.tgz "$4"
-    fi ;;
+    # bun pm pack: the manifest and bin/ of the package in the working directory, in a tarball
+    # named as Bun names it, in $1 (or the working directory).
+    pack() {
+      local name version stage
+      name=$(jq -er .name package.json) version=$(jq -er .version package.json)
+      stage=$(mktemp -d "$RUNNER_TEMP/bun-pack.XXXXXXXX")
+      mkdir "$stage/package"
+      cp package.json "$stage/package/"
+      [ ! -d bin ] || cp -R bin "$stage/package/"
+      name=${name#@}
+      tar -czf "$1/${name//\//-}-$version.tgz" -C "$stage" package
+    }
+    case $* in
+      'install --frozen-lockfile --ignore-scripts') [ -f package.json ]; [ -f bun.lock ] ;;
+      'pm pack') pack . ;;
+      'pm pack --destination '*) [ "$#" = 4 ]; pack "$4" ;;
+      'scripts/build.ts --codex-out '*' --dist dist')
+        [ "$#" = 5 ]
+        mkdir -p "$3"
+        jq -e '{name: .name, version: .version}' codex/package.json > "$3/package.json" ;;
+      *) echo "bun fake: unmodelled bun $*" >&2; exit 2 ;;
+    esac ;;
   release-push.sh)
     case $1 in
       push-pin) [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
@@ -542,7 +680,25 @@ case $program in
     event consume legion-smoke "$(<out/target)" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
     event stamp legion-smoke "$(<out/target)" "${LEGION_CONTRACT_ORDER:-}" ;;
   release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-pi-dispatch-manifest.sh)
-    event consume "$program" "$VERSION" ;;
+    [ "$#" = 0 ]
+    event consume "$program" "$VERSION"
+    # The manifests each version script writes the version into, as the real one does.
+    case $program in
+      release-pi-envoy-version.sh) manifests=(packages/pi-envoy/package.json) ;;
+      release-pi-legion-version.sh) manifests=(packages/pi-legion/package.json) ;;
+      release-claude-envoy-version.sh) manifests=(packages/claude-envoy/package.json packages/claude-envoy/codex/package.json) ;;
+      release-pi-dispatch-manifest.sh) manifests=(plugins/pi-dispatch/package.json) ;;
+      *) manifests=() ;;
+    esac
+    for manifest in "${manifests[@]}"; do
+      jq --arg v "$VERSION" '.version = $v' "$manifest" > tmp.json
+      mv tmp.json "$manifest"
+    done
+    if [ "$program" = release-pi-dispatch-manifest.sh ]; then
+      jq --arg u "$(.github/scripts/repo-paths.sh repository_url)" '.omp.extensions = ["dist/extension.js"] | .repository.url = $u' \
+        plugins/pi-dispatch/package.json > tmp.json
+      mv tmp.json plugins/pi-dispatch/package.json
+    fi ;;
   release-build-agent-secrets.sh)
     event consume agent-secrets "$TAG"
     mkdir -p agent-secrets-assets; echo agent-secrets > agent-secrets-assets/agent-secrets-amd64.tar.gz ;;
@@ -550,7 +706,17 @@ case $program in
     event consume envoy-infra "$VERSION" "$1"
     mkdir -p assets out; echo "$1" > out/target; echo "plugin $1" > "assets/pulumi-resource-envoy-infra-v$VERSION-${1/\//-}.tar.gz"
     echo "cli $1" > "assets/envoy-infra-${1/\//-}.tar.gz" ;;
-  release-smoke-envoy-infra.sh) event consume envoy-infra-smoke "$(<out/target)" "$VERSION" ;;
+  release-smoke-envoy-infra.sh)
+    command -v pulumi > /dev/null || { echo 'release-smoke-envoy-infra.sh: pulumi is not on PATH' >&2; exit 1; }
+    event consume envoy-infra-smoke "$(<out/target)" "$VERSION" ;;
+  go-third-party-notices.sh)
+    [ "$#" -ge 2 ]
+    printf 'notices of %s\n' "${*:2}" > "$1" ;;
+  daemon-contract-order.sh)
+    [[ $# = 2 && $1 = --stamp ]]
+    git rev-parse --verify --quiet "$2^{commit}" > /dev/null
+    event contract-stamp "$FIXTURE_JOB"
+    echo v1:fixture ;;
   check-loadtest-image.sh)
     grep -Fxq -- "$1" "$RUNNER_TEMP/loaded-images"
     root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -568,6 +734,7 @@ case $program in
       worker_image) echo ghcr.io/example/project-worker ;;
       dist_image) echo ghcr.io/example/project-dist ;;
       envoy_image) echo example.invalid/listener ;;
+      repository_url) echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" ;;
       *) exit 2 ;;
     esac ;;
   release-registry-image.sh)
@@ -798,6 +965,22 @@ case $program in
       if [[ $* == *' -listeners '* ]]; then printf listeners; else printf dispatch; fi > "${*: -1}"
       exit
     fi
+    if [[ $1 = build && $* == *' -o '* && ${*: -1} == ./cmd/* ]]; then
+      # A main package: an executable that answers every command, holding its link flags, which
+      # `go version -m` prints back as go does.
+      out='' flags=''
+      while [ "$#" -gt 1 ]; do
+        case $1 in -o) out=$2; shift ;; -ldflags) flags=$2; shift ;; esac
+        shift
+      done
+      printf '#!/bin/sh\n# build -ldflags=%s\nexit 0\n' "$flags" > "$out"
+      chmod +x "$out"
+      exit
+    fi
+    if [[ $# = 3 && $1 = version && $2 = -m ]]; then
+      printf '%s: go-fixture\n' "$3"; sed -n 's/^# /\t/p' "$3"
+      exit
+    fi
     if [[ $* == *TestIntakeImageInventory* ]]; then
       for path in go.mod go.sum intake_inventory_test.go internal/testimage; do [ -e "$2/$path" ]; done
       [ -s "${*: -1}" ]
@@ -861,41 +1044,41 @@ class ReleaseFixtures:
             directory.mkdir(parents=True)
         dist_archive = self.seed / "repo/bazel/images/legion-dist/archive.sh"
         dist_archive.parent.mkdir(parents=True)
+        (self.seed / "repo/scripts").mkdir()
         for path in [scripts / f"release-{name}.sh" for name in (
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
             "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
             "check-daemon-rollback", "rollback-target",
-        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive] + [
+        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive,
+              self.seed / "repo/scripts/daemon-contract-order.sh", self.seed / "repo/scripts/go-third-party-notices.sh"] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel", "bun", "legion-cli-release")
         ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
-        for name in ("release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
+        for name in ("release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq",
+                     "release-pi-envoy-extensions.sh", "release-pi-envoy-manifest-repository.sh",
+                     "release-pi-legion-extensions.sh", "release-pi-legion-manifest-repository.sh",
+                     "release-claude-envoy-manifest-repository.sh", "release-check-packed-repository.sh"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
         cli_package = self.seed / "repo/packages/legion-cli"
         cli_package.mkdir()
         shutil.copy(SCRIPTS.parent.parent / "packages/legion-cli/launcher.js", cli_package)
-        (provider / "pins.json").write_text(json.dumps({"version": PROVIDER_VERSION}))
+        (provider / "pins.json").write_text(json.dumps({"version": PROVIDER_VERSION, "goVersion": "1.25.5"}))
         (provider.parent / "go.mod").touch()
         (self.seed / "repo/go.work").touch()
         (self.seed / "repo/.omp-pin").write_text("omp@1.2.3\n")
-        for path, package, family in (
-            ("repo/packages/pi-envoy", "pi-envoy", "pi_envoy"),
-            ("repo/packages/pi-legion", "pi-legion", "pi_legion"),
-            ("repo/plugins/pi-dispatch", "pi-dispatch", "pi_dispatch"),
-            ("repo/packages/claude-envoy", "claude-envoy", "claude_envoy"),
-            ("temp/codex-envoy-packed", "codex-envoy", "claude_envoy"),
+        # Each plugin's committed manifest holds no release version: the job's version step writes it.
+        for path, package in (
+            ("packages/pi-envoy", "pi-envoy"), ("packages/pi-legion", "pi-legion"), ("plugins/pi-dispatch", "pi-dispatch"),
+            ("packages/claude-envoy", "claude-envoy"), ("packages/claude-envoy/codex", "codex-envoy"),
         ):
-            (self.seed / path).mkdir(parents=True, exist_ok=True)
-            (self.seed / path / f"sjawhar-{package}.tgz").write_bytes(
-                packed("package/package.json", {"name": f"@sjawhar/{package}", "version": FAMILIES[family][1]}))
-        for package in ("pi-envoy", "claude-envoy"):
-            (self.seed / "repo/packages" / package / "package.json").write_text(json.dumps({"name": f"@sjawhar/{package}"}))
-        for name in ("legion-envoy-amd64", "merge-bot-check-amd64"):
-            (self.seed / f"repo/packages/envoy/{name}.tar.gz").write_text(name)
+            (self.seed / "repo" / path).mkdir(parents=True, exist_ok=True)
+            (self.seed / "repo" / path / "package.json").write_text(json.dumps({"name": f"@sjawhar/{package}", "version": "0.0.0"}))
+        (self.seed / "repo/package.json").write_text(json.dumps({"name": "legion", "private": True}))
+        (self.seed / "repo/bun.lock").write_text("{}\n")
         repo = self.seed / "repo"
         for path in (
             ".bazelversion", ".github/ci-tools.yaml", "bazel/images/postgres/BUILD.bazel", "packages/pi-envoy/source",
@@ -1281,9 +1464,8 @@ class WorkflowRun:
         repo, temp = self.root / safe / "repo", Path(ctx["runner"]["temp"])
         repo.mkdir(parents=True)
         temp.mkdir(parents=True)
-        if kind == "build":
-            shutil.copytree(self.world.seed / "temp", temp, dirs_exist_ok=True)
         failed = False
+        self.job_path = []
         for index, step in enumerate(job["steps"]):
             key = step.get("id", step.get("name", f"#{index}"))
             if f"{scoped}:{key}" in self.on_before_step:
@@ -1324,8 +1506,7 @@ class WorkflowRun:
         target.mkdir(parents=True, exist_ok=True)
         if options.get("persist-credentials", True) is not False:
             self.record("exposed", options.get("path", "."), "persisted checkout credential")
-        if kind != "build":
-            self.world.fixtures.checkout(target, self.world.origin, revision)
+        self.world.fixtures.checkout(target, self.world.origin, revision)
         patterns = str(options.get("sparse-checkout", "")).split()
         cone = options.get("sparse-checkout-cone-mode", True)
         for path in self.world.fixtures.files:
@@ -1341,18 +1522,20 @@ class WorkflowRun:
             (target / ".github").mkdir(exist_ok=True)
             (target / ".github/legion-cli.json").write_text(json.dumps(config))
         (target / ".fixture-revision").write_text(revision)
-        if kind != "build" and options.get("fetch-depth", 1) == 1:
+        if options.get("fetch-depth", 1) == 1:
             (target / ".git/shallow").write_text(revision + "\n")
 
     def run_step(self, scoped, job_id, key, step, job, ctx, kind, repo, temp):
         options = {name: rendered(value, ctx) for name, value in (step.get("with") or {}).items()}
-        if job_id == "dist_build" and key == "archive":
-            cwd = repo / job["defaults"]["run"]["working-directory"]
-            self.world.fixtures.checkout(cwd, self.world.origin, self.revision(cwd))
+        where = step_where(ctx["workflow_file"], job_id, key)
         action = step.get("uses", "").split("@")[0]
+        if action:
+            refuse_unread_inputs(where, action, options, ctx)
         if action.startswith("./.github/actions/") and not (repo / action / "action.yml").is_file():
             self.record("failure", scoped, key, f"missing local action {action}")
             return False, {}
+        if action in LOCAL_STUBS:
+            return True, {}
         if action == "actions/checkout":
             self.record("checkout", job_id, string(options.get("fetch-depth", 1)), string(options.get("filter", "")))
             self.checkout(repo, options, ctx, kind)
@@ -1367,7 +1550,7 @@ class WorkflowRun:
                 raise AssertionError((self.name, scoped, "uploads no file", options))
             self.artifacts[options["name"]] = files
         elif action == "actions/download-artifact":
-            pattern = options.get("name", options.get("pattern", options.get("artifact")))
+            pattern = options.get("name", options.get("pattern"))
             found = [name for name in self.artifacts if fnmatch.fnmatchcase(name, pattern)]
             destination = Path(options.get("path", "."))
             if not destination.is_absolute():
@@ -1390,12 +1573,29 @@ class WorkflowRun:
             self.record("attest", options.get("subject-name", options.get("subject-path")))
             if "subject-digest" in options:
                 self.record("attest-image", options["subject-name"], options["subject-digest"])
-        elif action == "actions/setup-go" and "go-version-file" in options:
+        elif action == "actions/setup-go":
+            if ("go-version-file" in options) == ("go-version" in options):
+                raise AssertionError(f"{where}: gives actions/setup-go {sorted(options)}; the simulator models one of go-version-file and go-version")
+            if "go-version" in options:
+                # The version an earlier step read; the simulated go takes any.
+                if not re.fullmatch(r"[0-9]+\.[0-9]+(\.[0-9]+)?", string(options["go-version"])):
+                    self.record("failure", scoped, key, f"no Go version given: {options['go-version']!r}")
+                    return False, {}
+                return True, {}
             version = repo / options["go-version-file"]
             if not version.is_file():
                 self.record("failure", scoped, key, f"missing Go version file {version}")
                 return False, {}
             self.record("toolchain", job_id, self.revision(version))
+        elif action in ("./.github/actions/install-changie", "./.github/actions/install-pulumi"):
+            # The effect its later steps read: the tool on PATH. The stand-in answers nothing; the
+            # fakes of the scripts that call the tool check that it is there.
+            tools = temp / "installed" / action.rsplit("install-", 1)[1]
+            tools.mkdir(parents=True)
+            stand_in = tools / tools.name
+            stand_in.write_text("#!/bin/sh\nexit 2\n")
+            stand_in.chmod(0o755)
+            self.job_path.append(str(tools))
         elif action == "docker/build-push-action":
             context, dockerfile = repo / options["context"], repo / options["file"]
             if not context.is_dir() or not dockerfile.is_file():
@@ -1419,13 +1619,12 @@ class WorkflowRun:
                     Path(destination).mkdir()
                 else:
                     Path(destination).write_bytes(oci_bytes(IMAGE_DIGEST))
-        elif key == "contract_order":
-            self.record("contract-stamp", job_id)
-            return True, {"stamp": "v1:fixture"}
-        elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
-            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|legion-cli(?:\.json|-release)|cmd/dispatch-grant|\bgh\b", step["run"]
-        )) and key != "go":
+        elif "run" in step:
+            unrunnable = UNRUNNABLE.get((ctx["workflow_file"], job_id, key))
+            if unrunnable is not None:
+                if hashlib.sha256(step["run"].encode()).hexdigest()[:16] != unrunnable[0]:
+                    raise AssertionError(f"{where}: its run text is no longer the one its UNRUNNABLE row was checked against")
+                return True, {}
             values = {name: string(value) for name, value in (ctx["env"] | {
                 name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
             }).items()}
@@ -1439,21 +1638,28 @@ class WorkflowRun:
             output.write_text("")
             defaults = (job.get("defaults") or {}).get("run") or {}
             directory = rendered(step.get("working-directory", defaults.get("working-directory", ".")), ctx)
+            if not (repo / directory).is_dir():
+                self.record("failure", scoped, key, f"no working directory {directory}")
+                return False, {}
             shell = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"] if step.get("shell") == "bash" else ["bash", "-e"]
+            github_path = temp / "github-path"
+            github_path.write_text("")
+            path = ":".join([*reversed(self.job_path), self.base["PATH"]])
             proc = subprocess.run([*shell, "-c", step["run"]],
                                   cwd=repo / directory, capture_output=True, text=True,
                                   env=self.base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
+                                                   "GITHUB_PATH": str(github_path), "PATH": path, "FIXTURE_JOB": job_id,
                                                    "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary"),
                                                    "FIXTURE_RUNNER": string(rendered(job.get("runs-on"), ctx))} | values)
+            self.job_path += [line for line in github_path.read_text().splitlines() if line]
             if proc.returncode:
                 self.record("failure", scoped, key, repr(proc.stderr))
-            if proc.returncode == 0 and ".github/scripts/release-pi-envoy-version.sh" in step["run"]:
-                archive = repo / "packages/pi-envoy/sjawhar-pi-envoy.tgz"
-                archive.write_bytes(packed("package/package.json", {"name": "@sjawhar/pi-envoy", "version": values["VERSION"]}))
             result = proc.returncode == 0, dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
             if guard_key is not None and result[0]:
                 self.world.fixtures.guards[guard_key] = result
             return result
+        elif not action:
+            raise AssertionError(f"{where}: is neither a modelled action nor a run step")
         return True, {}
 
     def assert_published(self, *groups):
@@ -1467,7 +1673,7 @@ class WorkflowRun:
             raise AssertionError(f"{self.name}: credential exposed: {self.ledger('exposed')}")
         for _, package, version, manifest in self.ledger("npm"):
             actual = json.loads(manifest)
-            if actual != {"name": package, "version": version}:
+            if (actual.get("name"), actual.get("version")) != (package, version):
                 raise AssertionError((package, version, actual))
 
 
