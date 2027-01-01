@@ -441,6 +441,21 @@ func (s *Postgres) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo s
 	return pr, nil
 }
 
+// PullRequestEndedWhileLeft says whether the pull request ended while its issue worked on another repository. An issue
+// that links such a pull request again opens it again (ReopenPullRequestEndedWhileLeft). A pull request with no row
+// did not.
+func (s *Postgres) PullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int) (bool, error) {
+	var left bool
+	err := tx.QueryRow(ctx, `select ended_while_left from pull_requests where lower(repo) = lower($1) and number = $2`, repo, number).Scan(&left)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether pull request %s#%d ended while its issue worked on another repository: %w", repo, number, err)
+	}
+	return left, nil
+}
+
 func (s *Postgres) PullRequestRepositoriesOfNumber(ctx context.Context, tx pgx.Tx, issue string, number int) ([]string, error) {
 	rows, err := tx.Query(ctx, "select repo from pull_requests where issue = $1 and number = $2", issue, number)
 	if err != nil {

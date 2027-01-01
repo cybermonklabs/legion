@@ -7,14 +7,16 @@ body: |-
   session's architect claim holds its role (not retired, not failed), and that architect owns the
   child both under its recorded parent and under the parent the same event gives it. A boot listing
   shows the newest parent, so a done it reads also needs that ownership under the parent the done's
-  own event gave the child. A linked pull request that holds the close still holds it, and so does
-  one the done's own event links that boot has not taken yet: the done is set back and names each
-  one, to close, withdraw or unlink first. A child held with its task stopped keeps the set-back,
-  where its merge is taken as before. Every other writer is set back as before, and so is any done
-  on an issue that does not wait. The message on the closed issue names the session, ends no record,
-  and lists each record that stays open with its kind; it says that only the person who asked can
-  end a personal request. A close past the checks, by that architect or by a person, now writes
-  close-wait.md again.
+  own event gave the child. A linked pull request that holds the close still holds it: the done is
+  set back and names each one, to close, withdraw or unlink first. A boot listing judges those links
+  as the done's own event leaves them, as intake does once it takes them: a link the event adds holds
+  while Legion has not read it or while it is open, and one that ended while the child worked on
+  another repository opens again and holds; a link the event removes no longer holds. A child held
+  with its task stopped keeps the set-back, where its merge is taken as before. Every other writer
+  is set back as before, and so is any done on an issue that does not wait. The message on the
+  closed issue names the session, ends no record, and lists each record that stays open with its
+  kind; it says that only the person who asked can end a personal request. A close past the checks,
+  by that architect or by a person, now writes close-wait.md again.
 time: 2026-12-31T20:09:08Z
 custom:
     Issue: SAMI-1
