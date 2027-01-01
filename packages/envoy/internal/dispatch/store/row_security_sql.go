@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -8,12 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
-
-// RowSecurityColumn is one stored protection column and its PostgreSQL type.
-type RowSecurityColumn struct {
-	Name string
-	Type string
-}
 
 // RowSecurityViewer names SQL expressions yielding projects, full membership, and person parties.
 //
@@ -71,27 +67,6 @@ func (v RowSecurityViewer) seesProjects(keys string) string {
 	}
 	return v.whileAllPublic(keys) + "((select coalesce(jsonb_object_agg(k, 1), '{}') from unnest((" + v.Projects + ")::text[]) k) ?& " + keys +
 		" and array_position(" + keys + ", null) is null)"
-}
-
-// RowSecurityColumns describes the stored protection columns from the canonical inventory.
-func RowSecurityColumns(classes RowSecurityList, name string) []RowSecurityColumn {
-	table := classes[name]
-	if len(table.CustomKeyColumns) != 0 {
-		return slices.Clone(table.CustomKeyColumns)
-	}
-	columns := classes.KeyColumns(name)
-	result := make([]RowSecurityColumn, len(columns))
-	for i, name := range columns {
-		kind := "text"
-		if name == table.PartiesColumn() || name == "target_project_keys" || name == "target_parties" {
-			kind = "text[]"
-		}
-		if name == "target_owner_required" || name == "source_rule_required" || name == "words_unread" {
-			kind = "boolean"
-		}
-		result[i] = RowSecurityColumn{Name: name, Type: kind}
-	}
-	return result
 }
 
 // RowSecurityPredicate renders the stored-key rule without parent lookups or per-row functions.
@@ -234,7 +209,7 @@ type rowSecurityStatements struct {
 	Grants  string
 }
 
-func rowSecuritySQL(classes RowSecurityList, tables []string) (rowSecurityStatements, error) {
+func rowSecuritySQL(classes RowSecurityList, tables []string, stampedLater ...string) (rowSecurityStatements, error) {
 	names := slices.Clone(tables)
 	slices.Sort(names)
 	names = slices.Compact(names)
@@ -266,7 +241,7 @@ func rowSecuritySQL(classes RowSecurityList, tables []string) (rowSecurityStatem
 			}
 			result.Columns[name] = fmt.Sprintf("alter table %s %s;\n", relation, strings.Join(additions, ", "))
 			fmt.Fprintf(&grants, "    grant select (%s) on %s to dispatch_reader;\n", strings.Join(readable, ", "), relation)
-			if !table.stampedLater && (len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets()) {
+			if !slices.Contains(stampedLater, name) && (len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets()) {
 				stamp, err := classes.stampSQL(name)
 				if err != nil {
 					return result, err
@@ -328,16 +303,11 @@ var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "
 // RowSecurityContentSQL renders the functions and the triggers that fill the key columns.
 func RowSecurityContentSQL() (string, error) {
 	classes := contentSQLRegistry()
-	for _, name := range contentStampedLater {
-		table := classes[name]
-		table.stampedLater = true
-		classes[name] = table
-	}
-	statements, err := rowSecuritySQL(classes, contentSQLTables())
+	statements, err := rowSecuritySQL(classes, contentSQLTables(), contentStampedLater...)
 	if err != nil {
 		return "", err
 	}
-	goingLocks, err := rowSecurityGoingLocks(classes, false)
+	goingLocks, err := rowSecurityGoingLocks(classes)
 	if err != nil {
 		return "", err
 	}
@@ -346,4 +316,8 @@ func RowSecurityContentSQL() (string, error) {
 		return "", err
 	}
 	return writerKeys + statements.Stamps + goingLocks, nil
+}
+
+func dropStampSQL(name string) string {
+	return fmt.Sprintf("drop trigger zz_row_security_stamp on public.%[1]s;\ndrop trigger zz_row_security_stamp_unfilled on public.%[1]s;\ndrop function public.%[1]s_row_security_stamp();\n", name)
 }

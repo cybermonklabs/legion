@@ -2153,7 +2153,10 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
     ],
     ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"],
-    ["TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild"],
+    [
+        "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
+        "TestTwoBuildsKeepEachPostThroughTheMigrations",
+    ],
     ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
     [
         "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",

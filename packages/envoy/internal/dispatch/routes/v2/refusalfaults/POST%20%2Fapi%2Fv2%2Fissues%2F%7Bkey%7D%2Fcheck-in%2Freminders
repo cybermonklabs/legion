@@ -1,0 +1,5 @@
+CHECK_IN_NOT_DUE a reminder before its due time
+CHECK_IN_NOT_FOUND no check-in has the id
+CHECK_IN_OTHER_SESSION a reminder from a session the check-in does not name
+CHECK_IN_PAUSED a reminder of a paused check-in
+CHECK_IN_REMOVED a reminder of a removed check-in

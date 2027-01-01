@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import "strings"
@@ -51,9 +53,4 @@ func (l RowSecurityList) resultPropagationSQL() (string, error) {
 	}
 	function, _, _ := strings.Cut(propagation, "\ncreate or replace trigger ")
 	return function + "\n", nil
-}
-
-func dropStampSQL(name string) string {
-	return "drop trigger zz_row_security_stamp on public." + name + ";\ndrop trigger zz_row_security_stamp_unfilled on public." + name +
-		";\ndrop function public." + name + "_row_security_stamp();\n"
 }

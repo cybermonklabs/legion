@@ -158,6 +158,27 @@ class DroppedRequiredTest(RequiredFixture):
                 self.base = base
                 self.assertIn(f'{message}//{access}:{names[6]}\n', self.select(lost, fails=True).stderr)
 
+    def test_a_change_of_an_api_package_takes_the_larger_tests_of_its_subject_in_a_larger_run_alone(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        rules = {f'{api}/tests/conversations': [['go_test', 'conversations_test', []]],
+                 f'{api}/tests/routes': [['go_test', 'no_database_test', []], ['go_test', 'routes_test', []]],
+                 f'{api}/tests/issues': [['go_test', 'issue_key_census_test', []]]}
+        for package in (*rules, f'{api}/conversations', f'{api}/core'):
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = {}
+        for package, tests in (('conversations', 'conversations'), ('core', 'routes')):
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(f'{api}/{package}/route.go')
+            heads[self.commit()] = f'//{api}/tests/{tests}:{tests}_test'
+        self.comparison('')
+        for head, label in heads.items():
+            with self.subTest(label=label):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertIn(label, self.select(head, mode=('larger',)).stdout.splitlines())
+                self.assertNotIn(label, self.select(head).stdout.splitlines())
+
     def test_a_census_part_that_bazel_does_not_list_fails_the_selection(self):
         api = 'packages/envoy/internal/dispatch/api'
         census = api + '/tests/issues'

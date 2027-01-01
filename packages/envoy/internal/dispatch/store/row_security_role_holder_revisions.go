@@ -1,6 +1,6 @@
-package store
+//go:build testhooks
 
-const roleHolderRevisions = "issue_role_holder_revisions"
+package store
 
 // RowSecurityRoleHolderRevisionsSQL renders the stamp of issue_role_holder_revisions.
 func RowSecurityRoleHolderRevisionsSQL() (string, error) {

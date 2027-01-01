@@ -18,4 +18,4 @@
 -  { "step": "containment", "kind": "capture-read", "user": "capture-read", "account": "CLIENTS" },
    { "step": "containment", "kind": "role-service", "user": "role-service", "account": "CLIENTS" },
    { "step": "containment", "kind": "session", "user": "", "account": "CLIENTS" },
-   { "step": "containment", "kind": "static", "user": "", "account": "CLIENTS" }
+   { "step": "containment", "kind": "static", "user": "", "account": "CLIENTS" },
