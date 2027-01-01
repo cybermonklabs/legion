@@ -50,7 +50,9 @@ func TestLaunchReportSocket(t *testing.T) {
 	t.Run("reaped-pidfd", testReportReapedDescriptor)
 	t.Run("truncation", testReportTruncation)
 	t.Run("fd-cleanup", testReportDescriptorCleanup)
+	t.Run("zero-length", testReportZeroLength)
 	t.Run("eof", testReportEOF)
+	t.Run("end-shape", testReportEndShape)
 	t.Run("bounded-drain", testReportBoundedDrain)
 	t.Run("full-blocking-end", testReportFullBlockingEnd)
 }
@@ -89,7 +91,7 @@ func testReportNestedPIDs(t *testing.T) {
 	r := startReporter(t, write, reporterOptions{children: 1, hops: 2})
 	r.must("slot 0")
 	message := receiveOne(t, read)
-	senderPIDs := statusNamespacePIDs(t, message.Sender.PID)
+	senderPIDs := descriptorNamespacePIDs(t, message.Sender.PID)
 	if len(senderPIDs) != 3 || senderPIDs[2] != r.pid || statusParentPID(t, message.Sender.PID) != r.cmd.Process.Pid {
 		t.Fatalf("precondition: sender %d has namespace PIDs %v; want three levels ending at %d under the reporter %d",
 			message.Sender.PID, senderPIDs, r.pid, r.cmd.Process.Pid)
@@ -397,14 +399,24 @@ func testReportDescriptorCleanup(t *testing.T) {
 	}
 }
 
-// testReportEOF tells a zero-length record from the end of the stream, which waits for every sender copy.
-func testReportEOF(t *testing.T) {
+// testReportZeroLength refuses a zero-length record from a live sender, with the kernel's sender: it is
+// not the end of the stream. gVisor queues no zero-length record, so there it has none to refuse.
+func testReportZeroLength(t *testing.T) {
 	read, write := reportSocketFixture(t)
 	sendRaw(t, write, nil)
+	if !queued(t, read) {
+		t.Skip("this kernel queued no zero-length record (gVisor queues none), so there is none to refuse")
+	}
 	message, err := Receive(read, time.Now().Add(replyTimeout))
 	if errors.Is(err, io.EOF) || !errors.Is(err, ErrInvalidMessage) || message.Sender.PID != os.Getpid() {
 		t.Fatalf("zero-length record = %+v, %v; want a refusal with the kernel sender", message, err)
 	}
+	expectQuiet(t, read)
+}
+
+// testReportEOF ends the stream after its queued records, once every sender copy is closed.
+func testReportEOF(t *testing.T) {
+	read, write := reportSocketFixture(t)
 	r := startReporter(t, write, reporterOptions{})
 	r.must(fmt.Sprintf("send %d 0 none", Commit))
 	_ = write.Close()
@@ -418,6 +430,49 @@ func testReportEOF(t *testing.T) {
 			t.Fatalf("receive %d after every sender closed = %+v, %v; want EOF", attempt, message, err)
 		}
 	}
+}
+
+// testReportEndShape reads the end of the stream from what each kernel attaches to its empty read: no
+// control message on Linux, and credentials of PID 0 with the overflow user and group on gVisor. An
+// empty read that names a sender, or that comes while a sender may still write, is not the end.
+func testReportEndShape(t *testing.T) {
+	noProcess := unix.UnixCredentials(&unix.Ucred{Pid: 0, Uid: 65534, Gid: 65534})
+	sender := unix.UnixCredentials(&unix.Ucred{Pid: int32(os.Getpid()), Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())})
+	for _, row := range []struct {
+		name    string
+		control []byte
+		end     bool
+	}{
+		{"no control message", nil, true},
+		{"credentials of no process", noProcess, true},
+		{"the sender's credentials", sender, false},
+		{"credentials of no process and a descriptor", append(append([]byte{}, noProcess...), unix.UnixRights(0)...), false},
+		{"a descriptor alone", unix.UnixRights(0), false},
+		{"a short control message", noProcess[:8], false},
+	} {
+		if got := namesNoSender(row.control); got != row.end {
+			t.Errorf("%s: names no sender = %t, want %t", row.name, got, row.end)
+		}
+	}
+	read, write := reportSocketFixture(t)
+	if sendersShut(fdOf(t, read)) {
+		t.Fatal("the stream reads as shut while its sender is open")
+	}
+	_ = write.Close()
+	if !sendersShut(fdOf(t, read)) {
+		t.Fatal("the stream reads as open after its one sender closed")
+	}
+}
+
+// queued reports whether the receiving end holds a record, without reading it or waiting.
+func queued(t *testing.T, receiver *os.File) bool {
+	t.Helper()
+	poll := []unix.PollFd{{Fd: int32(fdOf(t, receiver)), Events: unix.POLLIN}}
+	n, err := unix.Poll(poll, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n == 1 && poll[0].Revents&unix.POLLIN != 0
 }
 
 // testReportBoundedDrain drains a mixed queue in order and then stops at its bound on an empty, open stream.
@@ -967,7 +1022,7 @@ func drainRaw(t *testing.T, receiver *os.File) int {
 		if err != nil {
 			t.Fatalf("drain: %v", err)
 		}
-		if size == 0 && controlSize == 0 {
+		if size == 0 && namesNoSender(control[:controlSize]) {
 			t.Fatal("drain reached the end of the stream")
 		}
 	}
@@ -1056,10 +1111,17 @@ func statusParentPID(t *testing.T, pid int) int {
 	return parent
 }
 
-func statusNamespacePIDs(t *testing.T, pid int) []int {
+// descriptorNamespacePIDs reads a live process's PIDs, from this process's PID namespace inward, from
+// the NSpid field of a PID descriptor's fdinfo: gVisor's /proc/<pid>/status has no NSpid field.
+func descriptorNamespacePIDs(t *testing.T, pid int) []int {
 	t.Helper()
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		t.Fatalf("open process %d: %v", pid, err)
+	}
+	defer unix.Close(fd)
 	var pids []int
-	for _, text := range strings.Fields(procField(t, fmt.Sprintf("/proc/%d/status", pid), "NSpid")) {
+	for _, text := range strings.Fields(procField(t, fmt.Sprintf("/proc/self/fdinfo/%d", fd), "NSpid")) {
 		nested, err := strconv.Atoi(text)
 		if err != nil {
 			t.Fatalf("process %d NSpid %q: %v", pid, text, err)

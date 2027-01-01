@@ -90,7 +90,8 @@ func Send(sender *os.File, kind Kind, value int64, process *os.File) error {
 }
 
 // Receive reads the next packet and authenticates its immediate sender through kernel credentials.
-// A malformed packet can still carry authenticated Sender fields. Its descriptors are closed.
+// A malformed packet can still carry authenticated Sender fields. Its descriptors are closed. Once
+// every sender copy is closed and the queue is empty, it returns io.EOF.
 func Receive(receiver *os.File, deadline time.Time) (Message, error) {
 	if err := receiver.SetReadDeadline(deadline); err != nil {
 		return Message{}, err
@@ -102,13 +103,18 @@ func Receive(receiver *os.File, deadline time.Time) (Message, error) {
 	var packet [packetSize]byte
 	control := make([]byte, unix.CmsgSpace(unix.SizeofUcred)+unix.CmsgSpace(4*4))
 	var size, controlSize, flags int
+	var shut bool
 	var readErr error
 	if err := raw.Read(func(fd uintptr) bool {
 		for {
 			size, controlSize, flags, _, readErr = unix.Recvmsg(int(fd), packet[:], control, unix.MSG_DONTWAIT|unix.MSG_CMSG_CLOEXEC)
-			if !errors.Is(readErr, unix.EINTR) {
-				return !errors.Is(readErr, unix.EAGAIN)
+			if errors.Is(readErr, unix.EINTR) {
+				continue
 			}
+			if readErr == nil && size == 0 {
+				shut = sendersShut(int(fd))
+			}
+			return !errors.Is(readErr, unix.EAGAIN)
 		}
 	}); err != nil {
 		return Message{}, err
@@ -116,7 +122,10 @@ func Receive(receiver *os.File, deadline time.Time) (Message, error) {
 	if readErr != nil {
 		return Message{}, readErr
 	}
-	if size == 0 && controlSize == 0 {
+	// The end of the stream is an empty read, after every sender shut its end, that names no sender.
+	// Linux attaches no control message to it. gVisor attaches credentials of no process: PID 0, with
+	// the overflow user and group. A zero-length record names its sender, so it is never the end.
+	if size == 0 && shut && namesNoSender(control[:controlSize]) {
 		return Message{}, io.EOF
 	}
 	message := Message{Kind: Kind(packet[4]), Value: int64(binary.LittleEndian.Uint64(packet[8:]))}
@@ -144,6 +153,33 @@ func Receive(receiver *os.File, deadline time.Time) (Message, error) {
 		keep = true
 	}
 	return message, nil
+}
+
+// sendersShut reports whether the stream's other end is shut for writing, which it is once every
+// sender copy is closed or shut down.
+func sendersShut(fd int) bool {
+	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLRDHUP}}
+	for {
+		n, err := unix.Poll(poll, 0)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		return err == nil && n == 1 && poll[0].Revents&(unix.POLLRDHUP|unix.POLLHUP) != 0
+	}
+}
+
+// namesNoSender reports whether an empty read's control data names no sender: it holds no control
+// message, or only credentials of PID 0.
+func namesNoSender(control []byte) bool {
+	if len(control) == 0 {
+		return true
+	}
+	header, data, rest, err := unix.ParseOneSocketControlMessage(control)
+	if err != nil || len(rest) != 0 || header.Level != unix.SOL_SOCKET || header.Type != unix.SCM_CREDENTIALS {
+		return false
+	}
+	credential, err := unix.ParseUnixCredentials(&unix.SocketControlMessage{Header: header, Data: data})
+	return err == nil && credential.Pid == 0
 }
 
 func receiveControl(raw []byte) (Sender, []int, error) {
