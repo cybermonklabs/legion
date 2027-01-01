@@ -389,9 +389,14 @@ func backgroundPGStore(t *testing.T, database *store.Store) (*store.Store, *stor
 			if err := lifetime.Err(); err != nil {
 				return nil, err
 			}
+			server, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
 			client, proxy := net.Pipe()
-			relays.Go(func() { relayBackgroundPG(t, lifetime, proxy, dial, network, address) })
-			return client, nil
+			relays.Go(func() { relayBackgroundPG(t, lifetime, proxy, server) })
+			// The wire observer admits only a connection that reached the fixture's own address.
+			return relayedBackgroundConn{Conn: client, remote: server.RemoteAddr()}, nil
 		}
 	})
 	sent := &storetest.SentStatements{}
@@ -405,10 +410,20 @@ func backgroundPGStore(t *testing.T, database *store.Store) (*store.Store, *stor
 	return recorded, sent, pid, stop
 }
 
-func relayBackgroundPG(t *testing.T, lifetime context.Context, client net.Conn, dial func(context.Context, string, string) (net.Conn, error), network, address string) {
+type relayedBackgroundConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c relayedBackgroundConn) RemoteAddr() net.Addr { return c.remote }
+
+func relayBackgroundPG(t *testing.T, lifetime context.Context, client, server net.Conn) {
 	defer client.Close()
+	defer server.Close()
 	closeClient := context.AfterFunc(lifetime, func() { _ = client.Close() })
 	defer closeClient()
+	closeServer := context.AfterFunc(lifetime, func() { _ = server.Close() })
+	defer closeServer()
 	const cancelRequest = 80877102
 	const protocolMajor = 3
 	var startup [8]byte
@@ -419,13 +434,6 @@ func relayBackgroundPG(t *testing.T, lifetime context.Context, client net.Conn, 
 	if size < uint32(len(startup)) || code == cancelRequest || code>>16 != protocolMajor {
 		return
 	}
-	server, err := dial(lifetime, network, address)
-	if err != nil {
-		return
-	}
-	defer server.Close()
-	closeServer := context.AfterFunc(lifetime, func() { _ = server.Close() })
-	defer closeServer()
 	if _, err := server.Write(startup[:]); err != nil {
 		return
 	}
