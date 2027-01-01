@@ -416,9 +416,9 @@ func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *test
 	}
 }
 
-// A keyed create that landed but whose answer the route lost is done, and its row says that
-// Dispatch cannot name what it made or undo it.
-func TestCommandBarSaysSoOfACreateWhoseAnswerWasLost(t *testing.T) {
+// A keyed create keeps what it made in the transaction of its own write, so a create whose
+// answer the route lost still names the issue it filed, and its Undo closes that issue.
+func TestCommandBarNamesAndUndoesACreateWhoseAnswerWasLost(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
@@ -432,8 +432,16 @@ func TestCommandBarSaysSoOfACreateWhoseAnswerWasLost(t *testing.T) {
 	})
 	testserver.GoingWritesOf(w.Server).Put(losing)
 	w.PlannerCarriesOut(t, lastTryAtOnce)
-	if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "done" || row.Reason != going.GoingAnswerLostWordsForTest {
-		t.Fatalf("the create is %s %q, want done %q", row.State, row.Reason, going.GoingAnswerLostWordsForTest)
+	row := w.Reaches(t, path, "done").Plan.Rows[0]
+	made := w.Filed(t, "Ferry work")
+	if row.State != "done" || row.Reason != "" || row.Created != made.Key {
+		t.Fatalf("the create is %s %q and names %q, want done naming %s", row.State, row.Reason, row.Created, made.Key)
+	}
+	testserver.GoingWritesOf(w.Server).Put(routes)
+	w.RequireRunOffersUndo(t, path)
+	w.Undo(t, path, http.StatusOK)
+	if undone := w.Filed(t, "Ferry work"); undone.Status != "done" {
+		t.Fatalf("after the Undo %s is %s, want done", undone.Key, undone.Status)
 	}
 }
 

@@ -5,6 +5,7 @@ package going_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
@@ -84,6 +86,27 @@ func TestALostCallRowIsReportedPossiblyDoneAndNotSentAgain(t *testing.T) {
 	plan := c.W.ReadPlan(t, c.Path)
 	if row := plan.Rows[0]; row.State != "unknown" || row.Reason != apiMoveGoing.GoingRowUnknownWordsForTest || plan.State != "done" {
 		t.Fatalf("the plan reads %s with row %s (%q), want the row possibly done and the plan finished", plan.State, row.State, row.Reason)
+	}
+}
+
+// A call row keeps no landing in its route's write, so a call whose answer the route lost after
+// its commit is done, and its row says that Dispatch cannot name what it made or undo it.
+func TestACallRowWhoseAnswerWasLostAfterItsCommitSaysItCannotNameOrUndoIt(t *testing.T) {
+	t.Parallel()
+	const words = "The ferry is full."
+	c := startCommandCall(t, words)
+	routes, losing := testserver.GoingWritesOf(c.W.Server).Handler(), http.NewServeMux()
+	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		routes.ServeHTTP(httptest.NewRecorder(), r)
+		core.WriteErrorForTest(out, r, apicode.KeyCommitted, "the write landed, but Dispatch lost its answer")
+	})
+	testserver.GoingWritesOf(c.W.Server).Put(losing)
+	c.CarryOut(t, c.Step)
+	if made := c.Comments(t, words); made != 1 {
+		t.Fatalf("the call whose answer was lost made %d comments, want 1", made)
+	}
+	if row := c.W.ReadPlan(t, c.Path).Rows[0]; row.State != "done" || row.Reason != apiMoveGoing.GoingAnswerLostWordsForTest {
+		t.Fatalf("the call row is %s %q, want done %q", row.State, row.Reason, apiMoveGoing.GoingAnswerLostWordsForTest)
 	}
 }
 
