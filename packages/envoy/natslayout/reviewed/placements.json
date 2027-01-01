@@ -21,7 +21,8 @@
     "user": "catchup-answer",
     "account": "SERVING"
   },
-  { "step": "first-hold", "kind": "fanout", "user": "service", "account": "FANOUT" },
+  { "step": "first-hold", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "first-hold", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "listener", "user": "service", "account": "CLIENTS" },
@@ -47,6 +48,7 @@
     "user": "audit-drill-control",
     "account": "CLIENTS"
   },
+  { "step": "first-hold", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "first-hold", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
@@ -112,7 +114,8 @@
     "user": "catchup-answer",
     "account": "SERVING"
   },
-  { "step": "containment", "kind": "fanout", "user": "service", "account": "FANOUT" },
+  { "step": "containment", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "containment", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "containment", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "listener", "user": "service", "account": "CLIENTS" },
@@ -138,6 +141,7 @@
     "user": "audit-drill-control",
     "account": "CLIENTS"
   },
+  { "step": "containment", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
@@ -145,5 +149,56 @@
   { "step": "containment", "kind": "capture-read", "user": "capture-read", "account": "CLIENTS" },
   { "step": "containment", "kind": "role-service", "user": "role-service", "account": "CLIENTS" },
   { "step": "containment", "kind": "session", "user": "", "account": "CLIENTS" },
-  { "step": "containment", "kind": "static", "user": "", "account": "CLIENTS" }
+  { "step": "containment", "kind": "static", "user": "", "account": "CLIENTS" },
+  { "step": "native", "kind": "operator", "user": "operator-mailboxes", "account": "MAILBOXES" },
+  { "step": "native", "kind": "backup", "user": "backup-mailboxes", "account": "MAILBOXES" },
+  { "step": "native", "kind": "jsread", "user": "jsread-mailboxes", "account": "READER_MAILBOXES" },
+  { "step": "native", "kind": "operator", "user": "operator-roleleases", "account": "ROLELEASES" },
+  { "step": "native", "kind": "backup", "user": "backup-roleleases", "account": "ROLELEASES" },
+  {
+    "step": "native",
+    "kind": "jsread",
+    "user": "jsread-roleleases",
+    "account": "READER_ROLELEASES"
+  },
+  {
+    "step": "native",
+    "kind": "operator",
+    "user": "operator-rolesuccession",
+    "account": "ROLESUCCESSION"
+  },
+  {
+    "step": "native",
+    "kind": "backup",
+    "user": "backup-rolesuccession",
+    "account": "ROLESUCCESSION"
+  },
+  {
+    "step": "native",
+    "kind": "jsread",
+    "user": "jsread-rolesuccession",
+    "account": "READER_ROLESUCCESSION"
+  },
+  { "step": "native", "kind": "operator", "user": "operator-store", "account": "STORE" },
+  { "step": "native", "kind": "backup", "user": "backup-store", "account": "STORE" },
+  { "step": "native", "kind": "jsread", "user": "jsread-store", "account": "READER_STORE" },
+  { "step": "native", "kind": "session", "user": "", "account": "SESSION" },
+  { "step": "native", "kind": "catchup-answer", "user": "catchup-answer", "account": "CLIENTS" },
+  { "step": "native", "kind": "role-service", "user": "role-service", "account": "CLIENTS" },
+  { "step": "native", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
+  { "step": "native", "kind": "operator", "user": "service", "account": "CLIENTS" },
+  { "step": "native", "kind": "audit-read", "user": "service", "account": "CLIENTS" },
+  {
+    "step": "native",
+    "kind": "catchup-store",
+    "user": "catchup-store",
+    "account": "CATCHUP_STORE"
+  },
+  { "step": "native", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
+  { "step": "native", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "native", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
+  { "step": "native", "kind": "topology", "user": "service", "account": "TOPOLOGY" },
+  { "step": "native", "kind": "stepdown", "user": "stepdown", "account": "STEPDOWN" },
+  { "step": "native", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
+  { "step": "native", "kind": "static", "user": "", "account": "$G" }
 ]

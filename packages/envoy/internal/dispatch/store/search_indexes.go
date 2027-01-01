@@ -52,7 +52,7 @@ func (index SearchIndex) bm25() bool {
 
 var searchIndexesOfThePresent = []SearchIndex{
 	searchIndexOf("search_items_kind_written_at", `USING btree (kind, written_at DESC, id)`),
-	searchIndexOf(SearchAuthorIndex, `USING btree (((author ->> 'id'::text)))`),
+	searchIndexOf(SearchAuthorIndex, `USING btree (((author ->> 'id'::text)), written_at DESC)`),
 	searchIndexOf("search_items_name_bm25_issue", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'issue'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25_document", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'document'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25", `USING bm25 (((name || ''::text))) `+searchBM25ConfigOption+` WHERE (name <> ''::text)`),
@@ -75,7 +75,7 @@ const (
 // FilteredPassAuthorIDSQL is the id of a row's author in search_items as the filtered count pass's
 // author index holds it and as the pass tests it, so that the pass finds an author's items there. It
 // is the text of author ->> 'id' in another form, and the index serves no test of author ->> 'id'.
-// Beside an index on the author alone (search_items_author), a word count of one author and one kind
+// Beside an index on the author and the time (search_items_author), a word count of one author and one kind
 // reads that index and the words' index together. PostgreSQL ANDs no two bitmaps that share a
 // condition, and the words' index tests the kind, so a count that took this index for the author would
 // leave out one of the two.
@@ -170,15 +170,24 @@ type SearchIndexBuildResult struct {
 	Outcome SearchIndexBuildOutcome
 }
 
+// BuildSearchIndexes builds the search indexes outside schema migrations: over 3.84 GB of text in
+// 696,000 rows, their measured builds took 18 min 22 s. It builds and drops on one connection,
+// which it closes once it has held its key, and its lock watch takes a second one of the same pool.
+//
 // BuildSearchIndexes returns completed builds and swaps in build order, including those completed
 // before an error. Unchanged indexes and leftover-only cleanup have no result.
+//
+// Keep every concurrent build but the meaning graphs' serial: pg_textsearch 1.5.1's parallel build
+// has defects of its own with HOT chains and with partial indexes, and a parallel build asks the host
+// for a shared-memory segment that a container's 64 MB /dev/shm refuses.
 func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResult, error) {
 	return s.buildSearchIndexes(ctx, SearchIndexes())
 }
 
-// BuildSearchIndexesInStep builds small search indexes and drops none, since a concurrent drop
-// can wait behind a transaction. It leaves an INVALID leftover and each change of a definition,
-// whose swap ends in a drop, to the background pass and returns ErrIndexBuildDeferred.
+// BuildSearchIndexesInStep builds small search indexes and drops none, because a concurrent drop
+// can wait behind any open transaction that read the table. It leaves an INVALID leftover and each
+// change of a definition, whose swap ends in a drop, to the background pass and returns
+// ErrIndexBuildDeferred. Small-table boot and migrate call it.
 func (s *Store) BuildSearchIndexesInStep(ctx context.Context) ([]SearchIndexBuildResult, error) {
 	return s.buildSearchIndexesWith(ctx, searchIndexes, true)
 }
@@ -463,7 +472,7 @@ func (s *Store) swapSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgm
 func (s *Store) dropSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, name string) error {
 	started := time.Now()
 	slog.Info(searchIndexDroppingLine, "index", name)
-	if err := locking.ExecIndexDrop(ctx, conn, pgmigrate.IndexDrop{Name: "search index " + name, Index: name}, nil); err != nil {
+	if err := locking.ExecIndexDrop(ctx, conn, pgmigrate.IndexDrop{Name: "search index " + name, Index: name}); err != nil {
 		return backgroundGiveWay(err)
 	}
 	slog.Info(searchIndexDroppedLine, "index", name, "took", time.Since(started).String())

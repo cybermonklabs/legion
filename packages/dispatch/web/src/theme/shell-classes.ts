@@ -13,7 +13,6 @@ export const textSecondaryOnCanvas = "text-ink-secondary";
 export const textSecondaryOnSurface = "text-ink-secondary";
 export const textMutedOnSurface = "text-ink-muted";
 export const textMutedOnSurfaceMuted = "text-ink-muted-strong";
-export const disclosureButtonText = "text-ink-disabled hover:text-ink-secondary";
 export const textMutedHoverToSecondary = "text-ink-muted hover:text-ink-secondary";
 export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
@@ -21,7 +20,6 @@ export const borderStrong = "border-line-strong";
 export const focusVisibleRing = "focus-visible:ring-focus";
 export const pressClearance = "xl:any-pointer-coarse:gap-y-6";
 export const pressClearanceMore = "xl:any-pointer-coarse:has-[[data-layout-more]]:gap-y-6";
-export const pressClearanceMoreAcross = "xl:any-pointer-coarse:has-[[data-layout-more]]:gap-x-6";
 export const pressClearanceAroundMore =
   "xl:any-pointer-coarse:has-[[data-layout-more]]:gap-y-2 xl:any-pointer-coarse:has-[[data-layout-more]]:py-1";
 export const pressClearanceAbove = "xl:any-pointer-coarse:pt-3";

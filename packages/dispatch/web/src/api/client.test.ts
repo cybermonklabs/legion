@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
+import {
+  type CommentRead,
+  type MessageRead,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  type Sleep,
+  sleep,
+} from "@legion/contracts";
 
 import { spyOnRum } from "../__tests__/first-screen-timing";
 import { runningPage } from "../__tests__/running-page";
@@ -18,7 +24,7 @@ import {
   type UploadImplementation,
 } from "./client";
 import { dispatchNow } from "./dispatch-clock";
-import type { CommentRead, MessageRead } from "./types";
+import { webSocketParameters } from "./request-context";
 
 function noRoute(method: string, path: string): Response {
   return Response.json(
@@ -496,7 +502,7 @@ test("aborting a read stops forwarding slices already buffered by the browser", 
 
 const CAPABILITIES = "document-delete,send-at-commit,unsubscribe-request";
 
-test("every request names the page build and each web capability", async () => {
+test("every request names the page build, its browser, its tab, its purpose and each web capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
@@ -523,14 +529,20 @@ test("every request names the page build and each web capability", async () => {
     expect(
       [...stub.requests.map((request) => request.init), ...uploads].map((init) => {
         const headers = new Headers(init?.headers);
-        return [headers.get("Dispatch-Web-Build"), headers.get("Dispatch-Web-Capabilities")];
+        return [
+          ...["Build", "Browser", "Tab", "Read"].map((name) => headers.get(`Dispatch-Web-${name}`)),
+          headers.get("Dispatch-Web-Capabilities"),
+        ];
       })
-    ).toEqual([
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-    ]);
+    ).toEqual(
+      ["initial", "write", "write", "write"].map((read) => [
+        "/assets/index-current.js",
+        webSocketParameters().web_browser,
+        webSocketParameters().web_tab,
+        read,
+        CAPABILITIES,
+      ])
+    );
   } finally {
     script.remove();
   }

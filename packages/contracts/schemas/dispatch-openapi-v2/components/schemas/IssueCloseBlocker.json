@@ -1,6 +1,13 @@
 {
   "additionalProperties": false,
   "properties": {
+    "checks": {
+      "description": "The check and delivery for each outstanding result at a delivered merge.",
+      "items": {
+        "$ref": "#/components/schemas/IssueCloseCheckDelivery"
+      },
+      "type": "array"
+    },
     "count": {
       "minimum": 0,
       "type": "integer"

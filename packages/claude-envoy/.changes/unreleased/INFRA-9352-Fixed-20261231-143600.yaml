@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  When a Claude Code or Codex session subscribes to a topic and unsubscribes from it shortly after,
+  or the other way round, the newer request now always wins. Before, both went to Envoy at the same
+  time, so a slow older one could bring a removed topic back or take away one that was just
+  subscribed again. While Envoy does not answer, a request now first waits for the session's earlier
+  one, so it can take longer to fail.
+time: 2026-12-31T14:36:00Z
+custom:
+  Issue: INFRA-9352

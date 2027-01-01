@@ -80,9 +80,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	}
 	st.finishSlots()
 	st.letClose()
-	for _, event := range st.published {
-		s.events.Publish(event)
-	}
+	s.events.PublishAt(ledger.committedAt, st.published...)
 	st.reconciliation.logWritten(s, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
@@ -153,17 +151,14 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 			closedIssue:      st.issueClosed,
 			settlement:       true,
 			places:           st.places,
-			deferBlockIndex:  true,
+			index:            indexUnlessLarge,
 			keptEditor:       keptEditor,
 			staged:           &st.staged,
 		})
 		if writeErr != nil {
 			return false, writeErr
 		}
-		if err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture); err != nil {
-			return false, err
-		}
-		if err := s.settleSeams.afterVersionWrite(room); err != nil {
+		if err := s.serviceSeams.runAfterSettleVersionWrite(room, deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture)); err != nil {
 			return false, err
 		}
 		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {
@@ -177,7 +172,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		if err := st.stateCopiesAndReadability(ctx, at, graphstore.LatestEvent); err != nil {
 			return false, err
 		}
-		if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, &result.version); err != nil {
+		if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, &result); err != nil {
 			return false, err
 		}
 	} else if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, nil); err != nil {
@@ -216,31 +211,31 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	return versioning, nil
 }
 
-func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, offsets []pmdoc.BlockOffset, written *model.Version) ([]graphstore.Uncaused, bool, error) {
+func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, offsets []pmdoc.BlockOffset, written *versionWriteResult) ([]graphstore.Uncaused, bool, error) {
 	s := st.service
 	opened := mentions.QuestionsNamed(maps.Keys(st.reconciliation.opened))
-	deferred := len(offsets) > s.blockIndexBound
-	if written != nil && !deferred || !mentions.CitesQuestion(markdown, s.origins, opened) {
+	if written != nil && !written.leftBlocks || !mentions.CitesQuestion(markdown, s.origins, opened) {
 		return nil, false, nil
 	}
 	var stated []graphstore.Uncaused
-	version := written
-	if version == nil {
+	version, left := &st.latest.Version, true
+	if written != nil {
+		version = &written.version
+	} else {
 		if st.latest.Number == 0 || !st.latest.holds(markdown) {
 			return nil, false, nil
 		}
-		version = &st.latest.Version
 		if err := oweDocumentIndex(ctx, st.tx, st.room, s.markingRule); err != nil {
 			return nil, false, err
 		}
 		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
-		_, indexed, err := s.indexDocument(ctx, st.tx, st.room, version.Number, version.CreatedAt, markdown, rendered, &st.reconciliation.sources, true)
+		index, err := s.indexDocument(ctx, st.tx, st.room, version.Number, version.CreatedAt, markdown, rendered, &st.reconciliation.sources, indexUnlessLarge)
 		if err != nil {
 			return nil, false, fmt.Errorf("index version %d of %s, whose text cites a question its settlement opened: %w", version.Number, st.room, err)
 		}
-		stated = append(stated, indexed)
+		stated, left = append(stated, index.stated), index.left
 	}
-	if deferred {
+	if left {
 		links, err := st.indexCitingBlocks(ctx, *version, markdown, offsets, slices.Sorted(maps.Values(st.reconciliation.opened)))
 		if err != nil {
 			return nil, false, err

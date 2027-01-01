@@ -91,7 +91,7 @@ func newInProcessRigOn(t *testing.T, cluster *testnats.Cluster, options ...bus.C
 	t.Cleanup(client.Close)
 	harness := newListenerDeliveryHarness(t)
 	delivery := harness.config
-	delivery.forwardRole = startRoleForward(client, clock.Real())
+	delivery.forwardRole = startRoleForward(client, clock.Real(), servesEachRole)
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -349,7 +349,7 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	clk := clocktest.New(time.Unix(0, 0))
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
-	firstForwardOnClock := startRoleForward(rig.d.client, clk)
+	firstForwardOnClock := startRoleForward(rig.d.client, clk, servesEachRole)
 	rig.d.delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {

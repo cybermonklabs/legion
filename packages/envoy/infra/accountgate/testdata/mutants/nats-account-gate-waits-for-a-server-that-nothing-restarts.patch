@@ -1,0 +1,14 @@
+# nats-account-gate-waits-for-a-server-that-nothing-restarts: the deploy waits for a server that still runs the file before a way back below the partition, until the time of a roll is over.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForNoServerThatNothingRestarts
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -109,7 +109,7 @@
+ 			s.lack = reverts
+ 		case gets && away:
+ 			s.lack = comesBack
+-		case gets && (inRoll(hub, i) || pod.DeletionTimestamp != nil):
++		case gets:
+ 			s.lack = rolls
+ 		default:
+ 			s.lack = lags

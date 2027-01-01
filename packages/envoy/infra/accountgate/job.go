@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -29,10 +30,11 @@ const (
 	longPause   = 5 * time.Second
 	logBound    = 1 << 20
 	podUser     = 65532
+	container   = "compare"
 )
 
 // Job is where and as whom the comparison's Job runs. Image holds envoy-infra of this release or a later
-// one, and PodLabels are what lets the pod reach the servers' monitoring port.
+// one and is pinned by digest, and PodLabels are what lets the pod reach the servers' monitoring port.
 type Job struct {
 	Namespace, ServiceAccount, Image string
 	PodLabels                        map[string]string
@@ -52,7 +54,7 @@ func (j Job) object(hub Hub) *batchv1.Job {
 			},
 			Volumes: []corev1.Volume{{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
 			Containers: []corev1.Container{{
-				Name: "compare", Image: j.Image,
+				Name: container, Image: j.Image,
 				Command: []string{"envoy-infra", command, "--namespace", hub.Namespace, "--statefulset", hub.StatefulSet, "--service", hub.Service},
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("256Mi")},
@@ -68,7 +70,11 @@ func (j Job) object(hub Hub) *batchv1.Job {
 	}}
 }
 
-var errJobBound = fmt.Errorf("the Job of the comparison did not end within %s", jobBound)
+var notYetStarted = []string{"", "ContainerCreating", "PodInitializing"}
+
+const statusLost = "ContainerStatusUnknown"
+
+var errJobBound = fmt.Errorf("no look within %s has found that the Job of the comparison has ended", jobBound)
 
 func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	at := fmt.Sprintf("the Job %s/%s", g.request.Job.Namespace, JobName)
@@ -95,7 +101,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("remove %s of an earlier deploy: %w", at, err)
 	}
-	job, err := jobs.Create(bounded, g.request.Job.object(g.request.Hub), metav1.CreateOptions{FieldManager: fieldManager})
+	job, err := jobs.Create(bounded, g.request.Job.comparison(g.request.Hub, g.request.Stores), metav1.CreateOptions{FieldManager: fieldManager})
 	if err != nil {
 		return "", fmt.Errorf("start %s: %w", at, kubeclient.WithoutAddress(err))
 	}
@@ -106,7 +112,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 			err = fmt.Errorf("remove %s: %w", at, failed)
 		}
 	}()
-	ended := batchv1.JobCondition{}
+	ended, seen := batchv1.JobCondition{}, trouble{}
 	err = g.until(bounded, func() (done bool, err error) {
 		now, err := jobs.Get(bounded, JobName, metav1.GetOptions{})
 		if err != nil {
@@ -116,6 +122,9 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 			return false, errors.New("another deploy replaced it")
 		}
 		ended, done = kubeclient.EndOf(now)
+		if pods, err := kubeclient.PodsOf(bounded, g.client, job); err == nil && len(pods) > 0 {
+			seen = troubleOf(pods[0], seen)
+		}
 		return done, nil
 	})
 	if err != nil {
@@ -123,13 +132,36 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	}
 	output, err := g.logOf(bounded, job)
 	if err != nil {
-		return "", fmt.Errorf("the output of %s, which ended as %s: %w", at, ended.Type, err)
+		return "", fmt.Errorf("the output of %s, which ended as %s: %w%s", at, ended.Type, err, seen.text)
 	}
 	digest, findings := resultOf(output)
 	if ended.Type == batchv1.JobComplete && digest != "" {
 		return digest, nil
 	}
-	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result", at, ended.Type, ended.Reason)))
+	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result%s", at, ended.Type, ended.Reason, seen.text)))
+}
+
+type trouble struct{ container, text string }
+
+func troubleOf(pod corev1.Pod, earlier trouble) trouble {
+	for _, status := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		state, ended := status.State, status.State.Terminated
+		switch {
+		case status.Name == earlier.container && (state.Running != nil || ended != nil && ended.ExitCode == 0):
+			earlier = trouble{}
+		case state.Waiting != nil && !slices.Contains(notYetStarted, state.Waiting.Reason):
+			return trouble{status.Name, fmt.Sprintf(". Its container %s does not start: %s", status.Name, state.Waiting.Reason)}
+		case ended != nil && ended.ExitCode != 0 && (ended.Reason != statusLost || earlier.container == ""):
+			return trouble{status.Name, fmt.Sprintf(". Its container %s ended with the code %d: %s", status.Name, ended.ExitCode, ended.Reason)}
+		}
+	}
+	return earlier
+}
+
+func hasOutput(pod corev1.Pod) bool {
+	return !slices.ContainsFunc(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+		return status.Name == container && status.State.Waiting != nil
+	})
 }
 
 func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
@@ -137,13 +169,13 @@ func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
 	if err != nil {
 		return "", kubeclient.WithoutAddress(err)
 	}
-	if len(pods) == 0 {
+	if !slices.ContainsFunc(pods, hasOutput) {
 		return "", nil
 	}
 	if len(pods) > 1 {
 		return "", errors.New("the Job has more than one pod")
 	}
-	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{}).Stream(ctx)
+	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{Container: container}).Stream(ctx)
 	if err != nil {
 		return "", kubeclient.WithoutAddress(err)
 	}
@@ -156,20 +188,28 @@ func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
 }
 
 func (g gate) until(ctx context.Context, done func() (bool, error)) error {
+	var refused error
+	ended := func() error {
+		if refused == nil {
+			return context.Cause(ctx)
+		}
+		return fmt.Errorf("%w. The last try failed: %w", context.Cause(ctx), refused)
+	}
 	for pause := firstPause; ; pause = min(2*pause, longPause) {
 		over, err := done()
-		switch {
-		case ctx.Err() != nil:
-			return context.Cause(ctx)
-		case over || err != nil && !passing(err):
+		if err != nil && ctx.Err() != nil {
+			return ended()
+		}
+		if over || err != nil && !passing(err) {
 			return err
 		}
+		refused = err
 		if g.clock.Sleep(ctx, pause) != nil {
-			return context.Cause(ctx)
+			return ended()
 		}
 	}
 }
 
 func passing(err error) bool {
-	return apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) || apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err)
+	return kubeclient.Unanswered(err) || apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) || apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err)
 }

@@ -3,12 +3,9 @@
 package core
 
 import (
-	"context"
 	"crypto/cipher"
 
 	"net/http"
-
-	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,21 +24,7 @@ func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }
 
 var ApiRouteTagsItsAnswersForTest = ApiRoute.TagsItsAnswers
 
-const AsOfCallerForTest = AsOfCallerForAPI
-
-const AsOfMemberReadsForTest = AsOfMemberReadsForAPI
-
 var AttachEventTreesForTest = AttachEventTrees
-
-func BindRequestKeyRecoveryForTest[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
-	return BindRequestKeyRecovery[T](ctx, tx, point)
-}
-
-const CallerAuthorForTest = CallerAuthorForAPI
-
-const CallerIssueCloserForTest = CallerIssueCloserForAPI
-
-const CallerIssueCreatorForTest = CallerIssueCreatorForAPI
 
 func CallerKindFactsAuthForTest(v *CallerKindFacts) string { return v.Auth }
 
@@ -85,26 +68,6 @@ func CallerKindFactsSocketGateForTest(v *CallerKindFacts) func(s *Server, next h
 	return v.SocketGate
 }
 
-const CallerPageOrBrokerTokenForTest = callerPageOrBrokerToken
-
-const CallerProjectControllerForTest = CallerProjectControllerForAPI
-
-const CallerSettingsForTest = CallerSettingsForAPI
-
-const CallerSignInApproveForTest = CallerSignInApproveForAPI
-
-const CallerSignInPersonForTest = CallerSignInPersonForAPI
-
-const CallerSubscriptionRemoverForTest = CallerSubscriptionRemoverForAPI
-
-const CallerTaskExecutionDaemonForTest = CallerTaskExecutionDaemonForAPI
-
-const CallerTaskReleaseForTest = CallerTaskReleaseForAPI
-
-const CallerThePersonForTest = CallerThePersonForAPI
-
-const CallerUndeclaredForTest = CallerUndeclaredForAPI
-
 const CanonicalWriteValueHeaderForTest = canonicalWriteValueHeader
 
 func CloseCheckReadRefusalForTest(v *CloseCheckRead) error { return v.Refusal }
@@ -130,13 +93,9 @@ type EventListOptionsFieldsForTest struct {
 	Limit      int
 }
 
-var GzipListAnswerForTest = gzipListAnswer
-
 func HeldRequestKeyStatusForTest(v *HeldRequestKey) **int { return &v.Status }
 
 var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess
-
-type IdRouteForTest = IdRoute
 
 var IfNoneMatchMatchesForTest = IfNoneMatchMatches
 
@@ -150,9 +109,9 @@ func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { retur
 
 const KeyedBookkeepingForTest = KeyedBookkeeping
 
-const KindLogForTest = KindLogForAPI
+var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
 
-const KindStreamForTest = KindStreamForAPI
+type LegionOutageInputForTest = LegionOutageInput
 
 const MaxEventIDsForTest = MaxEventIDs
 
@@ -186,6 +145,10 @@ type ReceivingBodiesForTest = ReceivingBodies
 
 var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
 
+var RecoveryHandleBindForTest = RecoveryHandle[RunReportRecovery].Bind
+
+func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
+
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
@@ -211,10 +174,6 @@ var RouteRegistryDeclarationsForTest = (*routeRegistry).declarations
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 
 type RunReportRecoveryForTest = RunReportRecovery
-
-type CommentRecoveryForTest = CommentRecovery
-
-type UploadRecoveryForTest = UploadRecovery
 
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 

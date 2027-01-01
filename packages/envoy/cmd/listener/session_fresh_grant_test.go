@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -46,7 +47,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 		outcome, refusal, unlock := delivery.consumerFor(ctx, nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
+		}, store.InterestPlan{Topics: []string{contracts.LegacyAgentSubject(sessionID)}}, nil, sessionAsked{})
 		unlock()
 		return refusal, outcome
 	}

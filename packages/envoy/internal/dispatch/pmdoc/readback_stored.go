@@ -22,6 +22,10 @@ func (s storedReading) misread() misread {
 }
 
 func storedMisread(doc *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
+	return misreadAsWritten(doc, asWritten(doc), markdown, kept)
+}
+
+func misreadAsWritten(doc, written *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
 	read, err := readKept(doc, markdown, kept)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
@@ -29,7 +33,6 @@ func storedMisread(doc *Node, markdown string, kept *WrittenReadBack) (reading s
 		}
 		return storedReading{}, nil, err
 	}
-	written := asWritten(doc)
 	reading = storedReading{read: read, difference: readDifference(written, read.Tree, skip{})}
 	if reading.difference != "" {
 		reading.found = misreads(written, read.Tree, skip{})

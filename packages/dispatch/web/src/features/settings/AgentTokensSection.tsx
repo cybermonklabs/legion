@@ -28,7 +28,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
-import { endedWithoutVerdict, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
@@ -97,6 +97,9 @@ export function AgentTokensSection(): ReactNode {
   const [newTokenOpen, setNewTokenOpen] = useState(false);
   /** The id of the token whose dialog is open. */
   const [editing, setEditing] = useState<string>();
+  const editOpener = useRef<HTMLElement>(null);
+  const section = useRef<HTMLElement>(null);
+  const newTokenButton = useRef<HTMLButtonElement>(null);
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
   /** The first line of the panel that shows a new token's value. */
   const shownHeading = useRef<HTMLHeadingElement>(null);
@@ -312,7 +315,8 @@ export function AgentTokensSection(): ReactNode {
     copy(shownToken.token);
   };
   const actions: TokenActions = {
-    edit: (token) => {
+    edit: (token, opener) => {
+      editOpener.current = opener;
       // An Edit dialog opens on no refusal of an earlier one; a change still out stays out, and
       // holds this dialog's Save and boxes until it is answered, as one change at a time is made.
       if (!setTokenScopes.isPending) setTokenScopes.reset();
@@ -330,6 +334,14 @@ export function AgentTokensSection(): ReactNode {
     revoking: revokeToken.isPending,
   };
   const edited = tokens.data?.find((token) => token.id === editing);
+  const editFocusReturn = (id: string): HTMLElement | undefined => {
+    if (editOpener.current?.isConnected) return undefined;
+    return (
+      section.current?.querySelector<HTMLElement>(`[data-edit-token="${CSS.escape(id)}"]`) ??
+      newTokenButton.current ??
+      undefined
+    );
+  };
   const scopesFailure =
     edited === undefined || !setTokenScopes.isError || setTokenScopes.variables?.id !== edited.id
       ? undefined
@@ -341,6 +353,7 @@ export function AgentTokensSection(): ReactNode {
         );
   const callerRefusal = me.isError
     ? {
+        error: me.error,
         message: CALLER_UNREAD,
         onRetry: () => me.refetch(),
         retrying: me.isFetching,
@@ -362,15 +375,17 @@ export function AgentTokensSection(): ReactNode {
   );
   const mintRefusal = (retryable: boolean) => {
     if (!createToken.isError) return undefined;
-    const { error } = createToken;
+    const doubted =
+      retryable || projectRefusalMessage !== undefined
+        ? undefined
+        : doubtedNote(
+            createToken.error,
+            "the new agent token",
+            "made",
+            "Create token sends what the form shows now."
+          );
     return {
-      message:
-        !retryable && projectRefusalMessage === undefined && endedWithoutVerdict(error)
-          ? stoppedWriteNote("the new agent token", "made", {
-              anew: "Create token sends what the form shows now.",
-              stopped: error,
-            })
-          : mintFailure.message,
+      message: doubted ?? mintFailure.message,
       onRetry: retryable && mintFailure.retryable ? createToken.retry : undefined,
       retrying: createToken.isPending,
     };
@@ -378,7 +393,7 @@ export function AgentTokensSection(): ReactNode {
   const refusedMint = newTokenOpen ? undefined : mintRefusal(true);
 
   return (
-    <section aria-labelledby="agent-tokens-heading">
+    <section aria-labelledby="agent-tokens-heading" ref={section}>
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="agent-tokens-heading">
@@ -388,7 +403,7 @@ export function AgentTokensSection(): ReactNode {
             Create a token for an agent you run. Its writes are attributed to you.
           </p>
         </div>
-        <Button onClick={() => setNewTokenOpen(true)} variant="primary">
+        <Button onClick={() => setNewTokenOpen(true)} ref={newTokenButton} variant="primary">
           New token
         </Button>
       </div>
@@ -462,6 +477,7 @@ export function AgentTokensSection(): ReactNode {
       {tokens.isError ? (
         <div className="mt-6">
           <QueryError
+            error={tokens.error}
             message="Couldn't load agent tokens."
             onRetry={() => tokens.refetch()}
             retrying={tokens.isFetching}
@@ -526,6 +542,7 @@ export function AgentTokensSection(): ReactNode {
           ) : checkingReplacement ? (
             projects.isError ? (
               <QueryError
+                error={projects.error}
                 message="Could not check the token's projects."
                 onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
@@ -563,7 +580,7 @@ export function AgentTokensSection(): ReactNode {
                   revoking them.
                 </p>
               ) : null}
-              <ul className="space-y-2 xl:any-pointer-coarse:space-y-4">
+              <ul className="space-y-2 xl:any-pointer-coarse:space-y-6">
                 {replaceable.map((token) => {
                   const made = new Date(token.created_at).toLocaleString();
                   return (
@@ -633,6 +650,7 @@ export function AgentTokensSection(): ReactNode {
               />
             )
           }
+          restoreFocusTo={() => editFocusReturn(edited.id)}
           saving={setTokenScopes.isPending}
           token={edited}
         />

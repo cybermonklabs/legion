@@ -51,6 +51,7 @@ type liveWrite struct {
 	actor              *model.Actor
 	edited             bool
 	addedAskBlockIDs   map[string]struct{}
+	newAskBlockIDs     map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
 	loss               *lossCheck
@@ -553,7 +554,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 	}
 	fork, err := buildFork(write.clientID, loaded.Update)
 	if err != nil {
-		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
+		s.failRoomOf(store.RoomAttemptFrom(ctx), write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return preloadedEdit{}, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	s.commitHooks.coldForkDecoded(write.artifactID)
@@ -563,7 +564,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) error {
 	err = clientEndedLoad(ctx, err)
 	if blamesDocument(err) {
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 	}
 	return editLoadError(err)
 }
@@ -641,7 +642,7 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 }
 
 func (w *liveWrite) storedRendering() renderedTree {
-	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
+	return renderedTree{tree: w.rendered.Tree, token: w.rendered.Token, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
 }
 
 func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {

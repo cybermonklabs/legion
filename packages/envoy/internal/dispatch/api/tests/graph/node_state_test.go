@@ -186,7 +186,7 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 		return node.State
 	}
 
-	lens := premortem("alice's pre-mortem", rig.Post("/lenses", map[string]any{
+	lens := premortem("alice's pre-mortem", rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The cache holds stale reads."},
 	}, "alice"))
 	finding := lens.Findings[0]
@@ -204,7 +204,7 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 	requireNodeState(t, rig.Handler, finding.Address, graphstore.StateLive)
 	requireNodeState(t, rig.Handler, held.Address, graphstore.StateSettled)
 
-	own := premortem("bob's own pre-mortem", asToken(bobToken, bobSession, http.MethodPost, routes.Under(rig.Issue, "/lenses"), map[string]any{
+	own := premortem("bob's own pre-mortem", asToken(bobToken, bobSession, http.MethodPost, routes.Lenses(rig.Issue), map[string]any{
 		"on": rig.Spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The bill doubles."},
 	}))
 	before = apitest.StateTupleCount(t, rig.Database)
@@ -228,7 +228,7 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 		t.Fatalf("bob's own lens reads %s after he marked it overtaken", state)
 	}
 
-	hiding := premortem("alice's pre-mortem holding a risk she reserves for herself", rig.Post("/lenses", map[string]any{
+	hiding := premortem("alice's pre-mortem holding a risk she reserves for herself", rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The index drifts."},
 	}, "alice"))
 	reserved := rig.Post("/risks", map[string]any{
@@ -300,8 +300,8 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 		"kind": graphstore.TupleTriggeredBy, "action": "append", "to": own.Address,
 	}, "alice"), lens.Address)
 	apitest.RequireGoneRefused(t, "a lens invoked on the gone risk",
-		rig.Post("/lenses", map[string]any{"on": held.Address, "kind": "trade-off"}, "alice"), held.Address)
-	apitest.RequireRefusedNaming(t, "a lens triggered by the gone lens", rig.Post("/lenses", map[string]any{
+		rig.PostLens(map[string]any{"on": held.Address, "kind": "trade-off"}, "alice"), held.Address)
+	apitest.RequireRefusedNaming(t, "a lens triggered by the gone lens", rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": "trade-off", "triggered_by": lens.Address,
 	}, "alice"), http.StatusNotFound, "NOT_FOUND")
 	if nodes, tuples := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf); nodes != lenses || tuples != lensTuples {

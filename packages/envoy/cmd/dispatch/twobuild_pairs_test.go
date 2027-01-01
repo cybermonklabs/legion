@@ -36,7 +36,7 @@ func (b *twoBuilds) beginTableCopy(t *testing.T, table string) {
 func openReleaseBeforeBuild(t *testing.T) previousBuild {
 	t.Helper()
 	build := openPreviousBuild(t)
-	if _, current := twoBuildCurrentSource(t); build.commit == current {
+	if !build.earlier {
 		t.Skip("this lane uses the head as both builds; the case needs the release before")
 	}
 	return build
@@ -73,7 +73,7 @@ func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit strin
 
 func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable {
 	t.Helper()
-	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
+	if build.earlier {
 		return currentTwoBuildExecutable(t)
 	}
 	current := unstampedTwoBuildExecutable(t, "same-source-pair")

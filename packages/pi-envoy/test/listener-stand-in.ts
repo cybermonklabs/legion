@@ -176,7 +176,10 @@ export const natsState = {
   presented: [] as string[],
   timeline: [] as string[],
   closedNames: [] as string[],
-  connections: [] as { readonly close: () => Promise<void> }[],
+  connections: [] as {
+    readonly close: () => Promise<void>;
+    readonly reconnect: () => Promise<void>;
+  }[],
   failConnects: 0,
   failError: (): unknown => new errors.ConnectionError("connection refused"),
   closeError: undefined as Error | undefined,
@@ -434,7 +437,7 @@ export function responseWithRegistration(
   const { url, method } = callOf(input, init);
   const path = url.pathname;
   const written =
-    (method === "POST" || method === "PATCH") && path.startsWith("/api/v1/")
+    (method === "POST" || method === "PATCH") && /^\/api\/v[12]\//.test(path)
       ? leastAnswerFor(method, path)
       : undefined;
   if (written !== undefined) {

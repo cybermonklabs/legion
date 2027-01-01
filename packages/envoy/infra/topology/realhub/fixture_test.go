@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	command "github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -104,6 +105,15 @@ type hub struct {
 
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
+	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate)
+	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
+		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
+	}, nil)
+	return h
+}
+
+func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool) *hub {
+	t.Helper()
 	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
 	t.Cleanup(h.http.CloseIdleConnections)
@@ -112,7 +122,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	h.keys = filepath.Join(h.dir, "keys")
 	require.NoError(t, os.Mkdir(h.keys, 0o700))
 	require.NoError(t, keys.WriteSeeds(h.keys))
-	seededGrant := natsgrant.Topology()
+	seededGrant := topologyGrant
 	if cutConsumerCreate {
 		before := len(seededGrant.Publish)
 		seededGrant.Publish = slices.DeleteFunc(seededGrant.Publish, func(subject string) bool {
@@ -731,6 +741,10 @@ var defaultDurables = map[string][]string{
 	"ENVOY_CI_COPIES":   {"dispatch-ci"},
 	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
 	intakeStream:        {githubDurable, slackDurable},
+	"KV_envoy_fanout": {
+		"fanout-rows-0", "fanout-rows-1", "fanout-rows-2", "fanout-rows-3",
+		"fanout-rows-4", "fanout-rows-5", "fanout-rows-6", "fanout-rows-7",
+	},
 }
 
 func (h *hub) settle(t *testing.T) {
@@ -809,7 +823,7 @@ func (h *hub) topology(t *testing.T, word string, id identity, extra ...string) 
 
 func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, extra ...string) result {
 	t.Helper()
-	args := []string{"topology", word, "--servers", strings.Join(servers, ",")}
+	args := []string{"topology", word, "--set", "one", "--servers", strings.Join(servers, ",")}
 	if id.seeded {
 		args = append(args, "--seed-file", h.seeds[id.name])
 	} else {
@@ -820,7 +834,7 @@ func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(st
 
 func (h *hub) topologyAdmission(t *testing.T, word, tokenFile, wait string, stderrLine func(string)) result {
 	t.Helper()
-	args := []string{word, "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
+	args := []string{word, "--set", "one", "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
 	var got result
 	synctest.Test(t, func(t *testing.T) {
 		var stdout bytes.Buffer

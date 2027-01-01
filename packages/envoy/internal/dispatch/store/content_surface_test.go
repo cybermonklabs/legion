@@ -1,18 +1,20 @@
+//go:build testhooks
+
 package store
 
 import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func init() {
@@ -46,9 +48,9 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 	}
 	for _, family := range []contentCatalogFamily{
 		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
-		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_result_retractions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
+		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_ins", "check_result_retractions", "check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
 		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_room_state", "document_block_versions", "document_edit_notices", "embedding_window_states", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
-		{"fixed-post-parents", []string{"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
+		{"fixed-post-parents", []string{"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "text_editions", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
 		{"retained-issue-history-markers", []string{"search_text_versions_spec"}, contentSeedOverrides, nil, "A spec-vector marker takes the project of its exact issue history row, and no request changes that row's project.", ""},
 		{"copied-document-and-post-history", []string{"doc_checkpoints", "doc_snapshots", "doc_updates", "outbox_role_copy_expiries", "post_body_history", "project_access_changes"}, contentSeedOverrides, nil, "Document checkpoints, snapshots and updates retain the document protection stamped with their stored bytes; body history retains its post protection, and event-derived rows follow the event's immutable copied home, not a later source move.", ""},
 		{"command-runs-and-plans", []string{"going_events", "going_plan_landings", "going_plan_rows", "going_plans", "going_requests", "going_run_events", "going_run_steps", "going_runs"}, contentSeedOverrides, moveContentCatalogRuns, "", ""},
@@ -187,7 +189,9 @@ var contentOldAssignments = map[string]string{
 	"ask_rewrites":                 "reason = 'writer update'",
 	"asks":                         "question = question || ' writer update', options = options, multiple = multiple, urgency = urgency, edited_at = now()",
 	"broadcasts":                   "body = body || ' writer update'",
+	"check_ins":                    "prompt = 'writer update'",
 	"check_result_retractions":     "reason = reason || ' writer update'",
+	"check_result_supersessions":   "reason = reason || ' writer update'",
 	"check_results":                "observed = observed || ' writer update'",
 	"check_state_serials":          "serial = serial + 1",
 	"check_state_sets":             "checks = array_append(checks, 'writer update')",
@@ -276,6 +280,7 @@ var contentOldAssignments = map[string]string{
 	"spec_check_results":           "attestation = attestation || '{\"writer_update\":true}'::jsonb",
 	"spec_check_run_reads":         "read_at = read_at + interval '1 microsecond'",
 	"spec_sources":                 "branch = 'updated-branch'",
+	"text_editions":                "at = now()",
 	"user_agent_pin":               "pinned_at = pinned_at + interval '1 microsecond'",
 	"user_agent_read":              "read_through = read_through + interval '1 microsecond'",
 	"user_agent_reply_read":        "reply_id = '55000000-0000-4000-8000-000000000001'",
@@ -337,7 +342,7 @@ func moveContentConversationDocument(t *testing.T, database *Store) map[string]s
 }
 
 func moveContentCatalogRuns(t *testing.T, database *Store) map[string]string {
-	contentExec(t, database, `update going_requests set project = 'SEEDB'`)
+	facts.Exec(t, database.Pool, `update going_requests set project = 'SEEDB'`)
 	contentExec(t, database, `update going_runs set context = '{"project":"SEEDB"}'`)
 	return map[string]string{"going_requests": `{"project":"SEEDB"}`, "going_runs": `{"context":{"project":"SEEDB"}}`}
 }
@@ -349,7 +354,6 @@ func contentSessionOwnersKeyCase() rowSecurityKeyCase {
 		WriteOldNotApplicable: "access.TieSession inserts a broker-proven session/person tie only when absent; it never updates the first-at timestamp or an existing tie.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
-			setSessionHistory(t, database, "-infinity")
 			if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "catalog-session", Person: "carol"}); err != nil {
 				t.Fatal(err)
 			}
@@ -403,6 +407,7 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 			seedContentProjects(t, database)
 			for _, use := range []SessionUse{
 				{Session: "writer", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true},
+				{Session: "writer", Person: "carol", Project: "GAMMA", Projects: []string{"GAMMA"}, Broker: true},
 				{Session: "recipient", Person: "dave", Project: "BETA", Projects: []string{"BETA"}, Broker: true},
 			} {
 				if _, err := RecordSessionUse(context.Background(), database.Pool, use); err != nil {
@@ -617,28 +622,6 @@ func contentNearCopyCheckKeyCase() rowSecurityKeyCase {
 	}
 }
 
-func seedContentProjects(t *testing.T, database *Store) {
-	t.Helper()
-	contentExec(t, database, `insert into projects (key, name, default_assignee) values ('ALPHA', 'alpha control', 'carol'), ('BETA', 'beta control', 'carol'), ('GAMMA', 'gamma control', 'carol'), ('SEEDA', 'seed alpha', 'carol'), ('SEEDB', 'seed beta', 'carol')`)
-	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-1', 'SEEDA', 1, 'catalog source control', '00000000000000000001', '{"kind":"user","id":"carol"}'), ('KEYCASE-2', 'SEEDB', 2, 'other source control', '00000000000000000002', '{"kind":"user","id":"dave"}')`)
-}
-
-func contentExec(t *testing.T, database *Store, statement string, args ...any) {
-	t.Helper()
-	tag, err := database.Pool.Exec(context.Background(), statement, args...)
-	if err != nil || tag.RowsAffected() == 0 {
-		t.Fatalf("content write affected %d rows: %s (%v)", tag.RowsAffected(), statement, err)
-	}
-}
-
-func contentWant(t *testing.T, database *Store, statement, want string) {
-	t.Helper()
-	var got string
-	if err := database.Pool.QueryRow(context.Background(), statement).Scan(&got); err != nil || got != want {
-		t.Errorf("%s = %q (%v), want %q", statement, got, err, want)
-	}
-}
-
 func seedContentCatalog(t *testing.T, database *Store, allocated []string) {
 	t.Helper()
 	seedContentRows(t, database, allocated, contentSeedOverrides)
@@ -704,6 +687,11 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 			}
 		}
 	}
+	if needed["check_result_supersessions"] != nil {
+		if err := storeSecondResult(ctx, conn.Conn(), "SEEDA", secondSeededResult); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var refusals []error
 	for _, table := range order {
 		if err := seedContentTable(t, ctx, conn.Conn(), table, overrides); err != nil {
@@ -719,51 +707,6 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 	if t.Failed() {
 		t.FailNow()
 	}
-}
-
-func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *seedTable, overrides func(string) map[string]string) error {
-	t.Helper()
-	var held int
-	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil || held > 0 {
-		return err
-	}
-	rows, ok := seedEntryRows(table.name)
-	if !ok {
-		rows = []map[string]string{nil}
-	}
-	rows = rows[:1]
-	parents := map[string][][]string{}
-	for _, key := range table.keys {
-		if key.parent != table.name {
-			read, err := parentKeys(ctx, conn, key)
-			if err != nil {
-				return err
-			}
-			parents[key.name] = read
-		}
-	}
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		for i, values := range rows {
-			row := maps.Clone(values)
-			if row == nil {
-				row = map[string]string{}
-			}
-			maps.Copy(row, overrides(table.name))
-			statement, args, err := seedInsert(table, row, i+1, parents)
-			if err != nil {
-				return err
-			}
-			_, err = tx.Exec(ctx, statement, args...)
-			if err != nil {
-				state := ReadSQLState(err)
-				if state.Is(pgerrcode.UniqueViolation) {
-					return fmt.Errorf("seed duplicate %s: %w", table.name, err)
-				}
-				return fmt.Errorf("seed %s: %w", table.name, err)
-			}
-		}
-		return nil
-	})
 }
 
 func contentSeedOverrides(table string) map[string]string {
@@ -797,7 +740,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"issue_task_progress_rules":   {"issue_key": issue, "counted_version": "1", "rule": "'paragraph-task-markers-v1'"},
 		"issue_links":                 {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'KEYCASE-2'"},
 		"definitions":                 {"person": "'carol'", "project": "null", "artifact_id": artifact, "ask_id": "null", "agent_answer": "null", "agent_answered_at": "null"},
-		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`},
+		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`, "card_person": "'carol'"},
 		"going_runs":                  {"shape": strconv.Itoa(GoingRunShapeWithSources), "context": `'{"issue":"KEYCASE-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},
 		"going_plans":                 {"approver_kind": "'sign_in'", "approver_generation": "1", "approver_expires_at": "'2026-01-02'"},
 		"going_request_posts":         {"comment_id": "null", "message_id": message},
@@ -822,6 +765,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"word_questions":              {"source": "'define'", "event_id": "null", "state": "'pending'", "verdict": "null", "text_key": "'define:' || (select id::text from definitions order by id limit 1)", "project": "null"},
 		"write_suggestions":           {"source_kind": "'issue'", "source_issue_key": issue, "source_artifact_id": "null", "source_ask_id": "null", "actor_kind": "'user'", "actor_id": "'carol'", "suggested_kind": "'issue'", "suggested_id": issue, "suggested_issue_key": issue, "suggested_project_key": "'SEEDA'"},
 		"user_threads":                {"kind": "'comment'", "thread_id": comment, "project_key": "'SEEDA'", "login": "'carol'"},
+		"text_editions":               {"comment_id": comment, "ask_id": "null"},
 		"user_agent_thread_dismissed": {"message_id": message},
 		"user_agent_pin":              {"login": "'carol'"}, "user_agent_read": {"login": "'carol'"}, "user_agent_reply_read": {"login": "'carol'"}, "user_agent_state": {"login": "'carol'"},
 		"session_owners":              {"session_id": "'catalog-session'", "login": "'carol'"},

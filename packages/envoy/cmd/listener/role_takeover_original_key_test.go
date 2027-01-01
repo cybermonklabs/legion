@@ -42,7 +42,8 @@ func TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove(t *testing.T) {
 		name, key, sourceEventID string
 		want                     bus.KeptCopyKind
 	}{
-		{"a copy of a publish-route frame for source dispatch is the listener's", bus.PublishDedupePrefix + "0123456789abcdef0123456789abcdef", "", bus.KeptCopyUnanswered},
+		{"a copy of a publish-route frame for source dispatch that names no event is the listener's", bus.PublishDedupePrefix + "0123456789abcdef0123456789abcdef", "", bus.KeptCopyUnanswered},
+		{"a copy of an event's frame under a mention's key is the outbox's", bus.PublishDedupePrefix + "0123456789abcdef0123456789abcdef", "42", bus.KeptCopyOutbox},
 		{"a copy of a delivery the publish route kept is the delivery", bus.PublishDedupePrefix + "0123456789abcdef0123456789abcdef", post, bus.KeptCopyDispatchDelivery},
 		{"control: a copy of an outbox frame is the outbox's", "dispatch-0123456789abcdef", "42", bus.KeptCopyOutbox},
 	} {

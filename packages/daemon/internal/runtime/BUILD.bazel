@@ -38,6 +38,7 @@ go_library(
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/wait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/pgdsn",
     ],
@@ -48,6 +49,7 @@ go_test(
     size = "small",
     srcs = [
         "backend_test.go",
+        "codex_auth_test.go",
         "drift_test.go",
         "leakcheck_test.go",
         "locator_test.go",

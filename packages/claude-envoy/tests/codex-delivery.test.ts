@@ -17,6 +17,7 @@ import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import {
   digestOfWords,
   type HandledIdentity,
+  MAY_BE_A_REPEAT,
   type PersonIdentity,
 } from "@legion/envoy-client/host/identity"
 import type { StatusLine } from "@legion/envoy-client/host/records-outage"
@@ -39,6 +40,7 @@ import {
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
   inboxDeliveries,
+  inputDigest,
   putInbox,
   recordQueued,
   sentRuns,
@@ -207,6 +209,21 @@ describe("the Codex inbox", () => {
     const swept = (await takeInbox(directory, "server")).map(({ item }) => item)
     expect(deliveries.context(inboxContext(swept))).toBeUndefined()
     expect(inboxDeliveries(inbox()).context(context)).toBeUndefined()
+  })
+
+  test("a context that the hook of an earlier release handed Codex reads back as its items", () => {
+    const directory = inbox()
+    const items = [{ content: "two", eventId: "ev-2", mayBeRepeat: true as const }]
+    const context = inboxContext(items).replace(
+      MAY_BE_A_REPEAT,
+      "This may be a repeat: the session ended before it could tell whether you had this message.",
+    )
+    mkdirSync(join(directory, "contexts"), { recursive: true })
+    writeFileSync(
+      join(directory, "contexts", `${inputDigest(context)}.json`),
+      JSON.stringify({ items }),
+    )
+    expect(inboxDeliveries(directory).context(context)).toEqual(items)
   })
 
   // If this test fails because it is brittle, delete it.

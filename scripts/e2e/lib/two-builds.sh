@@ -60,6 +60,8 @@ cleanup() {
   set +e
   stop_pid "$head_pid"
   stop_pid "$base_pid"
+  stop_pid "${head_relay_pid:-}"
+  stop_pid "${base_relay_pid:-}"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
   stop_pid "$base_port_keeper_pid"
@@ -113,7 +115,7 @@ json_field() {
 }
 
 two_builds_prerequisites() {
-  local refusal=$1 db_host tool port
+  local refusal=$1 tool port
   shift
   [ -n "$database_url" ] ||
     fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
@@ -125,8 +127,8 @@ two_builds_prerequisites() {
   for tool in go bun curl psql git tar openssl python3; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
-  require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the database" ||
-    fail "$db_host"
+  require_loopback_dsn database_host DATABASE_URL "$database_url" "this run resets the database" ||
+    fail "$database_host"
   base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
     fail "--base-commit '$base_commit' names no commit of this repository"
   local port_problem
@@ -135,8 +137,21 @@ two_builds_prerequisites() {
   [ "$(psql_env database_url -X -tAc "select count(*) from pg_extension where extname = 'vector'" 2>/dev/null)" = 1 ] ||
     fail "DATABASE_URL must name a database that already holds the vector extension, which only the cluster's master role can install"
   [ $# -eq 0 ] || "$@"
-  note "database host $db_host (URL not printed)"
+  note "database host $database_host (URL not printed)"
   note "base commit $base_sha"
+}
+
+two_builds_head_commit() {
+  local changed untracked
+  head_sha=$(git -C "$root" rev-parse --verify 'HEAD^{commit}') || fail "this checkout has no HEAD commit"
+  changed=$(git -C "$root" status --porcelain --untracked-files=no) ||
+    fail "git could not say whether this checkout has uncommitted changes"
+  [ -z "$changed" ] ||
+    fail "this checkout has uncommitted changes, so a build stamped $head_sha would not be that commit's"
+  untracked=$(git -C "$root" ls-files --others --exclude-standard -- packages/envoy) ||
+    fail "git could not say whether packages/envoy holds untracked files"
+  [ -z "$untracked" ] ||
+    fail "packages/envoy holds untracked files, which the head build would compile beside $head_sha"
 }
 
 two_builds_build() {

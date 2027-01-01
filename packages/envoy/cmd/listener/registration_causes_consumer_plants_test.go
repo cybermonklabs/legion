@@ -52,7 +52,7 @@ func plantFilterUnconfirmed(t *testing.T) {
 		}
 	})
 	unjudged = b.logCount(causeFilterUnjudged, s.id)
-	if err := c.a.consumers.UpdateFilter(testwait.Context(t), s.id, []string{contracts.LegacyAgentSubject(s.id)}); err != nil {
+	if _, err := c.a.consumers.UpdateFilter(testwait.Context(t), s.id, []string{contracts.LegacyAgentSubject(s.id)}); err != nil {
 		t.Fatalf("set the consumer's filter before B's refollow: %v", err)
 	}
 	if err := b.deps.consumers.refollow(testwait.Context(t), b.deps, s.id); err != nil {
@@ -135,7 +135,7 @@ func (c *heldPullCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, 
 		b.hooks.beforeDeleteRepair.set(nil)
 		b.hooks.afterDeleteRepairFence.set(nil)
 	}()
-	if !b.deps.consumers.deleteConsumer(ctx, b.deps, s.id, nil) {
+	if !b.deps.consumers.deleteConsumer(ctx, b.deps, s.id, nil, nil) {
 		t.Fatalf("the second listener's delete of the consumer of %s did not reach its repair", s.id)
 	}
 	b.deps.consumers.rewrites.await(ctx)

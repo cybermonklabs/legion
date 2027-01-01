@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // runName matches the name of a private database or a template of a binary's own: its kind, run_,
@@ -67,6 +68,10 @@ func runKey(run string) int64 {
 	return int64(binary.BigEndian.Uint64(key[:]))
 }
 
+func runLock(run string) advisorystore.Take {
+	return advisorystore.TakeOf(&advisorystore.StoretestRun, advisorystore.Tried, advisorystore.Session, strconv.FormatInt(runKey(run), 10))
+}
+
 // claimRun opens this binary's owner connection to server's postgres database, its connect bounded
 // by end as connectPostgres bounds one, and takes on it the session advisory lock of a new run
 // (takeRunLock), before any private database of the run exists (openAdmin). The binary holds the
@@ -106,8 +111,8 @@ func takeRunLock(owner *pgx.Conn) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		var took bool
-		if err := owner.QueryRow(context.Background(), "select pg_try_advisory_lock($1)", runKey(run)).Scan(&took); err != nil {
+		took, err := runLock(run).Try(context.Background(), owner)
+		if err != nil {
 			return "", fmt.Errorf("take the lock of run %s: %w", run, err)
 		}
 		if took {
@@ -180,8 +185,9 @@ func sweepOrphans(ctx context.Context, conn *pgx.Conn, ownRun string, w io.Write
 		byRun[run] = append(byRun[run], name)
 	}
 	for _, run := range runs {
-		var took bool
-		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", runKey(run)).Scan(&took); err != nil {
+		lock := runLock(run)
+		took, err := lock.Try(ctx, conn)
+		if err != nil {
 			fmt.Fprintf(w, "storetest: could not take the lock of run %s, so this sweep ends here: %v\n", run, err)
 			counts.failed++
 			return
@@ -190,7 +196,7 @@ func sweepOrphans(ctx context.Context, conn *pgx.Conn, ownRun string, w io.Write
 			continue
 		}
 		sweepRun(ctx, conn, ownRun, run, byRun[run], w, &counts)
-		if _, err := conn.Exec(ctx, "select pg_advisory_unlock($1)", runKey(run)); err != nil {
+		if _, err := lock.Unlock().Try(ctx, conn); err != nil {
 			fmt.Fprintf(w, "storetest: could not let go of the lock of run %s, so this sweep ends here: %v\n", run, err)
 			counts.failed++
 			return

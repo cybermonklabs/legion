@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
-const again = "run `dispatch start-task` again"
+const again = "run `dispatch task start` again"
 
 func TestInterruptedTurnGoesOnAfterARestart(t *testing.T) {
 	t.Parallel()
@@ -31,7 +31,7 @@ func TestInterruptedTurnGoesOnAfterARestart(t *testing.T) {
 			turn.Show()
 			if runs++; runs == 1 {
 				turn.Answer(turn.Call("ls"))
-				turn.Call("dispatch start-task")
+				turn.Call("dispatch task start")
 				return turn.Hold()
 			}
 			return agentruntest.Outcome{}
@@ -42,7 +42,7 @@ func TestInterruptedTurnGoesOnAfterARestart(t *testing.T) {
 		r.launch()
 		wantPrompts(t, r, "Do it.", "The saved records show no answer for these tool calls")
 		prompt := r.prompts()[1]
-		if !strings.Contains(prompt, "- `dispatch start-task`") || strings.Contains(prompt, "- `ls`") || !strings.Contains(prompt, again) {
+		if !strings.Contains(prompt, "- `dispatch task start`") || strings.Contains(prompt, "- `ls`") || !strings.Contains(prompt, again) {
 			t.Fatalf("the prompt is %q, want it to name the one call without an answer, and the new launch", prompt)
 		}
 		pass(time.Hour)
@@ -82,13 +82,14 @@ func TestInterruptedTurnThatSavedAWaitIsNotOwed(t *testing.T) {
 			return turn.Hold()
 		}
 		r.launch()
+		r.startTask(firstLaunch)
 		r.turn("m1", "Do it.").next()
 		r.crash()
 		r.launch()
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.")
 		if len(r.daemon.waits) != 1 {
-			t.Fatalf("the daemon got the wait %d times, want once", len(r.daemon.waits))
+			t.Fatalf("Dispatch got the wait %d times, want once from its own run and never from the next", len(r.daemon.waits))
 		}
 	})
 }
@@ -99,7 +100,7 @@ func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	begun, err := kept.BeginTurn(journal.KindWork, message, "", "")
+	begun, err := kept.BeginTurn(journal.KindWork, message, "", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,12 +110,12 @@ func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
 	return begun.ID
 }
 
-func wrotePrompt(t *testing.T, r *rig, text string) {
+func wrotePrompt(t *testing.T, r *rig, turn, text string) {
 	t.Helper()
 	pass(time.Second)
 	defer pass(time.Second)
 	row, err := json.Marshal(map[string]any{
-		"type": "user", "uuid": "0d5a1f0e-3f0a-4f7e-9c0b-7a4f5b1a2c3d", "origin": map[string]any{"kind": "human"}, "timestamp": time.Now().UTC(),
+		"type": "user", "uuid": turn, "origin": map[string]any{"kind": "human"}, "timestamp": time.Now().UTC(),
 		"message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": text}}},
 	})
 	if err != nil {
@@ -132,86 +133,6 @@ func wrotePrompt(t *testing.T, r *rig, text string) {
 	}
 }
 
-func TestMessageOfAnOpenTurnIsProvedByItsOwnContent(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		wrote string
-		sent  bool
-	}{
-		"nothing after the start of the turn": {},
-		"another prompt":                      {wrote: "Something else."},
-		"a prompt with more than the message": {wrote: "Do it. But first, ask."},
-		"the message itself":                  {wrote: "Do it.", sent: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				r := start(t)
-				r.turn("m0", "Do it.").next()
-				if err := r.end(); err != nil {
-					t.Fatal(err)
-				}
-				open := diedWithAnOpenTurn(t, r, "m1")
-				if tc.wrote != "" {
-					wrotePrompt(t, r, tc.wrote)
-				}
-				r.launch()
-				started, ok := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted)
-				for try := 0; !ok && try < 5; try++ {
-					pass(time.Minute)
-					started, ok = r.turn("m1", "Do it.").next().(launcherwire.TurnStarted)
-				}
-				if !ok {
-					t.Fatal("the message m1 never started")
-				}
-				pass(time.Minute)
-				shown := r.agent.Shown(r.opened)
-				if times := len(slices.DeleteFunc(slices.Clone(shown), func(text string) bool { return text != "Do it." })); times != 2 {
-					t.Fatalf("the message m1 is lost: the runner says that it started, and the conversation holds only %q, want its text once for m0 and once for m1", shown)
-				}
-				if proved := started.Turn == open; proved != tc.sent {
-					t.Fatalf("the turn that was open at the crash counts as the turn of m1: %t, want %t", proved, tc.sent)
-				}
-				if again := slices.Contains(r.prompts()[1:], "Do it."); again == tc.sent {
-					t.Fatalf("the message m1 was sent after the crash: %t, want %t", again, !tc.sent)
-				}
-			})
-		})
-	}
-}
-
-func TestMessageWithTheSameTextProvesNothingInTheMillisecondOfAnEnd(t *testing.T) {
-	t.Parallel()
-	for name, older := range map[string]bool{"of the turn before": true, "of its own turn": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				r := start(t)
-				pass(300 * time.Microsecond)
-				r.turn("m0", map[bool]string{true: "Run the tests.", false: "Earlier work."}[older]).next()
-				if err := r.end(); err != nil {
-					t.Fatal(err)
-				}
-				open := diedWithAnOpenTurn(t, r, "m1")
-				pass(time.Second)
-				r.launch()
-				if !older {
-					r.turn("m2", "Run the tests.").next()
-				}
-				sent := len(r.prompts())
-				started, ok := r.turn("m1", "Run the tests.").next().(launcherwire.TurnStarted)
-				if !ok {
-					t.Fatal("the message m1 got no turn")
-				}
-				pass(time.Second)
-				if started.Turn == open || len(r.prompts()) != sent+1 {
-					t.Fatal("the message m1 is lost: it was never sent, and another message with the same text counts as its proof, so it gets no turn")
-				}
-			})
-		})
-	}
-}
-
 func TestMessageOfATurnThatTheJournalForgotIsNotLost(t *testing.T) {
 	t.Parallel()
 	for name, wrote := range map[string]bool{"and that never sent it": false, "and that sent it": true} {
@@ -226,7 +147,7 @@ func TestMessageOfATurnThatTheJournalForgotIsNotLost(t *testing.T) {
 				}
 				open := diedWithAnOpenTurn(t, r, "m1")
 				if wrote {
-					wrotePrompt(t, r, "Do it.")
+					wrotePrompt(t, r, open, "Do it.")
 				}
 				for range 2 {
 					r.launch()
@@ -287,8 +208,8 @@ func wantOnce(t *testing.T, r *rig, text string) {
 func TestPromptOfADeadLauncherIsNotWrittenAgain(t *testing.T) {
 	t.Parallel()
 	for name, leaves := range map[string]func(*testing.T, *rig, string){
-		"and the next launcher died too": func(t *testing.T, r *rig, _ string) {
-			wrotePrompt(t, r, "Do it.")
+		"and the next launcher died too": func(t *testing.T, r *rig, turn string) {
+			wrotePrompt(t, r, turn, "Do it.")
 			r.launch()
 			r.crash()
 		},
@@ -301,7 +222,7 @@ func TestPromptOfADeadLauncherIsNotWrittenAgain(t *testing.T) {
 			if err := errors.Join(err, kept.Close()); err != nil {
 				t.Fatal(err)
 			}
-			wrotePrompt(t, r, "Do it.")
+			wrotePrompt(t, r, turn, "Do it.")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -374,7 +295,7 @@ func TestMessageIsLookedForAgainWhenTheNextTurnStarts(t *testing.T) {
 		sent := len(r.prompts())
 		message := r.turn("m1", "Do it.")
 		message.silent()
-		wrotePrompt(t, r, "Do it.")
+		wrotePrompt(t, r, turn, "Do it.")
 		message.silent()
 		if other := r.running(); other != "" {
 			t.Fatalf("the turn %s has started, so this test shows nothing about the time before it", other)
@@ -393,18 +314,6 @@ func TestMessageIsLookedForAgainWhenTheNextTurnStarts(t *testing.T) {
 	})
 }
 
-type watchesTheProof struct {
-	agentrun.Program
-	looks *atomic.Int32
-}
-
-func (p watchesTheProof) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
-	if sought.ID != "" {
-		p.looks.Add(1)
-	}
-	return p.Program.Shows(conversation, sought)
-}
-
 func TestPromptThatTheProgramTookAndNeverShowedIsNotLost(t *testing.T) {
 	t.Parallel()
 	for name, during := range map[string]bool{"when the message comes during the next turn": true, "when it comes after that turn": false} {
@@ -412,8 +321,6 @@ func TestPromptThatTheProgramTookAndNeverShowedIsNotLost(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
-				var looks atomic.Int32
-				r.wrap = func(program agentrun.Program) agentrun.Program { return watchesTheProof{program, &looks} }
 				finish := make(chan struct{})
 				runs := 0
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
@@ -430,11 +337,10 @@ func TestPromptThatTheProgramTookAndNeverShowedIsNotLost(t *testing.T) {
 				r.launch()
 				r.turn("m0", "Earlier work.").next()
 				pass(time.Second)
-				looks.Store(0)
 				r.turn("m1", "Do it.").silent()
 				pass(time.Second)
-				if shown := r.agent.Shown(r.opened); looks.Load() == 0 || slices.Contains(shown, "Do it.") {
-					t.Fatalf("the program took the prompt: %t, and the conversation shows %q, so this test shows nothing", looks.Load() > 0, shown)
+				if shown := r.agent.Shown(r.opened); !slices.Contains(r.prompts(), "Do it.") || slices.Contains(shown, "Do it.") {
+					t.Fatalf("the program got the prompts %q, and the conversation shows %q, so this test shows nothing", r.prompts(), shown)
 				}
 				r.crash()
 				r.launch()
@@ -469,7 +375,7 @@ func tookM1(t *testing.T, r *rig, outcome agentruntest.Outcome) (show func(), m1
 			return turn.Reply("OK")
 		}
 		show = turn.Show
-		return outcome
+		return outcome.WithoutRow()
 	}
 	r.launch()
 	m1 = r.turn("m1", "Do it.")
@@ -611,7 +517,7 @@ func TestStoppedMessageThatTheProgramTookIsNotWrittenAgain(t *testing.T) {
 		finish := make(chan struct{})
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			if turn.Text() == "Do it." {
-				return turn.Hold()
+				return turn.Hold().WithoutRow()
 			}
 			turn.Show()
 			turn.Until(finish)
@@ -644,7 +550,7 @@ func TestNewMessageDoesNotWaitForAPromptThatIsNotShown(t *testing.T) {
 				finish, work := make(chan struct{}), make(chan struct{})
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Until(finish)
-					return agentruntest.Outcome{}
+					return agentruntest.Outcome{}.WithoutRow()
 				}
 				r.launch()
 				r.turn("m1", "Do it.").silent()
@@ -692,7 +598,7 @@ func TestNewTryLooksForAPromptThatTheProgramDidNotReport(t *testing.T) {
 				}
 				want := []string{"Earlier work.", "Do it.", "Do it."}
 				if wrote {
-					wrotePrompt(t, r, "Do it.")
+					wrotePrompt(t, r, failed.Turn, "Do it.")
 					want[2] = "API Error: 529 Overloaded"
 				}
 				pass(time.Minute)
@@ -719,12 +625,9 @@ func (p meddles) Place(conversation string, sought agentrun.Sought) (agentrun.Pl
 	return place, err
 }
 
-func (p meddles) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
-	shown, err := p.Program.Shows(conversation, sought)
-	if sought.ID == "" {
-		p.looked()
-	}
-	return shown, err
+func (p meddles) Shows(conversation string, sent []string) (agentrun.Shown, error) {
+	defer p.looked()
+	return p.Program.Shows(conversation, sent)
 }
 
 func (p meddles) Ending(response acp.PromptResponse, err error) journal.Ending {
@@ -743,10 +646,11 @@ func TestPromptThatLandsWhileItsTextIsPreparedIsNotWrittenAgain(t *testing.T) {
 				r.settings.NewTries = 0
 				r.agent.Refuse = refusesOnce()
 				var lands atomic.Bool
+				var refused string
 				r.wrap = func(program agentrun.Program) agentrun.Program {
 					return meddles{program, func() {
 						if lands.CompareAndSwap(true, false) {
-							wrotePrompt(t, r, "Do it.")
+							wrotePrompt(t, r, refused, "Do it.")
 						}
 					}, func() {}, func(*journal.Ending) {}}
 				}
@@ -756,11 +660,11 @@ func TestPromptThatLandsWhileItsTextIsPreparedIsNotWrittenAgain(t *testing.T) {
 				if answer := r.turn("m1", "Do it.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
 					t.Fatalf("the program refused m1, and m1 got the answer %+v", answer)
 				}
-				refused := r.daemon.ends()[1].Turn
+				refused = r.daemon.ends()[1].Turn
 				if during {
 					lands.Store(true)
 				} else {
-					wrotePrompt(t, r, "Do it.")
+					wrotePrompt(t, r, refused, "Do it.")
 				}
 				wantStarted(t, r.turn("m1", "Do it.").next(), refused)
 				if lands.Load() {
@@ -869,11 +773,11 @@ type unreadable struct {
 	fails *atomic.Bool
 }
 
-func (p unreadable) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+func (p unreadable) Shows(conversation string, sent []string) (agentrun.Shown, error) {
 	if p.fails.Load() {
-		return nil, errors.New("input/output error")
+		return agentrun.Shown{}, errors.New("input/output error")
 	}
-	return p.Program.Shows(conversation, sought)
+	return p.Program.Shows(conversation, sent)
 }
 
 func TestMessageWaitsWhileTheConversationCannotBeRead(t *testing.T) {
@@ -884,8 +788,9 @@ func TestMessageWaitsWhileTheConversationCannotBeRead(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				finish := make(chan struct{})
 				r, turn := diedInTheTurnOfM1(t, finish)
-				wrotePrompt(t, r, "Do it.")
+				wrotePrompt(t, r, turn, "Do it.")
 				var fails atomic.Bool
+				fails.Store(true)
 				r.wrap = func(program agentrun.Program) agentrun.Program { return unreadable{program, &fails} }
 				r.launch()
 				if !during {
@@ -896,7 +801,6 @@ func TestMessageWaitsWhileTheConversationCannotBeRead(t *testing.T) {
 				if running := r.running() != ""; running != during {
 					t.Fatalf("another turn runs: %t, want %t", running, during)
 				}
-				fails.Store(true)
 				if answer := r.turn("m1", "Do it.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
 					t.Fatalf("nobody can say whether the conversation shows m1, and it got the answer %+v", answer)
 				}
@@ -1018,28 +922,6 @@ func TestStoppedTurnIsNotOwed(t *testing.T) {
 		r.launch()
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.")
-	})
-}
-
-func TestEachStartForgetsTheLaunch(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
-		if _, may := r.startTask().(launcherwire.MayStart); !may {
-			t.Fatal("the agent may not start")
-		}
-		if identity := r.identity(); identity.Attempt != "a1" || identity.TaskIssue != "LEG-7" || identity.Launch != 1 || identity.BindingID != "b1" {
-			t.Fatalf("got the identity %+v, want it with the launch", identity)
-		}
-		r.turn("m1", "Do it.").next()
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		r.launch()
-		if identity := r.identity(); identity.Attempt != "" {
-			t.Fatalf("got the identity %+v, want it without the launch of the earlier start", identity)
-		}
 	})
 }
 

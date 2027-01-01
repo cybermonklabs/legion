@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
+import { uuidV4 } from "@legion/contracts/ids";
 import { mintBlockId, setBlockIdGenerator } from "../src/editor/schema/block-ids";
-import { uuidV4 } from "../src/editor/schema/uuid";
 
 const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 

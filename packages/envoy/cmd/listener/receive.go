@@ -32,6 +32,7 @@ const (
 	handBackNaksMax           = 3
 	handBackDrainWait         = 2 * time.Second
 	handBackRelayWritesWait   = 250 * time.Millisecond
+	handBackProbesWait        = handBackRelayWritesWait / 2
 	handBackReleaseWait       = 2 * time.Second
 	handBackClearWait         = 250 * time.Millisecond
 	handBackReadWait          = 250 * time.Millisecond
@@ -646,7 +647,7 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	}
 	r.term, r.state = t, receiveActive
 	r.mu.Unlock()
-	r.relays.setOwned(true)
+	r.relays.setOwned(&relayTerm{ctx: termCtx})
 	if r.lease != nil && acquisition != nil {
 		r.lease.relayedAfter(acquisition.between)
 	}

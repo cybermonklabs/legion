@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -137,7 +137,7 @@ func TestTaskInputFailureFromCheckSettlementOwesOneNotice(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
-	proof := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
+	proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Test recorded", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.RequireStoredDecision(t, receipt.ID, "waiting")
@@ -145,7 +145,7 @@ func TestTaskInputFailureFromCheckSettlementOwesOneNotice(t *testing.T) {
 		t.Fatalf("a pending check sent a notice: %+v", notices)
 	}
 
-	(*apiMoveDelivery.CheckStateAtReasonForTest(&proof)) = "fail"
+	(*apidelivery.CheckStateAtReasonForTest(&proof)) = "fail"
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	f.RequireStoredDecision(t, receipt.ID, "fail")
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
@@ -178,7 +178,7 @@ func TestTaskTracedTesterFailureOwesNoticeToTheFailedInputsDependents(t *testing
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
 		Check: "proof", State: "no", Reason: "fail", Version: 1}))
 	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the shared pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.RequireStoredDecision(t, receipt.ID, "fail")
@@ -221,7 +221,7 @@ func TestTaskInputPassRevocationOwesNoticeWithoutAFailureReport(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
-	pass := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1})
+	pass := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, pass)
 	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Test passed", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.RequireStoredDecision(t, receipt.ID, "pass")
@@ -229,7 +229,7 @@ func TestTaskInputPassRevocationOwesNoticeWithoutAFailureReport(t *testing.T) {
 	worker := f.Worker(t, "session-dependent")
 	f.ConfirmAt(t, dependent, worker, apitest.TaskWorkflowHead)
 
-	(*apiMoveDelivery.CheckStateAtStateForTest(&pass)), (*apiMoveDelivery.CheckStateAtReasonForTest(&pass)) = "no", "no_result"
+	(*apidelivery.CheckStateAtStateForTest(&pass)), (*apidelivery.CheckStateAtReasonForTest(&pass)) = "no", "no_result"
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, pass)
 	if a := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); a.PassStands || !a.Current || a.Decision == "fail" {
 		t.Fatalf("test report %+v, want a retained result that no longer stands and no failure", a)

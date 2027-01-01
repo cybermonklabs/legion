@@ -98,7 +98,8 @@ export function escapeLineStart(text: string): string {
 function codeSpan(text: string): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
   const fence = "`".repeat(longest + 1);
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  const edgeSpaces = text.startsWith(" ") && text.endsWith(" ") && /[^ ]/.test(text);
+  const pad = text.startsWith("`") || text.endsWith("`") || edgeSpaces ? " " : "";
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
@@ -108,14 +109,26 @@ function destination(href: string): string {
 
 const LINKED_PICTURE = "img[data-link], [data-dispatch-picture], [data-dispatch-doc-picture]";
 
+function readerAddress(address: string, node: Element): string {
+  if (address === "" || URL.canParse(address)) return address;
+  return URL.canParse(address, node.baseURI) ? new URL(address, node.baseURI).href : address;
+}
+
 interface Context {
   readonly prefix: string;
   readonly keepsLines: boolean;
   readonly markdown: boolean;
 }
 
+function beforeLink(text: string): string {
+  return text.endsWith("!") ? `${text.slice(0, -1)}\\!` : text;
+}
+
 class Writer {
   readonly blocks: string[] = [];
+  firstContentNode: Node | undefined;
+  lastContentNode: Node | undefined;
+  private source: { first: Node; last: Node } | undefined;
   private text = "";
   private prefix = "";
   private first = "";
@@ -135,7 +148,7 @@ class Writer {
     return this.text === "" || this.text.endsWith("\n");
   }
 
-  append(markdown: string, ctx: Context): void {
+  append(markdown: string, ctx: Context, source?: Node): void {
     let next = markdown;
     if (this.atLineStart) next = next.trimStart();
     if (next === "") return;
@@ -145,6 +158,11 @@ class Writer {
       this.pending = undefined;
     }
     if (this.text.endsWith(" ") && next.startsWith(" ")) next = next.slice(1);
+    if (next.startsWith("[")) this.text = beforeLink(this.text);
+    if (source !== undefined && next.trim() !== "") {
+      if (this.source === undefined) this.source = { first: source, last: source };
+      else this.source.last = source;
+    }
     this.text += next;
   }
 
@@ -155,11 +173,13 @@ class Writer {
     const trail = /(\\\n|\s)*$/.exec(inner.slice(lead.length))?.[0] ?? "";
     const core = inner.slice(lead.length, inner.length - trail.length);
     if (core === "") return;
-    this.text = `${this.text.slice(0, start.length)}${lead}${open}${core}${close}${trail}`;
+    const before = this.text.slice(0, start.length) + lead;
+    this.text = `${open === "[" ? beforeLink(before) : before}${open}${core}${close}${trail}`;
   }
 
-  replaceSince(start: { length: number; blocks: number }, markdown: string): void {
+  replaceSince(start: { length: number; blocks: number }, markdown: string, source: Node): void {
     if (this.blocks.length !== start.blocks) return;
+    this.source ??= { first: source, last: source };
     this.text = this.text.slice(0, start.length) + markdown;
   }
 
@@ -167,8 +187,10 @@ class Writer {
     return { blocks: this.blocks.length, length: this.text.length };
   }
 
-  block(lines: string, ctx: Context): void {
+  block(lines: string, ctx: Context, source: Node): void {
     this.flush();
+    this.firstContentNode ??= source;
+    this.lastContentNode = source;
     const prefix = this.pending?.prefix ?? ctx.prefix;
     const first = this.pending?.first ?? "";
     this.pending = undefined;
@@ -183,7 +205,13 @@ class Writer {
   flush(): void {
     const body = this.text.replace(/(\\\n|\s)+$/, "");
     this.text = "";
+    const source = this.source;
+    this.source = undefined;
     if (body === "") return;
+    if (source !== undefined) {
+      this.firstContentNode ??= source.first;
+      this.lastContentNode = source.last;
+    }
     const indent = " ".repeat(this.first.length);
     this.blocks.push(
       body
@@ -195,6 +223,10 @@ class Writer {
 }
 
 export function selectionMarkdown(range: Range, root: Node): string[] {
+  return readSelectionMarkdown(range, root).blocks;
+}
+
+export function readSelectionMarkdown(range: Range, root: Node) {
   const writer = new Writer();
 
   const selectedText = (node: Node): string => {
@@ -246,16 +278,16 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     if (ctx.keepsLines) {
       raw.split("\n").forEach((line, index) => {
         if (index > 0) writer.flush();
-        appendText(line.replace(/[\t ]+/g, " "), ctx);
+        appendText(line.replace(/[\t ]+/g, " "), ctx, node);
       });
       return;
     }
-    appendText(raw.replace(/[\t\n\r\f ]+/g, " ").replace(/\u00a0/g, " "), ctx);
+    appendText(raw.replace(/[\t\n\r\f ]+/g, " ").replace(/\u00a0/g, " "), ctx, node);
   };
 
-  const appendText = (value: string, ctx: Context): void => {
+  const appendText = (value: string, ctx: Context, node: Text): void => {
     const escaped = escapeMarkdownText(value);
-    writer.append(writer.atLineStart ? escapeLineStart(escaped.trimStart()) : escaped, ctx);
+    writer.append(writer.atLineStart ? escapeLineStart(escaped.trimStart()) : escaped, ctx, node);
   };
 
   const listItem = (item: Element, ctx: Context): void => {
@@ -290,37 +322,54 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       "";
     const longest = Math.max(0, ...[...code.matchAll(/`{3,}/g)].map((run) => run[0].length));
     const fence = "`".repeat(Math.max(3, longest + 1));
-    writer.block(`${fence}${language}\n${code}\n${fence}`, ctx);
+    writer.block(`${fence}${language}\n${code}\n${fence}`, ctx, pre);
   };
 
   const link = (anchor: Element, ctx: Context): void => {
+    const authored = anchor.getAttribute("data-dispatch-authored-link");
+    const chip = authored === null ? null : anchor.querySelector(".dispatch-reference");
     const reference = anchor.getAttribute("data-dispatch-ref");
-    const linked = anchor.querySelector(LINKED_PICTURE);
-    if (reference !== null && linked === null && anchor.hasAttribute("href")) {
-      writer.append(reference, ctx);
+    const linked = anchor.matches(LINKED_PICTURE) ? anchor : anchor.querySelector(LINKED_PICTURE);
+    if (
+      reference !== null &&
+      linked === null &&
+      anchor.hasAttribute("href") &&
+      (authored === null || (chip !== null && range.intersectsNode(chip)))
+    ) {
+      writer.append(reference, ctx, anchor);
       return;
     }
-    const href =
-      reference ?? anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
-    if (linked !== null) {
-      const image = linked.matches("img") ? linked : linked.querySelector("img");
+    const address =
+      anchor.getAttribute("data-dispatch-href") ??
+      (authored || anchor.getAttribute("href") || reference || "");
+    const target = linked !== null && authored === null ? (reference ?? address) : address;
+    const href = linked === null && target.startsWith("/") ? target : readerAddress(target, anchor);
+    const image =
+      linked?.querySelector("img") ??
+      (linked === anchor || !linked?.hasChildNodes() ? linked : null);
+    if (linked !== null && image !== null && range.intersectsNode(image)) {
       const source =
         linked.getAttribute("data-dispatch-picture") ??
         linked.getAttribute("data-dispatch-doc-picture") ??
         linked.getAttribute("src") ??
         "";
       const alt = escapeMarkdownText(
-        image?.getAttribute("alt") ?? linked.getAttribute("data-picture-caption") ?? ""
+        image.getAttribute("alt") ?? linked.getAttribute("data-picture-caption") ?? ""
       );
-      const picture = `![${alt}](${destination(source)})`;
-      writer.append(href === "" ? picture : `[${picture}](${destination(href)})`, ctx);
+      const picture = `![${alt}](${destination(readerAddress(source, image))})`;
+      writer.append(
+        linked === anchor || href === "" ? picture : `[${picture}](${destination(href)})`,
+        ctx,
+        anchor
+      );
       return;
     }
     const picture = anchor.querySelector("img");
-    if (picture !== null && href !== "") {
+    if (picture !== null && href !== "" && range.intersectsNode(picture)) {
       writer.append(
         `![${escapeMarkdownText(picture.getAttribute("alt") ?? "")}](${destination(href)})`,
-        ctx
+        ctx,
+        anchor
       );
       return;
     }
@@ -328,8 +377,8 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     children(anchor, ctx);
     if (href === "") return;
     const plain = selectedText(anchor).trim();
-    if (plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
-      writer.replaceSince(start, href);
+    if (authored === null && plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
+      writer.replaceSince(start, href, anchor);
       return;
     }
     writer.wrapSince(start, "[", `](${destination(href)})`);
@@ -342,14 +391,14 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     }
     if (CODE_TAGS[tag] === true) {
       const code = selectedText(node).replace(/\s*\n\s*/g, " ");
-      if (code !== "") writer.append(codeSpan(code), ctx);
+      if (code !== "") writer.append(codeSpan(code), ctx, node);
       return true;
     }
     if (tag === "IMG") {
       const src = node.getAttribute("src") ?? "";
       if (src !== "") {
         const alt = escapeMarkdownText(node.getAttribute("alt") ?? "");
-        writer.append(`![${alt}](${destination(src)})`, ctx);
+        writer.append(`![${alt}](${destination(src)})`, ctx, node);
       }
       return true;
     }
@@ -362,7 +411,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       return true;
     }
     if (tag === "HR") {
-      writer.block("---", ctx);
+      writer.block("---", ctx, node);
       return true;
     }
     if (tag === "BLOCKQUOTE") {
@@ -425,9 +474,13 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
   const within = root instanceof Element ? root : root.parentElement;
   walk(root, {
     keepsLines: false,
-    markdown: within?.closest(`.${MARKDOWN_CLASS}`) != null,
+    markdown: within?.closest(`.${MARKDOWN_CLASS}, .ProseMirror`) != null,
     prefix: "",
   });
   writer.flush();
-  return writer.blocks;
+  return {
+    blocks: writer.blocks,
+    firstContentNode: writer.firstContentNode,
+    lastContentNode: writer.lastContentNode,
+  };
 }

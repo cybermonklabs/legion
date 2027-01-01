@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type PlannedStep struct {
@@ -77,17 +78,11 @@ type StandInQueryer struct {
 }
 
 func (q StandInQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if q.names(args) {
-		return core.RefusedRow{Err: ErrStepReadsStandIn}
-	}
-	return q.Tx.QueryRow(ctx, sql, args...)
+	return standInReads{Queryer: q.Tx, names: q.names}.QueryRow(ctx, sql, args...)
 }
 
 func (q StandInQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if q.names(args) {
-		return nil, ErrStepReadsStandIn
-	}
-	return q.Tx.Query(ctx, sql, args...)
+	return standInReads{Queryer: q.Tx, names: q.names}.Query(ctx, sql, args...)
 }
 
 func (q StandInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -97,6 +92,36 @@ func (q StandInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.Bat
 		}
 	}
 	return q.Tx.SendBatch(ctx, batch)
+}
+
+// WithOwnerReads reads on the transaction as the tables' owner, and refuses what the other reads refuse.
+func (q StandInQueryer) WithOwnerReads(ctx context.Context, rule store.OwnerRule, read func(store.Queryer) error) error {
+	return standInReads{Queryer: q.Tx, names: q.names}.WithOwnerReads(ctx, rule, read)
+}
+
+type standInReads struct {
+	store.Queryer
+	names func(args []any) bool
+}
+
+func (r standInReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if r.names(args) {
+		return core.RefusedRow{Err: ErrStepReadsStandIn}
+	}
+	return r.Queryer.QueryRow(ctx, sql, args...)
+}
+
+func (r standInReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if r.names(args) {
+		return nil, ErrStepReadsStandIn
+	}
+	return r.Queryer.Query(ctx, sql, args...)
+}
+
+func (r standInReads) WithOwnerReads(ctx context.Context, rule store.OwnerRule, read func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, r.Queryer, rule, func(owner store.Queryer) error {
+		return read(standInReads{Queryer: owner, names: r.names})
+	})
 }
 
 func (q StandInQueryer) names(args []any) bool {

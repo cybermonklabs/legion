@@ -12,13 +12,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
-	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -28,8 +28,6 @@ import (
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -47,17 +45,21 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issues.RankReadSet{}): "ReadSet",
 	reflect.TypeOf(issues.RankUnread{}):  "Unread",
 
-	reflect.TypeOf(apiissues.IssueSummary{}):             "IssueReferenceSummary",
-	reflect.TypeOf(askroutes.OpenAskOwner{}):             "OpenAskItemOwner",
-	reflect.TypeOf(displaymodel.MyAnswerV2{}):            "MyAnswerRow",
-	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}): "PageOfMyAnswerRow",
-	reflect.TypeOf(issues.Actor{}):                       "IssueStateActor",
-	reflect.TypeOf(issues.ActorAct{}):                    "IssueStateActorAct",
-	reflect.TypeOf(issues.ActorOrigin{}):                 "IssueStateActorOrigin",
-	reflect.TypeOf(issues.StateInput{}):                  "IssueStateInput",
-	reflect.TypeOf(invocations.Response{}):               "InvocationRead",
-	reflect.TypeOf(invocations.Step{}):                   "InvocationStep",
-	reflect.TypeOf(apilegion.IssueWorkflowRead{}):        "IssueWorkflowSnapshot",
+	reflect.TypeOf(apiissues.IssueSummary{}):                 "IssueReferenceSummary",
+	reflect.TypeOf(askroutes.OpenAskOwner{}):                 "OpenAskItemOwner",
+	reflect.TypeOf(displaymodel.MyAnswerV2{}):                "MyAnswerRow",
+	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}):     "PageOfMyAnswerRow",
+	reflect.TypeOf(issues.Actor{}):                           "IssueStateActor",
+	reflect.TypeOf(issues.ActorAct{}):                        "IssueStateActorAct",
+	reflect.TypeOf(issues.ActorOrigin{}):                     "IssueStateActorOrigin",
+	reflect.TypeOf(issues.StateInput{}):                      "IssueStateInput",
+	reflect.TypeOf(invocations.Response{}):                   "InvocationRead",
+	reflect.TypeOf(invocations.Step{}):                       "InvocationStep",
+	reflect.TypeOf(apilegion.IssueWorkflowRead{}):            "IssueWorkflowSnapshot",
+	reflect.TypeOf(apilegion.ProjectPlansRead{}):             "ProjectPlans",
+	reflect.TypeOf(apilegion.FinishedIssueRead{}):            "FinishedIssue",
+	reflect.TypeOf(core.Page[apilegion.FinishedIssueRead]{}): "PageOfFinishedIssue",
+	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
 	reflect.TypeOf(conversations.AcceptedDelivery{}):     "AcceptedMessageDelivery",
@@ -93,6 +95,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(graph.GraphEdgeRead{}):                   "GraphEdgeWithTrees",
 	reflect.TypeOf(displaymodel.GraphNodeWithTree{}):        "GraphNodeWithTrees",
 	reflect.TypeOf(core.RunReportRead{}):                    "ReceiptWithTrees",
+	reflect.TypeOf(legionkit.PlanRecordRead{}):              "PlanRecordWithTrees",
+	reflect.TypeOf(legionkit.PlanTaskRead{}):                "PlanTaskWithTrees",
+	reflect.TypeOf(legionkit.AttemptPlanTaskRead{}):         "AttemptPlanTaskWithTrees",
 	reflect.TypeOf(displaymodel.AskRewriteRead{}):           "TextRewriteWithTrees",
 	reflect.TypeOf(displaymodel.RewriteWordingRead{}):       "TextWordingWithTrees",
 	reflect.TypeOf(checks.ArchitectureTreeRead{}):           "ArchitectureTree",
@@ -130,31 +135,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",
 	reflect.TypeOf(goingplan.Holder{}): "GoingPlanHolder",
 
-	reflect.TypeOf(delivery.DeliveryComponentView{}):     "DeliveryComponent",
-	reflect.TypeOf(measures.DailyPoint{}):                "DeliveryDailyPoint",
-	reflect.TypeOf(measures.DeployFlagCounts{}):          "DeliveryDeployFlagCounts",
-	reflect.TypeOf(measures.DeployJobTiming{}):           "DeliveryDeployJobTiming",
-	reflect.TypeOf(measures.FailingJob{}):                "DeliveryFailingJob",
-	reflect.TypeOf(measures.FlagCounts{}):                "DeliveryFlagCounts",
-	reflect.TypeOf(measures.JobTiming{}):                 "DeliveryJobTiming",
-	reflect.TypeOf(measures.Status{}):                    "DeliveryKpiStatus",
-	reflect.TypeOf(measures.LeadTimeCell{}):              "DeliveryLeadTimeCell",
-	reflect.TypeOf(measures.LeadTimeDay{}):               "DeliveryLeadTimeDay",
-	reflect.TypeOf(measures.LeadTimeTiming{}):            "DeliveryLeadTimeTiming",
-	reflect.TypeOf(delivery.DeliveryPRView{}):            "DeliveryPR",
-	reflect.TypeOf(delivery.DeliveryRunView{}):           "DeliveryRun",
-	reflect.TypeOf(delivery.DeliveryRunJobView{}):        "DeliveryRunJob",
-	reflect.TypeOf(delivery.DeliveryRunProductionView{}): "DeliveryRunProduction",
-	reflect.TypeOf(measures.Result{}):                    "DeliveryMeasures",
-	reflect.TypeOf(delivery.SessionGroup{}):              "DeliverySessionGroup",
-	reflect.TypeOf(measures.Spread{}):                    "DeliverySpread",
-	reflect.TypeOf(measures.Targets{}):                   "DeliveryTargets",
-	reflect.TypeOf(measures.Timing{}):                    "DeliveryTiming",
-	reflect.TypeOf(measures.Cell{}):                      "DeliveryTimingCell",
-	reflect.TypeOf(measures.Day{}):                       "DeliveryTimingDay",
-	reflect.TypeOf(delivery.UnownedIssue{}):              "DeliveryUnownedIssue",
-	reflect.TypeOf(delivery.DeliveryWaitingPRView{}):     "DeliveryWaitingPR",
-	reflect.TypeOf(itemblocks.Carried{}):                 "CarriedBlock",
+	reflect.TypeOf(itemblocks.Carried{}): "CarriedBlock",
 
 	reflect.TypeOf(legion.Settings{}):  "LegionSetting",
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
@@ -290,46 +271,3 @@ var (
 			"an artifact is made the issue's spec at issue creation and never by an upload",
 	}}
 )
-
-func MultipartSchema(writesContent bool) map[string]any {
-	properties := map[string]any{
-		"file": map[string]any{
-			"type": "string", "format": "binary",
-			"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
-		},
-		"name": map[string]any{
-			"type":        "string",
-			"description": "the artifact's name, trimmed",
-		},
-		"summary": map[string]any{
-			"type":        "string",
-			"description": "what this version changed, trimmed",
-		},
-		"actor": map[string]any{
-			"type":        "string",
-			"description": "the acting session as one JSON object, as the JSON body's `actor` field",
-		},
-		"precondition": map[string]any{
-			"type": "string",
-			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
-				"`precondition` field",
-		},
-		contracts.DispatchUploadSourceField: map[string]any{
-			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
-				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
-		},
-	}
-	if writesContent {
-		properties["delete_count"] = map[string]any{
-			"type": "integer", "minimum": 0,
-			"description": "the document's count of deletes the file was made at, as the JSON body's " +
-				"`delete_count` field",
-		}
-	}
-	return map[string]any{
-		"type":       "object",
-		"properties": properties,
-		"required":   []any{"file"},
-	}
-}

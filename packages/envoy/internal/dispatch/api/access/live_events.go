@@ -32,7 +32,7 @@ const (
 )
 
 func (s *Server) StartEventsView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscription, *dispatchwire.LiveError) {
-	if view.Window != nil || view.Query != nil || view.At != nil || view.SessionID != nil {
+	if view.SessionID != nil {
 		refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "an events view names its kind and nothing else")
 		return nil, &refusal
 	}
@@ -53,6 +53,7 @@ func (s *Server) StartEventsSubscription(ctx context.Context, stream core.LiveSt
 }
 
 func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) {
+	subscribedAt := s.Clock().Now()
 	replacedFrom := int64(-1)
 	var subscription events.RelaySubscription
 	var subscribed bool
@@ -129,6 +130,9 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		server: s.Server, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
 		toldHidings: losses.Hidings,
 	}
+	for i := range replay.events {
+		replay.events[i].Subscribed = subscribedAt
+	}
 	if !delivery.sendPage(ctx, replay.start, replay.events) {
 		return
 	}
@@ -148,6 +152,7 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 				if event.Event.ID <= after {
 					continue
 				}
+				event.Subscribed = subscribedAt
 				if !delivery.sendPage(ctx, after, []events.RelayedEvent{event}) {
 					return
 				}
@@ -172,6 +177,9 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		}
 		subscription.Cancel()
 		subscription = next
+		for i := range caughtUp.events {
+			caughtUp.events[i].Subscribed = subscribedAt
+		}
 		if !delivery.sendPage(ctx, after, caughtUp.events) {
 			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 			return
@@ -282,7 +290,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 	}
 	hides, unasked := d.server.HiddenAgents(d.ctx, viewer, placed)
 	if err := errors.Join(unread, unasked); err != nil {
-		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages or cited items, since it could not be read which of them the reader sees",
+		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages or cited items, or give each run of a step the attempt 1, since it could not be read which of them the reader sees",
 			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
 	}
 	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, viewer)
@@ -316,16 +324,16 @@ func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) 
 			return err
 		}
 	}
-	event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.hides)
+	event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.viewer, names.hides)
 	return err
 }
 
-func withoutHiddenOrigins(encoded []byte, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
+func withoutHiddenOrigins(encoded []byte, viewer model.Viewer, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
 	agents, err := contracts.FindDispatchAgents(encoded)
 	if err != nil {
 		return nil, err
 	}
-	return agents.HideOrigins(hides), nil
+	return agents.HideOrigins(hides, core.NamesDaemonTo(viewer)), nil
 }
 
 const liveEventReaderSQL = `(select arg from record_visibility)`
@@ -358,7 +366,8 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 		switch {
 		case sight == eventHidden:
 			hidden = append(hidden, event.ID)
-		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), personJudged && core.DirectConversationEvent(event):
+		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), event.Type == model.CheckInReminded,
+			personJudged && core.DirectConversationEvent(event):
 			asked, written = append(asked, event.ID), append(written, event.CreatedAt)
 		}
 	}
@@ -412,6 +421,9 @@ var personalEventTypes = []string{model.UserStateUpdatedEventType, model.UserThr
 func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) eventSight {
 	if !store.JudgesEventType(event.Type) {
 		return eventAsked
+	}
+	if !core.ReadsReceipt(viewer, event) {
+		return eventHidden
 	}
 	switch event.Type {
 	case wireevents.GitHubRepositoryInvalidatedEvent:
@@ -813,9 +825,10 @@ func liveEventFrame(sub string, event events.RelayedEvent) core.LiveEventFrame {
 
 func liveEventFrameAt(sub string, event events.RelayedEvent, epoch <-chan struct{}) core.QueuedLiveEvent {
 	return core.QueuedLiveEvent{
-		Wire:      liveEventFrame(sub, event),
-		Epoch:     epoch,
-		Position:  event.Event.ID,
-		CreatedAt: event.Event.CreatedAt,
+		Wire:       liveEventFrame(sub, event),
+		Epoch:      epoch,
+		Position:   event.Event.ID,
+		CreatedAt:  event.Event.CreatedAt,
+		Subscribed: event.Subscribed,
 	}
 }

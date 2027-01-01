@@ -12,8 +12,8 @@ import {
   LauncherRequestSchema,
   LauncherSavedAnswerSchema,
   LauncherSavedRequestSchema,
-  LauncherStartTaskAnswerSchema,
   LauncherStopAnswerSchema,
+  LauncherTaskStateSchema,
   LauncherTurnAnswerSchema,
 } from "@legion/contracts/launcher";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -27,7 +27,6 @@ import {
   type LauncherWireLine,
   requestAgent,
   requestDeclareWait,
-  requestStartTask,
   requestStop,
   TurnDelivery,
 } from "./launcher-client";
@@ -116,10 +115,10 @@ describe("fixture validation against contract schemas", () => {
     ConversationAnswer: LauncherConversationAnswerSchema,
     StopAnswer: LauncherStopAnswerSchema,
     AgentAnswer: LauncherAgentAnswerSchema,
-    StartTaskAnswer: LauncherStartTaskAnswerSchema,
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,
+    TaskState: LauncherTaskStateSchema,
   };
 
   for (const entry of fixture.lines) {
@@ -139,10 +138,10 @@ describe("refused fixtures reject through contract schemas", () => {
     ConversationAnswer: LauncherConversationAnswerSchema,
     StopAnswer: LauncherStopAnswerSchema,
     AgentAnswer: LauncherAgentAnswerSchema,
-    StartTaskAnswer: LauncherStartTaskAnswerSchema,
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,
+    TaskState: LauncherTaskStateSchema,
   };
 
   for (const entry of fixture.refused) {
@@ -168,7 +167,7 @@ describe("LauncherSocket", () => {
     socket.connect();
     const p = socket.send({ v: 1, id: "req-1", kind: "agent" });
     const req = await env.received();
-    expect(req.id).toBe("req-1");
+    expect(req["id"]).toBe("req-1");
     env.answerTo("req-1", { state: "ok", role: "controller", session: "s", saved: "/s" });
     const answer = await p;
     expect(answer.state).toBe("ok");
@@ -185,8 +184,8 @@ describe("LauncherSocket", () => {
     await env.received();
     env.answerTo("b", { state: "ok", n: 2 });
     env.answerTo("a", { state: "ok", n: 1 });
-    expect((await p1).n).toBe(1);
-    expect((await p2).n).toBe(2);
+    expect((await p1)["n"]).toBe(1);
+    expect((await p2)["n"]).toBe(2);
     socket.destroy();
   });
 
@@ -202,7 +201,7 @@ describe("LauncherSocket", () => {
     env.rawWrite('"v":42}\n');
     const answer = await p;
     expect(answer.state).toBe("ok");
-    expect(answer.v).toBe(42);
+    expect(answer["v"]).toBe(42);
     socket.destroy();
   });
 
@@ -243,7 +242,7 @@ describe("LauncherSocket", () => {
     await until("socket disconnect after server destroy", () => !socket.connected);
     const p2 = socket.send({ v: 1, id: "second", kind: "agent" });
     const req2 = await env.received();
-    expect(req2.id).toBe("second");
+    expect(req2["id"]).toBe("second");
     env.answerTo("second", { state: "ok" });
     await p2;
     socket.destroy();
@@ -276,7 +275,7 @@ describe("LauncherSocket", () => {
     env.answerTo("big", { state: "ok", payload: bigPayload });
     const answer = await p;
     expect(answer.state).toBe("ok");
-    expect((answer.payload as string).length).toBe(100_000);
+    expect((answer["payload"] as string).length).toBe(100_000);
     socket.destroy();
   });
 
@@ -302,7 +301,7 @@ describe("LauncherSocket", () => {
     socket.connect();
     const imageFixture = fixture.lines.find((e) => e.name.includes("each content block"));
     if (imageFixture === undefined) throw new Error("missing fixture");
-    const blocks = (imageFixture.line as Record<string, unknown>).blocks as unknown[];
+    const blocks = (imageFixture.line as Record<string, unknown>)["blocks"] as unknown[];
     const p = socket.send({
       v: 1,
       id: "img-1",
@@ -312,11 +311,11 @@ describe("LauncherSocket", () => {
       blocks,
     });
     const req = await env.received();
-    const sentBlocks = req.blocks as Array<Record<string, unknown>>;
-    const imgBlock = sentBlocks.find((b) => b.type === "image");
+    const sentBlocks = req["blocks"] as Array<Record<string, unknown>>;
+    const imgBlock = sentBlocks.find((b) => b["type"] === "image");
     if (imgBlock === undefined) throw new Error("missing image block");
-    expect(imgBlock.data).toBe("iVBORw0KGgo=");
-    expect(imgBlock.mimeType).toBe("image/png");
+    expect(imgBlock["data"]).toBe("iVBORw0KGgo=");
+    expect(imgBlock["mimeType"]).toBe("image/png");
     env.answerTo("img-1", { state: "started", turn: "t", proof: "turn" });
     await p;
     socket.destroy();
@@ -351,7 +350,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "turn-7", proof: "turn" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "turn-7", proof: "turn" });
     const r = await confirmed.promise;
     expect(r.turn).toBe("turn-7");
     expect(r.proof).toBe("turn");
@@ -377,7 +376,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "turn-6", proof: "read" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "turn-6", proof: "read" });
     expect((await confirmed.promise).proof).toBe("read");
     d.cancel();
   });
@@ -400,7 +399,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "busy", turn: "turn-6" });
+    env.answerTo(req["id"] as string, { state: "busy", turn: "turn-6" });
     expect(await busy.promise).toBe("turn-6");
     expect(d.state).toBe("busy-waiting");
     d.cancel();
@@ -424,7 +423,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "closing" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "closing" });
     expect(await refused.promise).toBe("closing");
     expect(d.state).toBe("closing");
     d.cancel();
@@ -448,7 +447,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "not-open" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "not-open" });
     expect(await refused.promise).toBe("not-open");
     d.cancel();
   });
@@ -471,8 +470,8 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    expect(req.existing).toEqual({ turn: "turn-6", row: "row-1" });
-    env.answerTo(req.id as string, { state: "started", turn: "turn-7", proof: "turn" });
+    expect(req["existing"]).toEqual({ turn: "turn-6", row: "row-1" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "turn-7", proof: "turn" });
     d.cancel();
   });
 
@@ -495,13 +494,13 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
+    env.answerTo(req1["id"] as string, { state: "refused", code: "stopped" });
     expect(await refused.promise).toBe("stopped");
     expect(d.state).toBe("stopped");
     d.resume();
     const req2 = await env.received();
-    expect(req2.message).toBe("m-7");
-    env.answerTo(req2.id as string, { state: "started", turn: "turn-8", proof: "turn" });
+    expect(req2["message"]).toBe("m-7");
+    env.answerTo(req2["id"] as string, { state: "started", turn: "turn-8", proof: "turn" });
     expect(await confirmed.promise).toBe("turn-8");
     d.cancel();
   });
@@ -525,13 +524,13 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "busy", turn: "turn-busy" });
+    env.answerTo(req1["id"] as string, { state: "busy", turn: "turn-busy" });
     expect(await busy.promise).toBe("turn-busy");
     expect(d.state).toBe("busy-waiting");
     d.resume();
     const req2 = await env.received();
-    expect(req2.message).toBe("m-busy");
-    env.answerTo(req2.id as string, { state: "started", turn: "turn-new", proof: "turn" });
+    expect(req2["message"]).toBe("m-busy");
+    env.answerTo(req2["id"] as string, { state: "started", turn: "turn-new", proof: "turn" });
     expect(await confirmed.promise).toBe("turn-new");
     d.cancel();
   });
@@ -557,9 +556,9 @@ describe("TurnDelivery", () => {
     for (const c of [...env.connections]) c.destroy();
     await env.waitForReconnect(socket);
     const req2 = await env.received();
-    expect(req2.message).toBe("m-8");
-    expect(req2.id).not.toBe(req1.id);
-    env.answerTo(req2.id as string, { state: "started", turn: "turn-9", proof: "turn" });
+    expect(req2["message"]).toBe("m-8");
+    expect(req2["id"]).not.toBe(req1["id"]);
+    env.answerTo(req2["id"] as string, { state: "started", turn: "turn-9", proof: "turn" });
     expect(await confirmed.promise).toBe("turn-9");
     d.cancel();
   });
@@ -603,7 +602,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "turn-1" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "turn-1" });
     const e = await error.promise;
     expect(e.message).toContain("proof");
     d.cancel();
@@ -627,7 +626,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "busy" });
+    env.answerTo(req["id"] as string, { state: "busy" });
     const e = await error.promise;
     expect(e.message).toContain("turn");
     d.cancel();
@@ -651,7 +650,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "turn-1", proof: "maybe" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "turn-1", proof: "maybe" });
     const e = await error.promise;
     expect(e).toBeInstanceOf(Error);
     d.cancel();
@@ -675,7 +674,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "exploded" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "exploded" });
     const e = await error.promise;
     expect(e).toBeInstanceOf(Error);
     d.cancel();
@@ -699,13 +698,13 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "stopped" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "stopped" });
     expect(await refused.promise).toBe("stopped");
     expect(d.state).toBe("stopped");
     d.resume();
     const req2 = await env.received();
-    expect(req2.message).toBe("m-stopped");
-    env.answerTo(req2.id as string, { state: "started", turn: "turn-next", proof: "turn" });
+    expect(req2["message"]).toBe("m-stopped");
+    env.answerTo(req2["id"] as string, { state: "started", turn: "turn-next", proof: "turn" });
     d.cancel();
   });
 
@@ -727,8 +726,8 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req = await env.received();
-    expect(req.existing).toEqual({ row: "row-5" });
-    env.answerTo(req.id as string, { state: "started", turn: "turn-10", proof: "turn" });
+    expect(req["existing"]).toEqual({ row: "row-5" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "turn-10", proof: "turn" });
     d.cancel();
   });
 
@@ -751,13 +750,13 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "busy", turn: "turn-1" });
+    env.answerTo(req1["id"] as string, { state: "busy", turn: "turn-1" });
     expect(await busy.promise).toBe("turn-1");
     expect(d.state).toBe("busy-waiting");
     d.resume();
     const req2 = await env.received();
-    expect(req2.message).toBe("m-bs");
-    env.answerTo(req2.id as string, { state: "refused", code: "stopped" });
+    expect(req2["message"]).toBe("m-bs");
+    env.answerTo(req2["id"] as string, { state: "refused", code: "stopped" });
     expect(await refused.promise).toBe("stopped");
     expect(d.state).toBe("stopped");
     d.cancel();
@@ -781,7 +780,7 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "started", turn: "turn-2", proof: "turn" });
+    env.answerTo(req1["id"] as string, { state: "started", turn: "turn-2", proof: "turn" });
     expect(await confirmed.promise).toBe("turn-2");
     d.cancel();
   });
@@ -811,19 +810,19 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
+    env.answerTo(req1["id"] as string, { state: "refused", code: "stopped" });
     await until("delivery enters stopped state", () => d.state === "stopped");
     expect(d.state).toBe("stopped");
     d.resume();
     const req2 = await env.received();
-    expect(req2.message).toBe("m-2stops");
-    env.answerTo(req2.id as string, { state: "refused", code: "stopped" });
+    expect(req2["message"]).toBe("m-2stops");
+    env.answerTo(req2["id"] as string, { state: "refused", code: "stopped" });
     await secondRefusal.promise;
     expect(refusals).toEqual(["stopped", "stopped"]);
     expect(d.state).toBe("stopped");
     d.resume();
     const req3 = await env.received();
-    env.answerTo(req3.id as string, { state: "started", turn: "turn-3", proof: "turn" });
+    env.answerTo(req3["id"] as string, { state: "started", turn: "turn-3", proof: "turn" });
     expect(await confirmed.promise).toBe("turn-3");
     d.cancel();
   });
@@ -852,13 +851,13 @@ describe("TurnDelivery", () => {
     });
     void d.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "started", turn: "turn-10", proof: "read" });
+    env.answerTo(req1["id"] as string, { state: "started", turn: "turn-10", proof: "read" });
     await until("delivery enters confirmed state", () => d.state === "confirmed");
     expect(d.state).toBe("confirmed");
     void d.request();
     const req2 = await env.received();
-    expect(req2.message).toBe("m-repeat");
-    env.answerTo(req2.id as string, { state: "started", turn: "turn-10", proof: "read" });
+    expect(req2["message"]).toBe("m-repeat");
+    env.answerTo(req2["id"] as string, { state: "started", turn: "turn-10", proof: "read" });
     await secondConfirm.promise;
     expect(proofs).toEqual(["read", "read"]);
     d.cancel();
@@ -887,8 +886,13 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "not-open" });
-    env.answerTo(req.id as string, { state: "open", conversation: "c-1", cwd: "/w", turn: "t-1" });
+    env.answerTo(req["id"] as string, { state: "not-open" });
+    env.answerTo(req["id"] as string, {
+      state: "open",
+      conversation: "c-1",
+      cwd: "/w",
+      turn: "t-1",
+    });
     await got2.promise;
     expect(states[0]).toEqual({ state: "not-open" });
     w.stop();
@@ -908,7 +912,7 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -939,8 +943,8 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req1 = await env.received();
-    expect(req1.after).toBe("last-ended");
-    env.answerTo(req1.id as string, {
+    expect(req1["after"]).toBe("last-ended");
+    env.answerTo(req1["id"] as string, {
       state: "open",
       conversation: "c1",
       cwd: "/w",
@@ -950,8 +954,8 @@ describe("ConversationWatcher", () => {
     expect(w.lastTurn).toBe("last-ended");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
-    expect(req2.after).toBe("last-ended");
-    env.answerTo(req2.id as string, {
+    expect(req2["after"]).toBe("last-ended");
+    env.answerTo(req2["id"] as string, {
       state: "open",
       conversation: "c1",
       cwd: "/w",
@@ -969,7 +973,7 @@ describe("ConversationWatcher", () => {
     socket.connect();
     const w = new ConversationWatcher({ socket, after: "prev", onState() {}, onError() {} });
     const req = await env.received();
-    expect(req.after).toBe("prev");
+    expect(req["after"]).toBe("prev");
     w.stop();
     socket.destroy();
   });
@@ -987,7 +991,7 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -1015,13 +1019,13 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
       ended: { turn: "t-1", reason: "stopped" },
     });
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -1062,7 +1066,7 @@ describe("ConversationWatcher", () => {
       },
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -1087,7 +1091,7 @@ describe("ConversationWatcher", () => {
       },
     });
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "open", cwd: "/w" });
+    env.answerTo(req["id"] as string, { state: "open", cwd: "/w" });
     const e = await error.promise;
     expect(e).toBeInstanceOf(Error);
     w.stop();
@@ -1107,7 +1111,7 @@ describe("ConversationWatcher", () => {
       },
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -1144,8 +1148,8 @@ describe("reconnect and disconnect", () => {
       onError() {},
     });
     const req1 = await env.received();
-    expect(req1.after).toBeUndefined();
-    env.answerTo(req1.id as string, {
+    expect(req1["after"]).toBeUndefined();
+    env.answerTo(req1["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -1155,9 +1159,9 @@ describe("reconnect and disconnect", () => {
     expect(w.lastTurn).toBe("turn-1");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
-    expect(req2.after).toBe("turn-1");
-    expect(req2.kind).toBe("conversation");
-    env.answerTo(req2.id as string, {
+    expect(req2["after"]).toBe("turn-1");
+    expect(req2["kind"]).toBe("conversation");
+    env.answerTo(req2["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -1184,15 +1188,15 @@ describe("reconnect and disconnect", () => {
       onError() {},
     });
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
+    env.answerTo(req1["id"] as string, { state: "open", conversation: "c-1", cwd: "/w" });
     await until("initial state callback", () => stateCount >= 1);
 
     env.connections[env.connections.length - 1]?.destroy();
 
     const req2 = await env.received();
-    expect(req2.kind).toBe("conversation");
+    expect(req2["kind"]).toBe("conversation");
 
-    env.answerTo(req2.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
+    env.answerTo(req2["id"] as string, { state: "open", conversation: "c-1", cwd: "/w" });
     await until("reconnect state callback", () => stateCount >= 2);
 
     const dup = { arrived: false };
@@ -1224,7 +1228,7 @@ describe("reconnect and disconnect", () => {
       onError() {},
     });
     const req1 = await env.received();
-    env.answerTo(req1.id as string, {
+    env.answerTo(req1["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -1233,7 +1237,7 @@ describe("reconnect and disconnect", () => {
     await until("first state callback in gap test", () => count >= 1);
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
-    env.answerTo(req2.id as string, {
+    env.answerTo(req2["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -1336,10 +1340,10 @@ describe("silence retry and stale requests", () => {
     void (async () => {
       while (true) {
         const req = await env.received();
-        ids.push(req.id as string);
+        ids.push(req["id"] as string);
         serverRequests++;
         if (serverRequests === 2) {
-          env.answerTo(req.id as string, { state: "started", turn: "t-retry", proof: "turn" });
+          env.answerTo(req["id"] as string, { state: "started", turn: "t-retry", proof: "turn" });
           serverAnswered.resolve();
           break;
         }
@@ -1378,7 +1382,7 @@ describe("silence retry and stale requests", () => {
     void (async () => {
       while (true) {
         const req = await env.received();
-        ids.push(req.id as string);
+        ids.push(req["id"] as string);
         serverRequests++;
         if (serverRequests === 2) {
           const first = ids[0];
@@ -1427,7 +1431,7 @@ describe("silence retry and stale requests", () => {
     void (async () => {
       for (let i = 0; i < 4; i++) {
         const req = await env.received();
-        ids.push(req.id as string);
+        ids.push(req["id"] as string);
       }
       const last = ids[3];
       if (last === undefined) throw new Error("missing id");
@@ -1561,13 +1565,6 @@ describe("pre-aborted and destroyed API calls", () => {
     await expect(c.agent()).rejects.toThrow("launcher client destroyed");
   });
 
-  test("startTask after destroy rejects immediately", async () => {
-    env = setup();
-    const c = createLauncherClient({ socketPath: env.socketPath });
-    c.destroy();
-    await expect(c.startTask()).rejects.toThrow("launcher client destroyed");
-  });
-
   test("declareWait after destroy rejects immediately", async () => {
     env = setup();
     const c = createLauncherClient({ socketPath: env.socketPath });
@@ -1603,7 +1600,7 @@ describe("requestStop", () => {
     socket.connect();
     const p = requestStop(socket, "c1", "t1");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "stopped" });
+    env.answerTo(req["id"] as string, { state: "stopped" });
     expect((await p).state).toBe("stopped");
     socket.destroy();
   });
@@ -1614,7 +1611,7 @@ describe("requestStop", () => {
     socket.connect();
     const p = requestStop(socket, "c1", "t2");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "nothing" });
+    env.answerTo(req["id"] as string, { state: "nothing" });
     expect((await p).state).toBe("nothing");
     socket.destroy();
   });
@@ -1625,7 +1622,7 @@ describe("requestStop", () => {
     socket.connect();
     const p = requestStop(socket, "c1", "t3");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "not-known" });
+    env.answerTo(req["id"] as string, { state: "not-known" });
     expect((await p).state).toBe("not-known");
     socket.destroy();
   });
@@ -1644,7 +1641,7 @@ describe("requestStop", () => {
     socket.connect();
     const p = requestStop(socket, "c1", "t4");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "maybe" });
+    env.answerTo(req["id"] as string, { state: "maybe" });
     await expect(p).rejects.toThrow();
     socket.destroy();
   });
@@ -1657,48 +1654,24 @@ describe("requestAgent", () => {
     env = undefined;
   });
 
-  test("agent with task (fixture values)", async () => {
+  test("agent of an issue (fixture values)", async () => {
     env = setup();
     const socket = new LauncherSocket(env.socketPath);
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       issue: "LEGION-208",
       role: "implementer",
       session: "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
-      task_issue: "LEGION-208",
-      attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-      launch: 2,
-      binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
       saved: "/work/.legion/saved",
     });
     const r = await p;
     expect(r.issue).toBe("LEGION-208");
-    expect(r.attempt).toBe("3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d");
-    expect(r.launch).toBe(2);
-    expect(r.binding_id).toBe("c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0");
-    socket.destroy();
-  });
-
-  test("agent between tasks -- no launch triple", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "ok",
-      issue: "LEGION-208",
-      role: "implementer",
-      session: "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
-      saved: "/work/.legion/saved",
-    });
-    const r = await p;
-    expect(r.attempt).toBeUndefined();
-    expect(r.launch).toBeUndefined();
-    expect(r.binding_id).toBeUndefined();
+    expect(r.role).toBe("implementer");
+    expect(r.session).toBe("f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61");
+    expect(r.saved).toBe("/work/.legion/saved");
     socket.destroy();
   });
 
@@ -1708,7 +1681,7 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       role: "controller",
       session: "0c7d5f0e-9b7a-4f43-9a55-bb1d5d7a9e02",
@@ -1726,297 +1699,8 @@ describe("requestAgent", () => {
     socket.connect();
     const p = requestAgent(socket);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "version", supported: [1] });
+    env.answerTo(req["id"] as string, { state: "refused", code: "version", supported: [1] });
     await expect(p).rejects.toThrow("agent request refused");
-    socket.destroy();
-  });
-
-  test("partial launch triple: attempt without launch rejects", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "ok",
-      role: "tester",
-      session: "s",
-      attempt: "a",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-
-  test("partial launch triple: launch without binding_id rejects", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "ok",
-      role: "tester",
-      session: "s",
-      attempt: "a",
-      launch: 1,
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-
-  test("launch 0 rejects (refused fixture)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "ok",
-      role: "tester",
-      session: "s",
-      attempt: "a",
-      launch: 0,
-      binding_id: "b",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow();
-    socket.destroy();
-  });
-
-  test("task_issue with launch triple passes (v9)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      task_issue: "LEGION-208",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
-      saved: "/s",
-    });
-    const r = await p;
-    expect(r.role).toBe("implementer");
-    expect(r.attempt).toBe("a");
-    expect(r.task_issue).toBe("LEGION-208");
-    socket.destroy();
-  });
-
-  test("task_issue can differ from issue (cross-team task)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      task_issue: "LEGION-311",
-      attempt: "a",
-      launch: 2,
-      binding_id: "b",
-      saved: "/s",
-    });
-    const r = await p;
-    expect(r.issue).toBe("LEGION-100");
-    expect(r.task_issue).toBe("LEGION-311");
-    socket.destroy();
-  });
-
-  test("task_issue without launch triple rejects (v9)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      task_issue: "LEGION-208",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-
-  test("attempt without task_issue rejects (v9)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-});
-
-describe("requestStartTask", () => {
-  let env: ReturnType<typeof setup> | undefined;
-  afterEach(() => {
-    env?.cleanup();
-    env = undefined;
-  });
-
-  test("may-start with launch triple (fixture values)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "may-start",
-      issue: "LEGION-208",
-      task: "build-api",
-      attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-      launch: 2,
-      binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-    });
-    const r = await p;
-    expect(r.state).toBe("may-start");
-    if (r.state === "may-start") {
-      expect(r.issue).toBe("LEGION-208");
-      expect(r.task).toBe("build-api");
-      expect(r.attempt).toBe("3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d");
-      expect(r.launch).toBe(2);
-      expect(r.binding_id).toBe("c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0");
-    }
-    socket.destroy();
-  });
-
-  test("may-start without launch triple rejects (missing fields)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, { state: "may-start", issue: "LEGION-208", task: "build-api" });
-    await expect(p).rejects.toThrow();
-    socket.destroy();
-  });
-
-  test("wait", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, { state: "wait", reason: "paused" });
-    expect((await p).state).toBe("wait");
-    socket.destroy();
-  });
-
-  test("none", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, { state: "none" });
-    expect((await p).state).toBe("none");
-    socket.destroy();
-  });
-
-  test("version refusal throws (must not become none)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "version", supported: [1] });
-    await expect(p).rejects.toThrow("start-task refused");
-    socket.destroy();
-  });
-
-  for (const field of ["issue", "task", "attempt", "launch", "binding_id"] as const) {
-    test(`wrong case ${field} rejects`, async () => {
-      env = setup();
-      const socket = new LauncherSocket(env.socketPath);
-      socket.connect();
-      const p = requestStartTask(socket);
-      const req = await env.received();
-      const good: Record<string, unknown> = {
-        state: "may-start",
-        issue: "LEGION-208",
-        task: "build-api",
-        attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-        launch: 2,
-        binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-      };
-      const bad = { ...good };
-      bad[field.toUpperCase()] = bad[field];
-      delete bad[field];
-      env.answerTo(req.id as string, bad);
-      await expect(p).rejects.toThrow();
-      socket.destroy();
-    });
-  }
-
-  for (const v of [0, 1.1, "2", null]) {
-    test(`bad launch ${String(v)} rejects`, async () => {
-      env = setup();
-      const socket = new LauncherSocket(env.socketPath);
-      socket.connect();
-      const p = requestStartTask(socket);
-      const req = await env.received();
-      env.answerTo(req.id as string, {
-        state: "may-start",
-        issue: "LEGION-208",
-        task: "build-api",
-        attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-        launch: v,
-        binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-      });
-      await expect(p).rejects.toThrow();
-      socket.destroy();
-    });
-  }
-
-  test("may-start with unknown optional field passes", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "may-start",
-      issue: "LEGION-208",
-      task: "build-api",
-      attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-      launch: 2,
-      binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-      future: "optional",
-    });
-    const r = await p;
-    expect(r.state).toBe("may-start");
     socket.destroy();
   });
 });
@@ -2028,34 +1712,14 @@ describe("requestDeclareWait", () => {
     env = undefined;
   });
 
-  test("answered with string body (fixture)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestDeclareWait(socket, "wk-1");
-    const req = await env.received();
-    expect(req.key).toBe("wk-1");
-    env.answerTo(req.id as string, {
-      state: "answered",
-      status: 200,
-      body: '{"id":"0b9f3c0e","current":true}\n',
-    });
-    const r = await p;
-    expect(r.state).toBe("answered");
-    if (r.state === "answered") {
-      expect(r.status).toBe(200);
-      expect(typeof r.body).toBe("string");
-    }
-    socket.destroy();
-  });
-
   test("saved", async () => {
     env = setup();
     const socket = new LauncherSocket(env.socketPath);
     socket.connect();
     const p = requestDeclareWait(socket, "wk-2");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "saved" });
+    expect(req["key"]).toBe("wk-2");
+    env.answerTo(req["id"] as string, { state: "saved" });
     expect((await p).state).toBe("saved");
     socket.destroy();
   });
@@ -2066,35 +1730,8 @@ describe("requestDeclareWait", () => {
     socket.connect();
     const p = requestDeclareWait(socket, "wk-3");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "version", supported: [1] });
+    env.answerTo(req["id"] as string, { state: "refused", code: "version", supported: [1] });
     await expect(p).rejects.toThrow("declare-wait refused");
-    socket.destroy();
-  });
-
-  test("answered with object body rejects", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestDeclareWait(socket, "wk-obj");
-    const req = await env.received();
-    env.answerTo(req.id as string, { state: "answered", status: 200, body: { ok: true } });
-    await expect(p).rejects.toThrow();
-    socket.destroy();
-  });
-
-  test("answered with large string body passes", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestDeclareWait(socket, "wk-big");
-    const req = await env.received();
-    const bigBody = `${"x".repeat(70_000)}\u03bb`;
-    env.answerTo(req.id as string, { state: "answered", status: 200, body: bigBody });
-    const r = await p;
-    expect(r.state).toBe("answered");
-    if (r.state === "answered") {
-      expect(r.body).toBe(bigBody);
-    }
     socket.destroy();
   });
 });
@@ -2120,7 +1757,7 @@ describe("unknown optional fields and mixed case", () => {
       future_field: 42,
     });
     const answer = await p;
-    expect(answer.future_field).toBe(42);
+    expect(answer["future_field"]).toBe(42);
     socket.destroy();
   });
 
@@ -2141,7 +1778,7 @@ describe("unknown optional fields and mixed case", () => {
     });
     void d.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "busy", turn: "turn-6", Turn: "turn-5" });
+    env.answerTo(req["id"] as string, { state: "busy", turn: "turn-6", Turn: "turn-5" });
     expect(await busy.promise).toBe("turn-6");
     d.cancel();
     socket.destroy();
@@ -2168,8 +1805,8 @@ describe("unknown optional fields and mixed case", () => {
     await got.promise;
     const first = lines[0];
     if (first === undefined) throw new Error("missing line");
-    expect(first.later).toBeNull();
-    expect((first.ended as Record<string, unknown>).cost).toBe(0.25);
+    expect(first["later"]).toBeNull();
+    expect((first["ended"] as Record<string, unknown>)["cost"]).toBe(0.25);
     socket.destroy();
   });
 });
@@ -2186,7 +1823,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hello" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "t-1", proof: "turn" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-1", proof: "turn" });
     expect(await p).toEqual({ outcome: "confirmed", turn: "t-1", proof: "turn" });
     c.destroy();
   });
@@ -2196,7 +1833,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hi" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "busy", turn: "other" });
+    env.answerTo(req["id"] as string, { state: "busy", turn: "other" });
     expect(await p).toEqual({ outcome: "busy", turn: "other" });
     c.destroy();
   });
@@ -2206,7 +1843,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hi" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "closing" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "closing" });
     expect(await p).toEqual({ outcome: "closing" });
     c.destroy();
   });
@@ -2216,7 +1853,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m-stop", [{ type: "text", text: "hi" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "stopped" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "stopped" });
     expect(await p).toEqual({ outcome: "stopped" });
     c.destroy();
   });
@@ -2226,7 +1863,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hi" }]);
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "other-conversation" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "other-conversation" });
     expect(await p).toEqual({ outcome: "refused", code: "other-conversation" });
     c.destroy();
   });
@@ -2236,8 +1873,8 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.deliver("c1", "m1", [{ type: "text", text: "hi" }], { turn: "prev", row: "r1" });
     const req = await env.received();
-    expect(req.existing).toEqual({ turn: "prev", row: "r1" });
-    env.answerTo(req.id as string, { state: "started", turn: "t-2", proof: "turn" });
+    expect(req["existing"]).toEqual({ turn: "prev", row: "r1" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-2", proof: "turn" });
     expect((await p).outcome).toBe("confirmed");
     c.destroy();
   });
@@ -2247,7 +1884,7 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.stop("c1", "t-1");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "stopped" });
+    env.answerTo(req["id"] as string, { state: "stopped" });
     expect((await p).state).toBe("stopped");
     c.destroy();
   });
@@ -2257,35 +1894,14 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.agent();
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "ok",
       issue: "X-1",
       role: "impl",
       session: "s",
-      task_issue: "X-1",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
       saved: "/s",
     });
     expect((await p).issue).toBe("X-1");
-    c.destroy();
-  });
-
-  test("startTask", async () => {
-    env = setup();
-    const c = createLauncherClient({ socketPath: env.socketPath });
-    const p = c.startTask();
-    const req = await env.received();
-    env.answerTo(req.id as string, {
-      state: "may-start",
-      issue: "T-1",
-      task: "do",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
-    });
-    expect((await p).state).toBe("may-start");
     c.destroy();
   });
 
@@ -2294,8 +1910,8 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.declareWait("wk-1");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "answered", status: 200, body: "ok" });
-    expect((await p).state).toBe("answered");
+    env.answerTo(req["id"] as string, { state: "saved" });
+    expect((await p).state).toBe("saved");
     c.destroy();
   });
 
@@ -2313,9 +1929,9 @@ describe("createLauncherClient", () => {
     const p2 = c.deliver("c1", "m2", [{ type: "text", text: "b" }]);
     const r1 = await env.received();
     const r2 = await env.received();
-    expect(r1.id).not.toBe(r2.id);
-    env.answerTo(r1.id as string, { state: "started", turn: "t-1", proof: "turn" });
-    env.answerTo(r2.id as string, { state: "started", turn: "t-2", proof: "turn" });
+    expect(r1["id"]).not.toBe(r2["id"]);
+    env.answerTo(r1["id"] as string, { state: "started", turn: "t-1", proof: "turn" });
+    env.answerTo(r2["id"] as string, { state: "started", turn: "t-2", proof: "turn" });
     await p1;
     await p2;
     c.destroy();
@@ -2330,15 +1946,15 @@ describe("createLauncherClient", () => {
     });
     const probeP = c.deliver("c1", "probe-m", [{ type: "text", text: "hi" }]);
     const probeReq = await env.received();
-    env.answerTo(probeReq.id as string, { state: "started", turn: "t-1", proof: "turn" });
+    env.answerTo(probeReq["id"] as string, { state: "started", turn: "t-1", proof: "turn" });
     await probeP;
     for (const conn of [...env.connections]) conn.destroy();
     await disconnected.promise;
     await env.waitForReconnect(c.socket);
     const p = c.deliver("c1", "after-reconnect", [{ type: "text", text: "again" }]);
     const req = await env.received();
-    expect(req.message).toBe("after-reconnect");
-    env.answerTo(req.id as string, { state: "started", turn: "t-2", proof: "turn" });
+    expect(req["message"]).toBe("after-reconnect");
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-2", proof: "turn" });
     expect((await p).outcome).toBe("confirmed");
     c.destroy();
   });
@@ -2348,14 +1964,14 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p1 = c.deliver("c1", "stable-id", [{ type: "text", text: "hi" }]);
     const req1 = await env.received();
-    expect(req1.message).toBe("stable-id");
-    env.answerTo(req1.id as string, { state: "started", turn: "t-1", proof: "turn" });
+    expect(req1["message"]).toBe("stable-id");
+    env.answerTo(req1["id"] as string, { state: "started", turn: "t-1", proof: "turn" });
     await p1;
     const p2 = c.deliver("c1", "stable-id", [{ type: "text", text: "hi" }]);
     const req2 = await env.received();
-    expect(req2.message).toBe("stable-id");
-    expect(req2.id).not.toBe(req1.id);
-    env.answerTo(req2.id as string, { state: "started", turn: "t-2", proof: "turn" });
+    expect(req2["message"]).toBe("stable-id");
+    expect(req2["id"]).not.toBe(req1["id"]);
+    env.answerTo(req2["id"] as string, { state: "started", turn: "t-2", proof: "turn" });
     await p2;
     c.destroy();
   });
@@ -2465,7 +2081,7 @@ describe("lifetime cleanup", () => {
     const answer = await p;
     expect(answer.state).toBe("not-known");
     expect(pendingSize(socket)).toBe(0);
-    env.answerTo(req.id as string, { state: "stopped" });
+    env.answerTo(req["id"] as string, { state: "stopped" });
     expect(pendingSize(socket)).toBe(0);
     socket.destroy();
   });
@@ -2495,7 +2111,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "t-done", proof: "turn" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-done", proof: "turn" });
     await done;
     expect(delivery.state).toBe("confirmed");
     expect(confirmed).toBe(1);
@@ -2528,7 +2144,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "stopped" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "stopped" });
     await done;
     expect(delivery.state).toBe("stopped");
     delivery.cancel();
@@ -2551,7 +2167,7 @@ describe("lifetime cleanup", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "open", conversation: "c1", cwd: "/w" });
+    env.answerTo(req["id"] as string, { state: "open", conversation: "c1", cwd: "/w" });
     await got;
     expect(states.length).toBe(1);
     watcher.stop();
@@ -2583,7 +2199,7 @@ describe("lifetime cleanup", () => {
       });
       void delivery.request();
       const req = await env.received();
-      env.answerTo(req.id as string, { state: "started", turn: `t-${i}`, proof: "turn" });
+      env.answerTo(req["id"] as string, { state: "started", turn: `t-${i}`, proof: "turn" });
       await done.promise;
     }
     const after = getEventListeners(ac.signal, "abort").length;
@@ -2684,7 +2300,7 @@ describe("lifetime cleanup", () => {
     const req = await env.received();
     const during = getEventListeners(ac.signal, "abort").length;
     expect(during).toBe(before + 1);
-    env.answerTo(req.id as string, { state: "open", conversation: "c1", cwd: "/w" });
+    env.answerTo(req["id"] as string, { state: "open", conversation: "c1", cwd: "/w" });
     watcher.stop();
     const after = getEventListeners(ac.signal, "abort").length;
     expect(after).toBe(before);
@@ -2730,7 +2346,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "busy", turn: "t-busy" });
+    env.answerTo(req1["id"] as string, { state: "busy", turn: "t-busy" });
     await busy.promise;
     expect(delivery.state).toBe("busy-waiting");
     const afterBusy = getEventListeners(ac.signal, "abort").length;
@@ -2771,7 +2387,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "busy", turn: "t-gap" });
+    env.answerTo(req1["id"] as string, { state: "busy", turn: "t-gap" });
     await busy.promise;
     expect(delivery.state).toBe("busy-waiting");
     ac.abort();
@@ -2809,7 +2425,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request().then(() => done.resolve());
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "t-sync", proof: "turn" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-sync", proof: "turn" });
     await done.promise;
     expect(confirmedCount).toBe(1);
     expect(abortedCount).toBe(0);
@@ -2844,7 +2460,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "busy", turn: "t-syncbusy" });
+    env.answerTo(req["id"] as string, { state: "busy", turn: "t-syncbusy" });
     await until("busy callback fired", () => busyCount > 0);
     expect(busyCount).toBe(1);
     expect(abortedCount).toBe(0);
@@ -2959,7 +2575,7 @@ describe("lifetime cleanup", () => {
       w.stop();
     });
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "not-open" });
+    env.answerTo(req["id"] as string, { state: "not-open" });
     await until("onState fires", () => stateCount > 0);
     expect(stateCount).toBe(1);
     expect(getEventListeners(ac.signal, "abort").length).toBe(1);
@@ -3040,7 +2656,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "busy", turn: "t-reenter" });
+    env.answerTo(req1["id"] as string, { state: "busy", turn: "t-reenter" });
     const _req2 = await env.received();
     expect(busyCount).toBe(1);
     expect(getEventListeners(ac.signal, "abort").length).toBe(1);
@@ -3077,7 +2693,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
+    env.answerTo(req1["id"] as string, { state: "refused", code: "stopped" });
     const _req2 = await env.received();
     expect(refusedCount).toBe(1);
     expect(getEventListeners(ac.signal, "abort").length).toBe(1);
@@ -3096,7 +2712,7 @@ describe("lifetime cleanup", () => {
     for (let i = 0; i < 50; i++) {
       const p = c.deliver("c1", `m-${i}`, [{ type: "text", text: "hi" }]);
       const req = await env.received();
-      env.answerTo(req.id as string, { state: "started", turn: `t-${i}`, proof: "turn" });
+      env.answerTo(req["id"] as string, { state: "started", turn: `t-${i}`, proof: "turn" });
       await p;
     }
     expect(getEventListeners(ac.signal, "abort").length).toBe(clientOnly);
@@ -3113,20 +2729,17 @@ import {
   LauncherConversationRequestSchema,
   LauncherDeclareWaitRequestSchema,
   LauncherExistingMessageSchema,
-  LauncherMayStartSchema,
-  LauncherMustWaitSchema,
-  LauncherNoTaskSchema,
   LauncherSavedReportSchema,
   LauncherSavedWaitSchema,
-  LauncherStartTaskRequestSchema,
   LauncherStopRequestSchema,
   LauncherStopResultSchema,
+  LauncherTaskFailedSchema,
+  LauncherTaskStartedSchema,
   LauncherTurnBusySchema,
   LauncherTurnRefusedSchema,
   LauncherTurnRequestSchema,
   LauncherTurnStartedSchema,
   LauncherVersionRefusedSchema,
-  LauncherWaitAnsweredSchema,
   LauncherWaitRefusedSchema,
   LauncherWaitSavedSchema,
 } from "@legion/contracts/launcher";
@@ -3144,18 +2757,15 @@ const validSchemaMap: Record<string, ZodTypeAny> = {
   StopResult: LauncherStopResultSchema,
   AgentRequest: LauncherAgentRequestSchema,
   AgentIdentity: LauncherAgentIdentitySchema,
-  StartTaskRequest: LauncherStartTaskRequestSchema,
-  MayStart: LauncherMayStartSchema,
-  MustWait: LauncherMustWaitSchema,
-  NoTask: LauncherNoTaskSchema,
   VersionRefused: LauncherVersionRefusedSchema,
   DeclareWaitRequest: LauncherDeclareWaitRequestSchema,
-  WaitAnswered: LauncherWaitAnsweredSchema,
   WaitSaved: LauncherWaitSavedSchema,
   WaitRefused: LauncherWaitRefusedSchema,
   SavedReport: LauncherSavedReportSchema,
   SavedWait: LauncherSavedWaitSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
+  TaskStarted: LauncherTaskStartedSchema,
+  TaskFailed: LauncherTaskFailedSchema,
   ExistingMessage: LauncherExistingMessageSchema,
 };
 
@@ -3163,16 +2773,16 @@ const refusedSchemaMap: Record<string, ZodTypeAny> = {
   TurnAnswer: LauncherTurnAnswerSchema,
   ConversationAnswer: LauncherConversationAnswerSchema,
   AgentAnswer: LauncherAgentAnswerSchema,
-  StartTaskAnswer: LauncherStartTaskAnswerSchema,
   Request: LauncherRequestSchema,
   SavedRequest: LauncherSavedRequestSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
+  TaskState: LauncherTaskStateSchema,
 };
 
 describe("fixture validation (6725ace2 — v9/v10)", () => {
   test(`fixture counts: ${fixtureData.lines.length} valid, ${fixtureData.refused.length} refused`, () => {
-    expect(fixtureData.lines.length).toBe(51);
-    expect(fixtureData.refused.length).toBe(26);
+    expect(fixtureData.lines.length).toBe(48);
+    expect(fixtureData.refused.length).toBe(25);
   });
 
   for (const entry of fixtureData.lines) {

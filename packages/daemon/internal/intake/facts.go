@@ -115,7 +115,7 @@ type DispatchIssue struct {
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
-	TaskCloseRetros   []TaskCloseRetro     `json:"-"`
+	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
 	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
 	// the reported commit of each delivered attempt and the head of each merged pull request on a
 	// protected base. An agent's done of a verifying issue whose change carries an unmerged head ends
@@ -128,7 +128,8 @@ type DispatchIssue struct {
 
 	Recorded bool `json:"-"`
 
-	TodoMoveSeq int64
+	TodoMoveSeq        int64
+	ListedTodoByPerson bool
 
 	LabelSetter string
 
@@ -147,7 +148,7 @@ type DispatchIssue struct {
 	OutdatedBy int64
 }
 
-type TaskCloseRetro struct {
+type TaskCloseWorker struct {
 	claim.TaskLaunch
 	TeamRun string
 	Session string
@@ -586,11 +587,10 @@ type BasisChangesRead struct {
 func (f BasisChangesRead) namedIssue() (string, bool) { return f.Issue, true }
 
 type ReparentRead struct {
-	Issue        string
-	Parent       string
-	Tree         string
-	Ran          string
-	BasisVersion int
+	Issue  string
+	Parent string
+	Tree   string
+	Ran    string
 }
 
 func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -1567,6 +1567,14 @@ func LookIDLine(id string) string {
 }
 
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	return ApplyFactThen(ctx, pool, source, eventID, fact, nil, handlers...)
+}
+
+// ApplyFactThen runs after in the same transaction once the fact's handlers settle.
+// The callback starts with its own handler scope if it applies another fact.
+func ApplyFactThen(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers ...Handler,
+) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := testHooks.Load()
 	if hooks != nil && hooks.BeforeTransaction != nil {
@@ -1580,7 +1588,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 	var reread []record.LaunchKey
 	for {
-		result, err := applyFact(ctx, pool, source, eventID, fact, handlers, hooks)
+		result, err := applyFact(ctx, pool, source, eventID, fact, after, handlers, hooks)
 		var needed *ReadsNeeded
 		if errors.As(err, &needed) && !joins &&
 			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
@@ -1600,7 +1608,9 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 }
 
-func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers []Handler, hooks *TestHooks) (Result, error) {
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers []Handler, hooks *TestHooks,
+) (Result, error) {
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}
@@ -1671,6 +1681,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return err
 		}
 		fact := settled
+		transaction := ctx
 		ctx, settle := OpenSettlers(ctx, applying...)
 		applied, err := ApplyHandlers(ctx, tx, fact, applying)
 		if err != nil {
@@ -1698,7 +1709,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 				return err
 			}
 		}
-		return closeReplayed(ctx, tx, record.IntakeApplied)
+		if err := closeReplayed(ctx, tx, record.IntakeApplied); err != nil {
+			return err
+		}
+		if apply && after != nil {
+			return after(transaction, tx)
+		}
+		return nil
 	}); err != nil {
 		return Result{}, err
 	}
@@ -1924,7 +1941,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 	if err != nil {
 		return nil, err
 	}
-	if asker == nil || asker.Requester == "" || !ownStatusEvent(issue, asker.Status) {
+	if asker == nil || asker.Requester == "" || !OwnStatusEvent(issue, asker.Status) {
 		return settled, nil
 	}
 	if applied < 0 {

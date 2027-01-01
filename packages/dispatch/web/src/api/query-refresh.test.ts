@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import {
   type InfiniteData,
   InfiniteQueryObserver,
@@ -10,9 +11,9 @@ import {
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
-import { questionsQuery } from "../features/refs/reference-target";
+import { questionsQuery } from "../features/refs/reference-queries";
 import type { TextSource } from "../features/refs/text-references";
-import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
+import { useQueriesOnScreen } from "../hooks/useQueriesOnScreen";
 import { ApiError, type ReferenceSourceKind } from "./client";
 import { questionMapTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
@@ -23,7 +24,6 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -184,7 +184,7 @@ test("an older-page fetch does not lose a new comment announced during the first
   }
 });
 
-test("a refresh during a search timeout does not repeat the meaning statement", async () => {
+test("a refresh during a search timeout does not repeat the search", async () => {
   const starts: Record<string, readonly number[]> = {};
   const refused = (code: string) => () =>
     Promise.reject(new ApiError(503, { code, error: "the search was refused" }));
@@ -192,6 +192,9 @@ test("a refresh during a search timeout does not repeat the meaning statement", 
     ["SEARCH_TIMEOUT", refused("SEARCH_TIMEOUT")],
     ["DATABASE_BUSY", refused("DATABASE_BUSY")],
     ["meaning_timeout", () => ({ degraded: "meaning_timeout", items: [{ id: "ACME-1" }] })],
+    ["count_timeout", () => ({ reachable: 101, total: 101, total_capped: true })],
+    ["count_past_its_cap", () => ({ reachable: 101, total: 1_001, total_capped: true })],
+    ["count_that_ended", () => ({ reachable: 101, total: 101 })],
   ] as const;
   for (const [name, respond] of cases) {
     const queryClient = newClient();
@@ -208,6 +211,9 @@ test("a refresh during a search timeout does not repeat the meaning statement", 
   expect(starts).toEqual({
     DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS],
     SEARCH_TIMEOUT: [0],
+    count_past_its_cap: [0, MIN_REFETCH_INTERVAL_MS],
+    count_that_ended: [0, MIN_REFETCH_INTERVAL_MS],
+    count_timeout: [0],
     meaning_timeout: [0],
   });
 });
@@ -343,15 +349,15 @@ test("a read nothing renders is only marked stale", async () => {
 
 test("a live-owned read is never touched, by a target or by the whole-cache refresh", async () => {
   const queryClient = newClient();
-  const live = servedQuery(queryClient, ["delivery", "timeline"], 50, undefined, { live: true });
+  const live = servedQuery(queryClient, ["legion-issue", "CORE-1"], 50, undefined, { live: true });
   try {
     await advance(2_000);
-    refreshQueries(queryClient, [{ queryKey: ["delivery"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["legion-issue"] }]);
     refreshQueries(queryClient);
     await advance(3_000);
 
     expect(live.starts).toEqual([0]);
-    expect(queryClient.getQueryState(["delivery", "timeline"])?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(["legion-issue", "CORE-1"])?.isInvalidated).toBe(false);
   } finally {
     live.stop();
   }
@@ -543,6 +549,72 @@ test("the whole-cache refresh reads every document's map and no source's binding
     }
   } finally {
     for (const { query } of served) query.stop();
+    client.clear();
+  }
+});
+
+test("a refresh that discards two queries keeps the read that the first one's read sends of the second", async () => {
+  const client = newClient();
+  const sent: string[] = [];
+  const read = async (name: string) => {
+    sent.push(name);
+    return name;
+  };
+  const count = { queryFn: () => read("count"), queryKey: ["count"] };
+  const list = new QueryObserver(client, {
+    queryFn: () => {
+      void client.fetchQuery({ ...count, staleTime: 0 }).catch(() => undefined);
+      return read("list");
+    },
+    queryKey: ["list"],
+  });
+  const stops = [
+    list.subscribe(() => undefined),
+    new QueryObserver(client, { ...count, staleTime: Number.POSITIVE_INFINITY }).subscribe(
+      () => undefined
+    ),
+  ];
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    sent.length = 0;
+    refreshQueries(client, [
+      { discardData: true, queryKey: ["list"] },
+      { discardData: true, queryKey: ["count"] },
+    ]);
+    expect(client.getQueryData(["list"])).toBeUndefined();
+    expect(client.getQueryData(["count"])).toBeUndefined();
+    await settle();
+    expect(client.getQueryData<string>(["count"])).toBe("count");
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    expect(sent).toEqual(["count", "list"]);
+  } finally {
+    for (const stop of stops) stop();
+    client.clear();
+  }
+});
+
+test("a refresh that discards a query reads it again when it cancels a read begun in the same millisecond", async () => {
+  const client = newClient();
+  let sent = 0;
+  const stop = new QueryObserver(client, {
+    queryFn: async () => {
+      sent += 1;
+      return sent;
+    },
+    queryKey: ["list"],
+  }).subscribe(() => undefined);
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    expect(sent).toBe(1);
+    void client.refetchQueries({ queryKey: ["list"] });
+    refreshQueries(client, [{ discardData: true, queryKey: ["list"] }]);
+    expect(client.getQueryData(["list"])).toBeUndefined();
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    expect(client.getQueryState(["list"])?.fetchStatus).toBe("idle");
+    expect(client.getQueryData<number>(["list"])).toBe(sent);
+    expect(sent).toBeGreaterThan(1);
+  } finally {
+    stop();
     client.clear();
   }
 });

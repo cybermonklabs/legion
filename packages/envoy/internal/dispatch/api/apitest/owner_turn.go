@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -22,10 +22,11 @@ func HoldIssueElsewhere(t *testing.T, database *store.Store, keys ...string) *lo
 	for index, key := range keys {
 		owners[index] = store.IssueOwner(key)
 	}
-	return holdElsewhere(t, database, owners...)
+	return HoldElsewhere(t, database, owners...)
 }
 
-func holdElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *lockstep.Hold {
+// HoldElsewhere holds the locks of owners in a transaction of its own, as another process would, until the test releases it.
+func HoldElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *lockstep.Hold {
 	t.Helper()
 	hold := &lockstep.Hold{Name: fmt.Sprintf("the locks of %v in another process", owners), Step: lockstep.StepOwner}
 	lockstep.Begin(t, database, hold)
@@ -40,26 +41,24 @@ func holdElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *
 
 // StartBehind sends request to a server that RequestTracer traces, and answers once one of the
 // request's own connections waits behind hold. Another lock wait in the database is no sign that the
-// request has come to hold: the server's own work waits for locks too, and so does an admission.
+// request has come to hold: the server's own work waits for locks too, and so does an admission. A
+// request answered before it waits fails the test.
 func StartBehind(t *testing.T, handler http.Handler, request *http.Request, hold *lockstep.Hold) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	trace, reading := &RequestTrace{}, testwait.ReadingContext(t)
 	answer := StartResultRequest(handler, request.WithContext(context.WithValue(request.Context(), RequestTraceKey{}, trace)))
-	testwait.UntilPolling(t, 5*time.Millisecond, "the request to wait behind "+hold.Name+" (the connections it has used)", func() (map[uint32]bool, bool) {
-		used := map[uint32]bool{}
+	testwait.UntilBeforeAnswer(t, "one of its connections waited behind "+hold.Name, "the request", answer, func() ([]uint32, bool) {
+		var used []uint32
 		for _, statement := range trace.Read() {
-			used[statement.Conn.PgConn().PID()] = true
+			used = append(used, statement.Conn.PgConn().PID())
 		}
-		for pid := range used {
-			queued, err := storetest.QueuedBehind(reading, hold.Tx, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if queued {
-				return used, true
-			}
+		slices.Sort(used)
+		used = slices.Compact(used)
+		queued, err := storetest.QueuedAmong(reading, hold.Tx, used)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return used, false
+		return used, len(queued) != 0
 	})
 	return answer
 }

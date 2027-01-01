@@ -13,15 +13,9 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type CliBindingForTest = CliBinding
-
 var CommandUUIDForTest = CommandUUID
 
-type DataCheckForTest = dataCheck
-
 var DecodedV2ForTest = DecodedV2
-
-const DelegationResolveForTest = DelegationResolveForAPI
 
 var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
 
@@ -125,8 +119,6 @@ func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
 
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
-const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
-
 const ServerTransactionBoundForTest = ServerTransactionBound
 
 var SocketRouteForTest = SocketRoute
@@ -162,6 +154,8 @@ func V2BodyForTest[T any](r *http.Request) T { return V2Body[T](r) }
 func V2RequestBodyReadForTest(v *V2Request) bool { return v.BodyRead }
 
 func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v.Members }
+
+type WriteConflictHookForTest = WriteConflictHook
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

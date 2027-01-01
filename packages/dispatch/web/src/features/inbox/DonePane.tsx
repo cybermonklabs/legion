@@ -103,6 +103,7 @@ function DoneAskCard({
               />
             </div>
             <QueryError
+              error={thread.error}
               message={`${WORDS.askFailed} ${thread.error.message}`}
               onRetry={() => void thread.refetch()}
               retrying={thread.isFetching}
@@ -355,7 +356,7 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
   }
   return (
     <div className="contents" onClickCapture={keepPlace}>
-      <PaneFrame after={after} head={null} label={PANE_LABEL}>
+      <PaneFrame after={after} label={PANE_LABEL}>
         <div className={PANE_FILL} data-inbox-pane-body="answered">
           <DoneAskCard answered={answered} />
         </div>

@@ -45,13 +45,17 @@ import (
 )
 
 const (
-	keyedBodyInMemory = 1 << 20
+	KeyedBodyInMemory = 1 << 20
 
 	KeyedClaimTries   = 4
 	keyedLeaseRenewal = 20 * time.Second
 )
 
-var maskedBoundary = []byte("\x00boundary\x00")
+var (
+	maskedBoundary = []byte("\x00boundary\x00")
+	notDelimiter   = []byte{1}
+	ownBoundary    = append(bytes.Clone(maskedBoundary), 2)
+)
 
 func KeyedAnswerPost(stored []byte) string {
 	var post struct {
@@ -162,20 +166,21 @@ type PreparedKeyedRequest struct {
 	RunRefused   bool                  `json:"-" dispatch:"private"`
 	InFlight     bool                  `json:"-" dispatch:"private"`
 	bodiless     bool
-	body         *core.KeyedBody
-	Digest       string           `json:"-" dispatch:"private"`
-	Size         int64            `json:"-" dispatch:"private"`
-	Err          error            `json:"-" dispatch:"private"`
-	InspectErr   error            `json:"-" dispatch:"private"`
-	StopCounting func()           `json:"-" dispatch:"private"`
-	Handler      http.HandlerFunc `json:"-" dispatch:"private"`
+	Body         *core.KeyedBody     `json:"-" dispatch:"private"`
+	Digest       string              `json:"-" dispatch:"private"`
+	Size         int64               `json:"-" dispatch:"private"`
+	Err          error               `json:"-" dispatch:"private"`
+	InspectErr   error               `json:"-" dispatch:"private"`
+	StopCounting func()              `json:"-" dispatch:"private"`
+	Attempts     *core.KeyedAttempts `json:"-" dispatch:"private"`
+	Handler      http.HandlerFunc    `json:"-" dispatch:"private"`
 }
 
 func (prepared *PreparedKeyedRequest) Close() {
 	if prepared == nil {
 		return
 	}
-	prepared.body.Close()
+	prepared.Body.Close()
 	prepared.StopCounting()
 }
 
@@ -274,13 +279,17 @@ func (s *Server) PrepareKeyedBody(
 		digest := sha256.New()
 		method, pattern := mounted.KeyedAddress()
 		writeRequestFields(digest, r, method, pattern, wildcards)
-		prepared.body, prepared.Err = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), mounted.BodyLimit.Bytes)
-		prepared.Digest, prepared.Size = hex.EncodeToString(digest.Sum(nil)), prepared.body.Size
+		prepared.Body, prepared.Err = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), mounted.BodyLimit.Bytes)
+		prepared.Digest, prepared.Size = hex.EncodeToString(digest.Sum(nil)), prepared.Body.Size
+		if prepared.Err != nil {
+			prepared.Body.Close()
+			prepared.Body = nil
+		}
 	}
 	if inspect == nil || prepared.Err != nil || prepared.Size > mounted.BodyLimit.Bytes {
 		return r, prepared, true
 	}
-	if prepared.body != nil {
+	if prepared.Body != nil {
 		if err := prepared.RestoreBody(r); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return r, prepared, false
@@ -303,7 +312,7 @@ func (prepared *PreparedKeyedRequest) RestoreBody(r *http.Request) error {
 		r.Body = http.NoBody
 		return nil
 	}
-	body, err := prepared.body.Reader()
+	body, err := prepared.Body.Reader()
 	if err != nil {
 		return fmt.Errorf("reread a keyed request's body: %w", err)
 	}
@@ -329,6 +338,9 @@ func (read *keyedDigestReader) Read(p []byte) (int, error) {
 func (s *Server) discardKeyedRequest(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, prepared *PreparedKeyedRequest, inspect KeyedRequestInspector,
 ) (established bool, refusal error) {
+	if inspect == nil {
+		countsNoBody(r)
+	}
 	digest := sha256.New()
 	method, pattern := mounted.KeyedAddress()
 	writeRequestFields(digest, r, method, pattern, wildcards)
@@ -364,7 +376,7 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 	read := &core.KeyedBody{}
 	target, flush := bodyDigest(digest, contentType)
 	source := io.TeeReader(io.LimitReader(body, limit+1), target)
-	inMemory := int64(keyedBodyInMemory)
+	inMemory := int64(KeyedBodyInMemory)
 	if limit <= inMemory {
 		inMemory = limit + 1
 	}
@@ -392,45 +404,96 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 
 func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush func()) {
 	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+	boundary, _ := documentkit.MultipartBoundary(contentType)
+	if err != nil || !strings.HasPrefix(mediaType, "multipart/") || boundary == "" {
 		return digest, func() {}
 	}
-	boundary, err := documentkit.MultipartBoundary(contentType)
-	if err != nil || boundary == "" {
-		return digest, func() {}
-	}
-	mask := &boundaryMask{w: digest, boundary: []byte(boundary)}
+	mask := newBoundaryMask(digest, boundary)
 	return mask, mask.flush
 }
 
 type boundaryMask struct {
-	w        io.Writer
-	boundary []byte
-	pending  []byte
+	w             io.Writer
+	boundary      []byte
+	crlf          bool
+	first, ending bool
+	pending       []byte
+	unsent        int
+}
+
+var (
+	crlf      = []byte("\r\n")
+	lineStart = []byte("\n--")
+)
+
+func newBoundaryMask(w io.Writer, boundary string) *boundaryMask {
+	return &boundaryMask{w: w, boundary: []byte(boundary), first: true, pending: []byte("\n"), unsent: 1}
 }
 
 func (m *boundaryMask) Write(p []byte) (int, error) {
-	m.pending = append(m.pending, p...)
-	for {
-		at := bytes.Index(m.pending, m.boundary)
-		if at < 0 {
-			break
-		}
-		m.w.Write(m.pending[:at])
-		m.w.Write(maskedBoundary)
-		m.pending = m.pending[at+len(m.boundary):]
+	held := append(m.pending, p...)
+	m.pending = held
+	for m.passLine() {
 	}
-	if keep := len(m.boundary) - 1; len(m.pending) > keep {
-		m.w.Write(m.pending[:len(m.pending)-keep])
-		m.pending = append(m.pending[:0], m.pending[len(m.pending)-keep:]...)
-	}
+	m.pending = append(held[:0], m.pending...)
 	return len(p), nil
 }
 
-func (m *boundaryMask) flush() {
-	m.w.Write(m.pending)
-	m.pending = nil
+func (m *boundaryMask) passLine() bool {
+	if m.ending {
+		rest := bytes.TrimLeft(m.pending, " \t")
+		m.send(len(m.pending) - len(rest))
+		if len(rest) == 0 || string(rest) == "\r" {
+			return false
+		}
+		m.ending = false
+		m.crlf = bytes.HasPrefix(rest, crlf)
+		m.first = !m.crlf && rest[0] != '\n'
+	}
+	at := bytes.Index(m.pending, lineStart)
+	if at < 0 {
+		m.send(max(len(m.pending)-len(crlf)-1, 0))
+		return false
+	}
+	start := at + len(lineStart)
+	line := m.pending[start:]
+	rest, own := bytes.CutPrefix(line, m.boundary)
+	switch {
+	case own && endsDelimiter(rest) && (!m.crlf || at > 0 && m.pending[at-1] == '\r'):
+		m.send(start)
+		m.w.Write(maskedBoundary)
+		m.pending, m.ending = m.pending[len(m.boundary):], m.first
+	case own && endsDelimiter(rest):
+		m.send(start)
+		m.w.Write(ownBoundary)
+		m.send(len(m.boundary))
+	case own && (len(rest) == 0 || string(rest) == "-"), goesOn(line, m.boundary), goesOn(line, maskedBoundary):
+		m.send(max(at-1, 0))
+		return false
+	case bytes.HasPrefix(line, maskedBoundary):
+		m.send(start + len(maskedBoundary))
+		m.w.Write(notDelimiter)
+	default:
+		m.send(start)
+	}
+	return true
 }
+
+func endsDelimiter(rest []byte) bool {
+	return len(rest) > 0 && bytes.IndexByte([]byte(" \t\r\n"), rest[0]) >= 0 || bytes.HasPrefix(rest, []byte("--"))
+}
+
+func goesOn(line, whole []byte) bool {
+	return len(line) < len(whole) && bytes.HasPrefix(whole, line)
+}
+
+func (m *boundaryMask) send(n int) {
+	skipped := min(m.unsent, n)
+	m.w.Write(m.pending[skipped:n])
+	m.pending, m.unsent = m.pending[n:], m.unsent-skipped
+}
+
+func (m *boundaryMask) flush() { m.send(len(m.pending)) }
 
 const storedFilePickerUpload = core.StoredSuccessorValue + "file-picker upload"
 
@@ -484,7 +547,7 @@ func (s *Server) requestKeyAnswersItself(ctx context.Context, login, key string)
 	var answers bool
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select status is not null or coalesce(leased_at >= now() - make_interval(secs => $3), false)
-		       or committed_at is not null or recovery is not null
+		       or committed_at is not null or `+recoveryPointStored+`
 		from request_keys
 		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
 	`, login, key, s.KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&answers)
@@ -739,7 +802,7 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 		// retention, and the Legion daemon retries a contended status write under the same key.
 		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
 		switch answer.RefusalCode() {
-		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
+		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name(), apicode.AnchorMissing.Name():
 			return false
 		}
 	case http.StatusServiceUnavailable:
@@ -815,11 +878,11 @@ func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyCla
 		with released as (
 			update request_keys set leased_at = null
 			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-			  and (recovery is not null or committed_at is not null)
+			  and (`+recoveryPointStored+` or committed_at is not null)
 		)
 		delete from request_keys
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-		  and recovery is null and committed_at is null
+		  and `+core.RecoveryPointAbsent+` and committed_at is null
 	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt); err != nil {
 		slog.Error("dispatch: release a keyed request's key", "error", err)
 	}

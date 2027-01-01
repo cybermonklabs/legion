@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,86 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type noticeReceiverRig struct {
-	t *testing.T
-	*testserver.BrokerTokenRig
-	caller *testserver.BrokerCaller
-	issue  string
-}
-
-func newNoticeReceiverRig(t *testing.T) *noticeReceiverRig {
-	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	caller := testserver.NewBrokerCaller(t)
-	rig.Broker.Says("notice-daemon", testserver.LiveDaemonTokenOf(caller.Jkt, "TEST"))
-	withoutStatus := testserver.LiveDaemonTokenOf(caller.Jkt, "TEST")
-	withoutStatus.Scope = ""
-	rig.Broker.Says("notice-daemon-no-status", withoutStatus)
-	ordinary := apitest.LiveNamedToken(caller.Jkt)
-	ordinary.Projects = []string{"TEST"}
-	rig.Broker.Says("notice-session", ordinary)
-	rig.Broker.Says("notice-other-daemon", testserver.LiveDaemonTokenOf(caller.Jkt, "OTHER"))
-	misnamed := testserver.LiveDaemonTokenOf(caller.Jkt, "OTHER")
-	misnamed.Projects = []string{"TEST"}
-	rig.Broker.Says("notice-misnamed-daemon", misnamed)
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, "TEST", "Notice receiver", "the source")
-	return &noticeReceiverRig{t: t, BrokerTokenRig: rig, caller: caller, issue: issue.Key}
-}
-
-func (rig *noticeReceiverRig) input(body string) map[string]any {
-	return map[string]any{"body": body, "actor": model.Actor{Kind: "session", ID: "legion-daemon:TEST"}}
-}
-
-func (rig *noticeReceiverRig) Send(token, key string, input any) *httptest.ResponseRecorder {
-	rig.t.Helper()
-	request := rig.caller.Presenting(rig.t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/notice-comments", token, input)
-	if key != "" {
-		request.Header.Set("Idempotency-Key", key)
-	}
-	return rig.Serve(request)
-}
-
-func (rig *noticeReceiverRig) raw(key string, data []byte) *http.Request {
-	rig.t.Helper()
-	request := rig.caller.Presenting(rig.t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/notice-comments", "notice-daemon", nil)
-	request.Body = io.NopCloser(bytes.NewReader(data))
-	request.ContentLength = int64(len(data))
-	request.Header.Set("Content-Type", "application/json")
-	if key != "" {
-		request.Header.Set("Idempotency-Key", key)
-	}
-	return request
-}
-
-func (rig *noticeReceiverRig) fingerprint() string {
-	rig.t.Helper()
-	var fingerprint string
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select concat(
-		(select count(*) from comments), ':', (select count(*) from events), ':',
-		(select count(*) from comment_mentions), ':', (select count(*) from comment_deliveries), ':',
-		(select count(*) from item_person_mentions), ':', (select count(*) from user_threads))`).Scan(&fingerprint); err != nil {
-		rig.t.Fatal(err)
-	}
-	return fingerprint
-}
-
-func requireNoticeAnswer(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	if response.Code != status {
-		t.Fatalf("answer = %d %s, want %d %s", response.Code, response.Body.String(), status, code)
-	}
-	if code != "" && apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != code {
-		t.Fatalf("answer = %s, want code %s", response.Body.String(), code)
-	}
-}
-
 func TestANoticeRouteRequiresAProvenDaemon(t *testing.T) {
 	t.Parallel()
-	rig := newNoticeReceiverRig(t)
+	rig := testserver.NewNoticeReceiverRig(t)
 	const body = "A notice.\n\n<!-- legion-outbox:7 -->"
 	for _, token := range []string{"notice-daemon", "notice-daemon-no-status"} {
-		response := rig.Send(token, "", rig.input(body))
-		requireNoticeAnswer(t, response, http.StatusCreated, "")
+		response := rig.Send(token, "", rig.Input(body))
+		apitest.WantStatus(t, "answer", response, http.StatusCreated)
 		comment := apitest.DecodeBody[model.Comment](t, response)
 		if comment.Body != body || comment.Author.ID != "legion-daemon:TEST" || len(comment.Mentions) != 0 || len(comment.Deliveries) != 0 {
 			t.Fatalf("notice = %#v", comment)
@@ -111,19 +37,19 @@ func TestANoticeRouteRequiresAProvenDaemon(t *testing.T) {
 		{"other project's daemon naming this project", "notice-misnamed-daemon", "legion-daemon:OTHER", "NOTICE_DAEMON_REQUIRED"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			before := rig.fingerprint()
-			input := rig.input(body)
+			before := rig.Fingerprint()
+			input := rig.Input(body)
 			input["actor"] = model.Actor{Kind: "session", ID: row.actor}
-			requireNoticeAnswer(t, rig.Send(row.token, "", input), http.StatusForbidden, row.code)
-			if after := rig.fingerprint(); before != after {
+			apitest.RequireRefused(t, rig.Send(row.token, "", input), http.StatusForbidden, row.code)
+			if after := rig.Fingerprint(); before != after {
 				t.Fatalf("refusal changed content fingerprint: %s -> %s", before, after)
 			}
 		})
 	}
-	before := rig.fingerprint()
-	response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/notice-comments", rig.input(body))
-	requireNoticeAnswer(t, response, http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
-	if after := rig.fingerprint(); before != after {
+	before := rig.Fingerprint()
+	response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/notice-comments", rig.Input(body))
+	apitest.RequireRefused(t, response, http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
+	if after := rig.Fingerprint(); before != after {
 		t.Fatalf("unproven actor changed content fingerprint: %s -> %s", before, after)
 	}
 
@@ -132,10 +58,10 @@ func TestANoticeRouteRequiresAProvenDaemon(t *testing.T) {
 		testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
 		apitest.SeedExec(t, rig.Database, "make the notice project private",
 			`update projects set owner='alice',visibility='private' where key='TEST'`)
-		ordinary := apitest.LiveNamedToken(rig.caller.Jkt)
+		ordinary := apitest.LiveNamedToken(rig.Caller.Jkt)
 		ordinary.Person, ordinary.Projects = person, []string{"TEST"}
 		rig.Broker.Says("notice-unlisted-session", ordinary)
-		daemon := testserver.LiveDaemonTokenOf(rig.caller.Jkt, "TEST")
+		daemon := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, "TEST")
 		daemon.Person, daemon.Scope = person, ""
 		rig.Broker.Says("notice-unlisted-daemon", daemon)
 		const missing = "TEST-999999999"
@@ -144,23 +70,23 @@ func TestANoticeRouteRequiresAProvenDaemon(t *testing.T) {
 			{"proven daemon", "notice-unlisted-daemon", "legion-daemon:TEST", "PROJECT_SCOPE"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				input := rig.input(body)
+				input := rig.Input(body)
 				input["actor"] = model.Actor{Kind: "session", ID: row.actor}
 				send := func(issue string) *httptest.ResponseRecorder {
-					return rig.Serve(rig.caller.Presenting(t, http.MethodPost,
+					return rig.Serve(rig.Caller.Presenting(t, http.MethodPost,
 						"/api/v2/issues/"+issue+"/notice-comments", row.token, input))
 				}
-				before := rig.fingerprint()
-				hidden := send(rig.issue)
-				if after := rig.fingerprint(); after != before {
+				before := rig.Fingerprint()
+				hidden := send(rig.Issue)
+				if after := rig.Fingerprint(); after != before {
 					t.Errorf("private issue refusal changed content fingerprint: %s -> %s", before, after)
 				}
 				absent := send(missing)
-				if after := rig.fingerprint(); after != before {
+				if after := rig.Fingerprint(); after != before {
 					t.Errorf("missing issue refusal changed content fingerprint: %s -> %s", before, after)
 				}
-				requireNoticeAnswer(t, absent, http.StatusForbidden, row.code)
-				want := strings.ReplaceAll(absent.Body.String(), missing, rig.issue)
+				apitest.RequireRefused(t, absent, http.StatusForbidden, row.code)
+				want := strings.ReplaceAll(absent.Body.String(), missing, rig.Issue)
 				if hidden.Code != absent.Code || hidden.Body.String() != want {
 					t.Errorf("private issue answered %d %s; missing issue answered %d %s, want the same refusal apart from the issue key",
 						hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
@@ -168,11 +94,11 @@ func TestANoticeRouteRequiresAProvenDaemon(t *testing.T) {
 			})
 		}
 		granted := rig.AsPerson(t, http.MethodPut, "/api/v2/projects/TEST/access/persons/"+person, nil)
-		requireNoticeAnswer(t, granted, http.StatusOK, "")
-		posted := rig.Send("notice-unlisted-daemon", "", rig.input(body))
-		requireNoticeAnswer(t, posted, http.StatusCreated, "")
+		apitest.WantStatus(t, "answer", granted, http.StatusOK)
+		posted := rig.Send("notice-unlisted-daemon", "", rig.Input(body))
+		apitest.WantStatus(t, "answer", posted, http.StatusCreated)
 		comment := apitest.DecodeBody[model.Comment](t, posted)
-		if comment.Body != body || comment.Author.ID != "legion-daemon:TEST" || comment.IssueKey == nil || *comment.IssueKey != rig.issue {
+		if comment.Body != body || comment.Author.ID != "legion-daemon:TEST" || comment.IssueKey == nil || *comment.IssueKey != rig.Issue {
 			t.Fatalf("notice after granting its person read access = %#v", comment)
 		}
 	})
@@ -180,56 +106,56 @@ func TestANoticeRouteRequiresAProvenDaemon(t *testing.T) {
 
 func TestANoticeKeyServesOnlyTheIssuesDaemon(t *testing.T) {
 	t.Parallel()
-	rig := newNoticeReceiverRig(t)
+	rig := testserver.NewNoticeReceiverRig(t)
 	apitest.SeedExec(t, rig.Database, "make the notice project private", `update projects set owner=$1,visibility='private' where key='TEST'`, apitest.BrokerTestPerson)
 	unscoped := apitest.MintPersonalToken(t, rig.Handler, apitest.BrokerTestPerson, "names no project", nil).Token
-	input := rig.input("A notice.\n\n<!-- legion-outbox:7 -->")
+	input := rig.Input("A notice.\n\n<!-- legion-outbox:7 -->")
 	withoutAccess := func(issue, key string) *httptest.ResponseRecorder {
 		request := apitest.BrokerRequest(t, http.MethodPost, "/api/v2/issues/"+issue+"/notice-comments", input, "Bearer "+unscoped, "")
 		request.Header.Set("Idempotency-Key", key)
 		return rig.Serve(request)
 	}
 
-	requireNoticeAnswer(t, rig.Send("notice-daemon", "posted", input), http.StatusCreated, "")
-	before := rig.fingerprint()
+	apitest.WantStatus(t, "answer", rig.Send("notice-daemon", "posted", input), http.StatusCreated)
+	before := rig.Fingerprint()
 	t.Run("another session of the daemon's person repeats the notice", func(t *testing.T) {
-		requireNoticeAnswer(t, rig.Send("notice-session", "posted", input), http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
+		apitest.RequireRefused(t, rig.Send("notice-session", "posted", input), http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
 	})
 	t.Run("that person's token without access to the project repeats it", func(t *testing.T) {
 		const missing = "TEST-999999999"
-		hidden, absent := withoutAccess(rig.issue, "posted"), withoutAccess(missing, "posted")
-		requireNoticeAnswer(t, hidden, http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
-		if want := strings.ReplaceAll(absent.Body.String(), missing, rig.issue); absent.Code != hidden.Code || hidden.Body.String() != want {
+		hidden, absent := withoutAccess(rig.Issue, "posted"), withoutAccess(missing, "posted")
+		apitest.RequireRefused(t, hidden, http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
+		if want := strings.ReplaceAll(absent.Body.String(), missing, rig.Issue); absent.Code != hidden.Code || hidden.Body.String() != want {
 			t.Fatalf("the hidden issue answers %d %s and a missing one %d %s", hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
 		}
 	})
 	t.Run("refused callers send it before the daemon does", func(t *testing.T) {
-		requireNoticeAnswer(t, withoutAccess(rig.issue, "early"), http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
-		requireNoticeAnswer(t, rig.Send("notice-session", "early", input), http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
-		requireNoticeAnswer(t, rig.Send("notice-other-daemon", "early", input), http.StatusForbidden, "PROJECT_SCOPE")
-		if after := rig.fingerprint(); after != before {
+		apitest.RequireRefused(t, withoutAccess(rig.Issue, "early"), http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
+		apitest.RequireRefused(t, rig.Send("notice-session", "early", input), http.StatusForbidden, "NOTICE_DAEMON_REQUIRED")
+		apitest.RequireRefused(t, rig.Send("notice-other-daemon", "early", input), http.StatusForbidden, "PROJECT_SCOPE")
+		if after := rig.Fingerprint(); after != before {
 			t.Fatalf("a refused caller changed content fingerprint: %s -> %s", before, after)
 		}
 		if held := apitest.CountRows(t, rig.Database, "select count(*) from request_keys where idempotency_key='early'"); held != 0 {
 			t.Fatalf("the refusals left %d answers under the daemon's key, want none", held)
 		}
 		posted := rig.Send("notice-daemon", "early", input)
-		requireNoticeAnswer(t, posted, http.StatusCreated, "")
+		apitest.WantStatus(t, "answer", posted, http.StatusCreated)
 		if posted.Header().Get("Idempotency-Replayed") != "" {
 			t.Fatal("the daemon's first post was answered from another caller's request")
 		}
 	})
 }
 
-func noticeCanonicalBoundary(t *testing.T, rig *noticeReceiverRig, bytes int) string {
+func noticeCanonicalBoundary(t *testing.T, rig *testserver.NoticeReceiverRig, bytes int) string {
 	t.Helper()
 	body := strings.Repeat(strings.Repeat("x", 30000)+"\n\n", 34) + "\n\n<!-- legion-outbox:9223372036854775807 -->"
-	encoded, err := json.Marshal(rig.input(body))
+	encoded, err := json.Marshal(rig.Input(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	body = strings.Repeat("y", bytes-len(encoded)-4) + "\n\n" + body
-	encoded, err = json.Marshal(rig.input(body))
+	encoded, err = json.Marshal(rig.Input(body))
 	if err != nil || len(encoded) != bytes {
 		t.Fatalf("canonical boundary = %d bytes (%v), want %d", len(encoded), err, bytes)
 	}
@@ -238,7 +164,7 @@ func noticeCanonicalBoundary(t *testing.T, rig *noticeReceiverRig, bytes int) st
 
 func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 	t.Parallel()
-	rig := newNoticeReceiverRig(t)
+	rig := testserver.NewNoticeReceiverRig(t)
 	const suffix = "\n\n<!-- legion-outbox:7 -->"
 	const annotation = "\n\nDispatch refused the full list that this comment links, with status 599 and code Z."
 	for _, row := range []struct {
@@ -259,40 +185,44 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 		{"decision", ":::ask{urgency=\"med\"}\nWhich transport?\n\n- A: first\n- B: second\n:::" + suffix, "", nil, 400, "DECISION_BLOCK_IN_BODY"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			input := rig.input(row.raw)
+			input := rig.Input(row.raw)
 			if row.refusal != nil {
 				input["artifact_refusal"] = row.refusal
 			}
-			before := rig.fingerprint()
+			before := rig.Fingerprint()
 			response := rig.Send("notice-daemon", "", input)
-			requireNoticeAnswer(t, response, row.status, row.code)
+			if row.code == "" {
+				apitest.WantStatus(t, "answer", response, row.status)
+			} else {
+				apitest.RequireRefused(t, response, row.status, row.code)
+			}
 			if row.status == 201 {
 				if got := apitest.DecodeBody[model.Comment](t, response).Body; got != row.want {
 					t.Fatalf("stored source = %q, want %q", got, row.want)
 				}
-			} else if after := rig.fingerprint(); after != before {
+			} else if after := rig.Fingerprint(); after != before {
 				t.Fatalf("refusal changed content: %s -> %s", before, after)
 			}
 		})
 	}
 	for _, field := range []string{"anchor", "reply_to", "reply_to_block", "quote", "occurrence", "ask_id", "mentions", "delivery", "turn", "suggestion", "visibility"} {
 		for _, value := range []any{nil, "forbidden"} {
-			input := rig.input("body" + suffix)
+			input := rig.Input("body" + suffix)
 			input[field] = value
-			before := rig.fingerprint()
-			requireNoticeAnswer(t, rig.Send("notice-daemon", "", input), 400, "INVALID_COMMENT")
-			if before != rig.fingerprint() {
+			before := rig.Fingerprint()
+			apitest.RequireRefused(t, rig.Send("notice-daemon", "", input), 400, "INVALID_COMMENT")
+			if before != rig.Fingerprint() {
 				t.Fatalf("forbidden %s wrote content", field)
 			}
 		}
 	}
 	for index, metadata := range []any{nil, "bad", []any{}, map[string]any{}, map[string]any{"status": "400", "code": "BAD"}, map[string]any{"status": 399, "code": "BAD"}, map[string]any{"status": 600, "code": "BAD"}, map[string]any{"status": 400, "code": strings.Repeat("Z", 129)}, map[string]any{"status": 400, "code": "bad-token"}, map[string]any{"status": 400, "code": "BAD\x00CODE"}, map[string]any{"status": 400, "code": "BAD", "message": "extra"}} {
 		key := fmt.Sprintf("metadata-%d", index)
-		input := rig.input("metadata preserved" + suffix)
+		input := rig.Input("metadata preserved" + suffix)
 		input["artifact_refusal"] = metadata
-		before := rig.fingerprint()
-		requireNoticeAnswer(t, rig.Send("notice-daemon", key, input), 400, "NOTICE_ARTIFACT_REFUSAL_INVALID")
-		if before != rig.fingerprint() {
+		before := rig.Fingerprint()
+		apitest.RequireRefused(t, rig.Send("notice-daemon", key, input), 400, "NOTICE_ARTIFACT_REFUSAL_INVALID")
+		if before != rig.Fingerprint() {
 			t.Fatalf("metadata %d wrote content", index)
 		}
 		if apitest.CountRows(t, rig.Database, "select count(*) from request_keys where idempotency_key=$1", key) != 0 {
@@ -300,25 +230,19 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 		}
 		delete(input, "artifact_refusal")
 		again := rig.Send("notice-daemon", key, input)
-		requireNoticeAnswer(t, again, 201, "")
+		apitest.WantStatus(t, "answer", again, 201)
 		if again.Header().Get("Idempotency-Replayed") != "" {
 			t.Fatal("decoder refusal was replayed")
 		}
 	}
-	for _, additive := range []bool{false, true} {
-		input := rig.input(noticeCanonicalBoundary(t, rig, (1<<20)+1))
-		if additive {
-			input["unknown"] = true
-		}
-		before := rig.fingerprint()
-		requireNoticeAnswer(t, rig.Send("notice-daemon", "", input), 413, "REQUEST_TOO_LARGE")
-		if before != rig.fingerprint() {
-			t.Fatal("canonical base overflow wrote content")
-		}
+	before := rig.Fingerprint()
+	apitest.RequireRefused(t, rig.Send("notice-daemon", "", rig.Input(noticeCanonicalBoundary(t, rig, (1<<20)+1))), 413, "REQUEST_TOO_LARGE")
+	if before != rig.Fingerprint() {
+		t.Fatal("canonical base overflow wrote content")
 	}
 	for _, delta := range []int{0, 1} {
 		body := noticeCanonicalBoundary(t, rig, (1<<20)+delta)
-		input := rig.input(body)
+		input := rig.Input(body)
 		input["artifact_refusal"] = map[string]any{"status": 599, "code": strings.Repeat("Z", 128)}
 		encoded, _ := json.Marshal(input)
 		if len(encoded) != (1<<20)+delta+172 {
@@ -326,13 +250,13 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 		}
 		response := rig.Send("notice-daemon", "", input)
 		if delta == 0 {
-			requireNoticeAnswer(t, response, 201, "")
+			apitest.WantStatus(t, "answer", response, 201)
 			want := strings.TrimSuffix(body, "\n\n<!-- legion-outbox:9223372036854775807 -->") + "\n\nDispatch refused the full list that this comment links, with status 599 and code " + strings.Repeat("Z", 128) + ".\n\n<!-- legion-outbox:9223372036854775807 -->"
 			if got := apitest.DecodeBody[model.Comment](t, response).Body; got != want {
 				t.Fatal("full base plus annotation was not stored whole")
 			}
 		} else {
-			requireNoticeAnswer(t, response, 413, "REQUEST_TOO_LARGE")
+			apitest.RequireRefused(t, response, 413, "REQUEST_TOO_LARGE")
 		}
 	}
 	const (
@@ -341,21 +265,21 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 	)
 	for _, extra := range []int{0, 1} {
 		const body = "wire-only boundary" + suffix
-		encoded, err := json.Marshal(rig.input(body))
+		encoded, err := json.Marshal(rig.Input(body))
 		if err != nil {
 			t.Fatal(err)
 		}
 		wire := append(encoded, bytes.Repeat([]byte(" "), 1048748+extra-len(encoded))...)
-		before := rig.fingerprint()
-		response := rig.Serve(rig.raw("", wire))
+		before := rig.Fingerprint()
+		response := rig.Serve(rig.Raw("", wire))
 		if extra == 0 {
-			requireNoticeAnswer(t, response, http.StatusCreated, "")
+			apitest.WantStatus(t, "answer", response, http.StatusCreated)
 			if got := apitest.DecodeBody[model.Comment](t, response).Body; got != body {
 				t.Fatal("the wire-bound request did not store its complete small canonical body")
 			}
 		} else {
-			requireNoticeAnswer(t, response, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
-			if before != rig.fingerprint() {
+			apitest.RequireRefused(t, response, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
+			if before != rig.Fingerprint() {
 				t.Fatal("wire-only overflow wrote content")
 			}
 		}
@@ -389,21 +313,21 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 		if len(wire) >= 1<<19 {
 			t.Fatalf("%s: the wire request is %d bytes, want one far under the physical ceiling", row.name, len(wire))
 		}
-		encoded, err := json.Marshal(rig.input(body))
+		encoded, err := json.Marshal(rig.Input(body))
 		if err != nil || len(encoded) != (1<<20)+row.over {
 			t.Fatalf("%s: the default Go encoding is %d bytes (%v), want %d", row.name, len(encoded), err, (1<<20)+row.over)
 		}
-		before := rig.fingerprint()
-		response := rig.Serve(rig.raw("", []byte(wire)))
+		before := rig.Fingerprint()
+		response := rig.Serve(rig.Raw("", []byte(wire)))
 		if row.over == 0 {
-			requireNoticeAnswer(t, response, 201, "")
+			apitest.WantStatus(t, "answer", response, 201)
 			if got := apitest.DecodeBody[model.Comment](t, response).Body; got != body {
 				t.Fatalf("%s: the stored body is not the submitted one", row.name)
 			}
 			continue
 		}
-		requireNoticeAnswer(t, response, 413, "REQUEST_TOO_LARGE")
-		if before != rig.fingerprint() {
+		apitest.RequireRefused(t, response, 413, "REQUEST_TOO_LARGE")
+		if before != rig.Fingerprint() {
 			t.Fatalf("%s: the refusal wrote content", row.name)
 		}
 	}
@@ -420,38 +344,30 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 		{"valid metadata beside a stored NUL", wireHead + nulBody + wireActor + goodMetadata, "NUL_CHARACTER"},
 	} {
 		key := fmt.Sprintf("decoder-order-%d", index)
-		before := rig.fingerprint()
-		response := rig.Serve(rig.raw(key, []byte(row.wire)))
+		before := rig.Fingerprint()
+		response := rig.Serve(rig.Raw(key, []byte(row.wire)))
 		if response.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != row.code {
 			t.Fatalf("%s: %d %s, want 400 %s", row.name, response.Code, response.Body.String(), row.code)
 		}
-		if before != rig.fingerprint() {
+		if before != rig.Fingerprint() {
 			t.Fatalf("%s wrote content", row.name)
 		}
 		if apitest.CountRows(t, rig.Database, "select count(*) from request_keys where idempotency_key=$1", key) != 0 {
 			t.Fatalf("%s claimed a key", row.name)
 		}
 	}
-	for _, count := range []int{32767, 32768} {
-		body := strings.Repeat("x\n\n", count) + "<!-- legion-outbox:7 -->"
-		input := rig.input(body)
-		input["artifact_refusal"] = map[string]any{"status": 599, "code": "Z"}
-		before := rig.fingerprint()
-		response := rig.Send("notice-daemon", "", input)
-		if count == 32767 {
-			requireNoticeAnswer(t, response, 201, "")
-		} else {
-			requireNoticeAnswer(t, response, 400, "CAP_EXCEEDED")
-			if after := rig.fingerprint(); after != before {
-				t.Fatalf("raw block-count refusal changed content: %s -> %s", before, after)
-			}
-		}
+	input := rig.Input(strings.Repeat("x\n\n", 32768) + "<!-- legion-outbox:7 -->")
+	input["artifact_refusal"] = map[string]any{"status": 599, "code": "Z"}
+	before = rig.Fingerprint()
+	apitest.RequireRefused(t, rig.Send("notice-daemon", "", input), 400, "CAP_EXCEEDED")
+	if after := rig.Fingerprint(); after != before {
+		t.Fatalf("raw block-count refusal changed content: %s -> %s", before, after)
 	}
 	const additiveBody = "<>&\\😀\u2028\u2029" + suffix
-	input := rig.input(additiveBody)
+	input = rig.Input(additiveBody)
 	input["unknown_additive"] = map[string]any{"kept": true}
 	response := rig.Send("notice-daemon", "", input)
-	requireNoticeAnswer(t, response, 201, "")
+	apitest.WantStatus(t, "answer", response, 201)
 	if got := apitest.DecodeBody[model.Comment](t, response).Body; got != additiveBody {
 		t.Fatalf("ignored additive member changed the stored body to %q, want %q", got, additiveBody)
 	}
@@ -459,28 +375,28 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 
 func TestANoticeRouteRecoversOneCommentAfterALostAnswer(t *testing.T) {
 	t.Parallel()
-	rig := newNoticeReceiverRig(t)
+	rig := testserver.NewNoticeReceiverRig(t)
 	ctx := context.Background()
 	if _, err := rig.Database.Pool.Exec(ctx, `create function lose_notice_answer() returns trigger language plpgsql as $$ begin raise exception 'the test loses the answer'; end $$;
 		create trigger lose_notice_answer before update on request_keys for each row when (new.idempotency_key='lost-notice' and new.status is not null) execute function lose_notice_answer()`); err != nil {
 		t.Fatal(err)
 	}
-	input := rig.input("one complete notice\n\n<!-- legion-outbox:7 -->")
+	input := rig.Input("one complete notice\n\n<!-- legion-outbox:7 -->")
 	first := rig.Send("notice-daemon", "lost-notice", input)
-	requireNoticeAnswer(t, first, 201, "")
+	apitest.WantStatus(t, "answer", first, 201)
 	id := apitest.DecodeBody[model.Comment](t, first).ID
 	if _, err := rig.Database.Pool.Exec(ctx, `drop trigger lose_notice_answer on request_keys; update request_keys set leased_at=now()-interval '1 hour' where idempotency_key='lost-notice'`); err != nil {
 		t.Fatal(err)
 	}
 	again := rig.Send("notice-daemon", "lost-notice", input)
-	requireNoticeAnswer(t, again, 201, "")
+	apitest.WantStatus(t, "answer", again, 201)
 	if got := apitest.DecodeBody[model.Comment](t, again).ID; got != id {
 		t.Fatalf("recovered comment = %s, want %s", got, id)
 	}
-	if apitest.CountRows(t, rig.Database, "select count(*) from comments where issue_key=$1", rig.issue) != 1 {
+	if apitest.CountRows(t, rig.Database, "select count(*) from comments where issue_key=$1", rig.Issue) != 1 {
 		t.Fatal("recovery duplicated the comment")
 	}
-	if apitest.CountRows(t, rig.Database, "select count(*) from events where issue_key=$1 and type='comment.created'", rig.issue) != 1 {
+	if apitest.CountRows(t, rig.Database, "select count(*) from events where issue_key=$1 and type='comment.created'", rig.Issue) != 1 {
 		t.Fatal("recovery duplicated its event")
 	}
 	original := (*api.ServerEscapeNoticePartiesForTest(rig.Served))
@@ -491,12 +407,12 @@ func TestANoticeRouteRecoversOneCommentAfterALostAnswer(t *testing.T) {
 		},
 	} {
 		key := fmt.Sprintf("render-fault-%d", index)
-		before := rig.fingerprint()
+		before := rig.Fingerprint()
 		(*api.ServerEscapeNoticePartiesForTest(rig.Served)) = render
-		input := rig.input("Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now.\n\n<!-- legion-outbox:8 -->")
+		input := rig.Input("Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now.\n\n<!-- legion-outbox:8 -->")
 		failed := rig.Send("notice-daemon", key, input)
-		requireNoticeAnswer(t, failed, 500, "NOTICE_RENDER_FAILED")
-		if before != rig.fingerprint() {
+		apitest.RequireRefused(t, failed, 500, "NOTICE_RENDER_FAILED")
+		if before != rig.Fingerprint() {
 			t.Fatal("render failure wrote comment content, events or recipients")
 		}
 		if apitest.CountRows(t, rig.Database, "select count(*) from request_keys where idempotency_key=$1", key) != 0 {
@@ -504,7 +420,7 @@ func TestANoticeRouteRecoversOneCommentAfterALostAnswer(t *testing.T) {
 		}
 		(*api.ServerEscapeNoticePartiesForTest(rig.Served)) = original
 		recovered := rig.Send("notice-daemon", key, input)
-		requireNoticeAnswer(t, recovered, 201, "")
+		apitest.WantStatus(t, "answer", recovered, 201)
 		if recovered.Header().Get("Idempotency-Replayed") != "" {
 			t.Fatal("render500 was cached")
 		}

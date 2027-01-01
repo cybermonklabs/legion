@@ -1,4 +1,4 @@
-import { KindGlyph } from "@legion/design/ui";
+import { Sign } from "@legion/design/forms";
 import type { ReactNode } from "react";
 
 import type { ApprovalGateLine, ArtifactApproval, InboxThreadType } from "../../api/types";
@@ -13,12 +13,12 @@ export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
       aria-label={TYPE_LABELS[inboxFilterType(type)]}
-      className={`grid size-5 shrink-0 place-items-center rounded text-xs leading-none ${badgeMed.bg} ${badgeMed.text}`}
+      className={`grid size-5 shrink-0 place-items-center rounded-md text-xs ${badgeMed.bg} ${badgeMed.text}`}
       data-inbox-kind={type}
       role="img"
     >
-      <span aria-hidden="true">
-        <KindGlyph kind={type} />
+      <span aria-hidden="true" className="grid">
+        <Sign sign={type} />
       </span>
     </span>
   );

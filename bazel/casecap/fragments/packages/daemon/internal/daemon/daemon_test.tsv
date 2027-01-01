@@ -71,7 +71,6 @@
 ["TestACommitsRefusalForGoodStillSendsTheVariant"]	120
 ["TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"]	120
 ["TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot"]	120
-["TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer"]	120
 ["TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass"]	120
 ["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	120
 ["TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore"]	120
@@ -154,7 +153,6 @@
 ["TestAHookPromptReachesTheClaimItNames"]	120
 ["TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"]	120
-["TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt"]	120
 ["TestAKeptDecisionToldInALateTurnIsToldOnce"]	120
 ["TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey"]	120
 ["TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead"]	120
@@ -170,8 +168,6 @@
 ["TestALateFinalCountsAnEndThatCommitsAfterTheFinal"]	120
 ["TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt"]	120
 ["TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess"]	120
-["TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain"]	120
-["TestALaterWaitTheSameLimitHoldsBackIsToldAgain"]	120
 ["TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain"]	120
 ["TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod"]	120
 ["TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision"]	120
@@ -190,15 +186,11 @@
 ["TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration"]	120
 ["TestALevelReadTakesTheRowsTitleAndRank"]	120
 ["TestALevelResumeDoesNotCarryDesignNews"]	120
-["TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt"]	120
-["TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce"]	120
-["TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce"]	120
 ["TestALingeringTreesSummaryIsLeftWithNothingToSay"]	120
 ["TestAListenerReportMarksAWaitingWake"]	120
 ["TestAListenerReportsMarkThatWaitsOnAWriteOfItsClaimAppliesWhateverTheDatabasesDefault"]	120
 ["TestALiveRecoveryReadClearsAnUnchargedEndAfterItsReplacementIsRefused"]	120
 ["TestALiveRecoveryReadRestoresTheTurnItsFalseDeathClosed"]	120
-["TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent"]	120
 ["TestALostDoneClosesTheIssueInTheDaemonsRecord"]	120
 ["TestALostLabelRemovalStopsTheWaitingRootOnTheConsumerGapsRead"]	120
 ["TestALostMessageReplyPostsOnce"]	120
@@ -264,7 +256,6 @@
 ["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120
 ["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
 ["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120
-["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]	120
 ["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]	120
 ["TestAPodlessBootRoundOverALeftRepositoryGoesOn"]	120
 ["TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons"]	120
@@ -393,8 +384,6 @@
 ["TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch"]	120
 ["TestASessionTheDaemonLeavesBehindHasItsClaimReleased"]	120
 ["TestASlowLogReadDoesNotStarveTheReconcile"]	120
-["TestASpecDecisionNobodyInItsTreeHearsGoesToTheController"]	120
-["TestASpecDecisionThatNamesNoPersonIsNotRelayed"]	120
 ["TestAStaleHandOverRowLeavesANewerLingersFence"]	120
 ["TestAStaleIssueTheCatchUpMadeLevelIsNotOwedAgain"]	120
 ["TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing"]	120
@@ -438,13 +427,11 @@
 ["TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability"]	120
 ["TestATaskConfirmationOwesItsPass"]	120
 ["TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce"]	120
-["TestATickAndAPodWaitHeldNoticeGoToTheControllersRoleTopic"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
 ["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120
 ["TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep"]	120
 ["TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime"]	120
 ["TestAWaitForTheStoreLockEndsAtTheActsContext"]	120
-["TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten"]	120
 ["TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry"]	120
 ["TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
@@ -744,7 +731,6 @@
 ["TestRunReadoptsEveryClaimWithALiveLocatorOnRestart"]	120
 ["TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword"]	120
 ["TestRunRefusesToBootWithoutTheNotificationStream"]	120
-["TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing"]	120
 ["TestRunRelaunchesAStaleAddressChargingNothing"]	120
 ["TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune"]	120
 ["TestRunReturnsWhileLanesWaitForAPermit"]	120
@@ -850,7 +836,6 @@
 ["TestTheImageProbeHoldsThePluginToTheContractItIsGiven"]	120
 ["TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi"]	120
 ["TestTheImageProbeRequiresTheRolePromptsReferences"]	120
-["TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic"]	120
 ["TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn"]	120
 ["TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles"]	120
 ["TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons"]	120
@@ -894,10 +879,9 @@
 ["TestTheRefresherCountsUnderItsOwnKind"]	120
 ["TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDeliveryWaitsForIt"]	120
 ["TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy"]	120
-["TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt"]	120
+["TestTheReparentSeedTellsTheRootItStaysItsOwnTreeWithNoDispatchRead"]	120
 ["TestTheRepositoryCacheReachesTheSandboxRuntime"]	120
 ["TestTheResumesPassIsAFactOfItsOwnAppliedOnce"]	120
-["TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing"]	120
 ["TestTheRootArchitectsStartIsQueuedOncePerTree"]	120
 ["TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold"]	120
 ["TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames"]	120

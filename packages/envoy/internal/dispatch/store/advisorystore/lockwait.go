@@ -58,20 +58,6 @@ func (t Take) waits() bool { return t.statement.Mode != Tried && !t.embedded }
 
 const liftWithClock = LiftDefaultStatementTimeout + `, clock_timestamp()`
 
-// QueueLift queues the save and the lift of a lock wait through queue, which queues one statement
-// at the end of batch, and answers end, which the caller calls once it has queued the statements
-// that wait: end queues the restore through queue and has the save carry the rewriter that
-// prepares every statement of the wait under the lift (liftedPrepare).
-func QueueLift(batch *pgx.Batch, queue func(sql string)) (end func()) {
-	from := batch.Len()
-	queue(SaveStatementTimeout)
-	queue(LiftDefaultStatementTimeout)
-	return func() {
-		queue(RestoreStatementTimeout)
-		new(liftedPrepare).arm(batch.QueuedQueries[from:])
-	}
-}
-
 type liftedPrepare struct {
 	statements []*pgx.QueuedQuery
 	argument   [1]any
@@ -87,12 +73,13 @@ func (w *liftedPrepare) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql st
 	return sql, args, prepareUnderLift(ctx, conn, w.statements)
 }
 
-// OwnRewriter answers whether arg is one of the two arguments this package puts on the statements
-// around a lock. Both leave the statement and its arguments unchanged, and what a liftedPrepare
-// sends by itself it has rolled back before pgx sends the statement.
+// OwnRewriter answers whether arg is one of the arguments this package puts on the statements it
+// sends: the two on the statements around a lock, and the one on a statement over keys
+// (Batch.QueueKeys). Each leaves the statement and its arguments unchanged, and what a
+// liftedPrepare sends by itself it has rolled back before pgx sends the statement.
 func OwnRewriter(arg any) bool {
 	switch arg.(type) {
-	case *clockArm, *liftedPrepare:
+	case *clockArm, *liftedPrepare, *keyRewriter:
 		return true
 	}
 	return false
@@ -107,7 +94,7 @@ const (
 )
 
 func prepareUnderLift(ctx context.Context, conn *pgx.Conn, statements []*pgx.QueuedQuery) error {
-	if !preparesApart(conn) {
+	if !pipelined(conn) {
 		return nil
 	}
 	cold := unprepared(ctx, conn, statements)
@@ -174,17 +161,17 @@ func unprepared(ctx context.Context, conn *pgx.Conn, statements []*pgx.QueuedQue
 	return cold
 }
 
-const preparesApartKey = "dispatch.advisory.prepares-apart"
+const pipelinedKey = "dispatch.advisory.pipelined"
 
-func preparesApart(conn *pgx.Conn) bool {
+func pipelined(conn *pgx.Conn) bool {
 	data := conn.PgConn().CustomData()
-	apart, read := data[preparesApartKey].(bool)
+	pipeline, read := data[pipelinedKey].(bool)
 	if !read {
 		mode := conn.Config().DefaultQueryExecMode
-		apart = mode != pgx.QueryExecModeExec && mode != pgx.QueryExecModeSimpleProtocol
-		data[preparesApartKey] = apart
+		pipeline = mode != pgx.QueryExecModeExec && mode != pgx.QueryExecModeSimpleProtocol
+		data[pipelinedKey] = pipeline
 	}
-	return apart
+	return pipeline
 }
 
 const preparedUnderLiftKey = "dispatch.advisory.prepared-under-lift"
