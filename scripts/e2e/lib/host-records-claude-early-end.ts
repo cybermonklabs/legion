@@ -6802,3 +6802,169 @@ export async function claudeTwoCardsInTheHook(
   onlyInATerminal(isTerminal);
   await twoCardsInTheHook(scenarios, dir);
 }
+
+const LETS_GO = ["once-the-turn-has-ended", "after-the-answer", "refused-after-the-answer"] as const;
+/** A Stop whose turn does not end in this time is answered without it. */
+const STOP_ANSWER_MS = 3_000;
+/** Claude Code stores the line without the other plugin's hook once that hook has worked for so long after the turn's interruption. */
+const HOOK_LIMIT_MS = 5_000;
+const WITHDRAWAL = /The person withdrew \d+ messages? before you acted on/;
+
+/**
+ * A person's message waits in the queue when an Escape ends the turn, so the plugin holds it until a person types. As the next prompt
+ * enters, another plugin refuses its line once. The plugin saves the line again in that prompt's turn, and the other plugin keeps that save.
+ * A Stop ends the turn meanwhile. The line lands before the Stop's answer or after it, or is refused in the end.
+ * The person then reads that it is not known whether the agent got the message. A line that landed stands once, with no word that
+ * the person withdrew it, and the message starts no turn by itself.
+ */
+async function stoppedInItsSave(scenarios: Scenarios, dir: string, letsGo: (typeof LETS_GO)[number]): Promise<void> {
+  const { model, relay, rig } = scenarios;
+  const host = scenarios.host(join(dir, `saved-${letsGo}`), true);
+  addSecondPlugin(host, model.url, "first");
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const unwatch = relay.watchTurns(host.id);
+  const words = tag("of-a-person");
+  const before = tag("runs-a-tool");
+  const typed = tag("the-next-prompt");
+  const call = randomUUID();
+  const told = (kind: string): Json[] =>
+    model.toldByThePlugin.filter((each) => each.kind === kind && each.text?.includes(words) && !WITHDRAWAL.test(each.text));
+  const isKept = (): boolean => told("kept-line").length > told("line").filter(({ isRefused }) => !isRefused).length;
+  model.holdShell(call);
+  try {
+    await orRefuse("The second plugin does not run", () => model.isPluginReady());
+    await host.prompt(`${before} HOST-RECORDS-SHELL:${call}`);
+    await orRefuse("The agent ran no tool", () => model.ran(call) > 0);
+    const asked = model.requests.length;
+    const sent = await send(scenarios, host, "person", words);
+    await Bun.sleep(SETTLE_MS);
+    await host.escapeTurn();
+    model.release(call);
+    await orRefuse("The Escape ended no turn", async () => !(await isBusy(host)));
+    await emptyComposer(host);
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("after-the-escape");
+    if (told("line").length > 0) throw new Refusal(`The message did not wait for the person: ${JSON.stringify(told("line"))}`);
+    model.refusesOnce.add(words);
+    model.keepsLines.add(words);
+    await orRefuse("The second plugin does not know what to keep", () => model.isPluginReady());
+    model.hold(typed);
+    await host.prompt(typed);
+    await orRefuse("The next prompt brought no line of the message", () =>
+      told("line").some(({ isRefused, door }) => isRefused && door === "note")
+    );
+    await orRefuse("The plugin did not save the line again in the same turn", isKept);
+    await orRefuse("The next request of the turn did not begin", () =>
+      model.requests.slice(asked).some((each) => holds(each, typed))
+    );
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("before-the-stop");
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop while the line is saved: ${error}`);
+    });
+    const pressedAt = Date.now();
+    const after = (at: number | undefined): number | null => (at === undefined ? null : at - pressedAt);
+    const endedAt = (): number | undefined =>
+      model.toldByThePlugin.find(({ kind, at, turnId }) => kind === "turn-complete" && turnId === turn.frame.turnId && at >= pressedAt)?.at;
+    let answeredAt: number | undefined;
+    const stopping = relay
+      .interrupt(host.id, turn.frame.turnId)
+      .catch((error: unknown): Json => ({ outcome: "failed", error: String(error) }))
+      .finally(() => {
+        answeredAt = Date.now();
+      });
+    const hasEnded = await soon(() => endedAt() !== undefined, 15_000);
+    const isRefusedAtLast = letsGo === "refused-after-the-answer";
+    if (letsGo !== "once-the-turn-has-ended") {
+      await stopping;
+      await Bun.sleep(500);
+    }
+    const wasKept = isKept();
+    const letGoAt = Date.now();
+    if (isRefusedAtLast) model.refusesLines.add(words);
+    model.keepsLines.delete(words);
+    const landed = (): Json | undefined => told("line").find(({ isRefused, at }) => !isRefused && at >= letGoAt);
+    const refusedAgain = (): boolean => told("line").some(({ isRefused, at }) => isRefused && at >= letGoAt);
+    await soon(() => landed() !== undefined || refusedAgain(), 10_000);
+    const stopped = await stopping;
+    model.release(typed);
+    const end = await endOf(scenarios, sent, stopped);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("the-line-is-let-go");
+    const order = {
+      endedAfterMs: after(endedAt()),
+      answeredAfterMs: after(answeredAt),
+      letGoAfterMs: letGoAt - pressedAt,
+      landedAfterMs: after(landed()?.at),
+      wasRefusedAtLast: refusedAgain(),
+    };
+    const startedByItself = model.requests.slice(asked).some((each) => holds(each, words));
+    const next = await typedOn(scenarios, host, "the-session-goes-on", words);
+    await Bun.sleep(QUIET_MS);
+    await comesOnceMore(scenarios, sent);
+    const atTheEnd = await toldAtTheEnd(scenarios, sent.messageId!);
+    const agentHad = whatTheAgentHad(scenarios, words, asked);
+    const raw = await host.stored("transcript");
+    const seen = {
+      letsGo,
+      claude: rig.claudeVersion,
+      ...order,
+      ...end,
+      stopped,
+      ...atTheEnd,
+      lines: linesOf(scenarios, words, pressedAt),
+      denied: told("denied-line").map(({ deny }) => deny),
+      startedByItself,
+      next,
+      agentHad,
+      withdrawalNotes: jsonl(raw).filter((row) => WITHDRAWAL.test(JSON.stringify(row)) && JSON.stringify(row).includes(words)).length,
+      standing: inConversation(raw, host.id, words).map((row) => rowText(row).slice(0, 160)),
+    };
+    record(join(host.dir, "stopped-in-its-save.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("final");
+    const said = JSON.stringify(seen);
+    console.log(`stopped-in-its-save ${said}`);
+    if (!hasEnded) throw new Refusal(`The Stop ended no turn while the line was kept: ${said}`);
+    if (!wasKept || (isRefusedAtLast ? !order.wasRefusedAtLast : order.landedAfterMs === null)) throw new Refusal(`The line was not saved after the turn's end: ${said}`);
+    if (seen.denied.length > 0) throw new Refusal(`Claude Code itself refused the line: ${said}`);
+    if (letsGo === "once-the-turn-has-ended" && order.answeredAfterMs! < order.letGoAfterMs)
+      throw new Refusal(`The Stop was answered before the line was let go: ${said}`);
+    if (order.letGoAfterMs >= HOOK_LIMIT_MS) throw new Refusal(`Claude Code stored the line by itself before it was let go: ${said}`);
+    if (letsGo !== "once-the-turn-has-ended" && order.answeredAfterMs! < STOP_ANSWER_MS)
+      throw new Refusal(`The Stop was answered although the save still ran: ${said}`);
+    if (next.didThePromptCarryIt || next.wasInComposer)
+      throw new Refusal(`The composer or the driver's prompt held the message: ${said}`);
+    const isToldNotRun = end.isTakenBack || seen.isWithdrawn || seen.told.some((each) => !/not known/i.test(each) && saysNotRun(each));
+    assert(!isToldNotRun, `The person reads that the message did not run, although its line was being saved: ${said}`);
+    assert.equal(seen.withdrawalNotes, 0, `The agent reads that the person withdrew the message: ${said}`);
+    assert(
+      end.isNotKnown || seen.told.some((each) => /not known/i.test(each)),
+      `The person does not read that the outcome is not known: ${said}`
+    );
+    assert(!startedByItself, `The message started a turn by itself after the Stop: ${said}`);
+    assert(
+      agentHad.itself + agentHad.quotes <= 1 && seen.standing.length === (isRefusedAtLast ? 0 : 1),
+      `The message does not stand ${isRefusedAtLast ? "nowhere" : "once"} after the Stop: ${said}`
+    );
+  } finally {
+    model.keepsLines.delete(words);
+    model.refusesOnce.delete(words);
+    model.refusesLines.delete(words);
+    model.release(call);
+    model.release(typed);
+    unwatch();
+  }
+}
+
+export async function claudeStoppedInItsSave(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    LETS_GO.map((letsGo) => () => stoppedInItsSave(scenarios, dir, letsGo)),
+    1
+  );
+}

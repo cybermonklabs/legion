@@ -1,4 +1,3 @@
-import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import type { Relay } from "./host-records-relay-wire";
 import { until } from "./host-records-runtime";
@@ -23,7 +22,7 @@ export async function claimedRole(host: RoleHost, relay: Relay, listener: string
       signal: AbortSignal.timeout(10_000),
     });
     if (response.status === 404) return undefined;
-    assert(response.ok, `GET /v1/roles/${name}: HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`GET /v1/roles/${name}: HTTP ${response.status}: ${await response.text()}`);
     return ((await response.json()) as { readonly holder?: string }).holder;
   };
   const role: Role = {

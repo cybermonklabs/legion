@@ -111,27 +111,48 @@ if [ "${HOST_RECORDS_PLACEMENT:-local}" = local ] && [[ $selected_hosts == *,cla
   [ "$(cat "$work/claude-version.txt")" = "$claude_version (Claude Code)" ] || fail "the actual Claude executable is not $claude_version"
 fi
 advertise=${HOST_RECORDS_ADVERTISE_HOST:-127.0.0.1}
-nats_config=()
-if [[ $signs_in_with_the_broker == yes ]]; then
-  bun "$root/scripts/e2e/lib/host-records-codex-hub.ts" "$work/nats-callout"
-  nats_config=(-c "$work/nats-callout/nats.conf")
+real_services=
+listener_nats_env=()
+dispatch_listener_nats_env=()
+dispatch_nats_env=()
+if [ "${HOST_RECORDS_REAL_SERVICES:-}" = yes ]; then
+  real_services=$work/services.json
+  roles_at=listener
+  [ "${HOST_RECORDS_NATIVE_SERVERS:-}" != real ] || roles_at=service
+  NATIVE_SERVICES_ROLES=$roles_at NATIVE_SERVICES_STAY=$real_services NATIVE_SERVICES_EVIDENCE_DIR=$(dirname "$work")/services start_process services bash "$root/scripts/e2e/native-services.sh"
+  await_start services "$services_pid" 1200 "Envoy's real services to be up" test -s "$real_services"
+  service() { jq -er --arg name "$1" '.[$name]' "$real_services"; }
+  nats_url=$(service servers)
+  nats_monitor=
+  service_tokens=$(service tokens)
+  listener_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/host-listener-hub-token")
+  dispatch_listener_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/dispatch-listener-hub-token")
+  dispatch_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/dispatch-hub-token")
+else
+  nats_config=()
+  if [[ $signs_in_with_the_broker == yes ]]; then
+    bun "$root/scripts/e2e/lib/host-records-codex-hub.ts" "$work/nats-callout"
+    nats_config=(-c "$work/nats-callout/nats.conf")
+  fi
+  start_process nats "$work/bin/natsd" -a 127.0.0.1 -p -1 -m -1 -js -store_dir "$work/nats-store" "${nats_config[@]}"
+  reported_nats() { report_address "$work/logs/nats.log" 'Listening for client connections on '; }
+  until_true 30 'NATS to report its bound socket' reported_nats
+  nats_address=$(reported_nats)
+  nats_port=${nats_address##*:}
+  nats_url=nats://127.0.0.1:$nats_port
+  reported_nats_monitor() { report_address "$work/logs/nats.log" 'Starting http monitor on '; }
+  until_true 30 'NATS to report its monitor socket' reported_nats_monitor
+  nats_monitor="http://$(reported_nats_monitor)"
+  advertised_nats_port=$nats_port
+  if [ "$advertise" != 127.0.0.1 ]; then
+    start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
+  fi
+  private_projects=()
+  if grep -q -- '-private-projects' "$root/packages/envoy/internal/testnats/cmd/fixturebuckets/main.go"; then private_projects=(-private-projects); fi
+  "$work/bin/fixturebuckets" -url "$nats_url" "${private_projects[@]}" >"$work/logs/fixturebuckets.log" 2>&1 || fail "provision the buckets; see $work/logs/fixturebuckets.log"
+  nats_named=nats://$advertise:$advertised_nats_port
 fi
-start_process nats "$work/bin/natsd" -a 127.0.0.1 -p -1 -m -1 -js -store_dir "$work/nats-store" "${nats_config[@]}"
-reported_nats() { report_address "$work/logs/nats.log" 'Listening for client connections on '; }
-until_true 30 'NATS to report its bound socket' reported_nats
-nats_address=$(reported_nats)
-nats_port=${nats_address##*:}
-nats_url=nats://127.0.0.1:$nats_port
-reported_nats_monitor() { report_address "$work/logs/nats.log" 'Starting http monitor on '; }
-until_true 30 'NATS to report its monitor socket' reported_nats_monitor
-nats_monitor="http://$(reported_nats_monitor)"
-advertised_nats_port=$nats_port
-if [ "$advertise" != 127.0.0.1 ]; then
-  start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
-fi
-private_projects=()
-if grep -q -- '-private-projects' "$root/packages/envoy/internal/testnats/cmd/fixturebuckets/main.go"; then private_projects=(-private-projects); fi
-"$work/bin/fixturebuckets" -url "$nats_url" "${private_projects[@]}" >"$work/logs/fixturebuckets.log" 2>&1 || fail "provision the buckets; see $work/logs/fixturebuckets.log"
+nats_named=${nats_named:-${nats_url%%,*}}
 dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
 dispatch_identity_start
 keep_port listener_socket local_listener_port
@@ -139,13 +160,16 @@ access_broker=
 access_broker_pid=
 calloutd_pid=
 broker_listener_env=()
-if [[ $selected_hosts == *,pi,* || $selected_hosts == *,codex,* ]]; then
+if [ -n "$real_services" ]; then
+  access_broker=$(service broker)
+  broker_listener_env=(ENVOY_AGENT_SECRETS_URL="$access_broker" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$service_tokens/host-listener-broker-token")
+elif [[ $selected_hosts == *,pi,* || $selected_hosts == *,codex,* ]]; then
   FAKE_BROKER_PORT='' start_process access_broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
   await_start access_broker "$access_broker_pid" 120 'the scoped broker fixture to report its port' report_port "$work/logs/access_broker.log" 'fake broker listener on 127\.0\.0\.1:'
   access_broker="http://127.0.0.1:$(report_port "$work/logs/access_broker.log" 'fake broker listener on 127\.0\.0\.1:')"
   broker_listener_env=(ENVOY_AGENT_SECRETS_URL="$access_broker" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token")
 fi
-if [[ $signs_in_with_the_broker == yes ]]; then
+if [[ $signs_in_with_the_broker == yes && -z $real_services ]]; then
   start_process calloutd "$work/bin/calloutd" -keys "$work/nats-callout" -nats "$nats_url" -introspect "$access_broker/v1/oauth/introspect"
   await_start calloutd "$calloutd_pid" 90 'calloutd to report ready' grep -q 'calloutd: ready' "$work/logs/calloutd.log"
 fi
@@ -158,7 +182,7 @@ if [ -n "$access_broker" ]; then broker_listener_env+=(ENVOY_PUBLIC_URL="http://
 start_listener() {
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/listener-home" \
     NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_ALLOWED_HOSTS="$advertise" \
-    ENVOY_MACHINE_ID=host-records ENVOY_CONSUMER_NAMES=fixed "${broker_listener_env[@]}"
+    ENVOY_MACHINE_ID=host-records ENVOY_CONSUMER_NAMES=fixed "${listener_nats_env[@]}" "${broker_listener_env[@]}"
   start_kept listener listener_socket ENVOY_LISTEN_FD "${setting_flags[@]}" --env "PORT=$local_listener_port" -- "$work/bin/envoy-listener"
   await_start listener "$listener_pid" 90 'listener health' curl -fsS --max-time 5 "http://127.0.0.1:$local_listener_port/healthz"
 }
@@ -167,7 +191,7 @@ keep_port dispatch_listener_socket port_dispatch_listener
 start_dispatch_listener() {
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-listener-home" \
     NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed \
-    ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}"
+    ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_listener_nats_env[@]}" "${dispatch_identity_listener_env[@]}"
   start_kept dispatch_listener dispatch_listener_socket ENVOY_LISTEN_FD "${setting_flags[@]}" --env "PORT=$port_dispatch_listener" -- "$work/bin/envoy-listener"
   await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS --max-time 5 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
 }
@@ -182,6 +206,7 @@ printf '<!doctype html><title>Host records proof</title>\n' >"$work/web/index.ht
 keep_port dispatch_socket local_dispatch_port
 broker_dispatch_env=()
 if [ -n "$access_broker" ]; then broker_dispatch_env=(DISPATCH_AGENT_SECRETS_URL="$access_broker" DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token"); fi
+if [ -n "$real_services" ]; then broker_dispatch_env=(DISPATCH_AGENT_SECRETS_URL="$access_broker" DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$service_tokens/dispatch-broker-token" "${dispatch_nats_env[@]}"); fi
 start_dispatch() {
   local binary=$1
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-home" \
@@ -226,7 +251,7 @@ write_database_url "$work/database-url" "$sessions_url"
 write_database_url "$work/dispatch-database-url" "$database_url"
 : >"$work/rig.json.tmp"
 chmod 600 "$work/database-url" "$work/dispatch-database-url" "$work/rig.json.tmp"
-jq -n --arg root "$root" --arg work "$work" --arg listener "http://$advertise:$port_listener" --arg dispatch "$dispatch_origin" --arg nats "nats://$advertise:$advertised_nats_port" --arg localNats "$nats_url" --arg natsMonitor "$nats_monitor" --arg database "$sessions" --arg databaseFile "$work/database-url" --arg dispatchDatabaseFile "$work/dispatch-database-url" --arg listenerBinary "$work/bin/envoy-listener" --arg accessBroker "$access_broker" --arg claude "$claude" --arg claudeVersion "$claude_version" --arg plugin "$work/head/plugin" --arg basePlugin "$base_plugin" --arg legion "$work/bin/legion" --arg token "$agent_token" '{root:$root,work:$work,listener:$listener,dispatch:$dispatch,nats:$nats,localNats:$localNats,natsMonitor:$natsMonitor,database:$database,databaseFile:$databaseFile,dispatchDatabaseFile:$dispatchDatabaseFile,listenerBinary:$listenerBinary,accessBroker:$accessBroker,claude:$claude,claudeVersion:$claudeVersion,plugin:$plugin,basePlugin:$basePlugin,legion:$legion,agentToken:$token}' >"$work/rig.json.tmp"
+jq -n --arg root "$root" --arg work "$work" --arg listener "http://$advertise:$port_listener" --arg dispatch "$dispatch_origin" --arg realServices "$real_services" --arg nats "$nats_named" --arg localNats "$nats_url" --arg natsMonitor "$nats_monitor" --arg database "$sessions" --arg databaseFile "$work/database-url" --arg dispatchDatabaseFile "$work/dispatch-database-url" --arg listenerBinary "$work/bin/envoy-listener" --arg accessBroker "$access_broker" --arg claude "$claude" --arg claudeVersion "$claude_version" --arg plugin "$work/head/plugin" --arg basePlugin "$base_plugin" --arg legion "$work/bin/legion" --arg token "$agent_token" '{root:$root,work:$work,listener:$listener,dispatch:$dispatch,nats:$nats,localNats:$localNats,natsMonitor:$natsMonitor,database:$database,databaseFile:$databaseFile,dispatchDatabaseFile:$dispatchDatabaseFile,listenerBinary:$listenerBinary,accessBroker:$accessBroker,realServices:$realServices,claude:$claude,claudeVersion:$claudeVersion,plugin:$plugin,basePlugin:$basePlugin,legion:$legion,agentToken:$token}' >"$work/rig.json.tmp"
 mv "$work/rig.json.tmp" "$work/rig.json"
 while IFS= read -r line; do
   [ "$line" != stop ] || break

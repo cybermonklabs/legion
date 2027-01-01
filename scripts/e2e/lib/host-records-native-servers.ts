@@ -23,12 +23,35 @@ const WAYS: Readonly<Record<string, Way>> = {
 };
 
 /**
+ * Envoy's real services: the session signs in at their broker and uses their servers on the relay, and with `isNative` on
+ * the native path too.
+ */
+function realServersFor(directory: string, services: string, session: string, isNative: boolean): NativeServers {
+  mkdirSync(directory, { recursive: true });
+  const tokenFile = join(directory, "machine-token");
+  const signedIn = Bun.spawnSync([process.execPath, join(import.meta.dir, "host-records-real-sign-in.ts"), services, session, tokenFile]);
+  if (signedIn.exitCode !== 0) throw new Error(`The session ${session} is not registered at the broker: ${signedIn.stderr.toString("utf8").slice(0, 800)}`);
+  const { broker, servers } = JSON.parse(readFileSync(services, "utf8")) as { broker: string; servers: string };
+  return {
+    environment: {
+      AGENT_SECRETS_URL: broker,
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+      PERSON_SIGNIN_TRADE: "off",
+      ...(isNative ? { ENVOY_NATIVE_NATS_URL: servers } : {}),
+    },
+    file: { natsAuth: "broker", natsUrls: servers.split(",") },
+  };
+}
+
+/**
  * A NATS server that only Envoy's native path may use, named to one host as HOST_RECORDS_NATIVE_SERVERS says. It greets each client
  * as NATS does, and writes each connection and the client's name to native-servers.jsonl in `directory`. Its own first
  * connection, `self-check`, shows that it hears a client. The file also names each process that has the server in its environment.
  */
-export function nativeServersFor(directory: string, broker?: string): NativeServers {
+export function nativeServersFor(directory: string, broker?: string, services?: string, session = ""): NativeServers {
   const way = process.env[SWITCH];
+  if (services) return realServersFor(directory, services, session, way === "real");
   if (way === undefined || way === "") return { environment: {}, file: {} };
   const named = WAYS[way];
   if (named === undefined) throw new Error(`${SWITCH} is ${way}, not one of ${Object.keys(WAYS).join(", ")}`);

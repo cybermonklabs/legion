@@ -164,6 +164,7 @@ const schedules: readonly Schedule[] = [
   { case: "stop", name: "dropped-after-a-stop", placement: ["local"] },
   { case: "stop", name: "refused-before-a-stop", placement: ["local"] },
   { case: "stop", name: "stopped-in-the-hand-over", placement: ["local"] },
+  { case: "stop", name: "stopped-in-its-save", placement: ["local"] },
   { case: "stop", name: "waits-behind-a-line", placement: ["local"] },
   { case: "handled", name: "escaped-before-a-switch", placement: ["local"] },
   { case: "handled", name: "steps-fail", placement: ["local"] },

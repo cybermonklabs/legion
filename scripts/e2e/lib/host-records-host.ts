@@ -50,6 +50,7 @@ export type Rig = {
   dispatchDatabaseFile?: string;
   listenerBinary?: string;
   accessBroker?: string;
+  realServices?: string;
   claude: string;
   claudeVersion: string;
   plugin: string;
@@ -302,7 +303,7 @@ export class Host {
   }
   private namedServers: NativeServers | undefined;
   protected native(): NativeServers {
-    this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker);
+    this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker, this.rig.realServices, this.id);
     return this.namedServers;
   }
   launch(resume: boolean, plugin = this.rig.plugin): Json {

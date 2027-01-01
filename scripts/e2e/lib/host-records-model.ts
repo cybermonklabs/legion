@@ -30,6 +30,8 @@ export class Model {
   refusal: number | undefined;
   /** Texts whose lines another plugin of the session refuses, and texts whose prompts it keeps. */
   readonly refusesLines = new Set<string>();
+  /** Texts of which that plugin refuses the first line alone. */
+  readonly refusesOnce = new Set<string>();
   readonly keepsPrompts = new Set<string>();
   readonly keepsLines = new Set<string>();
   /** The places of a turn at which that plugin keeps each turn: `its-start` and `its-first-step`. */
@@ -293,6 +295,7 @@ export class Model {
   }
   private wordForThePlugin(): string {
     return JSON.stringify({
+      refusesOnce: [...this.refusesOnce],
       refusesLines: [...this.refusesLines],
       keepsPrompts: [...this.keepsPrompts],
       keepsLines: [...this.keepsLines],

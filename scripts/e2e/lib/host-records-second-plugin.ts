@@ -5,14 +5,15 @@ export const SECOND_PLUGIN = "second-plugin";
 
 /**
  * The module of another plugin in the same Claude Code. It follows the model stand-in's word:
- * it refuses each line that holds a named text, keeps each prompt or line that holds one until the name is gone, and throws in
+ * it refuses each line that holds a named text, or the first such line alone, keeps each prompt or line that holds one until the name is gone, and throws in
  * as many steps of the agent as it is told.
  * It asks outside of any turn, since Claude Code ends what a stopped turn still waits for.
  */
 const moduleOf = (url: string): string => `
 const url = ${JSON.stringify(`${url}/second-plugin`)};
 let known = "";
-let state = { refusesLines: [], keepsPrompts: [], keepsLines: [], keepsTurns: [], looksAtTurnEnds: false, failsSteps: null };
+const refused = new Set();
+let state = { refusesOnce: [], refusesLines: [], keepsPrompts: [], keepsLines: [], keepsTurns: [], looksAtTurnEnds: false, failsSteps: null };
 const passed = [];
 const failed = new Map();
 let isFollowing = false;
@@ -52,6 +53,12 @@ export function register(on) {
   for (const door of ["note", "prompt", "delivery"]) {
     on("session.append", { door }, async (_, e, next) => {
       const text = textOf(e.message.content);
+      const once = state.refusesOnce.find((each) => text.includes(each) && !refused.has(each));
+      if (once !== undefined) {
+        refused.add(once);
+        said.push({ kind: "line", door, uuid: e.uuid, text, isRefused: true });
+        return { deny: "another plugin refused this line" };
+      }
       if (names(state.keepsLines, text)) {
         said.push({ kind: "kept-line", door, uuid: e.uuid, text });
         await new Promise((letGo) => kept.push({ by: "keepsLines", text, letGo }));

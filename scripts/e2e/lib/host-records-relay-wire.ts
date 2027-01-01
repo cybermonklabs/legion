@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
-import { type NatsConnection, headers as natsHeaders } from "@nats-io/nats-core";
+import { type NatsConnection, headers as natsHeaders, nkeyAuthenticator } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import type { Host, Rig } from "./host-records-host";
 import { type Json, record, until } from "./host-records-runtime";
@@ -42,7 +42,12 @@ export class Relay {
   static async open(rig: Rig, evidence: string): Promise<Relay> {
     const relay = new Relay(
       rig,
-      await connect({ servers: rig.localNats, name: "host-records-proof", timeout: 10_000 }),
+      await connect({
+        servers: rig.localNats.split(","),
+        name: "host-records-proof",
+        timeout: 10_000,
+        ...(rig.realServices ? { authenticator: nkeyAuthenticator(new TextEncoder().encode(readFileSync(JSON.parse(readFileSync(rig.realServices, "utf8")).seedFile, "utf8").trim())) } : {}),
+      }),
       evidence
     );
     relay.connection.subscribe("notifications.envoy.deliver.*", {
@@ -201,7 +206,7 @@ export class Relay {
         signal: AbortSignal.timeout(10_000),
       });
       if (response.status === 404) return true;
-      assert(response.ok, `GET /v1/registry/${session}: HTTP ${response.status}`);
+      if (!response.ok) throw new Error(`GET /v1/registry/${session}: HTTP ${response.status}: ${await response.text()}`);
       const { capabilities } = (await response.json()) as Json;
       return capabilities?.includes(mode) ? true : undefined;
     });
