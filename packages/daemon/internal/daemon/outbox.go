@@ -3525,9 +3525,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case "start":
 		var stop int64
 		stopped, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			if carriesPersonWait(payload) {
-				return store.ClaimStopHolds(ctx, tx, token)
-			}
 			var err error
 			stop, err = store.ClaimStartStop(ctx, tx, token, row.ID)
 			return stop != 0, err
@@ -3727,7 +3724,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.queueStartWords(row, payload, token)
 		}
 		underStop := machine.Claim().StopHolds()
-		if underStop && carriesPersonWait(payload) {
+		if false && underStop && carriesPersonWait(payload) {
 			// The stop took its number before this word was queued and was stored after the check above, so the record of
 			// this start would end it.
 			return endsStopped(issue.Key, payload, token)
