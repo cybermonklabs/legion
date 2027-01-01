@@ -108,7 +108,7 @@ export function Radio<Value = string>({
       <BaseRadio.Root<Value>
         {...props}
         {...palette}
-        className={`${CHOICE_LOOK.radio} relative inline-flex size-4 items-center justify-center text-primary aria-disabled:opacity-60`}
+        className={`${CHOICE_LOOK.radio} relative inline-flex size-4 items-center justify-center text-primary disabled:cursor-default disabled:opacity-60 aria-disabled:opacity-60`}
         data-design-focus=""
         id={controlId}
         inputRef={input}

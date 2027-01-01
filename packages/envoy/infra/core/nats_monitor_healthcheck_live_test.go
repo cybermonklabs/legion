@@ -20,12 +20,19 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-var healthCheckArgs = []string{"-js", "--http_port", "8222"}
+type memberHealthFixture struct {
+	command, config, root  string
+	tools, loader, busybox string
+}
 
-func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string) {
+func taskHealthCheck(t *testing.T, auth core.Authorization, member rendering.NatsMemberConfig) memberHealthFixture {
 	t.Helper()
-	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
-	launch, err := rendering.NatsLaunch(&a, nil, healthCheckArgs, configPath)
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "data"), 0o700))
+	const configPath = "nats-server.conf"
+	launch, err := rendering.NatsLaunch(&auth, nil, nil, configPath)
+	require.NoError(t, err)
+	launch, err = launch.Member(member)
 	require.NoError(t, err)
 	var defs []map[string]any
 	require.NoError(t, json.Unmarshal([]byte(rendering.NatsContainerDefinitions(rendering.NatsContainers{
@@ -38,24 +45,44 @@ func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string
 	require.Equal(t, "CMD-SHELL", check[0])
 	script := nats["command"].([]any)[0].(string)
 
-	runStartScript(t, script)
-	written, err := os.ReadFile(configPath)
+	tools, loader, busybox := imageWget(t)
+	shell := core.ShellJoin([]string{loader, "--library-path", tools, busybox})
+	for _, applet := range []string{"touch", "wget"} {
+		launcher := "#!/bin/sh\nexec " + shell + " " + applet + " \"$@\"\n"
+		require.NoError(t, testexec.WriteFile(filepath.Join(tools, applet), []byte(launcher), 0o700))
+	}
+	require.NoError(t, testexec.WriteFile(filepath.Join(tools, "nats-server"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	script = strings.ReplaceAll(script, "/data", "./data")
+	script = strings.ReplaceAll(script, "/bin/busybox", shell)
+	cmd := exec.CommandContext(testwait.Context(t), loader, "--library-path", tools, busybox, "sh", "-ec", script)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"ENVOY_NATS_ROUTE_PASSWORD="+strings.Repeat("p", 32))
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "the member's startup script: %s", out)
+	config, err := os.ReadFile(filepath.Join(root, configPath))
 	require.NoError(t, err)
-	return check[1].(string), string(written)
+	return memberHealthFixture{check[1].(string), string(config), root, tools, loader, busybox}
 }
 
-func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
+func (f memberHealthFixture) start(t *testing.T, config string) *releaseServer {
 	t.Helper()
-	server := startRelease(t, config, "")
+	// The startup script and startRelease both set the store directory. Pass the relocated
+	// member path through the helper's flag so NATS takes one declaration.
+	const store = "  store_dir: \"./data\"\n"
+	require.Contains(t, config, store)
+	return startRelease(t, strings.Replace(config, store, "", 1), filepath.Join(f.root, "data"))
+}
+
+func (f memberHealthFixture) run(t *testing.T, server *releaseServer) (int, string) {
+	t.Helper()
 	monitor, err := url.Parse(server.MonitorURL)
 	require.NoError(t, err)
-	command = strings.Replace(command, ":8222/", ":"+monitor.Port()+"/", 1)
-	bin, loader, busybox := imageWget(t)
-	require.NoError(t, testexec.WriteFile(filepath.Join(bin, "wget"), []byte(`#!/bin/sh
-exec "$MUSL" --library-path "$PATH" "$BUSYBOX" wget "$@"
-`), 0o700))
-	cmd := exec.CommandContext(testwait.Context(t), loader, "--library-path", bin, busybox, "sh", "-c", command)
-	cmd.Env = []string{"PATH=" + bin, "MUSL=" + loader, "BUSYBOX=" + busybox}
+	command := strings.ReplaceAll(f.command, ":8222/", ":"+monitor.Port()+"/")
+	command = strings.ReplaceAll(command, "/data", "./data")
+	cmd := exec.CommandContext(testwait.Context(t), f.loader, "--library-path", f.tools, f.busybox, "sh", "-c", command)
+	cmd.Dir = f.root
+	cmd.Env = []string{"PATH=" + f.tools}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		var exit *exec.ExitError
@@ -67,20 +94,47 @@ exec "$MUSL" --library-path "$PATH" "$BUSYBOX" wget "$@"
 
 func TestThePrivateTasksHealthCheckPasses(t *testing.T) {
 	t.Parallel()
-	a := privateOnly()
-	command, config := taskHealthCheck(t, a)
-	require.Contains(t, config, "\nhttp: \"127.0.0.1:0\"\n", "the private start script binds monitoring to loopback")
-	require.Contains(t, command, "http://127.0.0.1:", "the private health probe must not resolve localhost to IPv6")
-	code, out := runTaskHealthCheck(t, config, command)
-	require.Equal(t, 0, code, "the task's health check %q failed in the private task: %s", command, out)
+	member := taskHealthCheck(t, privateOnly(), rendering.NatsMemberConfig{Name: "private", Primary: true})
+	require.Contains(t, member.config, "\nhttp: \"127.0.0.1:0\"\n", "the private member binds monitoring to loopback")
+	require.Contains(t, member.command, "http://127.0.0.1:", "the private health probe must not resolve localhost to IPv6")
+	code, out := member.run(t, member.start(t, member.config))
+	require.Equal(t, 0, code, "the private member's health check: %s", out)
 }
 
 func TestThePublicTasksHealthCheckPasses(t *testing.T) {
 	t.Parallel()
 	a := privateOnly()
 	a.PrivateProjects = false
-	command, config := taskHealthCheck(t, a)
-	require.NotContains(t, config, "http:")
-	code, out := runTaskHealthCheck(t, config+"http: \"0.0.0.0:0\"\n", command)
-	require.Equal(t, 0, code, "the task's health check %q failed in the public task: %s", command, out)
+	member := taskHealthCheck(t, a, rendering.NatsMemberConfig{Name: "public", Primary: true})
+	require.Contains(t, member.config, "\nhttp: \"127.0.0.1:8222\"\n", "the public member binds monitoring to loopback")
+	code, out := member.run(t, member.start(t, member.config))
+	require.Equal(t, 0, code, "the public member's health check: %s", out)
+}
+
+func TestOnlyTheFirstMemberCanBootstrapWithoutJetStreamQuorum(t *testing.T) {
+	t.Parallel()
+	auth := privateOnly()
+	auth.PrivateProjects = false
+	settings := rendering.NatsMemberConfig{
+		Cluster: "test-cluster", Routes: []string{"127.0.0.2", "127.0.0.3"},
+		Name: "first", Primary: true, MaxFileStoreGb: 1,
+	}
+	first := taskHealthCheck(t, auth, settings)
+	settings.Name, settings.Primary = "follower", false
+	follower := taskHealthCheck(t, auth, settings)
+
+	// Give the route listener its own port and direct both outgoing routes to closed ports.
+	config := strings.Replace(first.config, "listen: 0.0.0.0:6222", "listen: \"127.0.0.1:-1\"", 1)
+	config = strings.ReplaceAll(config, ":6222\"", ":1\"")
+	server := first.start(t, config)
+	code, out := first.run(t, server)
+	require.Equal(t, 0, code, "first member without quorum: %s", out)
+	code, out = follower.run(t, server)
+	require.Equal(t, 1, code, "follower without quorum: %s", out)
+
+	marker := filepath.Join(first.root, "data", ".envoy-cluster-healthy")
+	require.NoFileExists(t, marker, "the first member needed its bootstrap path")
+	require.NoError(t, os.WriteFile(marker, nil, 0o600))
+	code, out = first.run(t, server)
+	require.Equal(t, 1, code, "first member without quorum after reaching full health: %s", out)
 }

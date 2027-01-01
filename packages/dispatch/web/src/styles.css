@@ -95,6 +95,13 @@ a {
   --app-accent: var(--color-accent);
   --app-danger: var(--color-danger);
   --app-disclosure: var(--color-disclosure);
+  --app-warning-line: var(--color-warning-line);
+  --app-attention-text: var(--color-attention-text);
+  --app-attention-tint: var(--color-attention-tint);
+  --app-ink-muted-strong: var(--color-ink-muted-strong);
+  --app-surface-muted-strong: var(--color-surface-muted-strong);
+  --app-badge-danger-ink: var(--color-badge-danger-ink);
+  --app-badge-danger-raised: var(--color-badge-danger-raised);
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
@@ -116,6 +123,13 @@ a {
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
   --color-disclosure: var(--color-page-quiet);
+  --color-warning-line: var(--color-page-waiting);
+  --color-attention-text: var(--color-page-waiting-text);
+  --color-attention-tint: var(--color-page-waiting-tint);
+  --color-ink-muted-strong: var(--color-page-muted);
+  --color-surface-muted-strong: var(--color-page-mark);
+  --color-badge-danger-ink: var(--color-page-paper);
+  --color-badge-danger-raised: var(--color-page-failed);
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
@@ -137,11 +151,56 @@ a {
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
   --color-disclosure: var(--app-disclosure);
+  --color-warning-line: var(--app-warning-line);
+  --color-attention-text: var(--app-attention-text);
+  --color-attention-tint: var(--app-attention-tint);
+  --color-ink-muted-strong: var(--app-ink-muted-strong);
+  --color-surface-muted-strong: var(--app-surface-muted-strong);
+  --color-badge-danger-ink: var(--app-badge-danger-ink);
+  --color-badge-danger-raised: var(--app-badge-danger-raised);
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
   --color-link: var(--app-link);
   --color-success: var(--app-success);
+}
+
+[data-palette="rail"] {
+  --color-bg: var(--color-rail);
+  --color-surface: var(--color-rail);
+  --color-surface-hover: var(--color-rail-raised);
+  --color-surface-recessed: var(--color-rail);
+  --color-border: var(--color-rail-raised);
+  --color-border-strong: var(--color-rail-raised);
+  --color-border-choice: var(--color-rail-ink-muted);
+  --color-text: var(--color-rail-ink);
+  --color-text-muted: var(--color-rail-ink-secondary);
+  --color-text-disabled: var(--color-rail-ink-muted);
+  --color-accent: var(--color-rail-accent);
+  --color-danger: var(--color-rail-danger);
+  --color-empty-state: var(--color-rail-ink-muted);
+  --color-primary: var(--color-rail-badge);
+  --color-on-primary: var(--color-rail);
+  --color-link: var(--color-rail-accent);
+}
+
+[data-palette="icon-rail"] {
+  --color-bg: var(--color-icon-rail);
+  --color-surface: var(--color-icon-rail);
+  --color-surface-hover: var(--color-icon-rail-active);
+  --color-surface-recessed: var(--color-icon-rail);
+  --color-border: var(--color-icon-rail-active);
+  --color-border-strong: var(--color-icon-rail-active);
+  --color-border-choice: var(--color-icon-rail-text);
+  --color-text: var(--color-icon-rail-text);
+  --color-text-muted: var(--color-icon-rail-text);
+  --color-text-disabled: var(--color-icon-rail-text);
+  --color-accent: var(--color-icon-rail-accent);
+  --color-danger: var(--color-rail-danger);
+  --color-empty-state: var(--color-icon-rail-text);
+  --color-primary: var(--color-icon-rail-accent);
+  --color-on-primary: var(--color-icon-rail);
+  --color-link: var(--color-icon-rail-accent);
 }
 
 html[data-issue-page-drawn] {
@@ -191,6 +250,11 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
+  button[data-design-focus]:is([data-palette="rail"], [data-palette="icon-rail"]) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+
   button,
   a:not(.prose a):not(.dispatch-inline-link),
   input:not([type="checkbox"]):not([type="radio"]),
@@ -394,7 +458,8 @@ html[data-issue-page-drawn] {
     min-width: var(--bar-control-target);
   }
 
-  [data-control="control-row"] :is(button, a[href])::after {
+  [data-control="control-row"]
+    :is(button, a[href]):not(:where([data-control="chip"][data-design-focus]))::after {
     content: "";
     position: absolute;
     left: 50%;

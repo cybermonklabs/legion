@@ -1,7 +1,10 @@
 export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
+export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
+export type { StatedTone } from "./Chip";
 export { Chip, type ChipProps, type ChipTone } from "./Chip";
+export { ChipText, type ChipTextProps } from "./Chip";
 export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
@@ -173,6 +176,7 @@ export {
   SelectValue,
   type SelectValueProps,
 } from "./Select";
+export { CLEARANCE_FOR_28, CLEARANCE_FOR_32 } from "./control-size";
 export { CONTROL_TARGET } from "./control-size";
 export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
 export { Switch, type SwitchProps } from "./Switch";

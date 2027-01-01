@@ -1,0 +1,40 @@
+Title: Reasoned work
+Key: RSN-1
+Link: <server>/issues/RSN-1
+Status: triage
+Assignee: alice
+Claimed by: nobody
+Labels: none
+Components: unassigned
+Advances: no priority; revision 0
+Route: none
+Repository: none
+Due date: none
+Progress: children 0/1
+External links:
+- none
+Documents:
+- spec (spec.md, doc)
+- verification-md (verification.md, doc)
+Open asks:
+- none
+References:
+- mentions artifact dispatch://RSN-2/artifact/notes-md · via comment <id 1>
+- mentions comment dispatch://RSN-2/comment/<id 2> · via comment <id 3>
+- mentions issue dispatch://RSN-2 · via comment <id 4>
+Events:
+- #1 issue.created · user alice · <time> · status triage
+- #2 artifact.created · user alice · <time>
+- #3 comment.created dispatch://RSN-1/comment/<id 1> · user alice · <time> · See dispatch://RSN-2/artifact/notes-md.
+- #4 comment.created dispatch://RSN-1/comment/<id 3> · user alice · <time> · See dispatch://RSN-2/comment/<id 2>.
+- #5 comment.created dispatch://RSN-1/comment/<id 4> · user alice · <time> · See dispatch://RSN-2.
+Node: issue dispatch://RSN-1 · made by user alice at <time> · changed by user alice at <time>
+Referenced by:
+- mentions from artifact dispatch://RSN-2/artifact/plan-md · to issue RSN-1
+- serves from artifact dispatch://RSN-4/artifact/checks-md · to artifact RSN-1/spec
+- mentions from ask dispatch://RSN-2/ask/<id 5> · to issue RSN-1
+- mentions from comment dispatch://RSN-2/comment/<id 6> · to issue RSN-1
+- parent of issue dispatch://RSN-4 (A part of the work · <time>)
+- blocks issue dispatch://RSN-3 (It waits · <time>)
+Links:
+- none
