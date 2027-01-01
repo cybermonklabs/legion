@@ -23,6 +23,7 @@ import {
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { RunContext } from "../plan-card/run-api";
+import { keptRun } from "../plan-card/run-store";
 import type { RunLevel } from "../run-states";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
@@ -182,6 +183,56 @@ test("words typed in the panel while its run works wait in a bubble and go when 
       expect.objectContaining({ continues: "run-1", words: "and who owns it?" }),
     ]);
     expect(panel().querySelector("[data-queued-words]")).toBeNull();
+  } finally {
+    shell.restore();
+  }
+});
+
+async function wordsWaitAtTheSide(shell: Shell): Promise<void> {
+  await askAtTheSide();
+  await followUp(shell, "and who owns it?");
+  expect(panel().querySelector("[data-queued-words]")?.textContent).toContain("and who owns it?");
+}
+
+async function firstRunBackAtTheSide(shell: Shell): Promise<void> {
+  const kept = keptRun("run-1");
+  expect(kept?.draft).toBe("and who owns it?");
+  if (kept !== undefined) act(() => keepAtSide(kept));
+  await flush();
+  expect(panelBox().value).toBe("and who owns it?");
+  expect(panel().querySelector("[data-queued-words]")).toBeNull();
+  await answered(shell, "run-1", "Two are open.");
+  await flush();
+  expect(startsSent(shell).filter((one) => Reflect.get(one as object, "continues"))).toEqual([]);
+  expect(panelBox().value).toBe("and who owns it?");
+}
+
+for (const [way, leave] of [
+  ["New", "New conversation"],
+  ["Close", "Close the panel"],
+] as const) {
+  test(`${way} while words wait for the run's end sends nothing and keeps them in that conversation's box`, async () => {
+    const shell = openShell();
+    try {
+      await wordsWaitAtTheSide(shell);
+      await shell.user.click(within(panel()).getByRole("button", { name: leave }));
+      await flush();
+      await firstRunBackAtTheSide(shell);
+    } finally {
+      shell.restore();
+    }
+  });
+}
+
+test("a new question given to the panel while words wait keeps them in the first conversation's box", async () => {
+  const shell = openShell();
+  try {
+    await wordsWaitAtTheSide(shell);
+    await askAtTheSide("what is open on DEMO-2");
+    await flush();
+    expect(startsSent(shell)).toHaveLength(2);
+    expect(panelBox().value).toBe("");
+    await firstRunBackAtTheSide(shell);
   } finally {
     shell.restore();
   }

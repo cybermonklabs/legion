@@ -19,6 +19,7 @@ import {
   typeInBar,
 } from "../plan-card/plan-bar-fixture";
 import { changePlan, planRow } from "../plan-card/plan-fixture";
+import { keptRun } from "../plan-card/run-store";
 
 const QUESTION = "what is open on DEMO-1";
 
@@ -247,6 +248,34 @@ test("Keep at the side while words wait brings them in order to the panel's box 
     await tick(2000, 100);
     expect(startsSent(shell)).toHaveLength(1);
     expect(panelBox().value).toBe("and DEMO-16 too\nand DEMO-17");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the bar's backdrop while words wait sends nothing and keeps them in the conversation's box", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await shell.user.click(box());
+    await shell.user.paste("and DEMO-16 too");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect(document.querySelector("[data-queued-words]")?.textContent).toContain("and DEMO-16 too");
+    const backdrop = document.querySelector<HTMLElement>('div[aria-hidden="true"].fixed.inset-0');
+    if (backdrop !== null) await shell.user.click(backdrop);
+    await flush();
+    expect(bar()).toBeNull();
+    expect(keptRun("run-1")?.draft).toBe("and DEMO-16 too");
+    await shell.user.click(screen.getByRole("button", { name: "Open the bar" }));
+    await flush();
+    await shell.user.click(
+      within(screen.getByTestId("kept-run")).getByRole("button", { name: "Open" })
+    );
+    await flush();
+    expect(box().value).toBe("and DEMO-16 too");
+    expect(document.querySelector("[data-queued-words]")).toBeNull();
+    expect(startsSent(shell)).toHaveLength(1);
   } finally {
     shell.restore();
   }

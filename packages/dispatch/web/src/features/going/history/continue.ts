@@ -1,6 +1,6 @@
 import type { GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
 
-import type { KeptRun } from "../plan-card/run-store";
+import { type KeptRun, keptRun } from "../plan-card/run-store";
 
 export function keptOfConversation(
   conversation: GoingConversationRead,
@@ -11,7 +11,7 @@ export function keptOfConversation(
   if (newest === undefined) return undefined;
   const context = conversation.latest_context;
   return {
-    draft: "",
+    draft: keptRun(newest.id)?.draft ?? "",
     earlier: turns.slice(0, -1).map((turn) => turn.id),
     id: newest.id,
     login,
