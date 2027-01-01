@@ -85,6 +85,7 @@ import {
 import { moveItems } from "./tree-move-items";
 import { type MoveWay, movePlaces as placesOfMove } from "./tree-move-places";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
+import { type Opening, openingBefore } from "./tree-node-acts";
 import { placedNodes, useTreePlacing } from "./tree-placing";
 import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
@@ -93,7 +94,7 @@ import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
 import { useFieldThroughMove } from "./useFieldThroughMove";
 import { useLineHands } from "./useLineHands";
-import { type Opening, openingBefore, useNodeActs } from "./useNodeActs";
+import { useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 import { useWordsCut } from "./useWordsCut";

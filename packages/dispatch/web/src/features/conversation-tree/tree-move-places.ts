@@ -1,7 +1,7 @@
 import { type AssembledTree, isRemoved, type TreeRow, wroteBy } from "./assemble";
 import { kindsUnder, placeAmong, underAddress } from "./tree-lines";
+import type { NodePlace } from "./tree-node-acts";
 import { TREE_WORDS } from "./tree-words";
-import type { NodePlace } from "./useNodeActs";
 
 /** The ways a row moves: in under the row above it, out to its parent's level, or one row up or
  *  down among the rows drawn beside it. */

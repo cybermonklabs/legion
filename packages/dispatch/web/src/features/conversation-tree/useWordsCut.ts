@@ -30,9 +30,9 @@ import {
   type StoredNode,
   storedRowId,
 } from "./tree-lines";
+import type { NodeActs } from "./tree-node-acts";
 import { landedBefore, refusedOutright } from "./tree-refusals";
 import { TREE_WORDS } from "./tree-words";
-import type { NodeActs } from "./useNodeActs";
 import type { LinePlace, TreeLines } from "./useTreeLines";
 
 /** What the page lends the cuts, read when a key acts: the rows drawn in their order, where rows

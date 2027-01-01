@@ -7,8 +7,8 @@ import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { IN_ANSWER } from "./TreeAnswer";
 import type { MoveWay } from "./tree-move-places";
+import type { NodeActs } from "./tree-node-acts";
 import { zoomAbove } from "./tree-zoom";
-import type { NodeActs } from "./useNodeActs";
 
 export const TREE_SCOPE = "tree";
 
