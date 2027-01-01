@@ -3685,6 +3685,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A broker that has no Dispatch to ask takes everybody for `none`, so the address decides alone, and such a broker without a Workspace domain gives a person's token no word.
   Where Dispatch was asked and gave no answer, the address does not answer in its place.
   Each copy of the broker that gives out tokens needs the same `BROKER_PROJECT_ACCESS_URL` and the same domains (`BROKER_SIGNIN_DOMAIN` and `BROKER_SIGNIN_WORKSPACE_DOMAINS`), since each writes the word.
+  A copy without that URL goes by the address alone, so it gives `full` to a colleague whom Dispatch restricts, and gives it again after Dispatch's message.
   `projectaccess.Restricted` asks another question, whether Dispatch restricts the person, and there `none` is no restriction for any address.
   The token exchange asks that one too, where it decides which token the person may have.
   The text of an error of either question can hold the person's address, so the error of a refused trade, and that of an enrollment refused for a kind that the broker does not know, hold the fixed words of `projectaccess.UnreadKindError` in its place.

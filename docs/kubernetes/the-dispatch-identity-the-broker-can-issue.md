@@ -340,12 +340,13 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
   A trade that does not ask for the word is not refused for this.
 
   The word stands until its token ends, and a sign-in at the hub takes it as the token has it.
-  The token ends when Dispatch tells the broker that the person became a restricted member, else when it expires, `BROKER_ACCESS_TOKEN_SECONDS` after its trade (900 seconds by default).
+  The token ends when Dispatch tells the broker that the person became a restricted member, else when it expires, at the latest `BROKER_ACCESS_TOKEN_SECONDS` after its trade (900 seconds by default).
   This is also so for a machine that writes with a person's enrolled key.
   Where `BROKER_NATS_SERVER_NAMES` is set, the connections of a token that Dispatch's message ends go within ten seconds; elsewhere each stays until its login ends, ten minutes at most.
 
   Each copy of the broker that gives out tokens needs the same `BROKER_PROJECT_ACCESS_URL` and the same domains, since each writes the word.
   Where one does not name a colleague's domain, that colleague's session counts as limited.
+  Where one has no `BROKER_PROJECT_ACCESS_URL`, the address alone decides, so a colleague whom Dispatch restricts gets `full` there, and gets it again after Dispatch's message.
 
 The object alone has one text, its members in this order with no white space, and a reader of that text refuses any other (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
 Inside an answer a JSON writer may escape a character of it, as Go writes `&` as `\u0026`, so a reader of an answer takes the members' values, refuses a member that is unknown, missing, malformed or there twice, and computes the digest from the values.
