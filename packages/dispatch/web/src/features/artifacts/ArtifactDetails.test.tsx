@@ -136,7 +136,9 @@ test("a file's preview reads its bytes at /api/v2 again after a refresh while it
   const read: string[] = [];
   const answer = ({ request }: { readonly request: Request }) => {
     read.push(new URL(request.url).pathname);
-    return new Response("The stored notes.", { headers: { "Content-Type": "text/plain" } });
+    return new Response("The stored notes.", {
+      headers: { "Content-Disposition": "attachment", "Content-Type": "text/plain" },
+    });
   };
   answerRequests(
     http.get("/api/v1/artifacts/:id/versions/:number", answer),

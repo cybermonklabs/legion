@@ -876,8 +876,17 @@ function textWithBlocks(document: ArtifactV2): ArtifactText {
   };
 }
 
+function isAttachment(response: Response): boolean {
+  const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
+  return disposition.trim().toLowerCase() === "attachment";
+}
+
 async function versionBytes(response: Response, version: number): Promise<ArtifactVersionBlob> {
   const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
+  if (!isAttachment(response)) {
+    await response.body?.cancel();
+    throw new TypeError(`The version was answered with ${mime}, which is no file of Dispatch's.`);
+  }
   return { blob: await response.blob(), mime, version };
 }
 
@@ -2368,12 +2377,9 @@ export class DispatchApiClient {
       null
     );
     const mime = response.headers.get("Content-Type") ?? "";
-    const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
 
-    if (disposition.trim().toLowerCase() !== "attachment") {
-      if (mime.includes("application/json")) return (await response.json()) as ArtifactVersionText;
-      await response.body?.cancel();
-      throw new TypeError(`The version was answered with ${mime}, which is no file of Dispatch's.`);
+    if (!isAttachment(response) && mime.includes("application/json")) {
+      return (await response.json()) as ArtifactVersionText;
     }
 
     return versionBytes(response, version);

@@ -1212,14 +1212,17 @@ test("a version download carries no deadline, and a file saved as JSON stays its
   expect(empty).toMatchObject({ markdown: "", number: 2 });
 });
 
-test("a version answered with a page that is neither its text nor a stored file is a failed read", async () => {
-  const page = () =>
-    new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } });
-  const api = createApiClient(stubFetch(page).fetch);
-  const before = readsInFlight();
-  await expect(api.getArtifactVersion("artifact-1", 1)).rejects.toThrow(TypeError);
-  expect(readsInFlight(), "the refused answer is still being read").toBe(before);
-});
+test.each(["getArtifactVersion", "getArtifactVersionBytes"] as const)(
+  "%s answered with a page that is neither the version's text nor a stored file is a failed read",
+  async (read) => {
+    const page = () =>
+      new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } });
+    const api = createApiClient(stubFetch(page).fetch);
+    const before = readsInFlight();
+    await expect(api[read]("artifact-1", 1)).rejects.toThrow(TypeError);
+    expect(readsInFlight(), "the refused answer is still being read").toBe(before);
+  }
+);
 
 test("API client does not invoke its default fetch as a client method", async () => {
   const originalFetch = globalThis.fetch;
@@ -2292,6 +2295,9 @@ test("API client reaches every remaining documented endpoint", async () => {
     }
     if (request.path === "/api/v1/artifacts/artifact-1/text") {
       return Response.json({ markdown: "", version: 1 });
+    }
+    if (request.path === "/api/v2/artifacts/artifact-1/versions/3") {
+      return new Response("stored", { headers: { "Content-Disposition": "attachment" } });
     }
     return Response.json({});
   });

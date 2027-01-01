@@ -2,11 +2,13 @@ import { expect, spyOn, test } from "bun:test";
 import type { ArtifactVersionBlob } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -128,6 +130,79 @@ test("a text file whose read is asked again shows its text, also where the list 
     getArtifactVersionBytes.mockRestore();
   }
 });
+
+test.each(["first", "later"] as const)(
+  "the %s read of a file answered 200 with a page that is no file of Dispatch's is a failed read, and Retry reads the file",
+  async (when) => {
+    const version = {
+      authors: [],
+      created_at: "2026-12-01T00:00:00Z",
+      mime: "text/plain",
+      named: false,
+      number: 1,
+      size: 5,
+      summary: null,
+    };
+    const getAgentArtifact = spyOn(api, "getAgentArtifact").mockResolvedValue({
+      ...artifact,
+      kind: "file",
+      name: "notes.txt",
+      versions: [version],
+    });
+    const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+      edges: [],
+      node: graphNode({ id: "artifact-1", kind: "artifact" }),
+    });
+    let signIn = when === "first";
+    answerRequests(
+      http.get("/api/v2/artifacts/artifact-1/versions/1", () =>
+        signIn
+          ? new Response("<h1>Sign in</h1>", { headers: { "Content-Type": "text/html" } })
+          : new Response("hello", {
+              headers: { "Content-Disposition": "attachment", "Content-Type": "text/plain" },
+            })
+      )
+    );
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = render(
+      <MemoryRouter initialEntries={["/agents/ses-1/artifacts/shot-png"]}>
+        <QueryClientProvider client={queryClient}>
+          <AgentFilePage />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const old = "Could not refresh this artifact. Showing what was last loaded.";
+    const failed = when === "first" ? /^Dispatch could not read this file/u : old;
+
+    try {
+      if (when === "later") {
+        expect(await screen.findByText("hello")).toBeVisible();
+        signIn = true;
+        await act(() =>
+          queryClient.refetchQueries({
+            exact: true,
+            queryKey: ["artifact", "artifact-1", "version", 1, "bytes"],
+          })
+        );
+      }
+      expect(await screen.findByText(failed)).toBeVisible();
+      expect(screen.queryByText("hello") !== null).toBe(when === "later");
+      expect(screen.queryByText(/Sign in/u)).toBeNull();
+
+      signIn = false;
+      act(() => screen.getByRole("button", { name: "Retry" }).click());
+      await waitFor(() => expect(screen.queryByText(failed)).toBeNull());
+      expect(await screen.findByText("hello")).toBeVisible();
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      getReferences.mockRestore();
+      getAgentArtifact.mockRestore();
+    }
+  }
+);
 
 function IssueFilePage() {
   const queryKey = ["artifact", "artifact-1"];
