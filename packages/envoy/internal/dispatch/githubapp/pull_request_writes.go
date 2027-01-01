@@ -145,12 +145,14 @@ func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo s
 		return "", err
 	}
 	var answer struct {
-		UUID string `json:"uuid"`
+		Details struct {
+			UUID string `json:"uuid"`
+		} `json:"details"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil || answer.UUID == "" {
+	if err := json.Unmarshal(body, &answer); err != nil || answer.Details.UUID == "" {
 		return "", fmt.Errorf("asynchronous merge of %s/%s#%d: GitHub answered 202 with no request id (%v)", owner, repo, number, err)
 	}
-	return answer.UUID, nil
+	return answer.Details.UUID, nil
 }
 
 func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo string, number int, id string) (MergeRequest, error) {
