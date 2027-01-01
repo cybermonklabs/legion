@@ -168,18 +168,18 @@ func TestNobodyIsLimitedBeforeRowSecurityIsOn(t *testing.T) {
 }
 
 // TestAFirstEnrollmentLimitsNobodyBeforeRowSecurityIsOn: a first passkey enrollment that would make a
-// listed person restricted, one with no row yet or a full member with no passkey account, is refused
-// while row security is off, as SetMemberKind refuses; the rollback leaves no row, the kind, and the
-// link unused. Once it is on, the same enrollments make both restricted. The control is a later
-// sign-in of a full member whose passkey account exists, which changes no kind and goes on while row
-// security is off.
+// listed person restricted, one with no row yet, is refused while row security is off, as
+// SetMemberKind refuses; the rollback leaves no row and the link unused. Once it is on, the same
+// enrollment makes them restricted. A full member no admin registered is ErrFullMemberStays either
+// way and stays full. The control is a later sign-in of a full member an admin registered, whose
+// passkey account exists, which changes no kind and goes on while row security is off.
 func TestAFirstEnrollmentLimitsNobodyBeforeRowSecurityIsOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := seedAccess(t)
 	const newcomer, keeper = "newcomer@example.com", "keeper@example.com"
 	if _, err := database.Pool.Exec(ctx, `
-		insert into people (email, member_kind, passkey_handle) values ('keeper@example.com', 'full', decode(repeat('ab', 16), 'hex'));
+		insert into people (email, member_kind, passkey_handle, registered_at) values ('keeper@example.com', 'full', decode(repeat('ab', 16), 'hex'), now());
 		insert into project_access (project_key, principal_kind, principal, added_by) values
 			('PRIV', 'person', 'newcomer@example.com', '{"kind":"user","id":"olga@example.com"}'),
 			('PRIV', 'person', 'keeper@example.com', '{"kind":"user","id":"olga@example.com"}');
@@ -218,11 +218,12 @@ func TestAFirstEnrollmentLimitsNobodyBeforeRowSecurityIsOn(t *testing.T) {
 	state := func(email string) string {
 		t.Helper()
 		var kind, account, used string
+		link := links[email]
 		err := database.Pool.QueryRow(ctx, `select
 			coalesce((select member_kind::text from people where email = $1), 'no row'),
 			coalesce((select case when passkey_handle is null then 'no passkey account' else 'a passkey account' end from people where email = $1), 'no passkey account'),
 			coalesce((select case when used_at is null then 'link unused' else 'link used' end from passkey_links where token_sha256 = $2), 'no link')`,
-			email, links[email][:]).Scan(&kind, &account, &used)
+			email, link[:]).Scan(&kind, &account, &used)
 		if err != nil {
 			t.Fatalf("read %s's row and link: %v", email, err)
 		}
@@ -234,7 +235,6 @@ func TestAFirstEnrollmentLimitsNobodyBeforeRowSecurityIsOn(t *testing.T) {
 	}
 	for _, row := range []struct{ email, want string }{
 		{newcomer, "no row, no passkey account, link unused"},
-		{carol, "full, no passkey account, link unused"},
 	} {
 		if err := enroll(row.email); !errors.Is(err, store.ErrRowSecurityNotReady) {
 			t.Errorf("%s's first enrollment while row security is off is answered %v, want %v", row.email, err, store.ErrRowSecurityNotReady)
@@ -242,6 +242,12 @@ func TestAFirstEnrollmentLimitsNobodyBeforeRowSecurityIsOn(t *testing.T) {
 		if got := state(row.email); got != row.want {
 			t.Errorf("after %s's refused enrollment: %s, want %s", row.email, got, row.want)
 		}
+	}
+	if err := enroll(carol); !errors.Is(err, ErrFullMemberStays) {
+		t.Errorf("carol's first enrollment while row security is off is answered %v, want %v", err, ErrFullMemberStays)
+	}
+	if got, want := state(carol), "full, no passkey account, link unused"; got != want {
+		t.Errorf("after carol's refused enrollment while row security is off: %s, want %s", got, want)
 	}
 	if err := inTx(t, database, func(tx pgx.Tx) error {
 		listed, err := PrepareInvitedMember(ctx, tx, keeper, nil)
@@ -257,7 +263,13 @@ func TestAFirstEnrollmentLimitsNobodyBeforeRowSecurityIsOn(t *testing.T) {
 	}
 
 	storetest.TurnRowSecurityOn(t, database)
-	for _, email := range []string{newcomer, carol} {
+	if err := enroll(carol); !errors.Is(err, ErrFullMemberStays) {
+		t.Errorf("carol's first enrollment while row security is on is answered %v, want %v", err, ErrFullMemberStays)
+	}
+	if got, want := state(carol), "full, no passkey account, link unused"; got != want {
+		t.Errorf("after carol's refused enrollment while row security is on: %s, want %s", got, want)
+	}
+	for _, email := range []string{newcomer} {
 		if err := enroll(email); err != nil {
 			t.Errorf("%s's first enrollment once row security is on: %v", email, err)
 		}
