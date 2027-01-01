@@ -114,15 +114,17 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 		return
 	}
 	t.Parallel()
-	for _, answer := range []string{"absent", "alive", "replaced_launcher", "issued_child", "issued_exit", "queued_exit", "queued_exit_pod_gone", "queued_exit_scope_draining", "uncertain", "replaced", "legacy_absent", "legacy_unread", "legacy_live_pod", "terminated_container", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated", "terminal_pod", "stale_terminal_container", "restarted_container", "rollback", "adopt"} {
+	for _, answer := range []string{"absent", "alive", "replaced_launcher", "issued_child", "issued_exit", "queued_exit", "queued_exit_pod_gone", "queued_exit_scope_draining", "uncertain", "replaced", "legacy_absent", "legacy_unread", "legacy_live_pod", "terminated_container", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated", "terminal_pod", "stale_terminal_container", "restarted_container", "rollback", "rollback_live_pod", "rollback_ended_pod", "adopt"} {
 		t.Run(answer, func(t *testing.T) {
+			rollbackLive := answer == "rollback_live_pod"
+			rollbackEnded := answer == "rollback_ended_pod"
 			legacyLive := answer == "legacy_live_pod"
 			legacy := answer == "legacy_absent" || answer == "legacy_unread" || legacyLive
 			draining := answer == "queued_exit_scope_draining"
 			queuedExit := answer == "queued_exit" || answer == "queued_exit_pod_gone" || draining
-			exited := answer == "issued_exit" || queuedExit
+			exited := answer == "issued_exit" || queuedExit || rollbackEnded
 			containerRestarted := answer == "restarted_container"
-			issued := answer == "issued_child" || exited || legacyLive || containerRestarted
+			issued := answer == "issued_child" || exited || legacyLive || containerRestarted || rollbackLive
 			ctx := t.Context()
 			st := taskCustodyTestStore(t)
 			r := newIssueRig(t)
@@ -287,6 +289,21 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			if original.Sandbox.Name != podName {
 				t.Fatalf("the prepared pod is %s, want %s", original.Sandbox.Name, podName)
 			}
+			if rollbackLive || rollbackEnded {
+				releaseTaskBindingAsV51(t, st, saved, before)
+				saved, _, err = st.ReadClaim(ctx, token)
+				if err != nil || saved.State != supervise.StateQueued || saved.Generation != original.Sandbox.Generation {
+					t.Fatalf("the rollback left claim %+v, error %v", saved, err)
+				}
+				row, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
+				if err != nil || row.ProcessGeneration != 0 || row.PreparedPod == nil ||
+					row.PreparedPod.Incarnation != original.Incarnation || row.BindingID != before.BindingID {
+					t.Fatalf("the rollback left launch %+v, error %v", row, err)
+				}
+			}
+			if rollbackLive {
+				stopController()
+			}
 			cluster.mu.Lock()
 			cluster.onPodReady = nil
 			var replacementUID string
@@ -324,6 +341,11 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					}},
 				}}
 				cluster.putLocked("pods", podName, pod)
+			case "rollback_live_pod", "rollback_ended_pod":
+				cluster.deleteLocked("sandboxes", podName)
+				if rollbackEnded {
+					cluster.deleteLocked("pods", podName)
+				}
 			case "absent", "legacy_absent", "rollback":
 				cluster.deleteLocked("pods", podName)
 				cluster.deleteLocked("sandboxes", podName)
@@ -351,7 +373,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					t.Fatalf("finder with no Sandbox: found %t, error %v, want a clean miss before the forbidden pod GET", found, err)
 				}
 			}
-			newPeer := implementerOrderPeer{onStart: func() error { return startChild(exited) }, taskWorktrees: oldPeer.taskWorktrees}
+			newPeer := implementerOrderPeer{onStart: func() error { return startChild(exited && !rollbackEnded) }, taskWorktrees: oldPeer.taskWorktrees}
 			writers := make(chan *shimwire.Writer, 1)
 			switch answer {
 			case "replaced_launcher", "restarted_container":
@@ -370,7 +392,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					go func() { _ = serveImplementerOrders(ctx, restarted, name, uid, key, starts, newPeer) }()
 				}
 			}
-			if answer == "alive" || answer == "replaced_launcher" || issued {
+			if answer == "alive" || answer == "replaced_launcher" || issued && !rollbackLive && !rollbackEnded {
 				cluster.mu.Lock()
 				roles := cluster.launcherTokensLocked(podName)
 				cluster.mu.Unlock()
@@ -398,6 +420,67 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			m, found := r.sup.Machine(token)
 			if !found {
 				t.Fatal("the boot lost the task claim")
+			}
+			if rollbackLive || rollbackEnded {
+				slot := dispatch.WorkflowTaskSlot{Key: task, Role: "implementer", TeamRun: take.TeamRun,
+					Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 1}
+				attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TeamRun: take.TeamRun, TaskKey: task, Current: true,
+					Definition: dispatch.WorkflowTask{ID: task, Agent: "implementer", Role: "implementer", Type: "production",
+						Repository: spec.Repository.String()}}
+				snapshot := dispatch.WorkflowSnapshot{Issue: saved.Issue, Project: "LEGION", Open: true, Labeled: true,
+					Status: "in_progress", Revision: 1, Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{attempt}}
+				board := &pacedLaunchDispatch{snapshot: &snapshot, refuse: func(report.Binding) error { return nil }}
+				workflow := &workflowRuntime{pool: st.Pool(), bootStore: st, outbox: &outbox{supervisor: r.sup}, dispatch: board,
+					dispatchProject: "LEGION", projectID: r.project, log: quietLogger()}
+				if rollbackEnded {
+					cluster.mu.Lock()
+					replacement := cluster.putLocked("sandboxes", podName, suspended("replacement-sandbox"))
+					cluster.reportSuspendedLocked(podName, replacement)
+					cluster.onPodReady = connect
+					cluster.mu.Unlock()
+				}
+				for range 2 {
+					err := workflow.launchSelectedTask(ctx, snapshot, slot)
+					if rollbackLive && err == nil || rollbackEnded && err != nil {
+						t.Fatalf("the forward daemon returned %v at claim generation %d with %d Start frames and %d processes",
+							err, m.View().Claim.Generation, len(starts), processes.Load())
+					}
+				}
+				row, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
+				if err != nil || row.BindingID != before.BindingID {
+					t.Fatalf("the forward daemon changed the launch: %+v, error %v", row, err)
+				}
+				cluster.mu.Lock()
+				var podNames []string
+				for name, object := range cluster.objects["pods"] {
+					labels, _ := object["metadata"].(map[string]any)["labels"].(map[string]any)
+					if labels["legion.dev/cache"] != "true" {
+						podNames = append(podNames, name)
+					}
+				}
+				pod := cluster.objects["pods"][podName]
+				cluster.mu.Unlock()
+				if len(podNames) != 1 || pod == nil {
+					t.Fatalf("the forward daemon left pods %v, want one named %s", podNames, podName)
+				}
+				podUID := pod["metadata"].(map[string]any)["uid"]
+				if rollbackLive {
+					c := m.View().Claim
+					if c.State != supervise.StateQueued || c.Generation != saved.Generation || row.PreparedPod == nil ||
+						row.PreparedPod.Incarnation != original.Incarnation || podUID != original.Sandbox.PodUID ||
+						row.ProcessGeneration != saved.Generation || row.ProcessLocator != nil || len(starts) != 1 || processes.Load() != 1 {
+						t.Fatalf("live pod %v, claim %s/%d, launch %+v, Start frames %d, processes %d", podUID,
+							c.State, c.Generation, row, len(starts), processes.Load())
+					}
+				} else if row.PreparedPod != nil || row.ProcessLocator == nil ||
+					podUID == original.Sandbox.PodUID || row.ProcessLocator.Sandbox.PodUID != podUID ||
+					row.ProcessGeneration != saved.Generation+1 || len(starts) != 2 || processes.Load() != 2 {
+					t.Fatalf("after the original pod ended, pod %v, launch %+v, Start frames %d, processes %d", podUID,
+						row, len(starts), processes.Load())
+				}
+				t.Logf("forward launch holds one pod, %d Start frames and %d processes started in total", len(starts), processes.Load())
+				cluster.requireServed(t)
+				return
 			}
 			if answer == "adopt" {
 				bindings := map[string]*runtime.Locator{before.BindingID: nil}
@@ -598,6 +681,21 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			}
 			cluster.requireServed(t)
 		})
+	}
+}
+
+func releaseTaskBindingAsV51(t *testing.T, st *store.Store, c supervise.Claim, launch store.SavedTaskLaunch) {
+	t.Helper()
+	if c.State == supervise.StateExhausted {
+		return
+	}
+	c.State, c.NativeTaskStartBinding = supervise.StateQueued, ""
+	if _, err := st.PutClaim(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(t.Context(), `update task_agent_launches set process_generation = 0
+		where binding_id = $1::uuid`, launch.BindingID); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -896,12 +994,16 @@ func TestOldLauncherCheckoutRefusalWaitsForScopeProofAcrossDaemonRestart(t *test
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			checkOldLauncherCheckoutRefusal(t, scopeEnded)
+			checkOldLauncherCheckoutRefusal(t, scopeEnded, false)
 		})
 	}
+	t.Run("authorized retry after last charge", func(t *testing.T) {
+		t.Parallel()
+		checkOldLauncherCheckoutRefusal(t, true, true)
+	})
 }
 
-func checkOldLauncherCheckoutRefusal(t *testing.T, scopeEnded bool) {
+func checkOldLauncherCheckoutRefusal(t *testing.T, scopeEnded, lastCharge bool) {
 	t.Helper()
 	ctx := t.Context()
 	const missingHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -919,11 +1021,16 @@ func checkOldLauncherCheckoutRefusal(t *testing.T, scopeEnded bool) {
 	}
 	board := &oldLauncherCheckoutDispatch{pacedLaunchDispatch: p.dispatch}
 	board.change(func() { board.worktree = true })
-	run := func(rig *issueRig, pods *sandbox.Runtime) error {
+	attach := func(rig *issueRig, pods *sandbox.Runtime) *workflowRuntime {
 		rig.sup.store, rig.sup.deps.Store = p.st, p.st
 		rig.sup.deps.Runtime, rig.sup.deps.Specs = pods, recoveredTaskSpecs(t, p.project, repo)
-		w := &workflowRuntime{pool: p.st.Pool(), bootStore: p.st, dispatch: board, dispatchProject: "LEGION",
+		if lastCharge {
+			rig.sup.deps.Limits.LaunchFailures = 1
+		}
+		return &workflowRuntime{pool: p.st.Pool(), bootStore: p.st, dispatch: board, dispatchProject: "LEGION",
 			projectID: p.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
+	}
+	run := func(w *workflowRuntime) error {
 		snapshot, err := board.WorkflowSnapshot(ctx, p.issue)
 		if err != nil {
 			return err
@@ -954,7 +1061,7 @@ func checkOldLauncherCheckoutRefusal(t *testing.T, scopeEnded bool) {
 		}
 	}
 	cluster.run(t)
-	if err := run(p.issueRig, pods); err == nil || errors.Is(err, runtime.ErrNoProcessStarted) {
+	if err := run(attach(p.issueRig, pods)); err == nil || errors.Is(err, runtime.ErrNoProcessStarted) {
 		t.Fatalf("the old launcher's checkout refusal returned %v, want a failed Start without absence proof", err)
 	}
 	first := testwait.Receive(t, "the refused Start", starts)
@@ -969,6 +1076,26 @@ func checkOldLauncherCheckoutRefusal(t *testing.T, scopeEnded bool) {
 		t.Fatalf("the refusal charged %d launch failures, found claim %t, error %v, want one charge", saved.Budgets.LaunchFailures, found, err)
 	}
 	stopOld()
+	if lastCharge {
+		refusal := func() uint64 {
+			var generation uint64
+			if err := p.st.Pool().QueryRow(ctx, `select checkout_refusal_generation from task_agent_launches
+				where binding_id = $1::uuid`, before.BindingID).Scan(&generation); err != nil {
+				t.Fatal(err)
+			}
+			return generation
+		}
+		if saved.State != supervise.StateExhausted || refusal() != first.Generation {
+			t.Fatalf("the last charge left claim %+v and refusal generation %d", saved, refusal())
+		}
+		releaseTaskBindingAsV51(t, p.st, saved, before)
+		saved, found, err = p.st.ReadClaim(ctx, worker)
+		if err != nil || !found || saved.State != supervise.StateExhausted || saved.Budgets.LaunchFailures != 1 ||
+			refusal() != first.Generation {
+			t.Fatalf("reopening left claim %+v with refusal generation %d, found %t, error %v", saved, refusal(), found, err)
+		}
+		t.Logf("the last charge remained recorded for generation %d on the exhausted claim", first.Generation)
+	}
 	board.change(func() {
 		pull := &board.snapshot.PullRequests[0]
 		pull.Head, pull.Merge = presentHead, presentHead
@@ -982,23 +1109,56 @@ func checkOldLauncherCheckoutRefusal(t *testing.T, scopeEnded bool) {
 	key := cluster.launcherTokensLocked(podName)[string(claim.RoleImplementer)]
 	cluster.mu.Unlock()
 	proofs := make(chan uint64, 2)
+	var processes atomic.Int32
+	var onStart func() error
+	if lastCharge {
+		onStart = func() error {
+			if _, err := startSandboxFixtureProcess(t, false); err != nil {
+				return err
+			}
+			processes.Add(1)
+			return nil
+		}
+	}
 	go func() {
 		_ = serveImplementerOrders(ctx, restarted, podName, before.PreparedPod.Sandbox.PodUID, key, starts, implementerOrderPeer{
-			unprovedScope: !scopeEnded, proofs: proofs, taskWorktrees: true,
+			unprovedScope: !scopeEnded, proofs: proofs, taskWorktrees: true, onStart: onStart,
 		})
 	}()
 	testwait.Eventually(t, "the launcher to reconnect to the restarted daemon with an empty account", func() bool {
 		_, found, err := restarted.FindTaskProcess(ctx, worker, first.Generation)
 		return !found && err == nil
 	})
-	retryErr := run(newIssueRig(t), restarted)
+	rig := newIssueRig(t)
+	forward := attach(rig, restarted)
+	wantFailures := 1
+	if lastCharge {
+		m, unpin, found, err := rig.sup.MachineOf(ctx, worker)
+		if err != nil || !found {
+			t.Fatalf("restore the failed claim for retry: found %t, error %v", found, err)
+		}
+		defer unpin()
+		retry := supervise.TaskRetry{Generation: saved.Generation, StoppedRow: saved.StoppedStartRow,
+			Stopped: saved.StopHolds(), By: supervise.AskedByOperator}
+		if saved.Pending != nil {
+			retry.Launch, retry.Binding = saved.Pending.TaskLaunch, saved.Pending.ID
+		}
+		if err := m.PrepareTaskRetry(ctx, retry); err != nil {
+			t.Fatal(err)
+		}
+		if c := m.View().Claim; c.State != supervise.StateQueued || c.Budgets.LaunchFailures != 0 {
+			t.Fatalf("authorized retry left the claim %+v", c)
+		}
+		wantFailures = 0
+	}
+	retryErr := run(forward)
 	if generation := testwait.Receive(t, "the restarted daemon to ask for scope proof", proofs); generation != first.Generation {
 		t.Fatalf("scope proof named generation %d, want %d", generation, first.Generation)
 	}
 	after := p.launch()
 	current, found, err := p.st.ReadClaim(ctx, worker)
-	if err != nil || !found || current.Budgets.LaunchFailures != 1 {
-		t.Fatalf("recovery charged %d launch failures, found claim %t, error %v, want one charge", current.Budgets.LaunchFailures, found, err)
+	if err != nil || !found || current.Budgets.LaunchFailures != wantFailures {
+		t.Fatalf("recovery left %d launch charges, found claim %t, error %v, want %d", current.Budgets.LaunchFailures, found, err, wantFailures)
 	}
 	if !scopeEnded {
 		if retryErr == nil || after.BindingID != before.BindingID || after.ProcessGeneration != first.Generation ||
@@ -1019,6 +1179,12 @@ func checkOldLauncherCheckoutRefusal(t *testing.T, scopeEnded bool) {
 		len(board.ended) != 1 || board.ended[0] != before.TaskLaunchProof {
 		t.Fatalf("after proof, generation %d started at %q under launch %+v, retirements %v; want one retirement of the old binding and one successor at %s",
 			next.Generation, head, after, board.ended, presentHead)
+	}
+	if lastCharge {
+		if err := run(forward); err != nil || len(starts) != 0 || processes.Load() != 1 {
+			t.Fatalf("authorized retry left %d additional Start frames and %d successor processes, error %v", len(starts), processes.Load(), err)
+		}
+		t.Logf("authorized retry sent one Start and created one process at generation %d", next.Generation)
 	}
 	cluster.requireServed(t)
 }

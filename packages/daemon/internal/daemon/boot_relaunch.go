@@ -165,6 +165,14 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if recovering && !taskProcessSearchOwed(c, launches) {
 		return true, nil
 	}
+	for i, launch := range launches {
+		if launch.ProcessGeneration == 0 && preparedTaskPod(c, launch) != nil {
+			if err := st.RestorePreparedTaskBinding(ctx, launch); err != nil {
+				return true, err
+			}
+			launches[i].ProcessGeneration = c.Generation
+		}
+	}
 	if err := m.WriteOwedTaskStartRefusal(ctx, c.Generation); err != nil {
 		return true, err
 	}
@@ -348,7 +356,8 @@ func (s *supervision) preparedTaskExit(ctx context.Context, loc runtime.Locator,
 
 func preparedTaskPod(c supervise.Claim, l store.SavedTaskLaunch) *runtime.Locator {
 	pod := l.PreparedPod
-	if l.Claim != c.Token || l.Issue != c.Issue || l.ProcessGeneration != c.Generation ||
+	if l.Claim != c.Token || l.Issue != c.Issue ||
+		l.ProcessGeneration != c.Generation && (l.ProcessGeneration != 0 || c.State != supervise.StateQueued) ||
 		l.ProcessLocator != nil || l.EndedAt != nil || pod == nil || pod.OutsideTask ||
 		pod.Claim != c.Token || pod.Sandbox == nil || pod.Sandbox.Generation != c.Generation {
 		return nil
@@ -415,7 +424,8 @@ func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) 
 		return false
 	}
 	return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
-		return !isOutsideTaskLaunch(l) && l.ProcessGeneration == c.Generation && l.ProcessLocator == nil && l.EndedAt == nil &&
+		return !isOutsideTaskLaunch(l) && l.ProcessLocator == nil && l.EndedAt == nil &&
+			(l.ProcessGeneration == c.Generation || preparedTaskPod(c, l) != nil) &&
 			(c.State == supervise.StateQueued || c.Pending != nil && c.Pending.ID != "" && l.RecoveryNotice == c.Pending.ID)
 	})
 }

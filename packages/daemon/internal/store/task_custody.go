@@ -905,6 +905,30 @@ func (s *Store) BindPreparedTaskPod(ctx context.Context, saved SavedTaskLaunch, 
 	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, nil, &loc)
 }
 
+func (s *Store) RestorePreparedTaskBinding(ctx context.Context, saved SavedTaskLaunch) error {
+	pod := saved.PreparedPod
+	if pod == nil || pod.Runtime != runtime.RuntimeSandbox || pod.OutsideTask || pod.Claim != saved.Claim || pod.Validate() != nil {
+		return ErrTaskCustodyChanged
+	}
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = c.generation
+			from claims c, task_issue_custody team
+			where l.binding_id = $1::uuid and l.claim_token = $2 and l.issue = c.issue
+			  and c.token = l.claim_token and c.generation = $3 and c.state = 'queued' and c.locator is null
+			  and team.issue = c.issue and team.team_run = l.team_run
+			  and l.process_generation = 0 and l.prepared_pod = $4::jsonb
+			  and l.process_locator is null and l.ended_at is null`,
+			saved.BindingID, saved.Claim, pod.Sandbox.Generation, pod)
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskCustodyChanged
+		}
+		return err
+	})
+}
+
 // bindTaskProcess binds the launch to the claim's process of generation. A launch takes the process of
 // its own generation, or of any generation while it holds none. A launch the task workflow import wrote
 // for a run the release before left open carries that release's process generation (LiveTaskLaunches),
