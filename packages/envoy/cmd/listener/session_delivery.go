@@ -378,8 +378,7 @@ func (m *sessionDelivery) mayHavePassed(ctx context.Context, found bus.SessionCo
 	if _, stored, err := m.stream.FirstStoredAfter(ctx, found.StartSeq-1, bus.SessionConsumerFilters(nil, topics)); err != nil || stored {
 		return true
 	}
-	_, firstSeq, err := m.consumers.StreamIDAndFirstSequence(ctx)
-	return err != nil || firstSeq > found.StartSeq
+	return false
 }
 
 func (m *sessionDelivery) relockAfterReconnect(ctx context.Context, sessionID string, unlock *func(), err error) bool {
