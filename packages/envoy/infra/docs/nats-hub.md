@@ -2821,9 +2821,9 @@ How the watch reads a key, and when its list is complete, is in [the auth servic
   A stack without the census or that line cannot pass the deployed-grant check.
 
 - You can stay at the new level.
-  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, or from any level to 0.**
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4 or higher to a level below 4, or from any level to 0.**
   That stream already captures subject families whose deny the lower level does not promise.
-  From level 3 to 2, and from either to 1, the check below decides.
+  From the session watch's level to the level before it, from level 3 to 2, and from level 3 or 2 to 1, the check below decides.
 
 **To raise the level:**
 
@@ -2844,8 +2844,10 @@ whose deny the lower level does not promise:
 For a level below the session watch's level, this must hold too: no auth service that answers the hub lists a `session-watch` entry in `BROKER_NATS_SERVICES`.
 Below that level the watch's durable loses its protection, which the checks of subject families do not see.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step down from level 4 and for a
-step from any level to 0. Never take one there. From level 3 to 2 it passes, since both deny the same
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level
+below 4, and for a step from any level to 0. Never take one there. From the session watch's level to the
+level before it, it passes where no auth service lists a `session-watch` entry and no stored stream
+captures the subjects of the session watch's durable. From level 3 to 2 it passes, since both deny the same
 subjects. From level 3 or 2 to 1 it fails once the hub holds
 `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four
 stores whose keys level 2 denies and level 1 does not.
@@ -2879,8 +2881,9 @@ refuses. Take the first of these ways that applies:
    service. Sign-ins fail until the second apply. Below the session watch's level the check needs no
    `session-watch` entry, so stop the watch and remove its entry first; a release from before the kind
    also refuses the whole of `BROKER_NATS_SERVICES` and does not start while the entry is there. On a
-   hub that has ENVOY_NOTIFICATIONS, this way can apply from level 3 to 2, and from either to 1: from
-   the other levels only ways 1 and 3 remain.
+   hub that has ENVOY_NOTIFICATIONS, this way can apply from the session watch's level to the level
+   before it, from level 3 to 2, and from level 3 or 2 to 1: for every other step only ways 1 and 3
+   remain.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose
