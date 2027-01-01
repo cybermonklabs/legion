@@ -85,9 +85,10 @@ func (s *Server) projectScopeRefusal(
 	switch route.Scope {
 	case core.ScopeProjectForAPI:
 	case core.ScopeDeploymentForAPI:
+		method, pattern := route.CalledAddress()
 		return core.Errorf(apicode.ProjectScopeDeployment,
 			"this request's credential names %s, and %s %s belongs to the deployment rather than to a project",
-			callerProject.Named(), route.Method, route.Pattern)
+			callerProject.Named(), method, pattern)
 	default:
 		return nil
 	}

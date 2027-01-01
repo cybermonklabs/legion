@@ -114,13 +114,27 @@ func holdersRow() core.RouteRowForTest {
 	}
 }
 
+type noticeQuery struct {
+	Issue *string `query:"issue"`
+}
+
+// noticesRow takes its target from the query and the rest from the body.
+func noticesRow() core.RouteRowForTest {
+	entry := faultEntry(http.MethodPost, "/issues/{key}/made-up-notices", faultNote{})
+	entry.Handler = echoed
+	return core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/made-up-notices", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, Query: noticeQuery{}, Body: entry.Body,
+		Cases: core.Cases{"notice": {Entry: entry, Path: map[string]string{"key": "issue"}}},
+	}
+}
+
 // A field that the chosen case does not take is never dropped in silence, and what the switch takes
 // for a path value or leaves for the entry arrives as it was sent.
 func TestASwitchHandsEachFieldToItsCaseOrRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
-	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, marksRow(), holdersRow())
-	marks, holders := "/api/v2/made-up-marks/"+rig.issue, "/api/v2/made-up-holders/"+rig.issue
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, marksRow(), holdersRow(), noticesRow())
+	marks, holders, notices := "/api/v2/made-up-marks/"+rig.issue, "/api/v2/made-up-holders/"+rig.issue, "/api/v2/made-up-notices?issue="+rig.issue
 	for _, sent := range []struct {
 		name, target, body, code string
 		words                    []string
@@ -142,6 +156,15 @@ func TestASwitchHandsEachFieldToItsCaseOrRefusesIt(t *testing.T) {
 			code: "INVALID_BODY", words: []string{"node stands in the body"}},
 		{name: "the value of the path in the query too", target: marks + "?node=" + rig.issue, body: `{"kind":"name","number":12,"name":"A"}`, code: "QUERY_KEY_UNKNOWN", words: []string{"node"}},
 		{name: "a member in the query", target: marks + "?number=12", body: `{"kind":"name","number":12,"name":"A"}`, code: "QUERY_KEY_UNKNOWN", words: []string{"number"}},
+
+		{name: "a try in the body of a route without one", target: marks, body: `{"kind":"name","number":12,"name":"A","dry_run":true}`, code: "INVALID_BODY", words: []string{"dry_run is a parameter of the query"}},
+		{name: "such a try in another spelling", target: marks, body: `{"kind":"name","number":12,"name":"A","Dry_Run":true}`, code: "INVALID_BODY", words: []string{"dry_run is a parameter of the query"}},
+		{name: "such a try beside a choice by fields", target: holders, body: `{"claim":"me","dry_run":true}`, code: "INVALID_BODY", words: []string{"dry_run is a parameter of the query"}},
+
+		{name: "a target in the query", target: notices, body: `{"text":"Hello."}`, want: echo{Entry: "POST /api/v2/issues/{key}/made-up-notices", Body: `{"text":"Hello."}`}},
+		{name: "two targets in the query", target: notices + "&issue=" + rig.other, body: `{"text":"Hello."}`, code: "INVALID_QUERY", words: []string{"issue is given 2 times"}},
+		{name: "a second target in the body", target: notices, body: `{"text":"Hello.","issue":"` + rig.other + `"}`, code: "INVALID_BODY", words: []string{"issue stands in the body"}},
+		{name: "such a target in another spelling", target: notices, body: `{"text":"Hello.","ISSUE":"` + rig.other + `"}`, code: "INVALID_BODY", words: []string{"issue stands in the body"}},
 
 		{name: "a choice that a null makes", target: holders, body: `{"claim":null}`,
 			want: echo{Entry: "POST /api/v2/issues/{key}/made-up-releases", Body: `{}`}},

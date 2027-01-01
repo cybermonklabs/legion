@@ -30,7 +30,7 @@ func TestAWriteAtASwitchWhoseBodyEndsAfterItsSignInIsRefusedAsANewRequest(t *tes
 	pair.CreateSpec(t)
 	entry := testserver.ServedRow(t, pair.B.Served, http.MethodPost, "/issues/{key}/comments")
 	handler := testserver.BesideRows(pair.B.Served, pair.B.Handler, core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, List: entry.List,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lateComment{}},
 		Cases: core.Cases{"comment": {Entry: entry, Path: map[string]string{"key": "issue"}}},
 	})

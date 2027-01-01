@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -98,6 +97,7 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 	}
 	requireRefused(t, "the deleted comment now", read(deleted.here), http.StatusNotFound, "COMMENT_NOT_FOUND")
 	requireRefused(t, "a comment written after the cut", read(testserver.WithAsOf(t, later.here, cut)), http.StatusNotFound, "COMMENT_NOT_FOUND")
+	requireRefused(t, "two issues for the list", read(lists[1]+"&issue="+rig.other), http.StatusBadRequest, "INVALID_QUERY", "issue is given 2 times")
 	requireRefused(t, "a time that is none", read(later.here+"?as_of=yesterday"), http.StatusBadRequest, "INVALID_AS_OF")
 	requireRefused(t, "a past time for the case that has none", read("/api/v2/made-up-comments?as_of="+cut.String()), http.StatusBadRequest, "INVALID_QUERY", "as_of is taken with issue, and not with none")
 
@@ -217,9 +217,7 @@ func TestTheServerStartsWithATryThatOnlyACaseServes(t *testing.T) {
 			return testserver.RegisteredRow(s, http.MethodPost, pattern)
 		})
 	})
-	rig := newSwitchRigOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
-		return api.RegisterWithForTest(mux, lifetime, deps, registries)
-	})
+	rig := newSwitchRigOn(t, registering(registries))
 	before := rig.written(t)
 	for _, tried := range []struct {
 		target, body string

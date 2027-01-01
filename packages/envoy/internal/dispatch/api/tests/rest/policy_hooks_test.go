@@ -48,6 +48,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Successor":              "where the route moves, which the mount decides",
 		"Internal":               "the row's address under /api/internal, which the mount reads and no layer reads",
 		"OfRow":                  "the address that the row declares, which the mount stamps",
+		"Called":                 "the address of the route with cases, which a refusal of one of its entries names",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",

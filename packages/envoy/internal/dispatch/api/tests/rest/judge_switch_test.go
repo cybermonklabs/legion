@@ -21,7 +21,7 @@ func TestTheJudgeReadsThroughASwitchWhatItReadsAtTheRouteOfTheCase(t *testing.T)
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge switch", map[string]any{"spec": "# Read by the judge"})
 	entry := testserver.ServedRow(t, f.rig.Served, http.MethodGet, "/issues/{key}/artifacts")
 	handler := testserver.BesideRows(f.rig.Served, f.rig.Handler, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-documents", Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/made-up-documents", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, List: entry.List,
 		Query: testserver.WithParameters(entry.Query, "issue"), By: core.CaseBySent("issue"),
 		Cases: core.Cases{"issue": {Entry: entry, Path: map[string]string{"key": "issue"}}},
 	})
