@@ -36,6 +36,7 @@ go_test(
         "nowayback_test.go",
         "plan_test.go",
         "rules_test.go",
+        "run_test.go",
         "select_test.go",
         "sql_scan_nocgo_test.go",
         "sql_scan_test.go",
