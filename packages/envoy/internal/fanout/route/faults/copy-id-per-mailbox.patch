@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/fanout/route/copy.go b/packages/envoy/internal/fanout/route/copy.go
 --- a/packages/envoy/internal/fanout/route/copy.go
 +++ b/packages/envoy/internal/fanout/route/copy.go
-@@ -77,7 +77,7 @@
+@@ -79,7 +79,7 @@
  		Kind:         b.copy.Kind,
- 		ListSeq:      firstSeq(judge),
- 		Change:       judge.Change,
+ 		ListSeq:      firstSeq(r.judge),
+ 		Change:       r.judge.Change,
 -		MessageID:    msg.form.ID(),
 +		MessageID:    projectRemovedID(id, msg.form.ID(), ""),
  		FirstSubject: msg.firstName(),
