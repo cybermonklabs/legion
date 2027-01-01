@@ -46,7 +46,8 @@ type Wr struct {
 // highest running number LC that no entry shows, and the writing W. It counts under the records'
 // identity R. Want is 1 for a mark with a lost number and 2 for one that asks every program; WAb and
 // WG are that number and its log. Ga and Gb bound the gap when it was written, and Tg says that the
-// new identity of the log was told before a further loss.
+// new identity of the log was told before a further loss. Rl and Ra are the numbers that the session's
+// record notes: the highest lost one of fan-out's row, and the highest one at which the list stood again.
 type Copy struct {
 	E, Prev      Ent
 	G, PG, R, LC int8
@@ -54,6 +55,7 @@ type Copy struct {
 	Want         int8
 	WAb, WG      int8
 	Ga, Gb, Tg   int8
+	Rl, Ra       int8
 }
 
 // Req is a call of program Pr: its base N under log identity G, its list L with list_id D, the

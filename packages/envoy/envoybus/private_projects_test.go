@@ -793,7 +793,7 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 			held.Release()
 			got := <-answered
 			require.NoError(t, got.err)
-			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Overtaken: true, Marked: true}, got.synced)
+			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Overtaken: true, Marked: true, Lost: []string{"XX"}}, got.synced)
 			var left []string
 			for _, key := range hub.keys(t) {
 				left = append(left, key+" "+hub.value(t, key))
@@ -1101,11 +1101,25 @@ func TestAKeyWrittenDuringTheComparisonIsNotWrittenAgain(t *testing.T) {
 			held.Release()
 			got := testwait.Receive(t, "the slow comparison", answered)
 			require.NoError(t, got.err)
-			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Overtaken: true}, got.synced)
+			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Overtaken: true, Lost: []string{"PRIV"}}, got.synced)
 			require.Equal(t, "7 committed", hub.value(t, "PRIV"), "an older state stands over a newer switch")
 			require.Zero(t, hub.marked(t), "a comparison that a newer key overtook marked the list complete")
 		})
 	}
+}
+
+func TestAPassJudgesItsEntriesByTheirFirstRead(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	setup, stands := hub.writer(t, "setup"), database{"PRIV": at(1, committed)}
+	requireSync(t, setup, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
+	stands["PRIV"] = at(2, cancelled)
+	requireSync(t, setup, envoybus.PrivateProjectsSync{Deleted: []string{"PRIV"}}, stands)
+	unread := bustest.StartUnreadableKeys(t, hub.server.URL(), bus.PrivateProjectsBucket)
+	unread.FailWhere(func(read bustest.StoredRead) bool { return read.Kind == bustest.SequenceRead })
+	written := hub.marked(t)
+	requireSync(t, hub.writerAt(t, "reader", unread.URL()), envoybus.PrivateProjectsSync{}, stands)
+	require.Equal(t, written, hub.marked(t), "a pass over Dispatch's own entries moved the marker")
 }
 
 func TestARewriteThatHangsHoldsUpNoPrivateProject(t *testing.T) {
@@ -1114,12 +1128,14 @@ func TestARewriteThatHangsHoldsUpNoPrivateProject(t *testing.T) {
 		name  string
 		says  envoybus.ProjectPrivacy
 		plant func(kv nats.KeyValue) error
+		wrote envoybus.PrivateProjectsSync
 	}{
-		{"a deletion that is written again", at(2, cancelled), func(kv nats.KeyValue) error { return kv.Delete("AA") }},
+		{"a deletion that is written again", at(2, cancelled), func(kv nats.KeyValue) error { return kv.Delete("AA") },
+			envoybus.PrivateProjectsSync{RewritesFailed: true, Rewritten: []string{"BB"}}},
 		{"the key of a private project under another value", at(2, committed), func(kv nats.KeyValue) error {
 			_, err := kv.Put("AA", []byte(`{"type":"an answer"}`))
 			return err
-		}},
+		}, envoybus.PrivateProjectsSync{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1127,16 +1143,18 @@ func TestARewriteThatHangsHoldsUpNoPrivateProject(t *testing.T) {
 			stands := database{}
 			requireSync(t, hub.writer(t, "setup"), envoybus.PrivateProjectsSync{}, stands)
 			require.NoError(t, row.plant(hub.bucket(t)))
+			require.NoError(t, hub.bucket(t).Delete("BB"))
 			unread := bustest.StartUnreadableKeys(t, hub.server.URL(), bus.PrivateProjectsBucket)
 			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, "AA"), -1)
 			proxy := testnats.StartProxy(t, unread.URL())
 			writer := hub.writerAt(t, "writer", proxy.URL())
 			held := proxy.Withhold(testnats.KVSubject(bus.PrivateProjectsBucket, "AA"), "")
-			stands["AA"], stands["ZZ"] = row.says, at(3, committed)
+			stands["AA"], stands["BB"], stands["ZZ"] = row.says, at(1, cancelled), at(3, committed)
 			synced, _, err := syncReading(t, writer, always(stands))
 			testwait.Receive(t, "the write over what only another copy gave", held.Held())
 			require.ErrorIs(t, err, context.DeadlineExceeded, "control: that write was answered")
-			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Put: []string{"ZZ"}}, synced)
+			row.wrote.Compared, row.wrote.Marked, row.wrote.Put = true, true, []string{"ZZ"}
+			require.Equal(t, row.wrote, synced)
 			require.Equal(t, "3 committed", hub.value(t, "ZZ"))
 		})
 	}

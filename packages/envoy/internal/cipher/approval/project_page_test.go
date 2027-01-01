@@ -11,8 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -20,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -96,6 +102,136 @@ func TestTheApprovalPageShowsAPrivateSecretsProject(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("the page of %s does not say %q:\n%s", p.recordID, want, got)
 		}
+	}
+}
+
+// countedLossReads is a store that counts the reads of the counts of losses that requests make.
+type countedLossReads struct {
+	*store.Store
+	counts atomic.Int64
+}
+
+func (c *countedLossReads) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
+	c.counts.Add(1)
+	return c.Store.AccessCounts(ctx, names)
+}
+
+// TestFurtherRequestsCostThePageNoReadOfTheCountsOfLosses counts three reads for each page: one before the
+// reader's member kind is asked, which comes before any record is read, one for the project of the page's own
+// request, and one before the page is written.
+func TestFurtherRequestsCostThePageNoReadOfTheCountsOfLosses(t *testing.T) {
+	t.Parallel()
+	r, _ := projectRig(t)
+	kept := &countedLossReads{Store: r.st}
+	r.machine.Projects.(*projectaccess.Client).Keep(kept, nil, nil)
+	asks := func(host string) string {
+		enrollmentID, key := r.benSession(t, host)
+		r.nameProjects(t, enrollmentID, privProject)
+		return r.request(t, enrollmentID, key, "deploy PRIV from "+host, nil, "", "PRIV_SECRET").recordID
+	}
+	own := asks("ben-own-box")
+	b := r.browser(t)
+	b.SignIn(t, own, person(ada))
+	opens := func(shown ...string) int64 {
+		t.Helper()
+		before := kept.counts.Load()
+		page := b.Page(t, own).Body
+		for _, id := range shown {
+			if !strings.Contains(page, id) {
+				t.Errorf("the page does not show the further request %s", id)
+			}
+		}
+		return kept.counts.Load() - before
+	}
+	const reads = 3
+	alone := opens()
+	if with := opens(asks("ben-second-box"), asks("ben-third-box"), asks("ben-fourth-box")); alone != reads || with != reads {
+		t.Errorf("the page read the counts of losses %d times for its own request, and %d times with three further ones; want %d each time", alone, with, reads)
+	}
+}
+
+// TestAPageShowsNothingThatItsReaderLosesWhileItIsRead is a page of ada's with two outcomes, of a request of
+// PRIV and then of one of SIDE. The loss comes while Dispatch answers for SIDE, when the broker has just
+// remembered that she may see PRIV. A further request of PRIV waits that no page has shown her.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestAPageShowsNothingThatItsReaderLosesWhileItIsRead(t *testing.T) {
+	const sideProject = "SIDE"
+	for _, row := range []struct {
+		name      string
+		ownOfPriv bool
+		limited   bool
+		losses    int64
+		status    int
+		says      string
+	}{
+		{name: "a further request that she never saw", losses: 1, status: http.StatusOK, says: "TEST_SECRET: still pending; it was not decided."},
+		{name: "the request that the page is for", ownOfPriv: true, losses: 1, status: http.StatusNotFound, says: "The secrets broker has no credential request"},
+		{name: "she becomes a restricted member", limited: true, losses: 1, status: http.StatusForbidden, says: "so this page shows you no secret request."},
+		{name: "a loss each time that the page is read", losses: 2, status: http.StatusServiceUnavailable, says: "The secrets broker could not read the request just now. Try again shortly."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			capture := &logtest.Recorder{}
+			logtest.SetDefault(t, capture)
+			r, dispatch := projectRig(t)
+			dispatch.SetRow(sideProject, projectaccesstest.Row{Visibility: "private", Owner: ada, Listed: []string{ben}})
+			asks := func(host, reason, secret string, projects ...string) string {
+				t.Helper()
+				enrollmentID, key := r.benSession(t, host)
+				if len(projects) > 0 {
+					r.nameProjects(t, enrollmentID, projects...)
+				}
+				return r.request(t, enrollmentID, key, reason, nil, "", secret).recordID
+			}
+			plain := asks("ben-plain-box", "rotate the second key", "SECOND_SECRET")
+			b := r.browser(t)
+			b.SignIn(t, plain, person(ada))
+			own := plain
+			if row.ownOfPriv {
+				own = asks("ben-own-box", "deploy PRIV first", "PRIV_SECRET", privProject)
+			}
+			ofPriv := asks("ben-priv-box", "deploy PRIV", "PRIV_SECRET", privProject)
+			ofSide := asks("ben-side-box", "SIDE-1: rotate the test key", "TEST_SECRET", sideProject)
+			unseen := asks("ben-unseen-box", "deploy PRIV again", "PRIV_SECRET", privProject)
+
+			client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			client.Keep(r.st, nil, nil)
+			r.machine.Projects = client
+			var lost atomic.Int64
+			var loses func()
+			loses = func() {
+				if lost.Add(1) < row.losses {
+					dispatch.WhileOnItsWay(sideProject, loses)
+				}
+				loss := wire.AccessLoss{ID: uuid.NewString(), Person: ada, Limited: row.limited, RecordedAt: time.Now()}
+				if row.limited {
+					dispatch.SetMemberKind(ada, projectaccess.MemberRestricted)
+				} else {
+					loss.Project = privProject
+					dispatch.SetRow(privProject, projectaccesstest.Row{Visibility: "private", Owner: ben})
+				}
+				if err := oauthstore.New(r.st.Pool).EndLost(context.WithoutCancel(t.Context()), []wire.AccessLoss{loss}); err != nil {
+					t.Errorf("EndLost at the other copy: %v", err)
+				}
+			}
+			dispatch.WhileOnItsWay(sideProject, loses)
+
+			page := b.Get(t, "/approve/"+own+"?decided="+ofPriv+","+ofSide)
+			text := pageText(t, page.Body)
+			if page.Status != row.status || strings.Count(text, row.says) != 1 {
+				t.Errorf("the page = %d; want %d saying %q once:\n%s", page.Status, row.status, row.says, text)
+			}
+			if strings.Contains(text, privProject) || strings.Contains(page.Body, unseen) {
+				t.Errorf("the page shows a request of PRIV after the loss (the one that ada never saw is %s):\n%s", unseen, text)
+			}
+			if _, label := approveAll(t, page.Body); row.status == http.StatusOK && label != "Approve all 2 shown" {
+				t.Errorf("the page offers %q; want its own request and the one of SIDE, each once", label)
+			}
+			if got := lost.Load(); got != row.losses {
+				t.Fatalf("%d losses came while the page was read, want %d: the test is blind", got, row.losses)
+			}
+			requireNoErrorLine(t, "a page overtaken by a loss", capture.Records())
+		})
 	}
 }
 
