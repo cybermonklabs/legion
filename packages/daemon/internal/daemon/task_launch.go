@@ -729,13 +729,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 			}
 		}
-		if why := w.awaitsReport(launch, byCommand); why != "" {
+		endedByCommand := byCommand
+		if !claim.IsBuiltin(role) {
+			if endedByCommand, err = w.ranByCommand(ctx, launch); err != nil {
+				return err
+			}
+		}
+		if why := w.awaitsReport(launch, endedByCommand); why != "" {
 			w.log.Info("an ended task launch stays open in Dispatch", "issue", launch.Issue, "task", launch.Task,
 				"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
 			if w.taskIssues != nil {
 				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 				// A state that the launcher told before the read was owed brought none.
-				if w.awaitsReport(launch, byCommand) == "" {
+				if w.awaitsReport(launch, endedByCommand) == "" {
 					w.taskIssues.retryNow(snapshot.Issue)
 				}
 			}
