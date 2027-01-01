@@ -11,7 +11,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/block-schema", Caller: core.CallerRule{Kind: core.CallerNoneForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:       core.SightDeploymentForAPI,
-		Read:        s.DeclaredRead("GET /api/v1/schema/blocks"),
+		Read:        core.ReadNoHistory,
 		Description: "The typed document block schema as JSON, the bytes pre-rendered.",
 		Handler:     (&Server{Server: s}).getBlockSchemaBytes,
 		Resource:    "block-schema", Kind: core.KindBytesForAPI,

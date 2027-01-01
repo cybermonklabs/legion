@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/text",
     ],
 )
 

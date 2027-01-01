@@ -4,7 +4,9 @@ package documents
 
 import (
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
@@ -12,7 +14,9 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
-var CompareVersionsForTest = compareVersions
+func CompareVersionsForTest(before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
+	return compareVersions(before, after, comparisonHooks{reads: reads})
+}
 
 func CutVersionBlocksForTest(v *cutVersion) []cutBlock { return v.blocks }
 
@@ -39,7 +43,9 @@ func NewFileTextExtractorForTest(database *store.Store, commit string, c clock.C
 
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader
 
-var ReadCutVersionForTest = readCutVersion
+func ReadCutVersionForTest(stored versions.Stored, reads func(bytes int)) (cutVersion, error) {
+	return readCutVersion(stored, comparisonHooks{reads: reads})
+}
 
 var RefuseLongSummaryForTest = RefuseLongSummary
 
@@ -49,7 +55,9 @@ var TextNotFoundForTest = textNotFound
 
 type WritePauseStateForTest = writePauseState
 
-var WrittenIDsInForTest = writtenIDsIn
+func WrittenIDsInForTest(stored string, reads func(bytes int)) *writtenIDs {
+	return writtenIDsIn(stored, comparisonHooks{reads: reads})
+}
 
 var WrittenIDsNamesForTest = (*writtenIDs).names
 
