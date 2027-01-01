@@ -112,6 +112,7 @@ func init() {
 		"all_or_ask_state": slices.Concat([]string{asks.StateAll}, pmdoc.AskStateChoices),
 		"urgency":          pmdoc.AskUrgencyChoices,
 		"urgency_filter":   slices.Concat(pmdoc.AskUrgencyChoices, []string{routing.QueryNone}),
+		"held_reason":      model.HeldMessageReasons,
 	})
 }
 

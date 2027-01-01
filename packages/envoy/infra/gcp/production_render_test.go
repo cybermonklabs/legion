@@ -399,7 +399,7 @@ type prodRenderEngine struct {
 }
 
 func newProdRenderEngine() *prodRenderEngine {
-	e := &prodRenderEngine{hooks: make(chan *pulumirpc.RegisterResourceHookRequest, 1)}
+	e := &prodRenderEngine{hooks: make(chan *pulumirpc.RegisterResourceHookRequest, 2)}
 	e.mocks = &pulumitest.Mocks{Computed: prodRenderComputed, CallResult: e.call}
 	return e
 }

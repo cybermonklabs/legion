@@ -11,7 +11,7 @@ func stampClaim(sessionID string, cur SessionEntry, found bool, next SessionEntr
 			next.NarrowedUntil = cur.NarrowedUntil
 		}
 	}
-	if !found || next.Delivery != DeliveryConsumer {
+	if !found || next.Delivery != DeliveryConsumer || cur.ConsumerStay != next.ConsumerStay {
 		return next
 	}
 	if promised := cur.PromisedStart(); promised > 0 && promised < next.ConsumerStart {

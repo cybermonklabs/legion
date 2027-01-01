@@ -1,4 +1,3 @@
-/api/github/rest/
 DELETE /api/v1/artifacts/{id}
 DELETE /api/v1/asks/{id}/followers/{session_id}
 DELETE /api/v1/comments/{id}
@@ -268,7 +267,6 @@ GET /api/v2/merge-window/tail
 GET /api/v2/messages/{id}
 GET /api/v2/messages/{id}/corrections
 GET /api/v2/near-copy-checks/{id}
-GET /api/v2/priorities/{id}/acts
 GET /api/v2/projects/{key}/architecture-sources
 GET /api/v2/projects/{key}/artifacts
 GET /api/v2/projects/{key}/asks/waiting-count
@@ -297,7 +295,6 @@ GET /api/v2/related-check-stats
 GET /api/v2/repositories/{owner}/{repo}/app-installation
 GET /api/v2/repositories/{owner}/{repo}/forward-merge
 GET /api/v2/repositories/{owner}/{repo}/snippet
-GET /api/v2/request-keys/{key}/received
 GET /api/v2/search-coverage
 GET /api/v2/search-records
 GET /api/v2/search-results
@@ -320,7 +317,6 @@ PATCH /api/v1/priorities/{id}
 PATCH /api/v2/me/agent-tokens/{id}
 PATCH /api/v2/me/marks/{kind}/{id}
 PATCH /api/v2/messages/{id}
-POST /api/csp-reports
 POST /api/v1/agents/{session_id}/artifacts
 POST /api/v1/agents/{session_id}/interrupts
 POST /api/v1/agents/{session_id}/messages
@@ -495,7 +491,6 @@ PUT /api/v1/projects/{key}/privacy-state/acks/{store}
 PUT /api/v1/projects/{key}/proven-sessions
 PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}
 PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report
-PUT /api/v2/artifacts/{id}/decisions/{block_id}/state
 PUT /api/v2/asks/{id}/followers/{session_id}
 PUT /api/v2/asks/{id}/state
 PUT /api/v2/comments/{id}/body

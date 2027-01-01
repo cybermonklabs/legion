@@ -31,7 +31,7 @@ func TestTheOutboxReadsEveryFormOfARecordedNameAsOne(t *testing.T) {
 	t.Parallel()
 	s1 := contracts.LegacyAgentSubject("s1")
 	subagent := contracts.TaskSubagentPrefix + "czE~task1"
-	topic := "notifications.dispatch.issue.T-1.comment.created"
+	topic := "notifications.dispatch.issue.TT.T-1.comment.created"
 	session := func(id string) model.WriteRecipient {
 		return model.WriteRecipient{Kind: "session", ID: id, State: "routed"}
 	}
@@ -86,7 +86,7 @@ func TestTheOutboxReadsEveryFormOfARecordedNameAsOne(t *testing.T) {
 func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 	t.Parallel()
 	const owner = "issue:T-1"
-	topic := "notifications.dispatch.issue.T-1.message.created"
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	for _, project := range []string{contracts.NoProject, "TT"} {
 		t.Run("under "+project, func(t *testing.T) {
 			t.Parallel()
@@ -130,7 +130,7 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 // on one of them plans it no send on the other.
 func TestAnEventPlansNoSecondSendToASessionItReachedUnderEitherSubject(t *testing.T) {
 	t.Parallel()
-	topic := "notifications.dispatch.issue.T-1.message.created"
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	legacy, form := contracts.LegacyAgentSubject("s1"), dispatchForm(t, "TT", "s1")
 	for _, row := range []struct {
 		name     string
@@ -165,7 +165,7 @@ func TestAnEventPlansNoSecondSendToASessionItReachedUnderEitherSubject(t *testin
 func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 	t.Parallel()
 	s1 := contracts.LegacyAgentSubject("s1")
-	topic := "notifications.dispatch.issue.T-1.message.created"
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	for _, row := range []struct {
 		name     string
 		recorded func(t *testing.T) []string
@@ -198,7 +198,7 @@ func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 				Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0301", IssueKey: new("T-1"), Body: "for s1"}},
 			})
 			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $2 where id = $1`,
-				earlier.ID, []string{contracts.DispatchIssueSubject("TT", "T-1", "message.created"), s1}); err != nil {
+				earlier.ID, []string{s1}); err != nil {
 				t.Fatalf("record the earlier event owing its topic alone: %v", err)
 			}
 			recorded := row.recorded(t)

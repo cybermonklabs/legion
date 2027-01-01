@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -182,8 +183,10 @@ func TestAnApprovalByAReplacedAccountIsRefusedAndTheHoldersMints(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestRevokingAReplacedAccountEndsWhatItAndNoAccountMade(t *testing.T) {
-	t.Parallel()
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
 	ts := newTestServer(t)
 	replaced, holder := accountOf(testApprover), holderOf(testApprover)
 
@@ -236,6 +239,14 @@ func TestRevokingAReplacedAccountEndsWhatItAndNoAccountMade(t *testing.T) {
 	if back.SignIns != 1 || back.MachineLogins != 1 || back.ApprovalSessions != 1 {
 		t.Fatalf("the revoke of the holder ended %d sign-in(s), %d machine login(s) and %d approval-page session(s), want its 1, 1 and 1",
 			back.SignIns, back.MachineLogins, back.ApprovalSessions)
+	}
+	var named [][]string
+	for _, line := range loggedAs(capture, "person subject revocation relayed") {
+		thumbprints, _ := line["thumbprints"].([]string)
+		named = append(named, slices.Sorted(slices.Values(thumbprints)))
+	}
+	if want := [][]string{{adaBoxOne, adaBoxTwo}, nil, {graceBox}}; !reflect.DeepEqual(named, want) {
+		t.Errorf("the revoke, its repeat and the revoke of the holder logged the thumbprints %q, want those of the sign-ins that each ended, %q", named, want)
 	}
 	if revoked := ts.credentialRevoked(t, serviceLogin); revoked {
 		t.Fatal("a service's login was revoked, and a replaced account's revoke never touches one")

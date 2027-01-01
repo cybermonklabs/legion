@@ -44,7 +44,6 @@
     "scripts/skill-scenarios/rig-controller-profile.test.ts": 11400,
     "scripts/skill-scenarios/rig-rpc.test.ts": 34100,
     "scripts/skill-scenarios/rig.test.ts": 31700,
-    "scripts/skill-scenarios/run-names.test.ts": 1023,
     "scripts/skill-scenarios/scored-runs-contracts.test.ts": 43,
     "scripts/skill-scenarios/scored-runs.test.ts": 8964,
     "scripts/skill-scenarios/seed.test.ts": 646,
