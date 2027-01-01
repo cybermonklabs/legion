@@ -53,8 +53,10 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	run.sendWhileTheAgentWrites(t)
 	waitForSettlementOwed(t, run.pair.database, run.artifactID, false)
 	gate := holdDocUpdates(t, run.pair)
-	burst := run.sendUnansweredBurst(t)
+	held := []*keptEdit{run.browser.send(t, run.ledger.marker(browserWriter))}
 	roomAppendsWaitingOnTheLock(t, run.pair)
+	behind := run.sendUnansweredBurst(t)
+	held = append(held, behind[:]...)
 	run.pair.a.Terminate(t)
 	run.browser.awaitEnd(t)
 	run.awaitExitHeldByTheAppends(t)
@@ -64,7 +66,7 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	}
 	run.pair.a.WaitExit(t, "SIGTERM")
 	stored := countMarkers(storedText(t, run.pair, run.artifactID))
-	for _, edit := range burst {
+	for _, edit := range held {
 		if stored[edit.marker] != 1 {
 			t.Errorf("the release stored the held edit %s %d times before the browser reconnected, want once", edit.marker, stored[edit.marker])
 		}
@@ -74,7 +76,7 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 
 func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
 	t.Helper()
-	reading := testwait.ReadingContext(t)
+	reading, health := testwait.ReadingContext(t), sessionName(t, run.pair.a, "dispatch-health")
 	var probes []time.Time
 	testwait.Until(t, "A, which has shut its documents down, to probe Postgres two more times as it waits for the connections in use", func() ([]time.Time, bool) {
 		select {
@@ -85,7 +87,7 @@ func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
 		var probed time.Time
 		if err := run.pair.database.Pool.QueryRow(reading, `
 			select coalesce(max(query_start), 'epoch') from pg_stat_activity
-			where datname = current_database() and split_part(application_name, ' ', 1) = 'dispatch-health'`).Scan(&probed); err != nil {
+			where datname = current_database() and application_name = $1`, health).Scan(&probed); err != nil {
 			t.Fatalf("read when a process last probed Postgres: %v", err)
 		}
 		if len(probes) == 0 || probed.After(probes[len(probes)-1]) {

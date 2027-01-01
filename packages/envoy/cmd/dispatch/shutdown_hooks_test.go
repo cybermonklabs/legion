@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,4 +100,60 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	process.WaitExit(t, "SIGTERM")
 	t.Logf("released the issue lock with settlement backends %v waiting; exited %v after SIGTERM", waiting, time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestAStopStoresTheEditsQueuedBehindAHeldOne(t *testing.T) {
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	artifactID := apitest.CreateInteractionIssue(t, handler, "STOP", "A stop with an edit in the queue", "Notes.").PrimaryArtifactID
+	stopping := storetest.SecondProcess(t, database)
+	stop := newHeldStopOf(t, stopping, docs.New(docs.Deps{
+		Store: stopping, Events: events.NewBroker(), Identity: apitest.HeaderIdentity(stopping), Settle: apitest.PastTheRun, TestHooks: true,
+	}))
+	stop.probes.clock = stop.clock
+	browser := apitest.ConnectBrowserPeer(t, stop.documents, artifactID)
+
+	gate, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds doc_updates: %v", err)
+	}
+	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
+	if _, err := gate.Exec(context.Background(), `lock table doc_updates in share mode`); err != nil {
+		t.Fatalf("lock doc_updates: %v", err)
+	}
+	browser.AppendParagraph(t, "held")
+	storetest.WaitForLockWaiters(t, gate, 1)
+	if err := stop.documents.HoldRoomPersistence(artifactID, testwait.UntilGiveUp(t)); err != nil {
+		t.Fatal(err)
+	}
+	browser.AppendParagraph(t, "queued")
+	browser.Barrier(t)
+
+	stop.start()
+	looks := stop.heldSince.Add(stop.probes.pause)
+	stop.clock.AwaitArmedAt(t, "the pause after the stop's first look at what is still open", looks)
+	if err := gate.Rollback(context.Background()); err != nil {
+		t.Fatalf("let the lock on doc_updates go: %v", err)
+	}
+	testwait.Until(t, "the held edit to be stored and its connection to be back in the pool", func() (store.ConnectionUse, bool) {
+		use := stopping.Pool.Use()
+		return use, use.InUse == 0
+	})
+	stop.clock.Set(looks)
+	if awaitArmedUnlessReturned(t, stop.clock, stop.done, "the stop to look again", looks.Add(stop.probes.pause)) {
+		t.Fatal("the stop ended between two appends, with an edit still in the room's queue")
+	}
+	stop.requireReport(t, "document edits not stored yet", "")
+
+	if err := stop.documents.ReleaseRoomPersistenceHold(artifactID); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the stop to end once the room has stored its queue", func() bool {
+		stop.clock.Advance(stop.probes.pause)
+		return stop.ended()
+	})
+	text, err := docs.New(docs.Deps{Store: database}).Text(context.Background(), artifactID)
+	if err != nil || strings.Count(text, "held") != 1 || strings.Count(text, "queued") != 1 {
+		t.Fatalf("after the stop the stored document reads %q, %v; want the edit that waited at the lock and the one behind it, once each", text, err)
+	}
 }

@@ -243,8 +243,8 @@ func shutdown(progress *stopProgress, server *http.Server, documentService *docs
 	for _, step := range waits {
 		progress.wait(step.name, step.wait)
 	}
-	progress.beginNamed(func() string { return stillOpen(drained, pool) })
-	if waitUntilIdle(drained, pool, probes) {
+	progress.beginNamed(func() string { return stillOpen(drained, documentService, pool) })
+	if waitUntilIdle(drained, documentService, pool, probes) {
 		progress.begin("events outbox")
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		progress.wait("registry entry", deregister)
@@ -282,13 +282,14 @@ func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 	}
 }
 
-func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBounds) bool {
+func waitUntilIdle(drained <-chan struct{}, documentService *docs.Service, pool *store.Pool, bounds silenceBounds) bool {
 	silent := silence{bounds: bounds}
 	for {
+		storing := documentService.StoringEdits()
 		before := pool.Use()
 		select {
 		case <-drained:
-			if before.InUse == 0 {
+			if !storing && before.InUse == 0 {
 				return true
 			}
 		default:

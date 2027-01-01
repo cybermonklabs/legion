@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,18 +66,21 @@ func (p *stopProgress) report(exitDeadline time.Time, pool *store.Pool) {
 		"connections_in_use", strings.Join(inUse, " "), "deadline", exitDeadline)
 }
 
-func stillOpen(drained <-chan struct{}, pool *store.Pool) string {
+func stillOpen(drained <-chan struct{}, documentService *docs.Service, pool *store.Pool) string {
 	var open []string
 	select {
 	case <-drained:
 	default:
 		open = append(open, "requests in flight")
 	}
+	if documentService.StoringEdits() {
+		open = append(open, "document edits not stored yet")
+	}
 	if pool.Use().InUse > 0 {
 		open = append(open, "connections in use")
 	}
 	if len(open) == 0 {
-		return "the next look at requests and connections"
+		return "the next look at requests, document edits and connections"
 	}
 	return strings.Join(open, ", ")
 }
