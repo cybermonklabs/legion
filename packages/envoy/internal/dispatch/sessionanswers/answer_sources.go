@@ -123,13 +123,13 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		select x.id, latest.answer->>'at' as answer_at, latest.answer as event_answer
 		from (select distinct id from reached_by_destination where type = 'ask.answered') x
 		cross join lateral (
-			select (array_agg(case state_event.type
-				when 'ask.answered' then state_event.payload->'answer'
-				when 'ask.opened' then ` + withdrawnAnswerWithTime("state_event") + `
-			end order by state_event.id desc))[1] as answer
+			select case (array_agg(state_event.type order by state_event.id desc))[1]
+				when 'ask.answered' then (array_agg(state_event.payload->'answer' order by state_event.id desc))[1]
+				when 'ask.opened' then (array_agg(` + withdrawnAnswerWithTime("state_event") + ` order by state_event.id desc)
+					filter (where state_event.type = 'ask.opened' and state_event.payload ? 'withdrawn_answer'))[1]
+			end as answer
 			from events state_event
 			where state_event.type in ('ask.opened', 'ask.answered', 'ask.resolved') and state_event.payload->>'id' = x.id
-			  and (state_event.type <> 'ask.opened' or state_event.payload ? 'withdrawn_answer')
 			  and state_event.id <= ` + bound + `
 		) latest
 		where latest.answer is not null and latest.answer <> 'null'::jsonb

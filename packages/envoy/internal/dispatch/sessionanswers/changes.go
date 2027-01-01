@@ -67,10 +67,10 @@ var ErrCursorMalformed = errors.New("not a cursor an answers read answered")
 
 var cursorPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})(?:\.([1-9][0-9]{0,18}))?$`)
 
-const cursorPrefix = "r1:"
+const cursorPrefix = "r2:"
 
-// Cursor is the text of the position a client hands back as ?after= (ParseCursor): r1: and the
-// position's ID, CreatedAt and Unsettled, each time in microseconds, the last left out where zero.
+// Cursor carries a version and the position's ID, CreatedAt and Unsettled. It gives each time
+// in microseconds and leaves out Unsettled where zero.
 // It is opaque to a client: only this package reads it.
 func (p Position) Cursor() string {
 	cursor := cursorPrefix + strconv.FormatInt(p.ID, 10) + "." + strconv.FormatInt(microseconds(p.CreatedAt), 10)
@@ -80,11 +80,12 @@ func (p Position) Cursor() string {
 	return cursor
 }
 
-// ParseCursor refuses a well-formed cursor with incompatible membership semantics as ErrCursorStale
-// and malformed text as ErrCursorMalformed: a cursor of the same parts with no prefix, which a
-// build before r1 wrote, is stale.
+// ParseCursor refuses well-formed cursors from earlier builds as stale and malformed text as invalid.
 func ParseCursor(cursor string) (Position, error) {
 	text, current := strings.CutPrefix(cursor, cursorPrefix)
+	if !current {
+		text, _ = strings.CutPrefix(text, "r1:")
+	}
 	parts := cursorPattern.FindStringSubmatch(text)
 	if parts == nil {
 		return Position{}, ErrCursorMalformed

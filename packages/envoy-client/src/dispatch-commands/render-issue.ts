@@ -576,7 +576,13 @@ function postEventHead(payload: CommentEventPayload | MessageEventPayload): stri
 
 function eventHead(event: DispatchEvent): string | undefined {
   switch (event.type) {
-    case "ask.opened":
+    case "ask.opened": {
+      const question = textHead(event.payload.question);
+      const withdrawn = event.payload.withdrawn_answer;
+      return withdrawn === undefined
+        ? question
+        : `${question} (withdrawn answer: ${textHead(askAnswerText(withdrawn))})`;
+    }
     case "ask.anchor_refreshed":
     case "ask.edited":
     case "ask.handed_back":

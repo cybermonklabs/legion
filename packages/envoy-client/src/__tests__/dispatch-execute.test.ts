@@ -18353,146 +18353,147 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("reads the targeted ask, its reply thread, from a Dispatch ask reference", async () => {
-    const requests: string[] = [];
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const target = new URL(String(url));
-      requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000042") {
-        return response({
-          ask: {
-            id: "aaaaaaaa-0000-4000-8000-000000000042",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "author-1" },
-            question: "The service needs a public API. Which approach should we use?",
-            options: [
-              { label: "JSON API", description: "Use the HTTP API." },
-              { label: "MCP API" },
-            ],
-            multiple: false,
-            urgency: "high",
-            anchor: null,
-            state: "answered",
-            answer: {
-              user: "sami",
-              selected: ["JSON"],
-              text: "Ship JSON.",
-              at: "2026-09-09T00:00:00Z",
-            },
-            created_at: "2026-09-09T00:00:00Z",
-          },
-          replies: [
-            {
-              id: "comment-1",
+  test.each([false, true])(
+    "reads the targeted ask and its reply thread, withdrawn = %s",
+    async (withdrawn) => {
+      const answer = {
+        user: "sami",
+        selected: ["JSON"],
+        text: "Ship JSON.",
+        at: "2026-09-09T00:00:00Z",
+      };
+      const withdrawnAt = "2026-09-09T00:01:00Z";
+      const requests: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        requests.push(target.pathname + target.search);
+        if (target.pathname === "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000042") {
+          return response({
+            ask: {
+              id: "aaaaaaaa-0000-4000-8000-000000000042",
               issue_key: "DSP-42",
-              author: { kind: "user", id: "sami" },
-              body: "JSON, please.",
+              author: { kind: "session", id: "author-1" },
+              question: "The service needs a public API. Which approach should we use?",
+              options: [
+                { label: "JSON API", description: "Use the HTTP API." },
+                { label: "MCP API" },
+              ],
+              multiple: false,
+              urgency: "high",
               anchor: null,
-              reply_to: null,
-              ask_id: "aaaaaaaa-0000-4000-8000-000000000042",
-              resolved: false,
-              suggestion: null,
-              created_at: "2026-09-08T23:59:00Z",
-            },
-          ],
-          answers: [
-            {
-              user: "sami",
-              selected: ["MCP API"],
-              text: null,
-              at: "2026-09-08T23:58:00Z",
-            },
-            {
-              user: "sami",
-              selected: ["JSON"],
-              text: "Ship JSON.",
-              at: "2026-09-09T00:00:00Z",
-            },
-          ],
-        });
-      }
-      if (target.pathname === "/api/v1/references" && target.searchParams.has("to")) {
-        return response({
-          node: { kind: "ask", id: "aaaaaaaa-0000-4000-8000-000000000042" },
-          edges: [
-            {
-              kind: "mentions",
-              direction: "in",
-              node: {
-                kind: "message",
-                id: "message-7",
-                issue_key: "ACME-3",
-                project: "ACME",
-                ref: "dispatch://ACME-3/message/message-7",
-              },
-              excerpt: {
-                text: "Decided in dispatch://DSP-42/ask/aaaaaaaa-0000-4000-8000-000000000042.\nShipping.",
-              },
-              created_at: "2026-09-10T08:00:00Z",
-              source_seq: 918,
-            },
-          ],
-        });
-      }
-      if (target.pathname === "/api/v1/references" && target.searchParams.has("from")) {
-        return response({
-          node: { kind: "ask", id: "aaaaaaaa-0000-4000-8000-000000000042" },
-          edges: [
-            {
-              kind: "followed_by",
-              direction: "out",
-              node: { kind: "session", id: "author-1" },
+              state: withdrawn ? "open" : "answered",
+              answer: withdrawn ? null : answer,
               created_at: "2026-09-09T00:00:00Z",
-              source_seq: null,
             },
-          ],
-        });
-      }
-      throw new Error(`unexpected request: ${target.pathname}`);
-    };
+            replies: [
+              {
+                id: "comment-1",
+                issue_key: "DSP-42",
+                author: { kind: "user", id: "sami" },
+                body: "JSON, please.",
+                anchor: null,
+                reply_to: null,
+                ask_id: "aaaaaaaa-0000-4000-8000-000000000042",
+                resolved: false,
+                suggestion: null,
+                created_at: "2026-09-08T23:59:00Z",
+              },
+            ],
+            answers: [
+              {
+                user: "sami",
+                selected: ["MCP API"],
+                text: null,
+                at: "2026-09-08T23:58:00Z",
+              },
+              withdrawn ? { ...answer, withdrawn_at: withdrawnAt } : answer,
+            ],
+          });
+        }
+        if (target.pathname === "/api/v1/references" && target.searchParams.has("to")) {
+          return response({
+            node: { kind: "ask", id: "aaaaaaaa-0000-4000-8000-000000000042" },
+            edges: [
+              {
+                kind: "mentions",
+                direction: "in",
+                node: {
+                  kind: "message",
+                  id: "message-7",
+                  issue_key: "ACME-3",
+                  project: "ACME",
+                  ref: "dispatch://ACME-3/message/message-7",
+                },
+                excerpt: {
+                  text: "Decided in dispatch://DSP-42/ask/aaaaaaaa-0000-4000-8000-000000000042.\nShipping.",
+                },
+                created_at: "2026-09-10T08:00:00Z",
+                source_seq: 918,
+              },
+            ],
+          });
+        }
+        if (target.pathname === "/api/v1/references" && target.searchParams.has("from")) {
+          return response({
+            node: { kind: "ask", id: "aaaaaaaa-0000-4000-8000-000000000042" },
+            edges: [
+              {
+                kind: "followed_by",
+                direction: "out",
+                node: { kind: "session", id: "author-1" },
+                created_at: "2026-09-09T00:00:00Z",
+                source_seq: null,
+              },
+            ],
+          });
+        }
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
 
-    const result = await executeDispatchTool({
-      tool: "dispatch_read",
-      args: { ref: "dispatch://DSP-42/ask/aaaaaaaa-0000-4000-8000-000000000042" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
+      const result = await executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref: "dispatch://DSP-42/ask/aaaaaaaa-0000-4000-8000-000000000042" },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
 
-    expect(result).toEqual({
-      text: [
-        "Question: The service needs a public API. Which approach should we use?",
-        "Options:",
-        "- JSON API — Use the HTTP API.",
-        "- MCP API",
-        "State: answered",
-        "Ask id: aaaaaaaa-0000-4000-8000-000000000042",
-        "Answer:",
-        "- By: sami",
-        "- Selected: JSON",
-        "- Text: Ship JSON.",
-        "Earlier answers:",
-        "- 2026-09-08T23:58:00Z · sami · MCP API",
-        "Replies:",
-        "comment-1 · user sami",
-        "Body: JSON, please.",
-        "Referenced by:",
-        "- mentions from message dispatch://ACME-3/message/message-7 (Decided in dispatch://DSP-42/ask/aaaaaaaa-0000-4000-8000-000000000042. Shipping. · 2026-09-10T08:00:00Z)",
-        "Links:",
-        "- followed_by session author-1 (2026-09-09T00:00:00Z)",
-      ].join("\n"),
-      details: { issue: "DSP-42" },
-    });
-    expect(followedAsk(result.details)).toBeNull();
-    expect(requests).toEqual([
-      "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000042",
-      "/api/v1/references?to=dispatch%3A%2F%2FDSP-42%2Fask%2Faaaaaaaa-0000-4000-8000-000000000042",
-      "/api/v1/references?from=dispatch%3A%2F%2FDSP-42%2Fask%2Faaaaaaaa-0000-4000-8000-000000000042",
-    ]);
-  });
+      expect(result).toEqual({
+        text: [
+          "Question: The service needs a public API. Which approach should we use?",
+          "Options:",
+          "- JSON API — Use the HTTP API.",
+          "- MCP API",
+          `State: ${withdrawn ? "open" : "answered"}`,
+          "Ask id: aaaaaaaa-0000-4000-8000-000000000042",
+          "Answer:",
+          ...(withdrawn ? ["- none"] : ["- By: sami", "- Selected: JSON", "- Text: Ship JSON."]),
+          "Earlier answers:",
+          "- 2026-09-08T23:58:00Z · sami · MCP API",
+          ...(withdrawn
+            ? [`- ${answer.at} · sami · JSON - Ship JSON. · Withdrawn at ${withdrawnAt}`]
+            : []),
+          "Replies:",
+          "comment-1 · user sami",
+          "Body: JSON, please.",
+          "Referenced by:",
+          "- mentions from message dispatch://ACME-3/message/message-7 (Decided in dispatch://DSP-42/ask/aaaaaaaa-0000-4000-8000-000000000042. Shipping. · 2026-09-10T08:00:00Z)",
+          "Links:",
+          "- followed_by session author-1 (2026-09-09T00:00:00Z)",
+        ].join("\n"),
+        details: { issue: "DSP-42" },
+      });
+      expect(followedAsk(result.details)).toBeNull();
+      expect(requests).toEqual([
+        "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000042",
+        "/api/v1/references?to=dispatch%3A%2F%2FDSP-42%2Fask%2Faaaaaaaa-0000-4000-8000-000000000042",
+        "/api/v1/references?from=dispatch%3A%2F%2FDSP-42%2Fask%2Faaaaaaaa-0000-4000-8000-000000000042",
+      ]);
+    }
+  );
 
   describe("an ask's parts", () => {
     const ask = "aaaaaaaa-0000-4000-8000-000000000042";
@@ -23151,6 +23152,21 @@ describe("executeDispatchTool", () => {
               ],
             },
           },
+          {
+            seq: 16,
+            type: "ask.opened",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:16:00Z",
+            payload: {
+              question: releaseQuestion,
+              withdrawn_answer: {
+                user: "sami",
+                selected: ["Keep the limits"],
+                text: "No, trim the asks.",
+                at: "2026-09-09T00:04:00Z",
+              },
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -23185,6 +23201,7 @@ describe("executeDispatchTool", () => {
         `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
         `- #14 node.changed ${markNode} · user sami · 2026-09-09T00:14:00Z · accepted supersession of dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7`,
         `- #15 node.changed ${markNode} · user sami · 2026-09-09T00:15:00Z · rejected supersession of the answer to ${markedAsk}`,
+        `- #16 ask.opened · user sami · 2026-09-09T00:16:00Z · ${releaseQuestion} (withdrawn answer: Keep the limits - No, trim the asks.)`,
       ].join("\n"),
       details: { issue: "DSP-42" },
     });
