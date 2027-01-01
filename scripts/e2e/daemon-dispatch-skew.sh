@@ -283,6 +283,25 @@ add_worktree "$daemon_tree" "$daemon_commit"
 add_worktree "$dispatch_tree" "$dispatch_commit"
 [ -z "$prebuilt_trees" ] || unpack_trees
 step worktrees-done
+if [ -n "$prebuilt_trees" ]; then
+  diag_mark=$work/diag-mark
+  touch "$diag_mark"
+  sleep 0.1
+  diag_ctrl=$(find "$dispatch_tree" -maxdepth 1 -type f -name '*.md' -print -quit)
+  head -c 1 "$diag_ctrl" >/dev/null || echo "skew-diag: control read of $diag_ctrl failed"
+  echo "skew-diag: control read ${diag_ctrl#"$dispatch_tree"/}"
+  : >"$daemon_tree/skew-diag-write-control"
+  echo "skew-diag: mount options $(findmnt -no OPTIONS -T "$daemon_tree" 2>&1 | paste -sd ' ')"
+  diag_src=$(readlink -f "$prebuilt_trees/$daemon_commit.tar")
+  echo "skew-diag: archive device $(stat -c %d "$diag_src") work device $(stat -c %d "$work") archive mount $(findmnt -no TARGET,FSTYPE -T "$diag_src" 2>&1 | paste -sd ' ') work mount $(findmnt -no TARGET,FSTYPE -T "$work" 2>&1 | paste -sd ' ')"
+  diag_t=$(date +%s%N)
+  if diag_err=$(ln "$diag_src" "$work/diag-link" 2>&1); then
+    echo "skew-diag: link(2) of the runfiles archive into the work directory: ok in $((($(date +%s%N) - diag_t) / 1000)) us"
+    rm -f "$work/diag-link"
+  else
+    echo "skew-diag: link(2) of the runfiles archive into the work directory: failed: $diag_err"
+  fi
+fi
 
 omp=${LEGION_TEST_OMP:-}
 if [ -z "$omp" ]; then
@@ -454,6 +473,19 @@ step tests-done
 redact <"$work/$form.stderr.raw" >"$log_dir/$form.stderr.log"
 stderr_status=$?
 set -e
+if [ -n "$prebuilt_trees" ]; then
+  diag_t=$(date +%s%N)
+  for diag_tree in "$daemon_tree" "$dispatch_tree"; do
+    diag_name=${diag_tree##*/}
+    find "$diag_tree" \( -newer "$diag_mark" -o -cnewer "$diag_mark" \) -fprintf "$work/diag-written-$diag_name" '%y %P\n' , \
+      -type f -anewer "$diag_mark" -fprintf "$work/diag-read-$diag_name" '%P\n' 2>/dev/null || echo "skew-diag: find in $diag_name exited $?"
+    echo "skew-diag: $diag_name: $(wc -l <"$work/diag-written-$diag_name") written, created or changed; $(wc -l <"$work/diag-read-$diag_name") files read"
+    sed -n "1,120s/^/skew-diag: written $diag_name /p" "$work/diag-written-$diag_name"
+    { sed 's#/[^/]*$##' "$work/diag-read-$diag_name" | sort | uniq -c | sort -rn | sed -n "1,60s/^/skew-diag: read dir $diag_name /p"; } || true
+    sed -n "1,200s/^/skew-diag: read $diag_name /p" "$work/diag-read-$diag_name"
+  done
+  echo "skew-diag: scan took $((($(date +%s%N) - diag_t) / 1000000)) ms"
+fi
 status=${statuses[0]}
 if [ "$form" = test-binary ]; then
   status=UNKNOWN
