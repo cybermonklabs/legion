@@ -3762,7 +3762,7 @@ function installRelay(
   const endFollows = (topics: readonly string[]): void => {
     for (const topic of topics) userTopics.delete(topic)
     dropFromTopics(topics)
-    topicTurns.remove(noLongerFollowed(topics, (topic) => userTopics.has(topic)))
+    topicTurns.remove(topics)
   }
 
   const takeSavedFollows = async (): Promise<string | undefined> => {
