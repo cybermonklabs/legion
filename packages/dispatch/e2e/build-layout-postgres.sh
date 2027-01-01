@@ -33,7 +33,6 @@ env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=d
   DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
   DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
   HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
-"${psql[@]}" -d dispatch_e2e -f "$drop_older_upkeep"
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e_migrated template dispatch_e2e allow_connections false'
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
 printf '%s\n%s\n' "$built_from" "$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)" \

@@ -1,4 +1,5 @@
 /** @stack real restores the migrated PostgreSQL schema and checks the server's answers. */
+import { readFileSync } from "node:fs";
 import {
   baseUrl,
   changeIssueStatus,
@@ -151,6 +152,24 @@ async function rebuiltRows(): Promise<{ folds: string; neverAppended: string }> 
     ),
   };
 }
+
+test("a snapshot taken before the older search upkeep went is restored after it", async ({
+  blockState,
+}) => {
+  const { issue } = await blockState(stateSeed(1));
+  const { schema } = blockKey(stateSeed(1));
+  const standing = `select count(*) from pg_class where relname in ('search_coverage_issues', 'embedding_issue_sources')`;
+  console.error(`PROBE older tables before the drop: ${await sql(standing)}`);
+  await sql(
+    readFileSync(
+      new URL("../../envoy/internal/dispatch/store/kepttriggers/drop.sql", import.meta.url),
+      "utf8"
+    )
+  );
+  console.error(`PROBE older tables after the drop: ${await sql(standing)}`);
+  await restoreBlock(schema);
+  expect((await getIssue(issue)).title).toBe(SEEDED_TITLE);
+});
 
 // SLOW(>=2s): the block is seeded, the catalog's classes are read, and the coverage waits until the
 // server activates search upkeep again after the reset.
