@@ -75,14 +75,16 @@ func mapKeys[V any](m map[string]V) func(func(string) bool) {
 }
 
 var (
-	closeViewNamed = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\b(\s*\()?`)
+	closeViewNamed = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(public\.)?([a-z_][a-z0-9_]*)\b(\s*\()?`)
 	closeViewCTE   = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s*(?:\([^()]*\))?\s+as\s+(?:not\s+)?(?:materialized\s+)?\(`)
 	closeWrite     = regexp.MustCompile(`(?is)\b(insert\s+into|update|delete\s+from)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\b`)
 	closeUpdateSet = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?[a-z_][a-z0-9_]*\s+)?set\b`)
 )
 
 // closeViewTables is every table that the close view statement names in a from or a join, as the
-// database of a test server holds them. A view there fails the test: its tables are the inputs.
+// database of a test server holds them, and every table that a view it names reads, through any
+// number of views. A name that a common table expression of the statement takes is that expression,
+// unless the statement qualifies it with public.
 func closeViewTables(t *testing.T) []string {
 	t.Helper()
 	named := map[string]bool{}
@@ -92,35 +94,51 @@ func closeViewTables(t *testing.T) []string {
 			ctes[strings.ToLower(match[1])] = true
 		}
 		for _, match := range closeViewNamed.FindAllStringSubmatch(statement, -1) {
-			if name := strings.ToLower(match[1]); match[2] == "" && !ctes[name] {
+			if name := strings.ToLower(match[2]); match[3] == "" && (match[1] != "" || !ctes[name]) {
 				named[name] = true
 			}
 		}
 	}
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	rows, err := database.Pool.Query(t.Context(), `
-		select c.relname, c.relkind::text from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		where n.nspname = 'public' and c.relname = any($1) order by c.relname`, slices.Sorted(mapKeys(named)))
+		with recursive read (oid) as (
+			select c.oid from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+			where n.nspname = 'public' and c.relname = any($1)
+			union
+			select d.refobjid from read
+			join pg_catalog.pg_class v on v.oid = read.oid and v.relkind in ('v', 'm')
+			join pg_catalog.pg_rewrite r on r.ev_class = v.oid
+			join pg_catalog.pg_depend d on d.classid = 'pg_catalog.pg_rewrite'::regclass and d.objid = r.oid
+				and d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjid <> v.oid
+		)
+		select c.relname, c.relkind::text, n.nspname from read join pg_catalog.pg_class c on c.oid = read.oid
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		order by c.relname`, slices.Sorted(mapKeys(named)))
 	if err != nil {
-		t.Fatalf("read the relations the close view names: %v", err)
+		t.Fatalf("read the relations the close view reads: %v", err)
 	}
 	defer rows.Close()
-	var tables []string
+	var tables, views []string
 	for rows.Next() {
-		var name, kind string
-		if err := rows.Scan(&name, &kind); err != nil {
+		var name, kind, schema string
+		if err := rows.Scan(&name, &kind, &schema); err != nil {
 			t.Fatal(err)
 		}
-		switch kind {
-		case "r", "p":
+		switch {
+		case kind == "v" || kind == "m":
+			views = append(views, name)
+		case schema != "public":
+			t.Errorf("the close view reads %s.%s, outside the schema public: list what it reads as the close check's inputs", schema, name)
+		case kind == "r" || kind == "p":
 			tables = append(tables, name)
 		default:
-			t.Errorf("the close view reads %s, a relation of kind %s: list the tables it reads as the close check's inputs", name, kind)
+			t.Errorf("the close view reads %s, a relation of kind %s: list what it reads as the close check's inputs", name, kind)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("the close view reads the views %v", views)
 	return tables
 }
 
