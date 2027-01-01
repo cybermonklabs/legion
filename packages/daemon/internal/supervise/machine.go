@@ -712,6 +712,9 @@ type Machine struct {
 	section               string
 	launchWritten         chan struct{}
 	answering             *answering
+	// leftTreeWaitLogged is the tree whose launch wait for a refusal of a left tree (runtime.ErrLaunchOfLeftTree) was
+	// logged at Warn; the tries at each probe interval after it log at Debug until a launch starts.
+	leftTreeWaitLogged string
 }
 
 type answering struct {
@@ -2838,6 +2841,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if err == nil {
 			m.previous = nil
 			m.stopUnconfirmed = false
+			m.leftTreeWaitLogged = ""
 			m.credentialSince = time.Time{}
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
@@ -2896,7 +2900,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.persist(starting)
 		}
 		if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
-			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits: its issue left the tree the launch names", err,
+			// The wait tries again at each probe interval, without end if the issue's start in its new tree never
+			// comes, so it warns once for the tree and logs each later try at Debug.
+			level := slog.LevelWarn
+			if m.leftTreeWaitLogged == m.claim.Tree {
+				level = slog.LevelDebug
+			}
+			m.leftTreeWaitLogged = m.claim.Tree
+			m.logFarSideError(ctx, level, "supervise: launch waits: its issue left the tree the launch names", err,
 				"generation", m.claim.Generation, "tree", m.claim.Tree, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
