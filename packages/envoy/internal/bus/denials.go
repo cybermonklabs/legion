@@ -797,9 +797,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 				}
 			default:
 			}
-			if got != nil && !publishRefused && !errors.Is(got.err, errNoDefiniteAnswer) && !endedUnanswered(got.err) && repliedOn(nc) {
-				return got.value, got.err
-			}
 			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx)))
 		}
 		switch {
