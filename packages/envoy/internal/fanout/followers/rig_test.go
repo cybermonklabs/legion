@@ -54,14 +54,11 @@ type sliceMemory struct {
 	state   *route.State
 	seq     uint64
 	unknown map[string]bool
-	topics  map[string][]string
-	asked   string
-	matched []Follower
 	decoded map[string]route.ListEntry
 }
 
 func newSliceMemory(slice int) *sliceMemory {
-	s := &sliceMemory{slice: slice, unknown: map[string]bool{}, topics: map[string][]string{}}
+	s := &sliceMemory{slice: slice, unknown: map[string]bool{}}
 	s.state = route.New(s, s)
 	s.state.Owns(func(session string) bool { return topology.FanoutSliceOf(session) == slice })
 	return s
@@ -76,7 +73,6 @@ func (s *sliceMemory) DecodeList(subject string, _ map[string][]string, body []b
 		}
 	}
 	entry.WriteID = fmt.Sprint(s.seq)
-	s.topics[entry.Session] = entry.Topics
 	return entry, nil
 }
 
@@ -95,10 +91,7 @@ func decodeList(body []byte) (route.ListEntry, error) {
 	}, nil
 }
 
-func (s *sliceMemory) Judge(j route.Judgement) (route.Answer, []byte, error) {
-	if !s.unknown[j.Session] {
-		s.matched = append(s.matched, Follower{Session: j.Session, Topics: route.MatchingTopics(s.topics[j.Session], s.asked), Projects: j.Rights.Projects()})
-	}
+func (s *sliceMemory) Judge(route.Judgement) (route.Answer, []byte, error) {
 	return route.Withheld, nil, nil
 }
 
@@ -145,14 +138,17 @@ func (m *memory) Read(slice int, topic string) Reading {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.slices[slice]
-	s.asked, s.matched = topic, nil
-	if _, err := s.state.Apply(route.Message{LogID: rigLog, Seq: s.seq, StoredAt: rigStart, Subject: topic}); err != nil {
-		panic(err)
+	seq, following := s.state.Followers(topic, rigStart)
+	var followers []Follower
+	for _, f := range following {
+		if !s.unknown[f.Session] {
+			followers = append(followers, Follower{Session: f.Session, Topics: f.Topics, Projects: f.Rights.Projects()})
+		}
 	}
 	if m.onRead != nil {
 		m.onRead(slice)
 	}
-	return Reading{LogID: rigLog, LogSeq: s.seq, Followers: append(s.matched, m.wide...), Unresolved: len(s.unknown) > 0}
+	return Reading{LogID: rigLog, LogSeq: seq, Followers: append(followers, m.wide...), Unresolved: len(s.unknown) > 0}
 }
 
 func (m *memory) PrivateList() PrivateList {

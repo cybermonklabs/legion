@@ -53,7 +53,10 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 				} else if w.legacyReceipt(attempt) && subject.RepositoryID == 0 && subject.PullID == 0 {
 					subject.RepositoryID, subject.PullID = launchAnchor(attempt)
 				}
-				if !selected {
+				// A released task keeps its result (TaskResultAttempt), and the CI of that result
+				// still settles (SettleProducerCI), so its pull request is read as the selected
+				// attempt's is.
+				if !selected && w.TaskResultAttempt(slot) != attempt {
 					fix, _ := w.ciRepairRound(slot, attempt)
 					if slot.ClosedAt != nil || fix == "" || subject.RepositoryID <= 0 || subject.PullID <= 0 {
 						continue

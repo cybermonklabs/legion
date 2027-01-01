@@ -32,6 +32,7 @@ import {
   publishAgentStreamFrame,
   rebuildThroughResubscribe,
   replyToMessageDelivery,
+  reportHeldMessages,
   setAgentStreamResponder,
 } from "./api";
 import { pickFromList } from "./filters";
@@ -1468,6 +1469,35 @@ const CLIENT_EXCUSES = [/Claude Code/i, /Envoy channel/i, /--channels/];
 
 const CLAUDE_THINKING_HIDDEN_TEXT =
   "Claude Code hides what the model thought here: it sends the thinking text only when the terminal session turns on the showThinkingSummaries setting.";
+
+test("the live view says how many messages the session reports as held and why, and drops the line once it holds none", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  const session = { id: planner.session_id, kind: "session" } as const;
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.clock.install();
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const view = frontLiveView(page);
+    await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+      "Checking the notes."
+    );
+    const line = view.getByTestId("agent-holds-messages");
+    await expect(line).toHaveCount(0);
+
+    await reportHeldMessages(session, 2, "record_unsaved");
+    await nextRegistryPoll(page);
+    await expect(line).toHaveText("2 messages held: the session's record cannot be saved");
+
+    await reportHeldMessages(session, 0);
+    await nextRegistryPoll(page);
+    await expect(line).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
 
 test("a session that answers nothing is told what is true of the session, and the view names no client", async ({
   browser,

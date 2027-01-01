@@ -752,7 +752,7 @@ func TestAMergeOfMainKeepsThePassesAndHoldsTheMergeForEachManualDecision(t *test
 			r.requireDecisions(t, "with rerun's result withheld", merge, "rerun")
 
 			rerun := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "the decider records rerun's pass at the merge", f.Call(t, http.MethodPost, "/results", decider,
-				apitest.ResultBody("rerun", "pass", merge, map[string]any{"role": "", "observed": "rerun passed at the merge " + merge + ".",
+				apitest.ResultBody("rerun", "pass", merge, map[string]any{"observed": "rerun passed at the merge " + merge + ".",
 					"negative_control": "Restored main's t.txt in the merge, and rerun failed."})), http.StatusCreated)).Result
 			if rerun.CommitSHA != merge || rerun.Verdict != "pass" || rerun.Session != decider.Token || rerun.NegativeControl == "" {
 				t.Fatalf("rerun's result is %+v; want a pass at %s with its negative control, by %s", rerun, merge, decider.Token)
@@ -1233,8 +1233,8 @@ func (r *approvalCommitRig) launchNumber(t *testing.T, attempt string, number in
 func (r *approvalCommitRig) prove(t *testing.T, head string) {
 	t.Helper()
 	for _, check := range r.checks {
-		recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record "+check+"'s pass at "+head, testserver.RecordResult(t, r.f.Handler, r.f.Issue.Key,
-			apitest.ResultBody(check, "pass", head, map[string]any{"role": "", "observed": "The delivered work passed at " + head + "."})), http.StatusCreated)).Result
+		recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record "+check+"'s pass at "+head, testserver.RecordResultAsRole(t, r.f.Handler, r.f.Issue.Key, "",
+			apitest.ResultBody(check, "pass", head, map[string]any{"observed": "The delivered work passed at " + head + "."})), http.StatusCreated)).Result
 		if recorded.ID == "" || recorded.CommitSHA != head || recorded.Verdict != "pass" {
 			t.Fatalf("%s's result at %s is %+v; want a pass at that commit", check, head, recorded)
 		}

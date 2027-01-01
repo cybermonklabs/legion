@@ -13,6 +13,7 @@ go_library(
         "mount.go",
         "mount_nohooks.go",
         "mount_testhooks.go",
+        "path_form.go",
         "patterns.go",
         "policy.go",
         "query.go",

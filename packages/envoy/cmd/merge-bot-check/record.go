@@ -130,6 +130,9 @@ type workflowFile struct {
 }
 
 type stagingRecord struct {
+	Actions       *stagingConfig          `json:"actions,omitempty"`
+	ForbidJob     string                  `json:"forbid_job,omitempty"`
+	Bot           *runActor               `json:"bot,omitempty"`
 	Repo          string                  `json:"repo"`
 	ExpectedSHA   string                  `json:"expected_sha"`
 	Run           workflowRun             `json:"run"`
@@ -255,8 +258,10 @@ type runEvidence struct {
 }
 
 type mainBazelContext struct {
-	Run     int64                   `json:"run"`
-	Targets []mergebot.FailedTarget `json:"targets"`
+	Workflow string                  `json:"workflow,omitempty"`
+	Job      string                  `json:"job,omitempty"`
+	Run      int64                   `json:"run"`
+	Targets  []mergebot.FailedTarget `json:"targets"`
 }
 
 type landedRecord struct {
@@ -278,20 +283,27 @@ type recordPublication struct {
 }
 
 type goalRecord struct {
-	Repo            string           `json:"repo"`
-	From            time.Time        `json:"from"`
-	Days            int              `json:"days"`
-	FirstGroupAt    time.Time        `json:"first_group_at"`
-	PullRequests    []pullRequest    `json:"pull_requests"`
-	Bases           []goalBase       `json:"bases,omitempty"`
-	Merged          []int            `json:"merged"`
-	MergedBefore    []int            `json:"merged_before"`
-	MainHistory     *goalHistory     `json:"main_history"`
-	Groups          []groupRecord    `json:"groups"`
-	Runs            []workflowRun    `json:"runs"`
-	JobMinutes      json.RawMessage  `json:"job_minutes,omitempty"`
-	JobMinutesError string           `json:"job_minutes_error,omitempty"`
-	Stagings        []stagingRead    `json:"stagings"`
-	Journal         []goalJournalRow `json:"journal"`
-	Landed          []landedRecord   `json:"landed"`
+	Actions            *stagingConfig   `json:"actions,omitempty"`
+	MainCacheWorkflow  string           `json:"main_cache_workflow,omitempty"`
+	MainCacheJob       string           `json:"main_cache_job,omitempty"`
+	BuildStep          string           `json:"build_step,omitempty"`
+	MainRecordWorkflow string           `json:"main_record_workflow,omitempty"`
+	Repo               string           `json:"repo"`
+	Branch             string           `json:"branch,omitempty"`
+	BotLogin           string           `json:"bot_login,omitempty"`
+	From               time.Time        `json:"from"`
+	Days               int              `json:"days"`
+	FirstGroupAt       time.Time        `json:"first_group_at"`
+	PullRequests       []pullRequest    `json:"pull_requests"`
+	Bases              []goalBase       `json:"bases,omitempty"`
+	Merged             []int            `json:"merged"`
+	MergedBefore       []int            `json:"merged_before"`
+	MainHistory        *goalHistory     `json:"main_history"`
+	Groups             []groupRecord    `json:"groups"`
+	Runs               []workflowRun    `json:"runs"`
+	JobMinutes         json.RawMessage  `json:"job_minutes,omitempty"`
+	JobMinutesError    string           `json:"job_minutes_error,omitempty"`
+	Stagings           []stagingRead    `json:"stagings"`
+	Journal            []goalJournalRow `json:"journal"`
+	Landed             []landedRecord   `json:"landed"`
 }

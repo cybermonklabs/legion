@@ -1445,9 +1445,16 @@ retains the collected evidence, including an unsuccessful check.
   and on the same commit as `ci`. A successful run with the helpers needs complete build and test records.
   The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
-  job's name expression only when the job runs. The check refuses a `ci` job that could pass a
-  skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a
-  draft. The check accepts the prescribed draft condition and job name together, or an unconditional job.
+  job's name expression only when the job runs. A draft's event also starts `prepare-packages`, which
+  reads whether the pull request is ready now at the run's head; when it is, `ci` tests the head.
+  GitHub can start a draft event's run after the run of "ready for review" at the same head, and a
+  required check counts only the newest run of its workflow at a head, so a run that skips on the
+  event's draft flag alone hides the ready run's `ci`. The check refuses a `ci` job
+  that could pass a skipped run as `ci`, or never start at a staging push or a head of a pull request
+  that is not a draft. It accepts `ci` alone under the prescribed draft condition and job name, or
+  unconditional, and `ci` with the helpers only under the condition and name that read
+  `prepare-packages`' answer. It compares only job conditions and names: it does not read the
+  steps that give that answer, so a pass does not show that a late draft run starts `ci`.
   The draft condition under the name `ci` fails, as do `pull_request` types that leave out
   `opened`, `synchronize` or `reopened`, or `ready_for_review` for the job that skips drafts.
   `ci` must run for every pull request into the selected branch, so any branch or path filter

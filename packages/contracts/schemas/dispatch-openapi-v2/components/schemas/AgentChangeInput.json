@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "held_messages": {
+      "$ref": "#/components/schemas/HeldMessages"
+    }
+  },
+  "required": [
+    "held_messages"
+  ],
+  "type": "object"
+}

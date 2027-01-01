@@ -149,6 +149,10 @@ func TestFinishingAChangeWithNoMergeTaskDeliversNothingAndCloseNamesIt(t *testin
 	if checked := apitest.TaskAttemptIn(t, *finished, review); !checked.PassStands {
 		t.Fatalf("premise: the review's pass does not stand: %+v", checked)
 	}
+	if pull := finished.DeliveryPull(finished.Attempt(work)); pull == nil || pull.State != "open" ||
+		finished.DeliveryMerge(pull) != "" {
+		t.Fatalf("the finished change has no open pull request without a protected merge: %+v", pull)
+	}
 	if got := apitest.TaskAttemptIn(t, *finished, work); got.Report == nil || got.Delivered {
 		t.Fatalf("the finished change with no merge task reads %+v, want its report kept and no delivery", got)
 	}
@@ -157,13 +161,17 @@ func TestFinishingAChangeWithNoMergeTaskDeliversNothingAndCloseNamesIt(t *testin
 	if got := apitest.TaskAttemptIn(t, *stored(), work); got.Delivered {
 		t.Fatalf("closing the change's pull request without a merge delivered it: %+v", got)
 	}
-	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseDeliveryMissing, "work")
-	if state := close.CloseState(t, close.Daemon); state.State != "open" || close.Events(t, "issue.closed") != 0 {
-		t.Fatalf("the finished change with no delivery let the issue close: %+v", state)
+	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
+		apicode.CloseDeliveryMissing, "no pull request of it merged into its repository's default branch with a merge commit")
+	state := close.CloseState(t, close.Daemon)
+	if state.State != "open" || len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseDeliveryMissing.Name() ||
+		close.Events(t, "issue.closed") != 0 {
+		t.Fatalf("the finished change did not stay open solely for delivery: %+v", state)
 	}
 	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("c", 40))
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	if got := apitest.TaskAttemptIn(t, *stored(), work); !got.Delivered {
 		t.Fatalf("the protected merge of the change's pull request did not deliver it: %+v", got)
 	}
+	requireVerifiedCloseOnce(t, close)
 }
