@@ -363,14 +363,17 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
 # issues_test compiles with testhooks, so only this target runs what api/core compiles without it
-# (server_nohooks.go and the server_*_nohooks.go files).
+# (the *nohooks.go files).
 # keep
 go_test_part(
     name = "issues_untagged_test",
