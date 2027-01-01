@@ -8,7 +8,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -27,6 +30,17 @@ import (
 )
 
 var testHooksOff bool
+
+func init() {
+	received := make(chan os.Signal, 4)
+	signal.Notify(received, syscall.SIGUSR1)
+	go func() {
+		for range received {
+			stacks := make([]byte, 16<<20)
+			fmt.Fprintf(os.Stderr, "GOROUTINES %s\n%s\nGOROUTINES END\n", time.Now().UTC().Format("15:04:05.000"), stacks[:runtime.Stack(stacks, true)])
+		}
+	}()
+}
 
 func testHookAgentStream() agentstream.Source {
 	if testHooksOff {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -98,7 +99,26 @@ func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 	}
 }
 
+var lockProbeMet atomic.Bool
+
 func (s *Store) walkAttempt(ctx context.Context, walk blockWalk, step *blockStep) (bool, error) {
+	if walk.over == "doc_updates" && !lockProbeMet.Load() {
+		for range 1200 {
+			var asked bool
+			if err := s.Pool.QueryRow(ctx, `select exists (select from pg_locks where relation = 'public.doc_updates'::regclass and mode = 'ShareLock')`).Scan(&asked); err != nil {
+				return false, err
+			}
+			if asked {
+				break
+			}
+			if err := s.clk().Sleep(ctx, 50*time.Millisecond); err != nil {
+				return false, err
+			}
+		}
+		lockProbeMet.Store(true)
+		log := slog.Default()
+		log.Info("PROBE: the key fill goes to doc_updates now")
+	}
 	batch := func() (bool, error) {
 		if walk.ready != nil {
 			if err := walk.ready(ctx); err != nil {
