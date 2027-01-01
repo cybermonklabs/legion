@@ -752,6 +752,7 @@ type campaignDump struct {
 	SeedManifest string           `json:"seed_manifest,omitempty"`
 	SeedIssue    string           `json:"seed_issue,omitempty"`
 	SeedSHA256   string           `json:"seed_dump_sha256,omitempty"`
+	SeedStep     string           `json:"seed_step,omitempty"`
 	Snapshot     time.Time        `json:"snapshot"`
 	RulesChecked *time.Time       `json:"rules_checked"`
 	Copies       []*campaignCopy  `json:"copies"`
@@ -2899,6 +2900,9 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 			}
 		}
 		served = append(served, c.table.ladderNames()...)
+	}
+	if d.SeedStep != "" {
+		args = append(args, "--before-multiply-sql", d.SeedStep)
 	}
 	if cp.Key == tableCopyAPrime {
 		args = append(args, "--before-multiply-sql", cfg.APrimeSQL)
@@ -9385,6 +9389,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return err
 		}
 		if dump.SeedManifest, err = keep(in.seedManifest, filepath.Join("seed", filepath.Base(in.seedManifest))); err != nil {
+			return err
+		}
+		dump.SeedStep = filepath.Join(filepath.Dir(dump.SeedManifest), "seed-live-checks.sql")
+		if err := os.WriteFile(dump.SeedStep, []byte(seedLiveChecksSQL), 0o644); err != nil {
 			return err
 		}
 	}
