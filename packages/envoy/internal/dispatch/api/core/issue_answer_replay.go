@@ -15,13 +15,13 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const keptRefusalText = "this request was refused when it was first sent: send it under a new Idempotency-Key to read why"
@@ -354,7 +354,7 @@ func readKeptRefusalDetails(body []byte, kept refusalform.Form) (keptRefusalDeta
 	return details, nil
 }
 
-var IssueKeyInText = regexp.MustCompile(text.IssueKeyShape)
+var IssueKeyInText = regexp.MustCompile(keyshape.IssueKeyShape)
 
 func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 	var keys []string

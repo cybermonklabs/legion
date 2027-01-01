@@ -22,7 +22,8 @@ import (
 // with the first taken line of its item whose read_at is after the write's committed_at, and where
 // there is none, once search_items_queue holds no row of the item, with the last whose committed_at
 // is. That line's committed_at less the write's is how long the keyword index took to answer it, or
-// longer: never less. An edit that commits after a batch read its item is not in that batch's row,
+// longer. Where a full log queue dropped that line, the write pairs with another batch, and the time
+// can also be too short. An edit that commits after a batch read its item is not in that batch's row,
 // though the batch commits after it, so it pairs with a later batch.
 const (
 	SearchWriteCommittedLine = "dispatch: committed a searchable write"

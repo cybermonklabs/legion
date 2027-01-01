@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -108,7 +109,13 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, written.Record())
+	routing.WriteJSON(w, http.StatusOK, shownAttestation(r.Context(), written))
+}
+
+func shownAttestation(ctx context.Context, attestation workflowstore.Attestation) model.AttestationRecord {
+	record := attestation.Record()
+	record.Writer = core.VisibleActor(ctx, "", record.Writer)
+	return record
 }
 
 func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +130,7 @@ func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	}
 	records := make([]model.AttestationRecord, len(attestations))
 	for index, attestation := range attestations {
-		records[index] = attestation.Record()
+		records[index] = shownAttestation(r.Context(), attestation)
 	}
 	routing.WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
 }

@@ -4,10 +4,7 @@ package core
 
 import (
 	"container/list"
-
 	"sync"
-
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -16,10 +13,6 @@ import (
 const AskReadersForTest = askReaders
 
 const AuthHeaderForTest = authHeader
-
-type AuthTimeFieldsForTest struct {
-	Seconds *metrics.Histogram
-}
 
 var AuthTimeNameForTest = (*AuthTime).Name
 
@@ -46,8 +39,6 @@ const CredentialBrokerTokenForTest = CredentialBrokerToken
 const CredentialPersonalTokenForTest = CredentialPersonalToken
 
 const CredentialSharedTokenForTest = credentialSharedToken
-
-const CredentialSignInForTest = CredentialSignIn
 
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
@@ -81,10 +72,6 @@ type LiveStreamFrameFieldsForTest struct {
 }
 
 type MountKeyForTest = MountKey
-
-func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
-	return &AuthTime{Seconds: f.Seconds}
-}
 
 func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput {
 	return &IssueWaitsInput{Field: f.Field, Provided: f.Provided, Targets: f.Targets}
