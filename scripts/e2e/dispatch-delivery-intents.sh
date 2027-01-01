@@ -325,7 +325,10 @@ callout=$work/callout
 nats_static_seed=$callout/static.seed
 start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store" \
   -callout-keys "$callout" -callout-static-seed "$nats_static_seed"
-await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/nats.log"
+# natsd makes the operator-managed buckets itself once the server is ready, so fixturebuckets must not
+# run before that ends.
+await_start nats "$nats_pid" 60 "natsd to make the declared streams" \
+  grep -q '^natsd: made the declared streams as its admin user$' "$work/logs/nats.log"
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
   fail "natsd logged no client address; see $work/logs/nats.log"
 nats_url=nats://$nats_address
