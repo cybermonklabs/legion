@@ -347,15 +347,10 @@ func ViewerReadRefusal(err error) error {
 }
 
 func (s *Server) HoldOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
-	return s.HoldForFullMembers(message, s.RequestViewerOf, s.WriteAuthenticationError, next)
-}
-
-func (s *Server) HoldForFullMembers(message string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
-	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, viewer, resolved, err := viewerOf(r)
+		r, viewer, resolved, err := s.RequestViewerOf(r)
 		if err != nil {
-			refuse(w, r, err)
+			s.WriteAuthenticationError(w, r, err)
 			return
 		}
 		if err := FullMemberRefusal(message, viewer); resolved && err != nil {

@@ -2,6 +2,7 @@ import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import {
   buttonControlLook,
   buttonLook,
+  HELD,
   hasSharedLook,
   type SharedLook,
   type StandardButtonVariant,
@@ -19,9 +20,6 @@ type OwnLookVariant = "secondary-small" | LinkVariant;
 export type ButtonVariant = SharedLook | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
-
-const HELD =
-  "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
 
 const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted ${HELD}`;
 
