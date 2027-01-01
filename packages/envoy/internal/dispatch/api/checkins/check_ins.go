@@ -178,10 +178,12 @@ func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter,
 	}
 	if s.Deps.Envoy != nil {
 		roster := s.ListRouteRoster(ctx)
-		for _, session := range roster.Sessions {
-			if session.SessionID == sessionID {
-				return nil
-			}
+		_, seen, err := s.SeesAgentsAfterWait(ctx, w, sessionID)
+		if err != nil {
+			return err
+		}
+		if seen[sessionID] && roster.Lists(sessionID) {
+			return nil
 		}
 	}
 	return unknown
