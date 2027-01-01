@@ -747,6 +747,8 @@ def replayed_changes(base, merge, paths, unknown=True):
         selected = closure_changes(base, merge, paths)
     except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
         then = "so it runs" if unknown else "so the wait needs the template replay where the Daemon rollback run ran it"
+        if "took more than" in str(error) or "timed out" in str(error):
+            return False, []
         return unknown, [f"the template replay's Go closure is unknown, {then}: {error}"]
     if not selected:
         return False, []
