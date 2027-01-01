@@ -1,0 +1,14 @@
+# nats-loss-page-reads-the-counts-for-each-request: the page reads the counts of losses again for each further request that it shows.
+# package: ./internal/cipher/approval/
+# must fail: TestFurtherRequestsCostThePageNoReadOfTheCountsOfLosses
+--- a/packages/envoy/internal/cipher/approval/page.go
++++ b/packages/envoy/internal/cipher/approval/page.go
+@@ -339,7 +339,7 @@
+ 	}
+ 	// Everything that the page shows beside its own request is judged by the counts of losses from here on,
+ 	// as the rows of a pending list are, so further requests cost no further read of them.
+-	beside := projectaccess.AsOfNow(r.Context())
++	beside := r.Context()
+ 	if view.Outcomes, err = p.outcomes(beside, r.URL.Query().Get("decided"), r.URL.Query().Get("refused"), sess.Login, now, detail, unanswered); err != nil {
+ 		writeUnavailable(w, "read the decided requests", err)
+ 		return
