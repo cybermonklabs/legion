@@ -650,6 +650,16 @@ export type DeclareWaitAnswer =
   | { readonly state: "saved" }
   | { readonly state: "refused"; readonly code: "not-readable" };
 
+export class UnexpectedWaitReply extends Error {
+  constructor(state: string) {
+    super(
+      state === "answered"
+        ? "declare-wait refused: answered"
+        : "declare-wait refused: unexpected launcher reply"
+    );
+  }
+}
+
 export function requestDeclareWait(
   socket: LauncherSocket,
   key: string
@@ -665,7 +675,7 @@ export function requestDeclareWait(
       if (s === "refused" && line["code"] === "not-readable") {
         return { state: "refused", code: "not-readable" };
       }
-      throw new Error(`declare-wait refused: ${s}${line["code"] ? ` (${line["code"]})` : ""}`);
+      throw new UnexpectedWaitReply(s);
     });
 }
 

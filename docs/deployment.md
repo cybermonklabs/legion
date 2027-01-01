@@ -1132,7 +1132,8 @@ When you take the role out again, its agent starts a new conversation, and the d
 
 A role that a plan or a repository defines follows the built-in role of its type: `design` the architect, `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
 Where that role is in `acp_roles`, the role's agent has the same program, skills and way to get its task.
-A retro follows the implementer.
+The retro that Dispatch adds follows the implementer.
+A retro that a plan defines follows the role of its type.
 A role of a type that the deployment defines runs on Oh My Pi.
 
 On Kubernetes, the architect in `acp_roles` needs `runtime.kubernetes.agent_secrets`.

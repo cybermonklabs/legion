@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { createServer as createUnixServer, type Server as NetServer } from "node:net";
@@ -122,7 +123,6 @@ export type MutableIo = {
   sleepImpl?: (ms: number) => Promise<void>;
   timerImpl?: DeadlineTimer;
   readText?: (path: string) => string;
-  reportTimeoutMs?: number;
 };
 
 export function collectIo(): {
@@ -221,6 +221,25 @@ export function createFakeTimers() {
 
     now() {
       return time;
+    },
+  };
+}
+
+export function sendClock() {
+  const clock = createFakeTimers();
+  const pending = Promise.withResolvers<AbortSignal>();
+  return {
+    timer: clock.timer,
+    blocked(signal: AbortSignal | null | undefined) {
+      if (!signal) throw new Error("send has no abort signal");
+      pending.resolve(signal);
+    },
+    async expire() {
+      const signal = await pending.promise;
+      clock.advance(29_999);
+      expect(signal.aborted).toBe(false);
+      clock.advance(1);
+      expect(signal.aborted).toBe(true);
     },
   };
 }

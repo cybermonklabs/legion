@@ -1,0 +1,13 @@
+# nats-native-verifier-live-mail: each login in CLIENTS may send live mail.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/another-login-sends-live-mail
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -72,7 +72,6 @@
+ 	sessionServerCall,
+ 	sessionAnswer,
+ 	sessionService,
+-	liveMailSender,
+ 	daemonAnswers,
+ 	auditReports,
+ }

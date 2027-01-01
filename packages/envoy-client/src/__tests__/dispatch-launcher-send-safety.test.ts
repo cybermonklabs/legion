@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendToDispatch } from "../dispatch-launcher-send";
 import { readSavedAnswer } from "../dispatch-saved-request";
+import { sendClock } from "./launcher-test-support";
 
 const dirs: string[] = [];
 
@@ -238,7 +239,6 @@ describe("sendToDispatch: connection and body failures", () => {
     const args = credArgs(testDir);
     const outcome = await sendToDispatch({
       ...args,
-      timeoutMs: 30_000,
       fetchImpl: async (_url, init) => {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
@@ -266,13 +266,15 @@ describe("sendToDispatch: connection and body failures", () => {
   });
 
   test("stalled response body with key echo: no-answer with sent:true", async () => {
+    const clock = sendClock();
     const testDir = tempDir();
     const args = credArgs(testDir);
-    const outcome = await sendToDispatch({
+    const waiting = sendToDispatch({
       ...args,
-      timeoutMs: 50,
+      timerImpl: clock.timer,
       fetchImpl: async (_url, init) => {
         const signal = init?.signal;
+        clock.blocked(signal);
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
@@ -292,6 +294,8 @@ describe("sendToDispatch: connection and body failures", () => {
         );
       },
     });
+    await clock.expire();
+    const outcome = await waiting;
     expect(outcome.kind).toBe("no-answer");
     if (outcome.kind === "no-answer") {
       expect(outcome.detail).toContain("response body timed out");
@@ -301,13 +305,15 @@ describe("sendToDispatch: connection and body failures", () => {
   });
 
   test("interrupted body without key echo: no-answer", async () => {
+    const clock = sendClock();
     const testDir = tempDir();
     const args = credArgs(testDir);
-    const outcome = await sendToDispatch({
+    const waiting = sendToDispatch({
       ...args,
-      timeoutMs: 50,
+      timerImpl: clock.timer,
       fetchImpl: async (_url, init) => {
         const signal = init?.signal;
+        clock.blocked(signal);
         return new Response(
           new ReadableStream({
             start(controller) {
@@ -319,6 +325,8 @@ describe("sendToDispatch: connection and body failures", () => {
         );
       },
     });
+    await clock.expire();
+    const outcome = await waiting;
     expect(outcome.kind).toBe("no-answer");
     if (outcome.kind === "no-answer") {
       expect(outcome.detail).toContain("response body timed out");
@@ -360,7 +368,6 @@ describe("sendToDispatch: not-yet code field", () => {
     const args = credArgs(testDir);
     const outcome = await sendToDispatch({
       ...args,
-      timeoutMs: 30_000,
       fetchImpl: async (_url, init) => {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
@@ -519,7 +526,6 @@ describe("sendToDispatch: sent indicator", () => {
     const args = credArgs(testDir);
     const outcome = await sendToDispatch({
       ...args,
-      timeoutMs: 30_000,
       fetchImpl: async (_url, init) => {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
@@ -547,13 +553,15 @@ describe("sendToDispatch: sent indicator", () => {
   });
 
   test("unkeyed body timeout has no sent", async () => {
+    const clock = sendClock();
     const testDir = tempDir();
     const args = credArgs(testDir);
-    const outcome = await sendToDispatch({
+    const waiting = sendToDispatch({
       ...args,
-      timeoutMs: 50,
+      timerImpl: clock.timer,
       fetchImpl: async (_url, init) => {
         const signal = init?.signal;
+        clock.blocked(signal);
         return new Response(
           new ReadableStream({
             start(controller) {
@@ -565,6 +573,8 @@ describe("sendToDispatch: sent indicator", () => {
         );
       },
     });
+    await clock.expire();
+    const outcome = await waiting;
     expect(outcome.kind).toBe("no-answer");
     expect(outcome.sent).toBeUndefined();
   });
@@ -574,7 +584,6 @@ describe("sendToDispatch: sent indicator", () => {
     const args = credArgs(testDir);
     const outcome = await sendToDispatch({
       ...args,
-      timeoutMs: 30_000,
       fetchImpl: async (_url, init) => {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
@@ -605,7 +614,6 @@ describe("sendToDispatch: sent indicator", () => {
     const args = credArgs(testDir);
     const outcome = await sendToDispatch({
       ...args,
-      timeoutMs: 30_000,
       fetchImpl: async () =>
         ({
           status: 200,

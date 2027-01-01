@@ -98,9 +98,7 @@ The downloader's TMPDIR there is the repository's own directory, and the downloa
 scratch below it when it ends. Bazel deletes the directory, with the rest of the repository's,
 before it fetches the repository again, so scratch that a cancelled fetch leaves there goes then.
 fetch_go_module_proxy is that acquisition as a function, for a repository rule that takes
-GO_MODULE_PROXY_FETCH_ATTRS: pinned_go_module_proxy calls it, and so does skew_packs
-(bazel/skew_packs.bzl), over the go.work, go.work.sum, go.mod and go.sum files of each skew pack's
-commit, so each pack's build reads the modules its own files pin.
+GO_MODULE_PROXY_FETCH_ATTRS: pinned_go_module_proxy calls it.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")

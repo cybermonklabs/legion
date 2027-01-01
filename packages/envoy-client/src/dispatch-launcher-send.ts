@@ -1,15 +1,18 @@
-import {
-  answerNotKept,
-  IDEMPOTENCY_KEY_HEADER,
-  IDEMPOTENCY_REPLAYED_HEADER,
-  retriesUnderKey,
-} from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
   type ActiveDispatchConfig,
   type DispatchEnvironment,
   dispatchSettings,
 } from "./dispatch-config";
-import { isHistoricalStatus, type SavedAnswer, saveAnswer } from "./dispatch-saved-request";
+import { type DeadlineTimer, defaultDeadlineTimer } from "./dispatch-launcher-cli-shared";
+import {
+  isAnswerNotKept,
+  isFinalAnswer,
+  isHistoricalStatus,
+  isKeyCommitted,
+  type SavedAnswer,
+  saveAnswer,
+} from "./dispatch-saved-request";
 import type { EnvoyConfig } from "./envoy-config";
 
 const NO_FILE: EnvoyConfig = {
@@ -73,6 +76,9 @@ export type SendOutcome =
     }
   | {
       readonly kind: "not-yet";
+      readonly reason?: string;
+      readonly status?: number;
+      readonly missingKey?: boolean;
       readonly detail: string;
       readonly code?: string;
       readonly sent?: boolean;
@@ -80,7 +86,7 @@ export type SendOutcome =
   | { readonly kind: "no-answer"; readonly detail: string; readonly sent?: boolean }
   | { readonly kind: "historical"; readonly detail: string; readonly sent?: boolean };
 
-export const SEND_TIMEOUT_MS = 30_000;
+const SEND_TIMEOUT_MS = 30_000;
 
 export interface SendToDispatchArgs {
   readonly method: string;
@@ -90,10 +96,25 @@ export interface SendToDispatchArgs {
   readonly savedDir: string;
   readonly config: ActiveDispatchConfig;
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
-  readonly timeoutMs?: number;
+  readonly timerImpl?: DeadlineTimer;
 }
 
 export async function sendToDispatch(args: SendToDispatchArgs): Promise<SendOutcome> {
+  const controller = new AbortController();
+  const timer = (args.timerImpl ?? defaultDeadlineTimer).schedule(SEND_TIMEOUT_MS, () =>
+    controller.abort()
+  );
+  try {
+    return await sendWithDeadline(args, controller.signal);
+  } finally {
+    timer.cancel();
+  }
+}
+
+async function sendWithDeadline(
+  args: SendToDispatchArgs,
+  signal: AbortSignal
+): Promise<SendOutcome> {
   const { method, path, key, body, savedDir, config } = args;
   const credential = config.credential;
   const secrets = new Set<string>();
@@ -107,9 +128,6 @@ export async function sendToDispatch(args: SendToDispatchArgs): Promise<SendOutc
 
   const fetchFn = args.fetchImpl ?? fetch;
   const url = `${config.url}${path}`;
-  const timeoutMs = args.timeoutMs ?? SEND_TIMEOUT_MS;
-
-  const signal = AbortSignal.timeout(timeoutMs);
 
   let credHeaders: Readonly<Record<string, string>>;
   try {
@@ -160,20 +178,12 @@ export async function sendToDispatch(args: SendToDispatchArgs): Promise<SendOutc
   }
 
   const responseKey = response.headers.get(IDEMPOTENCY_KEY_HEADER);
-  const replayed = response.headers.get(IDEMPOTENCY_REPLAYED_HEADER) === "?1";
-
-  let responseCode: string | undefined;
-  try {
-    const parsed: unknown = JSON.parse(responseBody);
-    if (typeof parsed === "object" && parsed !== null && "code" in parsed) {
-      const c = (parsed as { code?: unknown }).code;
-      if (typeof c === "string" && c.trim() !== "") responseCode = c;
-    }
-  } catch {}
-
+  const v2 = parseV2Error(responseBody);
+  const responseCode = v2.code?.trim() ? v2.code : undefined;
+  const detail = v2.error === undefined ? undefined : redact(v2.error);
+  if (response.status >= 300 && response.status < 400)
+    return { kind: "no-answer", detail: `HTTP ${response.status}: redirect` };
   if (response.status === 401) {
-    const v2 = parseV2Error(responseBody);
-    const detail = v2.error !== undefined ? redact(v2.error) : undefined;
     const parts = ["HTTP 401"];
     if (responseCode !== undefined) parts.push(redact(responseCode));
     if (detail !== undefined) parts.push(detail);
@@ -182,13 +192,18 @@ export async function sendToDispatch(args: SendToDispatchArgs): Promise<SendOutc
   }
 
   if (response.status === 403 && responseCode !== undefined) {
-    const v2 = parseV2Error(responseBody);
-    const detail = v2.error !== undefined ? redact(v2.error) : undefined;
     const parts = ["HTTP 403"];
     parts.push(redact(responseCode));
     if (detail !== undefined) parts.push(detail);
     if (responseKey === null) parts.push("(no key echo)");
-    return { kind: "not-yet", detail: parts.join(": "), code: redact(responseCode) };
+    return {
+      kind: "not-yet",
+      detail: parts.join(": "),
+      code: redact(responseCode),
+      reason: detail,
+      status: response.status,
+      missingKey: responseKey === null,
+    };
   }
 
   if (response.status === 408 || response.status === 429) {
@@ -206,18 +221,23 @@ export async function sendToDispatch(args: SendToDispatchArgs): Promise<SendOutc
   }
   if (responseKey !== key) {
     if (responseKey === null && responseCode !== undefined) {
-      const v2 = parseV2Error(responseBody);
-      const detail = v2.error !== undefined ? redact(v2.error) : undefined;
       const parts = [`HTTP ${response.status}`];
       if (responseCode !== undefined) parts.push(redact(responseCode));
       if (detail !== undefined) parts.push(detail);
       parts.push("(no key echo)");
-      return { kind: "not-yet", detail: parts.join(": "), code: redact(responseCode) };
+      return {
+        kind: "not-yet",
+        detail: parts.join(": "),
+        code: redact(responseCode),
+        reason: detail,
+        status: response.status,
+        missingKey: responseKey === null,
+      };
     }
     return { kind: "no-answer", detail: "response did not echo the request key" };
   }
 
-  if (response.status === 409 && responseCode === "KEY_COMMITTED") {
+  if (isKeyCommitted(response.status, responseCode)) {
     return {
       kind: "not-yet",
       detail: "key committed but answer not available",
@@ -232,7 +252,7 @@ export async function sendToDispatch(args: SendToDispatchArgs): Promise<SendOutc
   } catch {
     parsedResponseBody = undefined;
   }
-  if (answerNotKept(response.status, replayed, parsedResponseBody)) {
+  if (isAnswerNotKept(response.status, responseCode)) {
     return { kind: "not-yet", detail: "answer not kept", code: "ANSWER_NOT_KEPT", sent: true };
   }
 
@@ -259,9 +279,7 @@ export async function sendToDispatch(args: SendToDispatchArgs): Promise<SendOutc
     return { kind: "no-answer", detail: "response contained credential", sent: true };
   }
 
-  if (retriesUnderKey(response.status, responseCode)) {
-    const v2 = parseV2Error(responseBody);
-    const detail = v2.error !== undefined ? redact(v2.error) : undefined;
+  if (!isFinalAnswer(response.status, responseCode)) {
     const parts = [`HTTP ${response.status}`];
     if (responseCode !== undefined) parts.push(redact(responseCode));
     if (detail !== undefined) parts.push(detail);
@@ -269,6 +287,8 @@ export async function sendToDispatch(args: SendToDispatchArgs): Promise<SendOutc
       kind: "not-yet",
       detail: parts.join(": "),
       code: responseCode !== undefined ? redact(responseCode) : undefined,
+      reason: detail,
+      status: response.status,
       sent: true,
     };
   }

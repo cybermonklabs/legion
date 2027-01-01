@@ -11,6 +11,7 @@ import {
   AGENT_IDENTITY,
   cleanupAll,
   collectIo,
+  createFakeTimers,
   echoKeyResponse,
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
@@ -73,6 +74,8 @@ describe("declare-wait: silent socket", () => {
     mkdirSync(savedDir, { recursive: true });
     writeStartedTask(savedDir, WAIT_TASK_OVERRIDES);
     const socketPathFixed = join(dir, "silent.sock");
+    const clock = createFakeTimers();
+    const waiting = Promise.withResolvers<void>();
     const silentServer = createUnixServer((conn) => {
       let buffer = "";
       conn.on("data", (chunk) => {
@@ -83,7 +86,7 @@ describe("declare-wait: silent socket", () => {
           if (line.trim() === "") continue;
           try {
             const request = JSON.parse(line);
-            if (request.kind === "declare-wait") return;
+            if (request.kind === "declare-wait") return waiting.resolve();
             const answer = {
               id: request.id,
               state: "ok",
@@ -100,7 +103,7 @@ describe("declare-wait: silent socket", () => {
 
     let fetchCalled = false;
     const { io } = collectIo();
-    const code = await runDeclareWaitCommand(
+    const sending = runDeclareWaitCommand(
       ["--waiting-on", "CI", "--wake-at", "2027-01-01T00:00:00Z", "--no-own-job"],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPathFixed,
@@ -113,10 +116,17 @@ describe("declare-wait: silent socket", () => {
           fetchCalled = true;
           return Promise.resolve(echoKeyResponse(init, "{}", 200));
         },
-        reportTimeoutMs: 5000,
+        timerImpl: clock.timer,
       }
     );
+    await waiting.promise;
+    clock.advance(4_999);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fetchCalled).toBe(false);
+    clock.advance(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(fetchCalled).toBe(true);
+    const code = await sending;
     expect(code).toBe(0);
   });
 });
@@ -353,7 +363,7 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
       (f: string) => f.endsWith(".json") && !f.endsWith(".answer.json") && f !== "task.json"
     );
     const savedRequest = readSavedRequest(join(savedDir, savedFiles[0]!));
-    expect(savedRequest.own_job).toBe(true);
+    expect(savedRequest).toMatchObject({ kind: "wait", own_job: true });
     expect(sentBody).toBeDefined();
     expect(sentBody).toBe(savedRequest.body);
     expect(sentKey).toBe(savedRequest.key);
@@ -391,7 +401,7 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
       (f: string) => f.endsWith(".json") && !f.endsWith(".answer.json") && f !== "task.json"
     );
     const savedRequest = readSavedRequest(join(savedDir, savedFiles[0]!));
-    expect(savedRequest.own_job).toBe(false);
+    expect(savedRequest).toMatchObject({ kind: "wait", own_job: false });
     expect(sentBody).toBeDefined();
     expect(sentBody).toBe(savedRequest.body);
     expect(sentKey).toBe(savedRequest.key);
@@ -422,7 +432,7 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
 
     const read = readSavedRequest(join(dir, "old-true-key.json"));
     expect(read.body).toBe(oldBody);
-    expect(read.own_job).toBe(true);
+    expect(read).toMatchObject({ kind: "wait", own_job: true });
     const parsed = JSON.parse(read.body);
     expect(parsed.task_wait.own_job).toBeUndefined();
 
@@ -478,7 +488,7 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
 
     const read = readSavedRequest(join(dir, "old-false-key.json"));
     expect(read.body).toBe(oldBody);
-    expect(read.own_job).toBe(false);
+    expect(read).toMatchObject({ kind: "wait", own_job: false });
     const parsed = JSON.parse(read.body);
     expect(parsed.task_wait.own_job).toBeUndefined();
 
@@ -563,8 +573,8 @@ describe("task start: saved report and saved wait notices", () => {
       v: 1,
       key,
       kind: "report",
-      method: "POST",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/report",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
       body: "{}",
       issue: "INFRA-100",
       attempt: "attempt-abc",
@@ -581,7 +591,7 @@ describe("task start: saved report and saved wait notices", () => {
       v: 1,
       key,
       kind: "wait",
-      method: "POST",
+      method: "PUT",
       path: "/api/v2/issues/INFRA-100/workflow/waits/" + key,
       body: JSON.stringify({
         task_wait: {
@@ -601,7 +611,7 @@ describe("task start: saved report and saved wait notices", () => {
     writeFileSync(join(savedDir, `${key}.json`), JSON.stringify(wait));
   }
 
-  test("both saved report and saved wait: notices appear on stderr before task text", async () => {
+  test("both saved report and saved wait: notices appear before task text on stdout", async () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
     mkdirSync(savedDir, { recursive: true });
@@ -624,7 +634,8 @@ describe("task start: saved report and saved wait notices", () => {
     );
     expect(code).toBe(0);
 
-    const errText = stderr.join("");
+    expect(stderr).toEqual([]);
+    const errText = stdout.join("");
     expect(errText).toContain("An earlier start of this work declared a wait.");
     expect(errText).toContain("It does not hold for you.");
     expect(errText).toContain("declare it again with `dispatch declare-wait`.");
@@ -632,7 +643,8 @@ describe("task start: saved report and saved wait notices", () => {
     expect(errText).toContain("send it as your own with `dispatch report`.");
 
     const output = stdout.join("");
-    expect(output).toContain("Build the widget.");
+    expect(output.indexOf("saved a report")).toBeLessThan(output.indexOf("declared a wait"));
+    expect(output.endsWith("\nBuild the widget.")).toBe(true);
   });
 
   test("only saved wait: wait notice before task text, no report notice", async () => {
@@ -656,7 +668,8 @@ describe("task start: saved report and saved wait notices", () => {
       }
     );
     expect(code).toBe(0);
-    const errText = stderr.join("");
+    expect(stderr).toEqual([]);
+    const errText = stdout.join("");
     expect(errText).toContain("declared a wait");
     expect(stdout.join("")).toContain("Fix the bug.");
     expect(errText).not.toContain("saved a report");
@@ -683,7 +696,8 @@ describe("task start: saved report and saved wait notices", () => {
       }
     );
     expect(code).toBe(0);
-    const errText = stderr.join("");
+    expect(stderr).toEqual([]);
+    const errText = stdout.join("");
     expect(errText).toContain("saved a report that does not count");
     expect(stdout.join("")).toContain("Write the tests.");
     expect(errText).not.toContain("declared a wait");

@@ -3,39 +3,18 @@ import {
   connectSocket,
   LAUNCHER_COMMAND_TIMEOUT_MS,
   type LauncherCliIo,
-  LauncherTimeoutError,
   validateArgv,
-  validateIdentityStrings,
   withTimeout,
 } from "./dispatch-launcher-cli-shared";
 import {
   DECLARE_WAIT_COMMAND,
   OLD_START_TASK_COMMAND,
   REPORT_COMMAND,
-  TASK_START_COMMAND,
 } from "./dispatch-launcher-commands";
-import type { PullRequestMeta, QueryPullRequest } from "./dispatch-launcher-commit-check";
-import {
-  declareWait,
-  isLauncherManaged,
-  launcherSocketPath,
-  queryAgentIdentity,
-} from "./dispatch-launcher-identity";
-import { resolveWorkerCredential, SEND_TIMEOUT_MS, sendToDispatch } from "./dispatch-launcher-send";
-import {
-  isAllowedWaitPath,
-  newIdempotencyKey,
-  readTaskFile,
-  type SavedWaitFields,
-  saveRequest,
-  waitPath,
-} from "./dispatch-saved-request";
+import { isLauncherManaged, queryAgentIdentity } from "./dispatch-launcher-identity";
+import { readBody, submit } from "./dispatch-launcher-submit";
 import type { LauncherAgentIdentity } from "./launcher-client";
-import { LAUNCHER_SOCKET_VARIABLE, LauncherConnectionError } from "./launcher-client";
-
-const LAUNCHER_WAIT_SILENCE_MS = 5_000;
-const PENDING_WAIT_ADVICE =
-  "the wait is saved and the launcher will send it; end the turn without sending again";
+import { LAUNCHER_SOCKET_VARIABLE } from "./launcher-client";
 
 const KNOWN_WAIT_FLAGS = new Set([
   "--body",
@@ -49,13 +28,6 @@ const KNOWN_WAIT_FLAGS = new Set([
 ]);
 const KNOWN_AGENT_FLAGS = new Set(["--help", "--dry-run"]);
 const KNOWN_START_TASK_FLAGS = new Set(["--help", "--dry-run"]);
-
-export {
-  DECLARE_WAIT_COMMAND,
-  OLD_START_TASK_COMMAND,
-  REPORT_COMMAND,
-  TASK_START_COMMAND,
-} from "./dispatch-launcher-commands";
 
 export function isAgentCommand(argv: readonly string[]): boolean {
   return argv[0] === "agent";
@@ -225,38 +197,13 @@ export async function runDeclareWaitCommand(
     }
   }
 
-  if (rawBody !== undefined && bodyFile !== undefined) {
-    io.stderr("dispatch declare-wait: --body and --body-file both set body\n");
-    return USAGE;
-  }
-
-  if (bodyFile !== undefined) {
-    if (waitingOn !== undefined || wakeAt !== undefined || sawOwnJob || sawNoOwnJob) {
-      io.stderr(
-        "dispatch declare-wait: --body-file cannot be combined with --waiting-on, --wake-at, --own-job or --no-own-job\n"
-      );
-      return USAGE;
-    }
-    if (io.readText === undefined) {
-      io.stderr("dispatch declare-wait: --body-file is not available in this context\n");
-      return USAGE;
-    }
-    try {
-      rawBody = io.readText(bodyFile);
-    } catch (error) {
-      io.stderr(
-        `dispatch declare-wait: could not read ${bodyFile === "-" ? "stdin" : bodyFile}: ${error instanceof Error ? error.message : String(error)}\n`
-      );
-      return USAGE;
-    }
-  }
-
   if (
-    rawBody !== undefined &&
+    (rawBody !== undefined || bodyFile !== undefined) &&
     (waitingOn !== undefined || wakeAt !== undefined || sawOwnJob || sawNoOwnJob)
   ) {
+    const flag = bodyFile === undefined ? "--body" : "--body-file";
     io.stderr(
-      "dispatch declare-wait: --body cannot be combined with --waiting-on, --wake-at, --own-job or --no-own-job\n"
+      `dispatch declare-wait: ${flag} cannot be combined with --waiting-on, --wake-at, --own-job or --no-own-job\n`
     );
     return USAGE;
   }
@@ -266,15 +213,13 @@ export async function runDeclareWaitCommand(
   }
 
   let parsed: { waiting_on: string; wake_at: string; own_job: boolean };
-  if (rawBody !== undefined) {
-    let raw: unknown;
-    try {
-      raw = JSON.parse(rawBody);
-    } catch {
-      io.stderr("dispatch declare-wait: --body is not valid JSON\n");
+  if (rawBody !== undefined || bodyFile !== undefined) {
+    const input = readBody(rawBody, bodyFile, io);
+    if ("error" in input) {
+      io.stderr(`dispatch declare-wait: ${input.error}\n`);
       return USAGE;
     }
-    const result = parseWaitBody(raw);
+    const result = parseWaitBody(input.value);
     if (typeof result === "string") {
       io.stderr(`dispatch declare-wait: ${result}\n`);
       return USAGE;
@@ -298,212 +243,9 @@ export async function runDeclareWaitCommand(
     parsed = { waiting_on: waitingOn, wake_at: wakeAt, own_job: ownJob };
   }
 
-  const socket = connectSocket(env);
-  if (socket === undefined) {
-    io.stderr(
-      `dispatch declare-wait: not in a managed session (${LAUNCHER_SOCKET_VARIABLE} is not set)\n`
-    );
-    return REFUSED;
-  }
-
-  let savedKey: string | undefined;
-  try {
-    const identity = await withTimeout(
-      queryAgentIdentity(socket),
-      LAUNCHER_COMMAND_TIMEOUT_MS,
-      "dispatch declare-wait",
-      () => socket.destroy()
-    );
-
-    const savedDir = identity.saved;
-    if (typeof savedDir !== "string" || savedDir === "") {
-      io.stderr("dispatch declare-wait: launcher did not provide a saved directory\n");
-      return REFUSED;
-    }
-
-    let taskFile: ReturnType<typeof readTaskFile>;
-    try {
-      taskFile = readTaskFile(savedDir);
-    } catch {
-      taskFile = undefined;
-    }
-    if (
-      taskFile === undefined ||
-      taskFile.state !== "started" ||
-      taskFile.session !== identity.session
-    ) {
-      io.stderr("dispatch declare-wait: no started task. Run dispatch task start first.\n");
-      return REFUSED;
-    }
-
-    const issueForRequest = taskFile.issue;
-    const attempt = taskFile.attempt;
-    const launch = taskFile.launch;
-    const bindingId = taskFile.binding_id;
-    const taskKey = taskFile.task_key;
-    const teamRun = taskFile.team_run;
-    if (
-      issueForRequest === undefined ||
-      attempt === undefined ||
-      launch === undefined ||
-      bindingId === undefined ||
-      !taskKey ||
-      !teamRun
-    ) {
-      io.stderr("dispatch declare-wait: no started task. Run dispatch task start first.\n");
-      return REFUSED;
-    }
-    if (
-      !validateIdentityStrings(
-        {
-          issue: issueForRequest,
-          attempt,
-          binding_id: bindingId,
-          session: identity.session,
-        },
-        "declare-wait",
-        io
-      )
-    ) {
-      return REFUSED;
-    }
-
-    const key = newIdempotencyKey();
-    const dispatchPath = waitPath(issueForRequest, key);
-    if (!isAllowedWaitPath(dispatchPath)) {
-      io.stderr(`dispatch declare-wait: generated path ${dispatchPath} is not a valid wait path\n`);
-      return REFUSED;
-    }
-
-    const taskWaitBody = JSON.stringify({
-      task_wait: {
-        task_key: taskKey,
-        attempt,
-        launch,
-        session: identity.session,
-        team_run: teamRun,
-        binding_id: bindingId,
-        waiting_on: parsed.waiting_on,
-        wake_at: parsed.wake_at,
-        own_job: parsed.own_job,
-      },
-    });
-
-    const savedAt = new Date().toISOString();
-    const fields: SavedWaitFields = {
-      key,
-      kind: "wait",
-      method: "PUT",
-      path: dispatchPath,
-      body: taskWaitBody,
-      own_job: parsed.own_job,
-      issue: issueForRequest,
-      attempt,
-      launch,
-      binding_id: bindingId,
-      session: identity.session,
-      saved_at: savedAt,
-    };
-
-    try {
-      saveRequest(savedDir, fields);
-    } catch (sizeError) {
-      if (sizeError instanceof Error && sizeError.message.includes("byte limit")) {
-        io.stderr(`dispatch declare-wait: ${sizeError.message}\n`);
-        return REFUSED;
-      }
-      throw sizeError;
-    }
-    savedKey = key;
-
-    try {
-      const result = await withTimeout(
-        declareWait(socket, key),
-        LAUNCHER_WAIT_SILENCE_MS,
-        "dispatch declare-wait (launcher)",
-        undefined
-      );
-      if (result.state === "refused") {
-        io.stderr("dispatch declare-wait: launcher could not read the saved wait\n");
-        return REFUSED;
-      }
-    } catch (launcherError) {
-      if (
-        !(
-          launcherError instanceof LauncherTimeoutError ||
-          launcherError instanceof LauncherConnectionError
-        )
-      )
-        throw launcherError;
-    }
-
-    const resolved = await resolveWorkerCredential(env, identity.session, "declare-wait");
-    if ("reason" in resolved) {
-      io.stderr(`dispatch declare-wait: ${resolved.reason}; ${PENDING_WAIT_ADVICE}\n`);
-      io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
-      return OK;
-    }
-    const outcome = await sendToDispatch({
-      method: "PUT",
-      path: dispatchPath,
-      key,
-      body: taskWaitBody,
-      savedDir,
-      config: resolved.config,
-      fetchImpl: io.fetchImpl,
-      timeoutMs: io.reportTimeoutMs ?? SEND_TIMEOUT_MS,
-    });
-    switch (outcome.kind) {
-      case "final":
-        if (outcome.status >= 200 && outcome.status < 300) {
-          if (outcome.saveError !== undefined)
-            io.stderr(`dispatch declare-wait: ${outcome.saveError}; ${PENDING_WAIT_ADVICE}\n`);
-          io.stdout(
-            `${JSON.stringify({ key, saved: true, sent: true, status: outcome.status })}\n`
-          );
-          return OK;
-        }
-        io.stderr(`dispatch declare-wait: refused (${outcome.status}): ${outcome.body}\n`);
-        io.stdout(`${JSON.stringify({ key, saved: true, sent: true, status: outcome.status })}\n`);
-        return REFUSED;
-      case "historical":
-        io.stderr(`dispatch declare-wait: ${outcome.detail}; ${PENDING_WAIT_ADVICE}\n`);
-        io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
-        return OK;
-      case "not-yet":
-        io.stderr(`dispatch declare-wait: ${outcome.detail}; ${PENDING_WAIT_ADVICE}\n`);
-        io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
-        return OK;
-      case "no-answer":
-        io.stderr(`dispatch declare-wait: ${outcome.detail}; ${PENDING_WAIT_ADVICE}\n`);
-        io.stdout(`${JSON.stringify({ key, saved: true, sent: outcome.sent ?? false })}\n`);
-        return OK;
-    }
-  } catch (error) {
-    io.stderr(`dispatch declare-wait: ${error instanceof Error ? error.message : String(error)}\n`);
-    if (savedKey !== undefined) {
-      io.stderr(`dispatch declare-wait: ${PENDING_WAIT_ADVICE}\n`);
-      io.stdout(`${JSON.stringify({ key: savedKey, saved: true, sent: false })}\n`);
-      return OK;
-    }
-    return REFUSED;
-  } finally {
-    socket.destroy();
-  }
+  return submit({ kind: "wait", body: parsed }, env, io);
 }
 
-export {
-  connectSocket,
-  LAUNCHER_COMMAND_TIMEOUT_MS,
-  type LauncherCliIo,
-  LauncherTimeoutError,
-  PENDING_ADVICE,
-  VALUE_FLAGS,
-  validateArgv,
-  validateIdentityStrings,
-  withTimeout,
-} from "./dispatch-launcher-cli-shared";
 export { runReportCommand } from "./dispatch-launcher-report";
 
-export type { PullRequestMeta, QueryPullRequest };
-export { isLauncherManaged, launcherSocketPath };
+export { isLauncherManaged };

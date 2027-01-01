@@ -1,13 +1,7 @@
-import { afterEach, describe, expect, jest, setSystemTime, test } from "bun:test";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  type PullRequestMeta,
-  type QueryPullRequest,
-  runDeclareWaitCommand,
-  runReportCommand,
-} from "../dispatch-launcher-cli";
-import { checkCommitPushed, StreamingCommitMatcher } from "../dispatch-launcher-commit-check";
+import { runDeclareWaitCommand, runReportCommand } from "../dispatch-launcher-cli";
 import { sendToDispatch } from "../dispatch-launcher-send";
 import { readSavedRequest } from "../dispatch-saved-request";
 import {
@@ -17,6 +11,7 @@ import {
   echoKeyResponse,
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
+  sendClock,
   tempDir,
   writeStartedTask,
 } from "./launcher-test-support";
@@ -43,7 +38,7 @@ describe("report send deadline and retryable responses", () => {
     );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -57,10 +52,10 @@ describe("report send deadline and retryable responses", () => {
     expect(errText).toContain("HTTP 503");
     expect(errText).toContain("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE");
     expect(errText).toContain("pull identity unavailable");
-    expect(errText).toContain("the report is saved and the launcher will send it");
+    expect(errText).toContain("The report is saved and the launcher will retry");
     expect(errText).toContain("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE");
     expect(errText).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
+      "If that is a wrong number, run dispatch report with the correct one."
     );
     expect(errText).not.toContain("end the turn without sending again");
     const json = JSON.parse(stdout.join("").trim());
@@ -95,7 +90,7 @@ describe("report send deadline and retryable responses", () => {
     );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -129,14 +124,16 @@ describe("report send deadline and retryable responses", () => {
     );
     expect(savedFiles).toHaveLength(1);
 
-    const diskFilename = savedFiles[0]!.replace(/\.json$/, "");
-    const savedEnvelope = JSON.parse(readFileSync(join(dir, savedFiles[0]!), "utf8"));
+    const [file] = savedFiles;
+    if (file === undefined) throw new Error("missing saved request");
+    const diskFilename = file.replace(/\.json$/, "");
+    const savedEnvelope = JSON.parse(readFileSync(join(dir, file), "utf8"));
     expect(json.key).toBe(sentKey);
     expect(json.key).toBe(diskFilename);
     expect(json.key).toBe(savedEnvelope.key);
 
     expect(sentBody).toBe(savedEnvelope.body);
-    expect(sentBody).toContain('"outcome":"completed"');
+    expect(sentBody).toContain('"summary":"completed"');
 
     expect(JSON.stringify(savedEnvelope)).not.toContain("tok-secret-12345");
     const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
@@ -149,11 +146,13 @@ describe("report send deadline and retryable responses", () => {
     writeStartedTask(dir);
     let callCount = 0;
     const { io, stdout, stderr } = collectIo();
-    Object.assign(io, { reportTimeoutMs: 50 });
+    const clock = sendClock();
+    io.timerImpl = clock.timer;
     io.fetchImpl = Object.assign(
       async (_input: RequestInfo | URL, init?: RequestInit) => {
         callCount++;
         const signal = init?.signal;
+        clock.blocked(signal);
         return new Promise<Response>((_, reject) => {
           if (signal?.aborted) {
             reject(signal.reason);
@@ -165,8 +164,8 @@ describe("report send deadline and retryable responses", () => {
       { preconnect(): void {} }
     );
 
-    const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+    const waiting = runReportCommand(
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -175,6 +174,8 @@ describe("report send deadline and retryable responses", () => {
       io
     );
 
+    await clock.expire();
+    const code = await waiting;
     expect(code).toBe(0);
     expect(callCount).toBe(1);
     const errText = stderr.join("");
@@ -193,11 +194,13 @@ describe("report send deadline and retryable responses", () => {
     writeStartedTask(dir);
     let callCount = 0;
     const { io, stdout, stderr } = collectIo();
-    Object.assign(io, { reportTimeoutMs: 50 });
+    const clock = sendClock();
+    io.timerImpl = clock.timer;
     io.fetchImpl = Object.assign(
       async (_input: RequestInfo | URL, init?: RequestInit) => {
         callCount++;
         const signal = init?.signal;
+        clock.blocked(signal);
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
@@ -224,8 +227,8 @@ describe("report send deadline and retryable responses", () => {
       { preconnect(): void {} }
     );
 
-    const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+    const waiting = runReportCommand(
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -234,6 +237,8 @@ describe("report send deadline and retryable responses", () => {
       io
     );
 
+    await clock.expire();
+    const code = await waiting;
     expect(code).toBe(0);
     expect(callCount).toBe(1);
     const errText = stderr.join("");
@@ -268,7 +273,7 @@ describe("report send deadline and retryable responses", () => {
     );
 
     await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -301,7 +306,7 @@ describe("report send deadline and retryable responses", () => {
     );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -315,150 +320,6 @@ describe("report send deadline and retryable responses", () => {
     expect(json.saved).toBe(true);
     expect(json.sent).toBe(true);
     expect(json.status).toBeUndefined();
-  });
-});
-
-describe("gitLsRemote streaming (PATH-stub synthetic)", () => {
-  function makeGitStub(opts: { stdout: string; exit: number }): string {
-    const binDir = join(tempDir(), "bin");
-    mkdirSync(binDir, { recursive: true });
-    const dataFile = join(binDir, "git-data.bin");
-    writeFileSync(dataFile, opts.stdout);
-    const script = join(binDir, "git");
-    writeFileSync(
-      script,
-      `${["#!/bin/sh", `cat "${dataFile}"`, `exit ${opts.exit}`].join("\n")}\n`
-    );
-    chmodSync(script, 0o755);
-    return binDir;
-  }
-
-  function syntheticLsRemote(count: number, targetSha?: string, targetIndex?: number): string {
-    const lines: string[] = [];
-    for (let i = 0; i < count; i++) {
-      const sha =
-        targetSha !== undefined && targetIndex !== undefined && i === targetIndex
-          ? targetSha
-          : `${String(i).padStart(8, "0")}${"0".repeat(32)}`;
-      lines.push(`${sha}\trefs/heads/branch-${String(i).padStart(6, "0")}`);
-    }
-    return `${lines.join("\n")}\n`;
-  }
-
-  const stubPull =
-    (meta: PullRequestMeta | "not_found" | "error"): QueryPullRequest =>
-    async () =>
-      meta;
-
-  test("output above 5,121,698 bytes: sole late match found", async () => {
-    const targetSha = "a".repeat(40);
-    const data = syntheticLsRemote(78000, targetSha, 77999);
-    expect(Buffer.byteLength(data)).toBeGreaterThan(5_121_698);
-    const binDir = makeGitStub({ stdout: data, exit: 0 });
-    const origPath = process.env["PATH"];
-    try {
-      process.env["PATH"] = `${binDir}:${origPath}`;
-      const qp = stubPull("not_found");
-      expect(await checkCommitPushed("unused", "test/repo", 1, targetSha, qp)).toBe("pushed");
-    } finally {
-      process.env["PATH"] = origPath;
-    }
-  });
-
-  test("true miss over same large output: returns not_found", async () => {
-    const data = syntheticLsRemote(78000);
-    expect(Buffer.byteLength(data)).toBeGreaterThan(5_121_698);
-    const binDir = makeGitStub({ stdout: data, exit: 0 });
-    const origPath = process.env["PATH"];
-    try {
-      process.env["PATH"] = `${binDir}:${origPath}`;
-      const qp = stubPull("not_found");
-      expect(await checkCommitPushed("unused", "test/repo", 1, "f".repeat(40), qp)).toBe(
-        "not_found"
-      );
-    } finally {
-      process.env["PATH"] = origPath;
-    }
-  });
-
-  test("split record: final line without trailing newline matched", async () => {
-    const targetSha = "b".repeat(40);
-    const data = `${"0".repeat(40)}\trefs/heads/a\n${targetSha}\trefs/heads/z`;
-    const binDir = makeGitStub({ stdout: data, exit: 0 });
-    const origPath = process.env["PATH"];
-    try {
-      process.env["PATH"] = `${binDir}:${origPath}`;
-      const qp = stubPull("not_found");
-      expect(await checkCommitPushed("unused", "test/repo", 1, targetSha, qp)).toBe("pushed");
-    } finally {
-      process.env["PATH"] = origPath;
-    }
-  });
-
-  test("split record: chunk boundary inside SHA — fed through production matcher", () => {
-    const targetSha = "d".repeat(40);
-    const line1 = `${"0".repeat(40)}\trefs/heads/first\n`;
-    const line2Full = `${targetSha}\trefs/heads/second\n`;
-    const chunk1 = line1 + line2Full.slice(0, 20);
-    const chunk2 = line2Full.slice(20);
-
-    const matcher = new StreamingCommitMatcher(targetSha);
-    matcher.feed(chunk1);
-    expect(matcher.found).toBe(false);
-    matcher.feed(chunk2);
-    expect(matcher.found).toBe(true);
-  });
-
-  test("nonzero exit after data: returns unreachable", async () => {
-    const targetSha = "c".repeat(40);
-    const data = syntheticLsRemote(10, targetSha, 5);
-    const binDir = makeGitStub({ stdout: data, exit: 128 });
-    const origPath = process.env["PATH"];
-    try {
-      process.env["PATH"] = `${binDir}:${origPath}`;
-      const qp = stubPull("not_found");
-      expect(await checkCommitPushed("unused", "test/repo", 1, targetSha, qp)).toBe("unreachable");
-    } finally {
-      process.env["PATH"] = origPath;
-    }
-  });
-
-  test("controlled timeout: returns unreachable", async () => {
-    const binDir = join(tempDir(), "bin");
-    mkdirSync(binDir, { recursive: true });
-    const script = join(binDir, "git");
-    writeFileSync(script, "#!/bin/sh\nexec sleep 300\n");
-    chmodSync(script, 0o755);
-    const origPath = process.env["PATH"];
-    try {
-      process.env["PATH"] = `${binDir}:${origPath}`;
-      jest.useFakeTimers();
-      const qp = stubPull("not_found");
-      const result = checkCommitPushed("unused", "test/repo", 1, "d".repeat(40), qp);
-      jest.advanceTimersByTime(14_999);
-      await Promise.resolve();
-      expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
-      jest.advanceTimersByTime(1);
-      expect(await result).toBe("unreachable");
-    } finally {
-      jest.useRealTimers();
-      process.env["PATH"] = origPath;
-    }
-  });
-
-  test("unreachable: child spawn error from missing executable", async () => {
-    const emptyBinDir = join(tempDir(), "empty-bin");
-    mkdirSync(emptyBinDir, { recursive: true });
-    const origPath = process.env["PATH"];
-    try {
-      process.env["PATH"] = emptyBinDir;
-      const qp = stubPull("not_found");
-      expect(await checkCommitPushed("unused", "test/repo", 1, "a".repeat(40), qp)).toBe(
-        "unreachable"
-      );
-    } finally {
-      process.env["PATH"] = origPath;
-    }
   });
 });
 
@@ -577,7 +438,7 @@ describe("report no-echo error detail on any status", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -614,7 +475,7 @@ describe("report no-echo error detail on any status", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -650,7 +511,7 @@ describe("report no-echo error detail on any status", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -676,7 +537,7 @@ describe("report no-echo error detail on any status", () => {
     io.fetchImpl = async () => new Response("Bad Gateway", { status: 502 });
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -706,7 +567,7 @@ describe("report no-echo error detail on any status", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -747,7 +608,6 @@ describe("no secret leakage during credential failure", () => {
       body: "{}",
       savedDir: tempDir(),
       config: { url: "http://127.0.0.1:1", credential } as never,
-      timeoutMs: 5_000,
       fetchImpl() {
         fetchCalled++;
         throw new Error("unexpected fetch");
@@ -763,6 +623,7 @@ describe("no secret leakage during credential failure", () => {
   });
 
   test("credential blocked until signal abort does not leak secret", async () => {
+    const clock = sendClock();
     const canary = `xdp_blocked_secret_${Date.now()}`;
     let headersCalled = 0;
     let fetchCalled = 0;
@@ -773,6 +634,7 @@ describe("no secret leakage during credential failure", () => {
       },
       async headers(_method: string, _url: string, _body: unknown, signal?: AbortSignal) {
         headersCalled++;
+        clock.blocked(signal);
         if (!signal) throw new Error("signal not passed");
         await new Promise<void>((resolve) =>
           signal.addEventListener("abort", () => resolve(), { once: true })
@@ -782,20 +644,22 @@ describe("no secret leakage during credential failure", () => {
       },
     };
 
-    const result = await sendToDispatch({
+    const waiting = sendToDispatch({
       method: "PUT",
       path: "/api/v2/test",
       key: "test-key",
       body: "{}",
       savedDir: tempDir(),
       config: { url: "http://127.0.0.1:1", credential } as never,
-      timeoutMs: 25,
+      timerImpl: clock.timer,
       fetchImpl() {
         fetchCalled++;
         throw new Error("unexpected fetch");
       },
     });
 
+    await clock.expire();
+    const result = await waiting;
     expect(result.kind).toBe("no-answer");
     if (result.kind !== "no-answer") throw new Error("narrowing");
     expect(result.detail).not.toContain(canary);
@@ -803,76 +667,5 @@ describe("no secret leakage during credential failure", () => {
     expect(sawAbort).toBe(true);
     expect(headersCalled).toBe(1);
     expect(fetchCalled).toBe(0);
-  });
-});
-
-describe("report saved_at is captured after push check", () => {
-  test("saved_at uses the clock after the merged-head lookup completes", async () => {
-    const dir = tempDir();
-    const targetSha = "e".repeat(40);
-
-    const binDir = join(tempDir(), "bin");
-    mkdirSync(binDir, { recursive: true });
-    const gitScript = join(binDir, "git");
-    writeFileSync(
-      gitScript,
-      `${["#!/bin/sh", `printf '%s\\trefs/heads/main\\n' '${"0".repeat(40)}'`, "exit 0"].join("\n")}\n`
-    );
-    chmodSync(gitScript, 0o755);
-
-    const { socketPath } = mockLauncherSocket(dir);
-    writeStartedTask(dir);
-
-    let lookupDone = "";
-    const { io } = collectIo();
-    (io as Record<string, unknown>)["resolveGitRemote"] = () => "unused";
-    (io as Record<string, unknown>)["queryPullRequest"] = async () => {
-      setSystemTime(new Date(Date.now() + 1_000));
-      lookupDone = new Date().toISOString();
-      return { merged: true, head_sha: targetSha };
-    };
-    io.fetchImpl = async (_input: RequestInfo | URL, init?: RequestInit) =>
-      echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
-
-    const origPath = process.env["PATH"];
-    try {
-      process.env["PATH"] = `${binDir}:${origPath}`;
-      const code = await runReportCommand(
-        [
-          "--body",
-          JSON.stringify({
-            outcome: "completed",
-            commit: targetSha,
-            pull_request: { repository: "test/repo", number: 1 },
-          }),
-        ],
-        {
-          [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-          DISPATCH_URL: "http://localhost:9999",
-          DISPATCH_TOKEN: "tok",
-        },
-        io
-      );
-
-      expect(code).toBe(0);
-      expect(lookupDone).not.toBe("");
-
-      const savedFiles = readdirSync(dir).filter(
-        (f) =>
-          f.endsWith(".json") &&
-          !f.endsWith(".answer.json") &&
-          !f.endsWith(".lock") &&
-          f !== "launcher.sock" &&
-          f !== "task.json"
-      );
-      expect(savedFiles.length).toBeGreaterThanOrEqual(1);
-      const savedContent = JSON.parse(readFileSync(join(dir, savedFiles[0]), "utf8"));
-      const savedAt = savedContent.saved_at;
-      expect(typeof savedAt).toBe("string");
-      expect(savedAt).toBe(lookupDone);
-    } finally {
-      setSystemTime();
-      process.env["PATH"] = origPath;
-    }
   });
 });
