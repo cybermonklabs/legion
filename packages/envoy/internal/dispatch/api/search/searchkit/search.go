@@ -1866,7 +1866,6 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	outcome := func(err error) string { return searchOutcome(ctx, SearchFailed(ctx, SearchEndedAt(err, bound))) }
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
-	broadened := false
 	var read searchBM25Read
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
@@ -1880,7 +1879,6 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
 		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
-		broadened = read.broadened
 	}
 	pageStarted := clock.Now()
 	rows, err := querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
@@ -1896,7 +1894,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	if err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
-	response.Query.Broadened = broadened
+	response.Query.Broadened, response.Query.WordsLeftOut = read.broadened, read.engine.leftOut
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
@@ -2083,7 +2081,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
-	response.Query.Broadened = read.broadened
+	response.Query.Broadened, response.Query.WordsLeftOut = read.broadened, read.engine.leftOut
 	s.Hooks.AfterSearchScan(response)
 	if meaning && queue != nil {
 		queue.markMoved(ctx, tx)
