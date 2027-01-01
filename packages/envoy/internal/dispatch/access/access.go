@@ -586,7 +586,7 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 		Broker: actor.Credential.Session != "",
 		Agent:  readsAsAgent(actor),
 		Listed: actor.Credential.Projects,
-		Lost:   actor.Credential.LostProjects,
+		Lost:   actor.Credential.LostEveryProject(),
 	}
 	login := ""
 	switch {
@@ -688,7 +688,7 @@ func ResolvesAlike(a, b model.Actor) bool {
 	}
 	ofA, _ := DaemonProject(a.Credential)
 	ofB, _ := DaemonProject(b.Credential)
-	return slices.Equal(a.Credential.Projects, b.Credential.Projects) && a.Credential.LostProjects == b.Credential.LostProjects &&
+	return slices.Equal(a.Credential.Projects, b.Credential.Projects) && a.Credential.LostEveryProject() == b.Credential.LostEveryProject() &&
 		(a.Credential.Session == "") == (b.Credential.Session == "") && ofA == ofB
 }
 

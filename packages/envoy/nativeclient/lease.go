@@ -175,6 +175,7 @@ type leaseCall struct {
 	epoch, seen          uint64
 	word                 uint64
 	cause                uint64
+	isSlow               bool
 }
 
 type leaseTry struct {

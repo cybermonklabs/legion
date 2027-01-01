@@ -162,7 +162,7 @@ func (r *versionNewsLive) a1() {
 	r.awaitSteps(tree, "both rows of "+key+" registered and waiting", func(views map[record.DesignStep]api.GatedStepView) bool {
 		return len(views) == 2 && views[record.DesignStepCriteria].Status == api.GatedStepWaiting && views[record.DesignStepSpec].Status == api.GatedStepWaiting
 	})
-	r.held("register_gate took criteria and then spec under root-issues, and both rows wait on the person")
+	r.held("the registration facts of criteria and then spec applied under root-issues, and both rows wait on the person")
 	r.approve(tree.spec, 1)
 	views := r.awaitSteps(tree, "both rows of "+key+" approved", func(views map[record.DesignStep]api.GatedStepView) bool {
 		return views[record.DesignStepCriteria].Status == api.GatedStepApproved && views[record.DesignStepSpec].Status == api.GatedStepApproved
