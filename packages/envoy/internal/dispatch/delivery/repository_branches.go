@@ -54,7 +54,7 @@ const repositoryBranchesQuery = `
 	order by read.due desc, coalesce(retry.retry_at, case when not id.missing then b.read_at end) nulls first, repositories.repo`
 
 func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
-	pass, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
+	pass, cancel := context.WithTimeout(store.WithBackgroundPass(ctx), repositoryBranchPassLimit)
 	defer cancel()
 	return refreshRepositoryBranchesIn(ctx, pass, pool, broker, client, repository)
 }
@@ -225,7 +225,7 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 	// The branch decides which merges deliver, for issues that a request which learns it does not see, too.
 	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
 	defer cancel()
-	return inRepositoryBranchWrite(ctx, pool, broker, repo, func(tx pgx.Tx) ([]model.Event, error) {
+	return inRepositoryBranchWrite(ctx, pool, broker, repo, func(ctx context.Context, tx pgx.Tx, most int) ([]model.Event, error) {
 		var changed, windowChanged bool
 		if err := tx.QueryRow(ctx, recordRepositoryBranchQuery, repo, branch, readAt).Scan(&changed); err != nil {
 			return nil, err
@@ -242,25 +242,31 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 		if _, err := tx.Exec(ctx, `update repository_default_branches set corrections_after = 0 where repo = lower($1)`, repo); err != nil {
 			return nil, err
 		}
-		corrected, _, err := correctFinalizedBatch(ctx, tx, broker, repo)
+		corrected, _, err := correctFinalizedBatch(ctx, tx, broker, repo, most)
 		return corrected, err
 	})
 }
 
-func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string, write func(pgx.Tx) ([]model.Event, error)) error {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: strings.ToLower(repo)}); err != nil {
-		return err
-	}
-	written, err := write(tx)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
+func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string,
+	write func(ctx context.Context, tx pgx.Tx, most int) ([]model.Event, error),
+) error {
+	lock := store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: strings.ToLower(repo)}
+	var written []model.Event
+	if err := pool.InBackground(ctx, store.BackgroundStep{
+		Name: "repository-branch", Subject: lock.Arg, Hold: repositoryBranchWriteLimit,
+		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			if err := store.LockAdvisory(ctx, tx, lock); err != nil {
+				return err
+			}
+			written, err = write(ctx, tx, most)
+			return err
+		},
+		Work: func(context.Context, pgx.Tx) error { return nil },
+	}); err != nil {
 		return err
 	}
 	broker.Publish(written...)
@@ -279,8 +285,8 @@ func correctFinalizedPullRequests(ctx context.Context, pool *store.Pool, broker 
 		return fmt.Errorf("read whether %s owes corrections: %w", repo, err)
 	}
 	for batches := 0; owed; batches++ {
-		if err := inRepositoryBranchWrite(ctx, pool, broker, repo, func(tx pgx.Tx) (corrected []model.Event, err error) {
-			corrected, owed, err = correctFinalizedBatch(ctx, tx, broker, repo)
+		if err := inRepositoryBranchWrite(ctx, pool, broker, repo, func(ctx context.Context, tx pgx.Tx, most int) (corrected []model.Event, err error) {
+			corrected, owed, err = correctFinalizedBatch(ctx, tx, broker, repo, most)
 			return corrected, err
 		}); err != nil {
 			if batches > 0 && ctx.Err() != nil {
@@ -311,9 +317,13 @@ const nextCorrections = `
 	)
 	select after, coalesce(until, after), more from place`
 
-func correctFinalizedBatch(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string) (corrected []model.Event, more bool, err error) {
+func correctFinalizedBatch(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, most int) (corrected []model.Event, more bool, err error) {
+	limit := repositoryBranchCorrectionBatch
+	if most > 0 {
+		limit = min(limit, most)
+	}
 	var after, until int
-	err = tx.QueryRow(ctx, nextCorrections, repo, repositoryBranchCorrectionBatch).Scan(&after, &until, &more)
+	err = tx.QueryRow(ctx, nextCorrections, repo, limit).Scan(&after, &until, &more)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}

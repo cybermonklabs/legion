@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -676,7 +677,7 @@ func (failed *failedCommit) step(ctx context.Context, tx pgx.Tx) error {
 
 type keyedServers struct {
 	tour    *testserver.RouteTour
-	callers *callerWorld
+	callers *callerfixture.CallerWorld
 	reads   map[*store.Store]*keyedReads
 }
 
@@ -715,7 +716,7 @@ func keyedInputs(t *testing.T, routes []core.ApiRouteForTest, sides ...*keyedSer
 			steps[step.Route()] = append(steps[step.Route()], step)
 		}
 	}
-	written, shared, answers := callerWrites(), callerTourWrites(testserver.TourSteps()), readCallerAnswers(t).byRow(t)
+	written, shared, answers := callerfixture.CallerWrites(), callerfixture.CallerTourWrites(testserver.TourSteps()), readCallerAnswers(t).byRow(t)
 	inputs := map[string][]keyedInput{}
 	for _, route := range routes {
 		name := apptest.RouteName(route)
@@ -783,23 +784,23 @@ func keyedTourInput(route core.ApiRouteForTest, step testserver.TourStep) keyedI
 	}
 }
 
-func keyedCallerInput(route core.ApiRouteForTest, write callerRequest, answers map[callerRow]callerAnswer) keyedInput {
-	mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
-	server := callerServer{public: true}
-	callers := capturedCallers()
-	caller := callers[slices.IndexFunc(callers, func(kind capturedCaller) bool { return kind.id == "cookie" })]
+func keyedCallerInput(route core.ApiRouteForTest, write callerfixture.CallerRequest, answers map[callerRow]callerAnswer) keyedInput {
+	mount := callerfixture.CallerMount{Method: route.Method, Pattern: route.Pattern, Route: route}
+	server := callerfixture.CallerServer{Public: true}
+	callers := callerfixture.CapturedCallers()
+	caller := callers[slices.IndexFunc(callers, func(kind callerfixture.CapturedCaller) bool { return kind.Id == "cookie" })]
 	for _, kind := range callers {
-		row := callerRow{mount.pattern, mount.method, callerSetting(server.hooks), server.issueCreateScopeSetting(), server.projectsSetting(), kind.id}
-		if answers[row].Reply().succeeded() {
+		row := callerRow{mount.Pattern, mount.Method, callerfixture.CallerSetting(server.Hooks), callerServerIssueCreateScopeSetting(server), callerServerProjectsSetting(server), kind.Id}
+		if callerReplySucceeded(answers[row].Reply()) {
 			caller = kind
 			break
 		}
 	}
 	return keyedInput{
-		name: "the callerWrites request as " + caller.id,
+		name: "the callerWrites request as " + caller.Id,
 		open: func(t *testing.T, servers *keyedServers) {
 			if servers.callers == nil {
-				servers.callers = newCallerWrites(t, server, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+				servers.callers = callerfixture.NewCallerWrites(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
 			}
 		},
 		make: func(t *testing.T, servers *keyedServers) keyedCall {
@@ -807,38 +808,38 @@ func keyedCallerInput(route core.ApiRouteForTest, write callerRequest, answers m
 			world := servers.callers
 			built := write(t, world, mount)(t)
 			tie, writer, person := "", "", "alice"
-			switch caller.id {
+			switch caller.Id {
 			case "session-own":
-				writer = cmp.Or(built.target.session, world.session)
+				writer = cmp.Or(built.Target.Session, world.Session)
 				tie = writer + " alice"
 			case "shared":
-				writer = world.tour.WriterSession(testserver.TourRequest{Body: built.send.withBearerActor(world.session).body})
+				writer = world.Tour.WriterSession(testserver.TourRequest{Body: built.Send.WithBearerActor(world.Session).Body})
 			case "session-other":
-				writer = callerOtherSession
+				writer = callerfixture.CallerOtherSession
 				tie = writer + " alice"
 			case "service-only":
-				writer = callerMachineSession
+				writer = callerfixture.CallerMachineSession
 			case "job":
-				writer = callerJobSession
+				writer = callerfixture.CallerJobSession
 			case "account-entry":
-				writer = callerAccountSession
+				writer = callerfixture.CallerAccountSession
 			case "results":
-				writer = callerResultsSession
+				writer = callerfixture.CallerResultsSession
 			case "restricted":
-				person = callerRestricted
+				person = callerfixture.CallerRestricted
 			case "outsider":
-				person = callerOutsider
+				person = callerfixture.CallerOutsider
 			case "session-none":
 			default:
-				if caller.credential == core.AuthBrokerTokenForTest {
-					t.Fatalf("the walk sends %s as the caller %s: name that caller's session here", route.Method+" "+route.Pattern, caller.id)
+				if caller.Credential == core.AuthBrokerTokenForTest {
+					t.Fatalf("the walk sends %s as the caller %s: name that caller's session here", route.Method+" "+route.Pattern, caller.Id)
 				}
 			}
 			return keyedCall{
-				tour: world.tour, tie: tie, writer: writer, approver: person,
-				reads:   servers.readsOf(world.tour.Database),
-				log:     keyedRewriteLogOf(t, world.tour, route, keyedPathID(built.send.target), person),
-				request: func(t *testing.T) *http.Request { return caller.present(t, world, built.send, built.target) },
+				tour: world.Tour, tie: tie, writer: writer, approver: person,
+				reads:   servers.readsOf(world.Tour.Database),
+				log:     keyedRewriteLogOf(t, world.Tour, route, keyedPathID(built.Send.Target), person),
+				request: func(t *testing.T) *http.Request { return caller.Present(t, world, built.Send, built.Target) },
 			}
 		},
 	}
@@ -848,7 +849,7 @@ func (call keyedCall) succeeded(answer *httptest.ResponseRecorder) bool {
 	if call.status != 0 {
 		return answer.Code == call.status
 	}
-	return callerReply{status: answer.Code}.succeeded()
+	return callerReplySucceeded(callerfixture.CallerReply{Status: answer.Code})
 }
 
 func (call keyedCall) Want() string {
