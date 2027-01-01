@@ -62,7 +62,7 @@
     }
   },
   "plan_review_approved": {
-    "id": 6,
+    "id": 5,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
@@ -91,7 +91,7 @@
     }
   },
   "changes_requested": {
-    "id": 8,
+    "id": 7,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
@@ -153,7 +153,7 @@
     }
   },
   "draft_created": {
-    "id": 10,
+    "id": 9,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
