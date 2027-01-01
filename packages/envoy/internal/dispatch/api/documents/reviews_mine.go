@@ -178,7 +178,10 @@ func myReviewsAtCut(where, root string) string {
 	const direct = `(review.ask_id is null and review.kind = 'person'
 		and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1)`
 	return `with eligible as materialized (
-   select review.*, ar.project_key, ar.slug, ar.name, ar.issue_key,
+   select review.id, review.artifact_id, review.version, review.state, review.kind,
+          review.carries_version, review.actor, review.reason, review.ask_id,
+          review.content_sha256, review.content_sha256_source, review.parent_issue_key,
+          ar.project_key, ar.slug, ar.name, ar.issue_key,
           ` + myReviewAtCut + ` as at, e.id as event_id,
           case when review.kind = 'parent_owner'
                then user_threads_login(coalesce(child.assignee, p.default_assignee)) = $1
