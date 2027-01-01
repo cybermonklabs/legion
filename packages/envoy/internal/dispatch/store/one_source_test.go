@@ -51,7 +51,7 @@ func statedColumns() map[string]columnsOfTable {
 			columnRowAccess: "project_key",
 		}},
 		"going_requests": {derivation: "going_request_copies", columns: map[string]string{
-			columnOnlyHere: "id cancelled_at",
+			columnOnlyHere: "id cancelled_at lease_ends_at",
 			columnDerived:  "author project",
 			columnGoes:     "words created_at ends_at card_person",
 			columnLater:    "asked_by",

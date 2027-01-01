@@ -44,7 +44,7 @@ var UnmarkedGates = []string{
 	"from agent_read_tokens where id = $1 and owner = $2",
 	"r.author_login = $2",
 	"from browser_principals b",
-	"select author, now() < (select lease.ends_at from going_requests lease where",
+	"select author, now() < (select coalesce(lease.lease_ends_at, node.ends_at) from going_requests lease",
 	"from going_plan_landings where run_id = $1::uuid and (plan, row) in",
 	"select project_key from issues where key = $1",
 	"repeated_observations",

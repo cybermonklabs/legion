@@ -177,15 +177,15 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 	}
 	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the write of a command run's approved row")
-	var sights goingplan.Sights
-	if goingplan.IsCall(request.Tool) && !Of(a.S).goingKeptCall(request.Arguments) {
-		sights = a.goingRowSights(ctx, request)
-	}
 	release, err := Of(a.S).serializeGoingWrites(ctx, request.Run)
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	defer release()
+	var sights goingplan.Sights
+	if goingplan.IsCall(request.Tool) && !Of(a.S).goingKeptCall(request.Arguments) {
+		sights = a.goingRowSights(ctx, request)
+	}
 	pool := a.S.Deps.Store.Pool
 	caller, refused := a.authorizeCallOn(ctx, pool, request, false)
 	if refused != nil {
@@ -321,6 +321,17 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if len(calls) != 1 {
 		return denied("the approved row no longer translates to one route")
 	}
+	moved := func() *apirefusal.AgentRefusal {
+		reader, err := Of(a.S).GoingPlanReader(ctx, pool, caller.Actor)
+		if err != nil {
+			return nil
+		}
+		fresh, err := reader.Observe(ctx, row.Change())
+		if err != nil || goingplan.SameSinceShown(row, fresh, *plan, landings) {
+			return nil
+		}
+		return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
+	}
 	if goingplan.IsCall(row.Tool) && !row.Kept() {
 		resolved.Observation = before
 		if !goingplan.SameValue(resolved.Arguments, row.Arguments) {
@@ -334,7 +345,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if worded {
 			guard = a.goingWordsGuard(caller.Actor, request.Run)
 		}
-		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, call, backend.Lookups, busy, guard)
+		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, call, backend.Lookups, busy, guard, moved)
 	}
 	mutation := &core.GoingRouteMutation{Item: row.Item, Fields: row.Fields, Made: slices.Collect(maps.Values(created))}
 	if row.Issue != "" {
@@ -467,6 +478,11 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return refusedAs(apicode.AgentCallFailed)
 	case !try.final && answer.Status >= 500:
 		return none, GoingAgentRefusal(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
+	}
+	if answer.Status == http.StatusConflict {
+		if refusal := moved(); refusal != nil {
+			return none, refusal
+		}
 	}
 	told := GoingAnswerMessage(code, answer)
 	if !named && answer.Status >= 500 {

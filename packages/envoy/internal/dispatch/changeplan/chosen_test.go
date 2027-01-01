@@ -124,10 +124,10 @@ func TestACommentOnThePageIssueIsPlannedAsItsRouteWithTheWordsTheWriterWrote(t *
 	if outcome.Proposal.Summary != "Comment on DEMO-1" {
 		t.Errorf("summary = %q, want the row's words and the issue", outcome.Proposal.Summary)
 	}
-	if len(*source.asked) != 2 {
-		t.Fatalf("%d decisions; want the write, then the comment's values", len(*source.asked))
+	if len(*source.asked) != 3 {
+		t.Fatalf("%d decisions; want the write, the further changes, then the comment's values", len(*source.asked))
 	}
-	key := (*source.asked)[1]["path:key"]
+	key := (*source.asked)[2]["path:key"]
 	if got := offered(t, key); !same(got, "DEMO-1", none) || !strings.Contains(key.Instructions, "Comment on an issue") {
 		t.Errorf("the issue choice offers %v and says %q; want the page's issue and none, for the comment", got, key.Instructions)
 	}
@@ -157,7 +157,7 @@ func TestAnEnumMemberIsChosenAmongTheValuesItsSchemaAllows(t *testing.T) {
 	if want := []string{`POST DEMO-1/comments {"body":"` + commentSaid + `","visibility":"author"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
-	if got := offered(t, (*source.asked)[1]["value:visibility"]); !same(got, "author", "project") {
+	if got := offered(t, (*source.asked)[2]["value:visibility"]); !same(got, "author", "project") {
 		t.Errorf("the visibility choice offers %v; want the values its schema allows", got)
 	}
 	for name, tc := range map[string]struct {
@@ -198,7 +198,7 @@ func TestAWriteWhoseIssueTheWordsDoNotSettleAsksForIt(t *testing.T) {
 			if tc.reads == nil {
 				return
 			}
-			if got := offered(t, (*source.asked)[2]["path:key"]); !same(got, "DEMO-1", "DEMO-2", none) {
+			if got := offered(t, (*source.asked)[3]["path:key"]); !same(got, "DEMO-1", "DEMO-2", none) {
 				t.Errorf("the issue choice offers %v; want the issues the person may read, and none", got)
 			}
 		})

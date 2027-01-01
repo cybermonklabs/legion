@@ -160,12 +160,44 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		return shown, err
 	}
 	pattern, record, err := callTarget(ctx, lookups, operation, values)
+	if errors.Is(err, errPastPages) {
+		shown.Also, err = pastPagesWords, nil
+	}
 	nameValues(&shown, lookups, operation, pattern, record)
 	nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
+	if err == nil && record != nil && pattern == operation.Pattern {
+		shown.Before, err = shownMembers(lookups, pattern, call, record)
+	}
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
 	}
 	return shown, err
+}
+
+// shownMembers is what a call row shows of the record its own path reads and its call writes: the
+// member the record is called by and each member the call writes, as the record holds them. An
+// approval and the write compare it with the record again.
+func shownMembers(lookups Lookups, pattern string, call goingapi.Call, record json.RawMessage) (json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	var item map[string]any
+	if json.Unmarshal(record, &members) != nil || json.Unmarshal(record, &item) != nil {
+		return json.RawMessage("null"), nil
+	}
+	names := slices.Collect(maps.Keys(call.Body))
+	if lists := lookups.Catalogue.Lists(pattern); len(lists) != 0 {
+		label, _, _ := strings.Cut(goingapi.LabelOf(lists[0], item), ".")
+		names = append(names, label)
+	}
+	shown := make(map[string]json.RawMessage, len(names))
+	for _, name := range names {
+		if value, held := members[name]; held {
+			shown[name] = value
+		}
+	}
+	if len(shown) == 0 {
+		return json.RawMessage("null"), nil
+	}
+	return json.Marshal(shown)
 }
 
 func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operation, pattern string, record json.RawMessage) {
@@ -356,12 +388,17 @@ func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMess
 var ErrUnread = errors.New("the record could not be read")
 
 func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
-	_, _, err := callTarget(ctx, lookups, operation, values)
-	return err
+	if _, _, err := callTarget(ctx, lookups, operation, values); !errors.Is(err, errPastPages) {
+		return err
+	}
+	return nil
 }
 
 func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (string, json.RawMessage, error) {
 	read, found := nearestRead(lookups.Catalogue, operation.Pattern)
+	if lists := lookups.Catalogue.Lists(operation.Pattern); len(lists) != 0 && (!found || read.Pattern != operation.Pattern) {
+		return listedTarget(ctx, lookups, lists[0], operation.Pattern, values)
+	}
 	if !found {
 		return "", nil, nil
 	}
@@ -372,6 +409,41 @@ func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operati
 	record, _, err := readTarget(ctx, lookups, path)
 	return read.Pattern, record, err
 }
+
+// listedTarget is the record at pattern whose only read is list, which names its records by that
+// pattern: the item of the list, read page by page (listedRecords), whose member named by the
+// pattern's last placeholder holds that placeholder's value. A record in no page of the whole list
+// is refused as a record its read does not answer. A record past the pages read is unknown
+// (errPastPages): the row shows nothing of it, says so (pastPagesWords), and its write alone
+// judges it.
+func listedTarget(ctx context.Context, lookups Lookups, list goingapi.Operation, pattern string, values map[string]string) (string, json.RawMessage, error) {
+	path, err := goingapi.Path(list.Pattern, values)
+	if err != nil {
+		return "", nil, nil
+	}
+	records, _, whole, err := listedRecords(ctx, lookups, list, path, nil)
+	if err != nil {
+		return pattern, nil, err
+	}
+	name := strings.Trim(pattern[strings.LastIndex(pattern, "/")+1:], "{}")
+	id, err := url.PathUnescape(values[name])
+	if err != nil {
+		id = values[name]
+	}
+	record, held := goingapi.RecordOf(list, records, id)
+	switch {
+	case held:
+		shown, err := json.Marshal(record)
+		return pattern, shown, err
+	case whole:
+		return pattern, nil, refusal("the target does not exist or is not available to this person")
+	}
+	return pattern, nil, errPastPages
+}
+
+var errPastPages = errors.New("the record lies past the pages of its list that were read")
+
+const pastPagesWords = "Dispatch could not read what this changes: the list is longer than it reads."
 
 func nearestRead(catalogue *goingapi.Catalogue, pattern string) (goingapi.Operation, bool) {
 	var best goingapi.Operation
@@ -582,7 +654,7 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 	}
 	for _, landing := range landings {
 		effect := landing.Effect
-		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || effect.Item != row.Item {
+		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || !segmentPrefix(row.Item, effect.Item) {
 			continue
 		}
 		for member, value := range effect.After {
