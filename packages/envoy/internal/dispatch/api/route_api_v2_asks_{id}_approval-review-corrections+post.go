@@ -37,16 +37,21 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		HidesRow: func(id string) error { return askroutes.NoAsk(id) },
 		IDs:      &core.IDRoute{Kind: "ask", NotFound: apicode.AskNotFound},
 		Description: "Correct an answered approval request as the person who gave its current answer. " +
+			"Token callers must name their worker session in actor. Browser callers may omit actor. " +
 			"Give its expected_answer_at and expected_edited_at, using null for a request that was never edited. " +
 			"Name every document exactly once with its artifact_id, settled version and the ID of its current review in expected_review_id. " +
 			"Every current review must belong to this approval request. " +
 			"Send state approved or changes_requested. A request for changes needs a reason. " +
 			"A moved answer, edited request, changed document set, superseding review, newer version or stored edit after settlement returns 409. " +
+			"A full write queue returns 429 EDIT_QUEUE_FULL and Retry-After. It saves nothing. " +
 			"Approval applies The Spec's form checks. Returns 201 with the replacement answer and every new review, written in one transaction.",
 		Handler: (&server{Server: s}).correctClosedApproval, Resource: "approval-review-corrections", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: approvalReviewCorrectionInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: approvalReviewCorrectionResponse{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}}},
+			Refusals: []core.RouteAnswer{
+				{Status: http.StatusConflict, Body: core.SpecFormError{}},
+				{Status: http.StatusTooManyRequests},
+			}},
 		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
 			core.ActingSessionMismatchRefusal, core.ValuePastBoundRefusal, core.ReasonMissingRefusal, documentkit.SpecFormBrokenRefusal,
 			apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview},
@@ -70,7 +75,7 @@ type approvalReviewCorrectionInput struct {
 	Documents        []approvalCorrectionDocument `json:"documents" required:"true" nullable:"false"`
 	State            string                       `json:"state" required:"true" enum:"approved,changes_requested"`
 	Reason           *string                      `json:"reason"`
-	Actor            model.Actor                  `json:"actor" required:"true"`
+	Actor            *model.Actor                 `json:"actor"`
 }
 
 type approvalCorrectionDocument struct {
@@ -89,16 +94,16 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireReadV2(w, r, id, askroutes.NoAsk(id), core.ProjectPathAskForAPI) {
 		return
 	}
-	credential, ok := s.AdmittedCredential(w, r)
+	caller, browser, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	if err := askroutes.RefusePersonPod(credential, "correcting an approval"); err != nil {
+	if err := askroutes.RefusePersonPod(caller.Credential, "correcting an approval"); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	input := core.V2Body[approvalReviewCorrectionInput](r)
-	if input.Actor.Kind != "session" || strings.TrimSpace(input.Actor.ID) == "" {
+	if (!browser || input.Actor != nil) && (input.Actor == nil || input.Actor.Kind != "session" || strings.TrimSpace(input.Actor.ID) == "") {
 		core.WriteError(w, r, apicode.InvalidReview, "actor must name the worker session")
 		return
 	}
@@ -106,9 +111,11 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	actor, ok = s.ActSessionFromBody(w, r, actor, &input.Actor)
-	if !ok {
-		return
+	if !browser {
+		actor, ok = s.ActSessionFromBody(w, r, actor, input.Actor)
+		if !ok {
+			return
+		}
 	}
 	if input.ExpectedAnswerAt == nil {
 		core.WriteError(w, r, apicode.InvalidAnswer, "expected_answer_at must name the current answer's RFC3339 timestamp")
@@ -156,7 +163,7 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer.Selected, answer.Replaces, answer.Text, answer.ApproveOnly = selected, input.ExpectedAnswerAt, reason, credential.ApproveOnly
+	answer.Selected, answer.Replaces, answer.Text, answer.ApproveOnly = selected, input.ExpectedAnswerAt, reason, caller.Credential.ApproveOnly
 	var reviews documentkit.ApprovalReviews
 	conversations := conversationkit.Of(s.Server)
 	correction := asking.ApprovalCorrection{

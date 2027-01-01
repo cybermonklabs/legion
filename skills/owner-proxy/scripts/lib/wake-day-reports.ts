@@ -34,10 +34,10 @@ export function wakeDayReports(config: ProxyConfig, ledgerRef: string, ledger: L
     }
   }
 
-  async function append(entry: ProxyEntry) {
+  async function append(entry: ProxyEntry, ifLatest?: string) {
     checkWakeDeadline();
     try {
-      return await ledger.append(entry);
+      return await ledger.append(entry, { ifLatest });
     } catch (error) {
       if (error instanceof DispatchLedgerCreateUnknown) await report(error);
       throw error;

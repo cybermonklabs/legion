@@ -903,7 +903,7 @@ export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
 
 const KEYED_CREATE_RETRY_MS = 8_000;
 const KEYED_CREATE_DEADLINE_MS = 16_000;
-const KEYED_CREATE_RECEIPT = z.unknown();
+const KEYED_CREATE_RECEIPT = /* @__PURE__ */ lazySchema("KEYED_CREATE_RECEIPT", () => z.unknown());
 
 const LAST_ASKS_PAUSE_MIN_MS = 100;
 

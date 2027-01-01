@@ -65,6 +65,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for name, drive := range apitest.GetWriteDrives {
 		add(name, callerGET(drive))
 	}
+	requests["GET /api/v2/events/{id}"] = callerApprovalEvent
 	written := callerWrites()
 	for name, request := range written {
 		add(name, request)
@@ -336,6 +337,25 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 			project: cmp.Or(callerPathProject(send.target), apitest.DriveProject), projects: projects, session: callerPathSession(send.target), person: person,
 		}}
 	}
+}
+
+func callerApprovalEvent(_ *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
+	return w.readsBuild(mount, func(t *testing.T) callerSend {
+		t.Helper()
+		// The caller matrix signs in as Alice. The shared read drive's approval is for Ada.
+		issue := apitest.DecodeBody[model.Issue](t, w.drive.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
+			"project": apitest.DriveProject, "title": "Approval for the event caller", "spec": "# Spec\n\nA passage to approve.\n",
+			"assignee": "alice", "force": true,
+		}, http.StatusCreated))
+		requested := w.drive.As(t, "alice", http.MethodPost, apitest.ApprovalRequestsAt("v2", issue.PrimaryArtifactID), nil, http.StatusCreated)
+		approval := apitest.DecodeBody[apitest.OutsideApprovalAnswer](t, requested)
+		if approval.Ask == nil || approval.Ask.OpenedEventID <= 0 {
+			t.Fatalf("approval of %s has no opening event ID", issue.Key)
+		}
+		testserver.SettleServed(t, w.served)
+		return callerSend{method: http.MethodGet, target: "/api/v2/events/" + strconv.FormatInt(approval.Ask.OpenedEventID, 10) +
+			"?assignee=me&kind=approval&project=" + apitest.DriveProject}
+	})
 }
 
 func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {

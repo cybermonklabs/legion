@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"time"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -50,11 +49,6 @@ const (
 	eventFrom          = apiaccess.EventRecordFromSQL
 	eventHeaderColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(` + eventProject + `, ''), e.seq, e.type, e.actor, e.notify, e.created_at`
 )
-
-func (s *server) SinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
-	through, _, err := s.Server.SinceHorizon(ctx, wait)
-	return through, err
-}
 
 func (s *server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
 	return core.CredentialArgumentIn(r.Context())
