@@ -1064,7 +1064,10 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
         args = [
             "-test.run",
             anchored(cases),
-        ],
+        ] + ([
+            "-test.count",
+            "2",
+        ] if name == "telemetry_containers_no_loss_controls_test" else []),
         case_caps = _PART_CASE_CAPS.get(name),
         data = [
             "REFERENCE.md",
