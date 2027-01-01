@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// unendedRunWork is the lost work of a GitHub staging run that has no result at its test limit.
 const unendedRunWork = "workflow (no result within its limit)"
 
-// failingRunReads fails each read of the staging's runs while failing is set, as GitHub does in an
-// outage, and counts the reads of each run by its id (0 for the listing of an unbound push). Where
-// beforeFail is set, the first read that fails calls it first, with the run's id, as another bot's
-// write between this bot's read of the staging and its act.
 type failingRunReads struct {
 	mergebot.StagingReads
 	mu         sync.Mutex
@@ -68,8 +63,6 @@ func (f *failingRunReads) EventRun(ctx context.Context, repo, sha, event string,
 	return f.StagingReads.EventRun(ctx, repo, sha, event, run)
 }
 
-// ageSend moves the send of push n of staging s to age before the database's now, and the push's
-// last good read of its build, where it has one, with it: the bot read the build last at its send.
 func (r *stagingRig) ageSend(t *testing.T, s mergebot.Staging, n int, age string) {
 	t.Helper()
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$3::interval,
@@ -78,8 +71,6 @@ func (r *stagingRig) ageSend(t *testing.T, s mergebot.Staging, n int, age string
 	}
 }
 
-// ageSendAndRead moves the send of push n of staging s to sent before the database's now, and the
-// push's last good read of its build to read before it: another bot read the build then.
 func (r *stagingRig) ageSendAndRead(t *testing.T, s mergebot.Staging, n int, sent, read string) {
 	t.Helper()
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$3::interval,
@@ -110,8 +101,6 @@ func (r *stagingRig) dbTimeAgo(t *testing.T, age string) time.Time {
 	return at.UTC()
 }
 
-// wantWaiting fails unless the staging still waits on its first push, with no verdict and no lost
-// work.
 func wantWaiting(t *testing.T, r *stagingRig, when string) {
 	t.Helper()
 	if got := r.first(t); got.Verdict != "" || !got.EndedAt.IsZero() || len(got.Pushes) != 1 || len(got.Pushes[0].Cancelled) != 0 || len(got.Cancels) != 0 {
@@ -119,8 +108,6 @@ func wantWaiting(t *testing.T, r *stagingRig, when string) {
 	}
 }
 
-// wantRanAgain fails unless the staging's first push ended with work lost and its second push, of
-// reason, was sent, with no verdict.
 func wantRanAgain(t *testing.T, r *stagingRig, work, reason string) {
 	t.Helper()
 	got := r.first(t)
@@ -139,15 +126,11 @@ func buildEventsOf(t *testing.T, r *stagingRig, s mergebot.Staging, n int) []mer
 	return events
 }
 
-// sentBuildRig gives a build staging whose push was sent and whose plan Job is intended and created,
-// and not yet admitted: its test has not started.
 func sentBuildRig(t *testing.T) (*stagingRig, *mergebot.BuildTester, func(mergebot.Staging, *mergebot.FailedTargetsFile), mergebot.Staging) {
 	t.Helper()
 	return sentBuildRigWith(t, nil)
 }
 
-// sentBuildRigWith is sentBuildRig whose tester edit edits, where it is not nil, before the tester
-// creates the plan Job.
 func sentBuildRigWith(t *testing.T, edit func(*mergebot.BuildTester)) (*stagingRig, *mergebot.BuildTester, func(mergebot.Staging, *mergebot.FailedTargetsFile), mergebot.Staging) {
 	t.Helper()
 	r := newStagingRig(t)
@@ -165,8 +148,6 @@ func sentBuildRigWith(t *testing.T, edit func(*mergebot.BuildTester)) (*stagingR
 	return r, tester, finish, s
 }
 
-// startedBuildRig gives a build staging whose test started: the manager admitted the plan Job of its
-// sent push, and the build journal holds that admission, which a new process read.
 func startedBuildRig(t *testing.T) (*stagingRig, *mergebot.BuildTester, func(mergebot.Staging, *mergebot.FailedTargetsFile), mergebot.Staging) {
 	t.Helper()
 	r, tester, finish, s := sentBuildRig(t)
@@ -182,11 +163,6 @@ func startedBuildRig(t *testing.T) (*stagingRig, *mergebot.BuildTester, func(mer
 	return r, tester, finish, s
 }
 
-// startedLongAgoBuildRig gives a build staging whose push was sent, whose journal records the
-// admission of the push's plan Job admittedAgo before the database's now, on the landing fixture's
-// worker ("dispatch"), and whose bot then has the build tester that broken gives, whose reads fail
-// before they read the admission. edit, where it is not nil, edits the tester that creates the plan
-// Job, before it creates it.
 func startedLongAgoBuildRig(t *testing.T, edit func(*mergebot.BuildTester), broken func(*testing.T, *mergebot.BuildTester) *mergebot.BuildTester, admittedAgo string) (*stagingRig, mergebot.Staging) {
 	t.Helper()
 	r, tester, _, s := sentBuildRigWith(t, edit)
@@ -207,11 +183,8 @@ func startedLongAgoBuildRig(t *testing.T, edit func(*mergebot.BuildTester), brok
 	return r, s
 }
 
-// noBuildTester gives the bot no build tester: each of its passes on a build staging fails.
 func noBuildTester(*testing.T, *mergebot.BuildTester) *mergebot.BuildTester { return nil }
 
-// managerGivesNoAnswer has the manager of tester answer no read of a Job, and gives the tester of a
-// new process, whose first read is due.
 func managerGivesNoAnswer(t *testing.T, tester *mergebot.BuildTester) *mergebot.BuildTester {
 	mergebot.FailBuildManagerGetsForTest(t, tester, errors.New("the manager gave no answer"))
 	return mergebot.RestartBuildTesterWithForTest(t, tester, nil)

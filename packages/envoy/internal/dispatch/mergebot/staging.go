@@ -779,8 +779,6 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	return b.runAgainAfterLoss(ctx, s, push, works, named, reason)
 }
 
-// runAgainAfterLoss ends s, whose push lost works, as cancelled thrice at its CancelLimit-th run with
-// no result, and otherwise runs the push again for reason.
 func (b *Bot) runAgainAfterLoss(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
 	if noResultRuns(s, push.N) >= CancelLimit {
 		numbers := make([]int, len(s.Members))

@@ -438,8 +438,6 @@ func (w *buildWatched) dropLocked(token string) {
 	delete(w.manager, token)
 }
 
-// forgetEarlierPushes drops the watch state of each push of s before its last: a bot reads only the
-// last push of a staging in flight, so a push that ran again is read no more, whichever bot lost it.
 func (t *BuildTester) forgetEarlierPushes(s Staging) {
 	if len(s.Pushes) < 2 {
 		return

@@ -563,9 +563,6 @@ func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*
 	return BuildRead{State: BuildNoResult, Moved: true, Reason: reason}, errors.Join(cleanupErrors...)
 }
 
-// abandonUnended deletes the Jobs of run, the run of push that the store lost at its test limit,
-// that still run where the manager answers, and follows the run no more. A Job that the bot could
-// not delete stops at its own deadline (activeDeadlineSeconds) once it runs.
 func (t *BuildTester) abandonUnended(ctx context.Context, s Staging, push int, run buildRunState) {
 	if _, err := t.abandon(ctx, s, push, append([]*buildJobState{run.plan()}, run.parts()...), unendedBuildReason); err != nil {
 		t.log().Warn("merge bot: a build run lost at its test limit kept Jobs that the bot could not delete",
@@ -574,7 +571,6 @@ func (t *BuildTester) abandonUnended(ctx context.Context, s Staging, push int, r
 	t.forgetRun(buildRunKey(s.Repo, s.ID, push))
 }
 
-// unendedBuildReason is the reason of the result of none of a build lost at its test limit.
 const unendedBuildReason = "the build had no result within its test limit"
 
 func (read BuildRead) forDecision() BuildRead {

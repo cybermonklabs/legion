@@ -71,14 +71,6 @@ func buildStallReason(s Staging, now time.Time) string {
 	return "no bot read the staging's build within 30 minutes of its push's send or of its last read"
 }
 
-// testLimit is the time from which the bot ends the started test of s's last push as lost after a
-// pass that failed, and whether that push has one, before the build journal is read. It is counted
-// from the push's stored send. A GitHub run that the bot has not observed complete, bound or not, has
-// StagingStallAfter to bind and StagingRunWait to end. A build has, for the plan Job and then for the
-// part Jobs, the admission limit, the deadline and two end graces, and then StagingStallAfter for the
-// verdict, from the bot's limits or, where it has no build tester, the default ones; and at least
-// StagingStallAfter after the last good read of any bot (StagingPush.BuildReadAt), so a bot whose
-// reads fail does not end a build that another bot reads.
 func (b *Bot) testLimit(s Staging) (time.Time, bool) {
 	if s.SHA == "" || len(s.Pushes) == 0 {
 		return time.Time{}, false
