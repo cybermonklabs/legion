@@ -3,8 +3,8 @@ body: |-
   **Breaking:** `gcp:ClusteredNatsHub` refuses a Pulumi CLI older than 3.217.0, in the preview and
   in the update, before it writes an object of the hub. So install version 3.217.0 or later where
   you deploy. A CLI older than 3.183.0 took no account of the hook that refuses `accountLayout` on a
-  hub that runs without it, and deployed that hub all the same. No version before 3.217.0 tells the
-  component which one it is.
+  hub that runs without it, and deployed that hub all the same. No version before 3.217.0 knows the
+  call with which the component asks for it.
 
   **Breaking:** give `envoy-infra:index:AccountGate` the new input `chartValuesHash`, from the new output
   `chartValuesHash` of `gcp:ClusteredNatsHub`. A preview refuses a hub with accounts without it, and any
@@ -15,14 +15,21 @@ body: |-
   not end left another `nats.conf`, another image or another value of the chart, and its error names the
   refresh that comes first. It saw only another `auth.conf` before.
 
-  An earlier release of the plugin cannot read what this one records for `AccountGate`, and its deploy
-  stops with `failures decoding`. Before you go back to an earlier release, take `AccountGate` out of your
-  program in one deploy with this release. Put it back, without `chartValuesHash`, in the deploy with the
-  earlier one.
+  An earlier release of the plugin cannot read what this one records for an `AccountGate` that has
+  `chartValuesHash`, and its deploy stops with `failures decoding`. Before you go back to an earlier
+  release, take that `AccountGate` out of your program in one deploy with this release. Put it back,
+  without `chartValuesHash`, in the deploy with the earlier one. The `AccountGate` of a hub without
+  accounts needs none of this.
 
   Both refusals of a hub that would change between having accounts and having none now name the section
-  of the guide that says how to go on. Where the Job of `AccountGate` fails, the error also gives what
+  of the guide that says how to go on. The one for a hub that Pulumi's record shows without accounts also
+  says when not to unset `accountLayout`. Where the Job of `AccountGate` fails, the error also gives what
   its pod last showed, when the looks before it did not show it.
+
+  A preview and an update no longer print the value of an input that `AccountGate` or `CensusGate`
+  refuses. They printed it before, also where your stack marks it as a secret: a `CensusGate` with
+  `source: output` and `live` printed the kubeconfig in `live`, and an `AccountGate` printed a
+  `kubeconfig` that is an object and not text. Replace a credential that stands in such a log.
 
   **Release 24.26.0 of `envoy-infra` already brought the changes below, and its notes do not name them:**
 

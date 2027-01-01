@@ -710,7 +710,7 @@ func hubFileKeepsItsForm(t *testing.T, plugins string) {
 	flat.deploy(flatHub())
 	shared, servers := flat.api.held(sharedPath), flat.api.held(statefulSetPath)
 	require.Contains(t, shared["data"], "auth.conf")
-	flat.refused(accountsHub(), "accountLayout", "runs without accounts", "envoy/envoy-nats-config")
+	flat.refused(accountsHub(), "accountLayout", "shows this hub without accounts", "envoy/envoy-nats-config")
 	require.Equal(t, shared, flat.api.held(sharedPath))
 	require.Equal(t, servers, flat.api.held(statefulSetPath))
 	_, authConf, _ := flat.deploy(flatHub("example.later"))

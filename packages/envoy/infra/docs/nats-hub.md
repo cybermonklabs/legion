@@ -3018,11 +3018,12 @@ On a hub that started with its layout step under release 22.2.0 or later, `<name
 No deploy gives `accountLayout` to a hub that runs without it, and none takes it from a hub that runs with it.
 To have accounts, make a new hub with a layout step.
 The component refuses both changes in the preview and in the update, and the error names the one that it found.
+Where it says that the hub has none, unset `accountLayout` only if the servers run without them: a hub that got its accounts while it ran can look the same there (below).
 A running server without accounts reads `auth.conf` in `<name>-config`, and could not start again once the deploy had taken the text away.
 The component reads which of the two a hub is in Pulumi's record of `<name>-config` and of the StatefulSet, so this needs no right in the cluster.
 
 **Each clustered hub needs version 3.217.0 or later of the Pulumi CLI,** and refuses an older one before it writes an object of the hub.
-No older version tells a component which one it is, and those before 3.183.0 do not run the hook that compares the two forms.
+An older version does not know the call with which the component asks for it, and those before 3.183.0 do not run the hook that compares the two forms.
 
 A preview that does not know the `kubeconfig`, or a value of `gkeCluster`, yet shows nothing of the chart's objects and runs no hook, so only the update refuses then.
 An update that no preview came before can write the new `<name>-config-<hash>` before it is refused.
@@ -3046,6 +3047,7 @@ Take the text out with release 24.25.0 of the plugin, the last one that has the 
 2. Once every server has the StatefulSet's pod template of now, have the servers' accounts compared with the file.
    A deploy with release 24.25.0 waits for the servers and compares where the stack has [`AccountGate`](#the-comparison-in-a-deploy).
    Without it, run a program that calls `natsproof.Prove` ([The file that each server runs](#the-file-that-each-server-runs)).
+   `Prove` does not make the ConfigMap `envoy-deny-proofs`: where the hub's namespace has none, make an empty one first.
    Both write the key `layout` into `envoy-deny-proofs` when the comparison passes.
 
 3. Deploy the hub with release 24.25.0 and `dropSharedAuthConf: true`.

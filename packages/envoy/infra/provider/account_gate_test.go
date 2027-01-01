@@ -184,7 +184,8 @@ func TestAccountGateReadersAreLookedForAfterAStateWithoutTheImage(t *testing.T) 
 }
 
 // A value that a preview does not know yet passes the check. An input of another form does not, and neither does
-// a part that is wrong or missing beside one that is not known yet. The schema keeps the kubeconfig secret.
+// a part that is wrong or missing beside one that is not known yet. The failure names the input in its reason, and
+// no property, since Pulumi prints the value of one. The schema keeps the kubeconfig secret.
 func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 	t.Parallel()
 	kube, server := accountgatetest.NewKube(t), censusServer(t)
@@ -199,6 +200,7 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 		{"fileConfigMapName", property.New(property.Computed), false},
 		{"fileConfigMapName", property.New(""), true},
 		{"chartValuesHash", property.New(property.Computed), false},
+		{"chartValuesHash", property.New("example").WithSecret(true), true},
 		{"rollPartition", property.New(-1.0), true},
 		{"storesJob", accountGateStores(property.New("example")), false},
 		{"storesJob", accountGateStores(property.New(property.Computed)), false},
@@ -219,7 +221,8 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 			continue
 		}
 		require.Len(t, checked.Failures, 1)
-		require.Equal(t, row.input, checked.Failures[0].Property)
+		require.Empty(t, checked.Failures[0].Property)
+		require.Contains(t, checked.Failures[0].Reason, row.input)
 	}
 	require.Empty(t, kube.Requests())
 	gate, found := servedSchema(t).Resources["envoy-infra:index:AccountGate"]

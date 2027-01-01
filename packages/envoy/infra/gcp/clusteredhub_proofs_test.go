@@ -2,10 +2,13 @@ package gcp_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -215,8 +218,8 @@ func TestAccountGateCompareRegistersHooksThatEndADeploy(t *testing.T) {
 // The hub says itself which accounts its file declares: none where the file names none, with a login level
 // or without one, and else the digest that AccountGate asks each server for. It says too which ConfigMap
 // holds that file: one of its own where the file declares accounts, and else the one of the chart. Where the
-// file declares accounts, it gives the hash that its StatefulSet shows of what the chart is given, outside the
-// pod template.
+// file declares accounts, it gives the hash that its StatefulSet shows outside the pod template. That hash is of
+// the chart's file, by the name that holds its version, and of every value that the chart is given.
 func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 	t.Parallel()
 	for name, level := range loginLevelNames() {
@@ -241,8 +244,9 @@ func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 					hash, _ = awaitAny(t, h.ChartValuesHash).(*string)
 				})
 				require.NoError(t, err)
+				given := chartValues(t, m)
 				annotationsOf := func(object string) map[string]any {
-					merge := chartValues(t, m)[object].(map[string]any)["merge"].(map[string]any)
+					merge := given[object].(map[string]any)["merge"].(map[string]any)
 					return merge["metadata"].(map[string]any)["annotations"].(map[string]any)
 				}
 				require.NotContains(t, annotationsOf("podTemplate"), accountgate.ChartValuesAnnotation, "a new hash restarts no server")
@@ -253,6 +257,11 @@ func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 					return
 				}
 				require.Equal(t, shown, *hash)
+				delete(annotationsOf("statefulSet"), accountgate.ChartValuesAnnotation)
+				archive := filepath.Base(normalizedProperty(m.One(t, chartType).Inputs["chart"]).(string))
+				hashed, err := json.Marshal(map[string]any{"chart": archive, "values": given})
+				require.NoError(t, err)
+				require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(hashed)), *hash)
 			})
 		}
 	}

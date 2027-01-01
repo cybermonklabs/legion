@@ -160,7 +160,7 @@ func (m *Mocks) Run(program pulumi.RunFunc) error {
 var Provider = sync.OnceValues(provider.New)
 
 // Engine answers as the engine of a Pulumi CLI whose version every component takes. The engine that it stands on
-// answers no question about its version, as that of a CLI before 3.217.0.
+// does not know RequirePulumiVersion, as that of a CLI before 3.217.0.
 type Engine struct{ *fake.EngineServer }
 
 // NewEngine is an Engine with nothing logged yet.

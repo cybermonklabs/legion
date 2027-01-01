@@ -77,11 +77,12 @@ func (*AccountGate) Annotate(annotation infer.Annotator) {
 }
 
 // Check refuses an input that no hub can have. A preview can lack values: a refusal waits for the update only
-// where the refused value itself is unknown, and not where another part of the same input is.
+// where the refused value itself is unknown, and not where another part of the same input is. A failure names its
+// input in Reason alone: Pulumi prints the value of a failure's Property, also one that the stack marks as a secret.
 func (*AccountGate) Check(ctx context.Context, request infer.CheckRequest) (infer.CheckResponse[AccountGateInputs], error) {
 	inputs, failures, err := infer.DefaultCheck[AccountGateInputs](ctx, request.NewInputs)
 	if err != nil || len(failures) != 0 {
-		return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, err
+		return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: unechoed(failures)}, err
 	}
 	for _, refusal := range requestOf(inputs).Refusals() {
 		refused := request.NewInputs.Get(refusal.Input)
@@ -89,7 +90,7 @@ func (*AccountGate) Check(ctx context.Context, request infer.CheckRequest) (infe
 			refused = refused.AsMap().Get(refusal.Field)
 		}
 		if !refused.HasComputed() {
-			failures = append(failures, p.CheckFailure{Property: refusal.Input, Reason: refusal.Problem})
+			failures = append(failures, p.CheckFailure{Reason: refusal.Input + ": " + refusal.Problem})
 		}
 	}
 	return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, nil
