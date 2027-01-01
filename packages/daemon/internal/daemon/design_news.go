@@ -397,7 +397,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			message := byCommand && held.GivenEntryOf(start.Role) == start.Entry && (held.StopHolds() || record.ClaimEnded(held.State))
 			// A typed agent is left to a task that it has not taken, and to a stop that holds. The write that ends either
 			// queues the next look.
-			left := !byCommand && held != nil && (record.HoldsUntakenTask(held) || held.StopHolds())
+			left := !byCommand && held != nil && record.HoldsUntakenTask(held)
 			if waits && (message || !supervise.RunsNothingState(held.State)) || record.NewsStartWaits(start.Run) || !message &&
 				(left || !record.RecordedClaimTakesNews(held, start.Role, start.Entry)) {
 				continue
