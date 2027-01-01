@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "blockwire",
-    srcs = ["blockwire.go"],
+    srcs = [
+        "blockwire.go",
+        "edge_names.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/blockwire",
     visibility = ["//packages/envoy:__subpackages__"],
 )
