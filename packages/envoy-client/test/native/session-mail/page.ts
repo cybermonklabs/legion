@@ -1,5 +1,6 @@
 import type {
   CanonicalScope,
+  SessionGivenCopy,
   SessionHandledElsewhere,
   SessionMailCopy,
   SessionMailPage,
@@ -8,6 +9,7 @@ import type {
   SessionPlace,
 } from "@legion/contracts/envoy-native";
 import { maySee } from "./copies";
+import { givenOf } from "./given-again";
 import { inheritedBy } from "./handover-view";
 import type { Ledger } from "./ledger";
 import type { CopyEntry, Entry, SessionRecord } from "./types";
@@ -16,6 +18,7 @@ const bytes = new TextEncoder();
 const YOUNG_MS = 3_000;
 const MOST_COPIES = 100;
 const MOST_GAPS = 32;
+const MOST_GIVEN_AGAIN = 16;
 const MOST_BYTES = 1_048_576;
 const MOST_INHERITED = 64;
 
@@ -87,7 +90,7 @@ export class Page {
         ? { more_mailboxes: BigInt(all.length - MOST_INHERITED) }
         : {}),
       gaps: this.#gaps,
-      given_again: [],
+      given_again: this.#givenAgain([...inherited.map(({ session }) => session), this.session]),
       copies: this.#copies,
       ...(after.size === 0 && record.handled !== undefined ? { host_handled: record.handled } : {}),
     };
@@ -131,6 +134,18 @@ export class Page {
       this.#hasRisen = true;
     }
     return "end";
+  }
+
+  /** @internal They take the room that the ordinary copies leave, and end before the first one that does not fit. */
+  #givenAgain(sessions: readonly string[]): SessionGivenCopy[] {
+    const all = sessions.flatMap((session) => givenOf(this.ledger, session, this.scope));
+    const end = all.findIndex(({ entry }) => {
+      this.#size += sizeOf(entry.message);
+      return this.#size > MOST_BYTES;
+    });
+    return all
+      .slice(0, Math.min(end === -1 ? all.length : end, MOST_GIVEN_AGAIN))
+      .map(({ given }) => given);
   }
 
   #isShown(session: string, entry: Entry): entry is CopyEntry {

@@ -15,6 +15,7 @@ import {
   type SessionPlace,
 } from "@legion/contracts/envoy-native";
 import { listBase } from "./base";
+import { confirmGiven, isAnyGiven } from "./given-again";
 import { inheritedBy, wayOf } from "./handover-view";
 import { Handovers } from "./handovers";
 import type { Ledger } from "./ledger";
@@ -208,6 +209,8 @@ export class Calls {
     )
       return fail(this.ledger.unavailable(session));
     this.mailbox.handled(session, request.handled);
+    for (const name of [session, ...inherited.map((one) => one.session)])
+      confirmGiven(this.ledger.record(name), name, request.given_again);
     return encodeSessionReceiptAnswer({
       request_id,
       result: {
@@ -298,7 +301,7 @@ export class Calls {
       ]),
       taken_off: takenOff,
       gaps: record.gaps.length > 0 || inherited.some(({ hasGaps }) => hasGaps),
-      given_again: false,
+      given_again: isAnyGiven(record) || inherited.some(({ isGivenAgain }) => isGivenAgain),
       replaces_wanted:
         record.stated_records_id !== state.records.id || current?.handover !== undefined,
     };
