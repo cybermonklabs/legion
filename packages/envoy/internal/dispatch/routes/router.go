@@ -99,7 +99,7 @@ type AppContext struct {
 	conversationTreeOff            bool
 	rumScript                      []byte
 	rumIntakeURL                   url.URL
-	endedV2                        endedRoutes
+	endedV2, goingV2               endedRoutes
 }
 
 // AppContextOptions is the explicit-injection bundle startup_services.go assembles
@@ -324,6 +324,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		rumScript:           rumScript,
 		rumIntakeURL:        rumIntakeURL,
 		endedV2:             newEndedRoutes(EndedV2Routes),
+		goingV2:             newEndedRoutes(goingV2Routes),
 	}, nil
 }
 
@@ -374,6 +375,7 @@ const oauthStateTTL = oauthStateMaxAge * time.Second
 
 type router struct {
 	ctx           *AppContext
+	served        *http.ServeMux
 	noRooms       bool
 	retainedHeld  *semaphore.Weighted
 	assets        *assetCache
@@ -419,6 +421,7 @@ type APIMount func(api.RouteMux, context.Context, core.Deps) api.Background
 func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
 	r, background := mountOn(ctx, mux, mount, set)
+	r.served = mux
 	var handler http.Handler = mux
 	switch {
 	case set.Has(roles.API):
@@ -1153,7 +1156,7 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
 	case endedV1:
-		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
+		code, message, hint = apicode.APIV1Ended, apiV1EndedRefusal(call, r.successorOfV1(req)), "GET /api/v2"
 	}
 	if (endedV1 || endedV2) && webcaps.RequestNamesPageBuild(req) {
 		message, hint = endedPageMessage, message
@@ -1278,10 +1281,16 @@ var apiV1Deprecation = "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
-const apiV1EndedMessage = "Dispatch does not serve %s. " +
-	"If you typed this path or a script holds it, use its /api/v2 route: GET /api/v2 lists every route. " +
-	"If a dispatch command chose it, or if dispatch api refuses /api/v2, your dispatch command is old. " +
-	storedNothing + " " + getTheNewestCommand
+func apiV1EndedRefusal(call, successor string) string {
+	use := "its /api/v2 route: "
+	if successor != "" {
+		use = successor + " in its place. "
+	}
+	return "Dispatch does not serve " + call + ". " +
+		"If you typed this path or a script holds it, use " + use + "GET /api/v2 lists every route. " +
+		"If a dispatch command chose it, or if dispatch api refuses /api/v2, your dispatch command is old. " +
+		storedNothing + " " + getTheNewestCommand
+}
 
 const storedNothing = "This request stored nothing."
 
