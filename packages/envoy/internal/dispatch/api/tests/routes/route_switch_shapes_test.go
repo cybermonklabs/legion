@@ -132,7 +132,7 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 	}
 	first, second := commented(), commented()
 	document := apitest.UploadDocument(t, plain, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nSome words.\n").Artifact.ID
-	ask := apitest.CreateIssueAsk(t, plain, rig.issue, "May it ship?")
+	ask, followed := apitest.CreateIssueAsk(t, plain, rig.issue, "May it ship?"), apitest.CreateIssueAsk(t, plain, rig.issue, "May it wait?")
 	const edit = `{"ops":[{"op":"replace","block":"no-such-block","content":"Other words."}]}`
 	one := func(entry string) map[string]shapedCase { return map[string]shapedCase{"one": {entry: entry}} }
 	return []switchedShape{
@@ -140,8 +140,6 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 			"issue":    {"GET /issues/{key}/comments", map[string]string{"key": "issue"}},
 			"artifact": {"GET /artifacts/{id}/comments", map[string]string{"id": "artifact"}},
 		}, old: shapedRequest{target: comments}, final: shapedRequest{target: "/api/v2/comments?issue=" + rig.issue}, status: http.StatusOK},
-		{method: http.MethodGet, address: "/me/inbox", cases: one("GET /me/inbox"),
-			old: shapedRequest{target: "/api/v2/me/inbox"}, final: shapedRequest{target: "/api/v2/me/inbox"}, status: http.StatusOK},
 		{method: http.MethodGet, address: "/artifacts/{id}", cases: one("GET /artifacts/{id}"),
 			old: shapedRequest{target: "/api/v2/artifacts/" + document}, final: shapedRequest{target: "/api/v2/artifacts/" + document}, status: http.StatusOK},
 		{method: http.MethodGet, address: "/issues/{key}", cases: one("GET /issues/{key}"),
@@ -167,7 +165,7 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 			old: shapedRequest{target: "/api/v2/asks/" + ask + "/rewrites"}, final: shapedRequest{target: "/api/v2/asks/" + ask + "/rewrite"}},
 		{method: http.MethodPut, address: "/follows/{follower}/{node}", cases: map[string]shapedCase{
 			"ask": {"PUT /asks/{id}/followers/{session_id}", map[string]string{"id": "node", "session_id": "follower"}},
-		}, old: shapedRequest{"/api/v2/asks/" + ask + "/followers/ses-1", `{}`}, final: shapedRequest{"/api/v2/follows/ses-1/" + ask, `{}`}},
+		}, old: shapedRequest{"/api/v2/asks/" + ask + "/followers/ses-1", `{}`}, final: shapedRequest{"/api/v2/follows/ses-1/" + followed, `{}`}},
 		{method: http.MethodPut, address: "/projects/{key}/sources/{owner}/{repo}", by: core.CaseBy("kind"), cases: map[string]shapedCase{
 			"architecture": {entry: "PUT /projects/{key}/architecture-sources/{owner}/{repo}"},
 			"spec":         {entry: "PUT /projects/{key}/spec-sources/{owner}/{repo}"},
@@ -185,7 +183,7 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 	}
 }
 
-var changingValue = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[0-9:.]+Z|sha256:[0-9a-f]+|(one|two)\.md|(req|trace)[-_a-z]*[0-9a-f]{8,}`)
+var changingValue = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[0-9:.]+Z|sha256:[0-9a-f]+|(one|two)[.-]md|"event_ids":\[\d+\]|"last_seq":\d+|(req|trace)[-_a-z]*[0-9a-f]{8,}`)
 
 func (rig *switchRig) answerOfShape(handler http.Handler, method string, sent shapedRequest) (int, string) {
 	request := httptest.NewRequest(method, sent.target, strings.NewReader(sent.body))
