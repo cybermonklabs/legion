@@ -25,25 +25,28 @@ type SessionsClient interface {
 	Follows(ctx context.Context, subject string) ([]listenerwire.InterestRow, error)
 	Unfollow(ctx context.Context, sessionID string, topics []string, asker listenerwire.UnfollowAsker) ([]string, error)
 	Read(ctx context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error)
+	Resolve(ctx context.Context, request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
 	Successors(ctx context.Context, sessionID string) (listenerwire.SessionSuccessors, error)
 	Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error)
 	Present(ctx context.Context, ids []string) (map[string]presence.SessionPresence, error)
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
 }
 
-// Direct is the Directory that reads sessions and ends follows over Envoy's public interfaces: the
-// presence records and the endpoints for Dispatch. What it does not name is its Client's.
+// Direct is the Directory that reads sessions, ends follows and sends to sessions over Envoy's public
+// interfaces: the presence records, the endpoints for Dispatch and the stream. What it does not name is its
+// Client's.
 //
 // Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
 // ErrUnavailable both, so that a delivery tries again, and an endpoint that refuses a request is
 // ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
 type Direct struct {
 	*Client
-	sessions SessionsClient
+	sessions  SessionsClient
+	publisher PublisherClient
 }
 
-func NewDirect(client *Client, sessions SessionsClient) *Direct {
-	return &Direct{Client: client, sessions: sessions}
+func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient) *Direct {
+	return &Direct{Client: client, sessions: sessions, publisher: publisher}
 }
 
 var _ Directory = (*Direct)(nil)

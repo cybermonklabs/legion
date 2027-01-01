@@ -86,7 +86,7 @@ func TestTheSubscriberListAsksOnlyForWhatItShows(t *testing.T) {
 			return []presence.PresenceEntry{{StoredAt: now.Add(-age), Record: &native.Presence{SessionID: sessionID, Title: "the title of " + sessionID}}}
 		},
 	}
-	testserver.ServeThroughDirect(t, served, sessions)
+	testserver.ServeThroughDirect(t, served, sessions, nil)
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/subscribers", nil, "alice")
 	if response.Code != http.StatusOK {
