@@ -91,3 +91,7 @@ func (s *Server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	routing.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
 }
+
+func NewAgentPublishRecorder() *AgentPublishRecorder {
+	return &AgentPublishRecorder{}
+}

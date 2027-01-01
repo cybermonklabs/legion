@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -238,8 +239,8 @@ func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
 					if status != row.status || string(body) != row.want {
 						t.Fatalf("rollback SQL reader: %d %q; want %d %q", status, body, row.status, row.want)
 					}
-					api.TakeSuccessorValuesForTest(headers)
-					api.TakeFilePickerUploadForTest(headers)
+					requestkit.TakeSuccessorValuesForTest(headers)
+					requestkit.TakeFilePickerUploadForTest(headers)
 					for name := range headers {
 						if strings.Contains(name, " ") || strings.EqualFold(name, core.CanonicalWriteValueHeaderForTest) {
 							t.Fatalf("rollback reader exposes private metadata: %q", name)

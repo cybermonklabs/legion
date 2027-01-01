@@ -5,8 +5,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
@@ -63,20 +66,32 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"or committed without returning its answer, the key decides the response regardless of issue status. "+
 		"A successful upload replay still answers 201 after the issue closes. A malformed Idempotency-Key "+
 		"gives 400 KEY_INVALID first.",
-		core.MaxNewArtifactNameBytes, core.MaxNewArtifactKeyBytes, core.ArtifactUploadLimitsDescription,
+		core.MaxNewArtifactNameBytes, documentkit.MaxNewArtifactKeyBytes, ArtifactUploadLimitsDescription,
 	) + "\n\n" + core.PlanDocumentWriteText("Writing new Markdown by upload to") +
 		" A replay of a successful upload under its Idempotency-Key answers the saved version without these checks.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).uploadArtifact(arg0, arg1)
 	},
-	Replay:             core.UploadReplayV1,
+	Replay:             UploadReplayV1,
 	BodyLimit:          core.UploadBodyLimit,
 	RefusesClosedOwner: true,
 	Successor:          core.SuccessorIs(http.MethodPost, "/issues/{key}/artifacts"),
 	WriteClass:         routing.ScopeProject,
 	WritesContent:      true,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.ArtifactUploadResponse{},
-		Request: core.JsonArtifactUpload{}, Multipart: true, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: ArtifactUploadResponse{},
+		Request: documentkit.JsonArtifactUpload{}, Multipart: true, Advice: displaymodel.WriteAdvice{},
 	},
 })
+
+var ArtifactUploadLimitsDescription = core.RouteDescriptionNumbers.Sprintf(
+	"An upload gives 413 CAP_EXCEEDED above %d MiB for Markdown or %d MiB for a file. It also refuses more "+
+		"than %d weighted Markdown elements and reports the line that exceeds the bound. A replacement "+
+		"above the stored Markdown byte or element limit is refused if it also grows that measure. Formatting "+
+		"above %[4]d items in one update gives 413 CAP_EXCEEDED and names the item count.\n\n"+
+		"ygo can decode up to %[4]d items in an update. A live document retains items deleted by prior "+
+		"versions, so repeated uploads can reach the limit even with small text. When the replacement would "+
+		"exceed it and no process may hold its room, Dispatch replaces the stored history with a single "+
+		"update. It keeps saved versions, block IDs, anchors and margin records.\n\n",
+	pmdoc.MaxDocumentBytes>>20, core.MaxArtifactBlobSize>>20, pmdoc.MaxDocumentElements, docs.MaxUpdateItems(),
+)

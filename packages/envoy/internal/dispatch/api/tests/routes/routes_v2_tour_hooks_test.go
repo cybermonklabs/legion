@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -308,7 +309,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
-			if !core.KeyedMethodForTest(route) {
+			if !usecases.KeyedMethodForTest(route) {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {

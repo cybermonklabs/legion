@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "marks", Kind: routing.KindItem, Key: "{kind}/{id}",
 		Body: routing.RequestBody{Kind: routing.BodyKindUnion, Arms: MarkArms},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.MarkV2{},
+			Status: http.StatusOK, Response: MarkV2{},
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
 		Scope:    routing.ScopeSession,

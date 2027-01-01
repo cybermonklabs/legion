@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -40,7 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		IDs: &nodeIDRoute,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, core.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			nodeAttributeInvalidRefusal, nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal,
 			{Condition: apicode.NodeNotAtProposed, Code: apicode.NodeNotProposed},
 			{Condition: apicode.SettleByOther, Code: apicode.SettleNotPermitted},

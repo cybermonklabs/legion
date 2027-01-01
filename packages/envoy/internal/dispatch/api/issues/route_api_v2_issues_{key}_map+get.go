@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -28,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: issueMapResponse{}, Refusals: []routing.StatusBody{
 			{Status: http.StatusUnprocessableEntity, Body: issueMapTooLarge{}},
 		}},
-		Refusals:    []apicode.Refusal{core.IssueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
+		Refusals:    []apicode.Refusal{documentkit.IssueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
 		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -19,6 +21,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:      routing.RequestBody{Kind: routing.BodyJSON, Type: preparedPullCheckInput{}},
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: preparedPullCheckResult{}},
 		NoCommand: "program-only:task-workflow",
-		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal},
+		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal},
 	}
 })

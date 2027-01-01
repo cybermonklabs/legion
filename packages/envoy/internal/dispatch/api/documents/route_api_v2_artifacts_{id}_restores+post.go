@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -23,7 +24,7 @@ var RoutePostArtifactsIdRestores = core.DeclareRow(func(s *core.Server) core.Rou
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.Artifact{}, Also: []routing.StatusBody{{Status: http.StatusConflict}}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
-		IDs: core.V2DocumentIDs(),
+		IDs: documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, deletedKindRefusal,
 			{Condition: apicode.RestoreWithheld, Code: apicode.RestoreNotAvailable},

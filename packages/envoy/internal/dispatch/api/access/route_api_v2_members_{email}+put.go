@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nobody has signed in with is 404 MEMBER_NOT_FOUND, and an email that names nobody or another kind 400 " +
 			"MEMBER_INPUT. Answers the person as the write left them.",
 		Handler:     (&Server{Server: s}).putMember,
-		GoingExempt: core.GoingWriteProjectAccess,
+		GoingExempt: GoingWriteProjectAccess,
 		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: memberInput{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.Member{}},
 		Scope:       routing.ScopeDeployment,

@@ -18,6 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -161,7 +165,7 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 					if !ok {
 						t.Fatalf("malformed judged route key %q", routeName)
 					}
-					route := api.RouteMountedAtForTest(routes, method, pattern)
+					route := requestkit.RouteMountedAtForTest(routes, method, pattern)
 					pathKinds := routePathObjectKinds(route)
 					if drive.noTargetReason != "" {
 						if len(pathKinds) != 0 || route.Scope == routing.ScopeProjectInBody {
@@ -325,8 +329,8 @@ func readHiddenTargetFixtures(t *testing.T, rig testserver.CapabilityRig) hidden
 			missingRow: apitest.MissingIssue,
 		},
 		authorLens: hiddenTargetPair{
-			hidden:  core.LensAddressForTest(matrixAuthorLens),
-			missing: core.LensAddressForTest(matrixMissingLens),
+			hidden:  graphkit.LensAddressForTest(matrixAuthorLens),
+			missing: graphkit.LensAddressForTest(matrixMissingLens),
 		},
 		privateSpecNode: hiddenTargetPair{
 			of:         routing.ProjectPathIssue,
@@ -392,7 +396,7 @@ func routePathObjectKinds(route *core.ApiRouteForTest) []routing.ProjectPath {
 	segments := strings.Split(route.Pattern, "/")
 	var kinds []routing.ProjectPath
 	for index := 1; index < len(segments); index++ {
-		of := api.PathObjectOfForTest(segments[index-1], segments[index])
+		of := requestkit.PathObjectOfForTest(segments[index-1], segments[index])
 		if of == routing.ProjectPathNone {
 			continue
 		}
@@ -427,7 +431,7 @@ func goingPathArgument(t *testing.T, catalogue core.GoingCatalogue, tool string,
 func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRouteTargetDrive {
 	otherActor := map[string]any{"actor": matrixOtherSession}
 	longQuestion := strings.Repeat("x", 999) + "\U0001F600"
-	longArtifactName := strings.Repeat("a", core.MaxNewArtifactKeyBytesForTest)
+	longArtifactName := strings.Repeat("a", documentkit.MaxNewArtifactKeyBytesForTest)
 	asString := func(value string) any { return value }
 	asList := func(value string) any { return []any{value} }
 	issuePair := targets.byPath[routing.ProjectPathIssue]
@@ -897,7 +901,7 @@ func splitPairInputs(route core.GoingRoute, args map[string]any) (map[string]str
 	return targets, policy
 }
 
-func planPairStep(t *testing.T, served *api.ServerForTest, class apitest.CredentialClass, tool string, route *core.ApiRouteForTest, args map[string]any, session string) api.PlannedStepForTest {
+func planPairStep(t *testing.T, served *api.ServerForTest, class apitest.CredentialClass, tool string, route *core.ApiRouteForTest, args map[string]any, session string) requestkit.PlannedStepForTest {
 	t.Helper()
 	entry, held := api.ServerGoingV2ForTest(served).Lookup(tool)
 	if !held {
@@ -909,7 +913,7 @@ func planPairStep(t *testing.T, served *api.ServerForTest, class apitest.Credent
 	if !named {
 		actor = class.Actor()
 	}
-	steps, gaps, err := api.GoingStepsForTest(api.ServerCapabilityRoutesForTest(served), entry, apitest.GoingArguments(t, cleaned), session)
+	steps, gaps, err := usecases.GoingStepsForTest(api.ServerCapabilityRoutesForTest(served), entry, apitest.GoingArguments(t, cleaned), session)
 	if err != nil {
 		t.Fatalf("plan %s for %s %s: %v", tool, route.Method, route.Pattern, err)
 	}
@@ -918,14 +922,14 @@ func planPairStep(t *testing.T, served *api.ServerForTest, class apitest.Credent
 			tool, route.Method, route.Pattern, len(steps), gaps)
 	}
 	step := steps[0]
-	if api.PlannedStepRouteForTest(&step).Method != route.Method || api.PlannedStepRouteForTest(&step).Pattern != route.Pattern {
+	if requestkit.PlannedStepRouteForTest(&step).Method != route.Method || requestkit.PlannedStepRouteForTest(&step).Pattern != route.Pattern {
 		t.Fatalf("plan %s targeted %s %s, want %s %s",
-			tool, api.PlannedStepRouteForTest(&step).Method, api.PlannedStepRouteForTest(&step).Pattern, route.Method, route.Pattern)
+			tool, requestkit.PlannedStepRouteForTest(&step).Method, requestkit.PlannedStepRouteForTest(&step).Pattern, route.Method, route.Pattern)
 	}
 	return withPairActor(t, testserver.WithKnownIDs(step), actor)
 }
 
-func withPairActor(t *testing.T, step api.PlannedStepForTest, actor any) api.PlannedStepForTest {
+func withPairActor(t *testing.T, step requestkit.PlannedStepForTest, actor any) requestkit.PlannedStepForTest {
 	t.Helper()
 	if actor == nil {
 		return step
@@ -934,21 +938,21 @@ func withPairActor(t *testing.T, step api.PlannedStepForTest, actor any) api.Pla
 	if err != nil {
 		t.Fatalf("encode the acting session: %v", err)
 	}
-	body, err := api.WithStepActorForTest(step, named)
+	body, err := usecases.WithStepActorForTest(step, named)
 	if err != nil {
-		t.Fatalf("attach actor to %s %s: %v", api.PlannedStepRouteForTest(&step).Method, api.PlannedStepRouteForTest(&step).Pattern, err)
+		t.Fatalf("attach actor to %s %s: %v", requestkit.PlannedStepRouteForTest(&step).Method, requestkit.PlannedStepRouteForTest(&step).Pattern, err)
 	}
-	(*api.PlannedStepBodyForTest(&step)) = body
+	(*requestkit.PlannedStepBodyForTest(&step)) = body
 	return step
 }
 
-func directBodyStep(t *testing.T, class apitest.CredentialClass, route *core.ApiRouteForTest, key string, bodyMap map[string]any) api.PlannedStepForTest {
+func directBodyStep(t *testing.T, class apitest.CredentialClass, route *core.ApiRouteForTest, key string, bodyMap map[string]any) requestkit.PlannedStepForTest {
 	t.Helper()
 	encoded, err := json.Marshal(bodyMap)
 	if err != nil {
 		t.Fatalf("encode direct body for %s %s: %v", route.Method, route.Pattern, err)
 	}
-	return withPairActor(t, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+	return withPairActor(t, *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 		Route:  route,
 		Path:   strings.ReplaceAll(route.Pattern, "{key}", key),
 		Values: core.StepPathForTest{"key": key},

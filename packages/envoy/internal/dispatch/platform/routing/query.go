@@ -82,7 +82,7 @@ type QueryKeyUnknownBody struct {
 }
 
 // QueryRefusal is a query the query model refuses: the code and the message the decoder answers
-// it with (readQuery), the refusal errorf makes of them.
+// it with (ReadQuery), the refusal errorf makes of them.
 type QueryRefusal struct {
 	Code    apicode.Code
 	Message string

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -347,5 +348,5 @@ func sourceNotFoundError(key, repo string) *apicode.Refused {
 }
 
 func sourcePathRepo(r *http.Request) (owner, name string, err error) {
-	return core.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
+	return checkkit.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }

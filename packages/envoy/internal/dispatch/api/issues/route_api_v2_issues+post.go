@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -70,7 +71,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:                (&Server{Server: s}).createIssueV2,
 		AuthorizeStoredSuccess: s.AuthorizeStoredIssue,
 		Resource:               "issues", Kind: routing.KindCollection, Key: "{key}",
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.CreateIssueInput{}},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: issuekit.CreateIssueInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}},
@@ -79,14 +80,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				Advice: displaymodel.WriteAdvice{}, OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}},
 			}},
 			Refusals: []routing.StatusBody{
-				{Status: http.StatusConflict, Body: core.IssueDuplicateError{}},
+				{Status: http.StatusConflict, Body: issuekit.IssueDuplicateError{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 			},
 		},
 		Scope: routing.ScopeProjectInBody,
 		Refusals: issueFieldRefusals(core.MarkdownWriteRefusals(
-			dependencyLoopRefusal, dependencyTreesRefusal, core.GraphMovedRefusal, issueRefInvalidRefusal,
-			core.ParentStatusConflictRefusal, core.DocumentServiceDownRefusal,
+			dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, issueRefInvalidRefusal,
+			ParentStatusConflictRefusal, core.DocumentServiceDownRefusal,
 			apicode.Refusal{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},
 			apicode.Refusal{Condition: apicode.IssueRefAmbiguous, Code: apicode.AmbiguousIssueRef},
 			apicode.Refusal{Condition: apicode.ExternalOfAnotherProject, Code: apicode.ExternalProjectMismatch},

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,27 +61,27 @@ type lensFindingRead struct {
 }
 
 type riskRead struct {
-	Address        string `json:"address"`
-	core.RiskTexts `dispatch:"private"`
-	PreventedBy    []string `json:"prevented_by"`
-	State          string   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility     string   `json:"visibility" enum:"project,author"`
+	Address            string `json:"address"`
+	graphkit.RiskTexts `dispatch:"private"`
+	PreventedBy        []string `json:"prevented_by"`
+	State              string   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility         string   `json:"visibility" enum:"project,author"`
 }
 
 type lensRead struct {
-	Address     string                   `json:"address"`
-	Kind        *lensReadKind            `json:"kind"`
-	On          *string                  `json:"on"`
-	Author      *core.ReasoningAuthor    `json:"author"`
-	CreatedAt   time.Time                `json:"created_at"`
-	Verdict     *string                  `json:"verdict"`
-	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
-	State       string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility  string                   `json:"visibility" enum:"project,author"`
-	TriggeredBy []string                 `json:"triggered_by"`
-	Triggered   []string                 `json:"triggered"`
-	Findings    []lensFindingRead        `json:"findings"`
-	Risks       []riskRead               `json:"risks"`
+	Address     string                    `json:"address"`
+	Kind        *lensReadKind             `json:"kind"`
+	On          *string                   `json:"on"`
+	Author      *graphkit.ReasoningAuthor `json:"author"`
+	CreatedAt   time.Time                 `json:"created_at"`
+	Verdict     *string                   `json:"verdict"`
+	VerdictTree displaymodel.DisplayTree  `json:"verdict_tree,omitempty"`
+	State       string                    `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility  string                    `json:"visibility" enum:"project,author"`
+	TriggeredBy []string                  `json:"triggered_by"`
+	Triggered   []string                  `json:"triggered"`
+	Findings    []lensFindingRead         `json:"findings"`
+	Risks       []riskRead                `json:"risks"`
 }
 
 type lensChain struct {
@@ -89,10 +90,10 @@ type lensChain struct {
 }
 
 type nodeLenses struct {
-	On     core.ReasoningEnd `json:"on"`
-	Lens   *lensRead         `json:"lens"`
-	Lenses []lensRead        `json:"lenses"`
-	Chains []lensChain       `json:"chains"`
+	On     graphkit.ReasoningEnd `json:"on"`
+	Lens   *lensRead             `json:"lens"`
+	Lenses []lensRead            `json:"lenses"`
+	Chains []lensChain           `json:"chains"`
 }
 
 func (answer *nodeLenses) shape(reader *texttrees.Reader) {
@@ -252,7 +253,7 @@ type lensRow struct {
 	read        lensRead
 	invoked     *int64
 	placed      bool
-	parent      core.StoredEnd
+	parent      graphkit.StoredEnd
 	triggeredBy []string
 	linked      []string
 }
@@ -273,7 +274,7 @@ func invokedBefore(a, b *lensRow) int {
 func lensAddresses(ids []string) []string {
 	addresses := make([]string, len(ids))
 	for index, id := range ids {
-		addresses[index] = core.LensAddress(id)
+		addresses[index] = graphkit.LensAddress(id)
 	}
 	return addresses
 }
@@ -292,16 +293,16 @@ func scanLensRows(rows pgx.Rows, err error) ([]lensRow, error) {
 			&row.read.Verdict, &kindID, &kindWords, &authorKind, &authorID, &triggeredBy, &triggered); err != nil {
 			return nil, fmt.Errorf("scan a lens: %w", err)
 		}
-		row.read.Address = core.LensAddress(row.id)
+		row.read.Address = graphkit.LensAddress(row.id)
 		row.read.CreatedAt = row.read.CreatedAt.UTC()
 		if parentKind != nil && parentID != nil {
-			row.placed, row.parent = true, core.StoredEnd{Kind: *parentKind, Id: *parentID}
+			row.placed, row.parent = true, graphkit.StoredEnd{Kind: *parentKind, Id: *parentID}
 		}
 		if kindID != nil && kindWords != nil {
 			row.read.Kind = &lensReadKind{ID: *kindID, Words: *kindWords}
 		}
 		if authorKind != nil && authorID != nil {
-			row.read.Author = &core.ReasoningAuthor{Kind: *authorKind, ID: *authorID}
+			row.read.Author = &graphkit.ReasoningAuthor{Kind: *authorKind, ID: *authorID}
 		}
 		row.read.TriggeredBy, row.read.Triggered = lensAddresses(triggeredBy), lensAddresses(triggered)
 		row.triggeredBy = slices.Clip(triggeredBy)
@@ -457,7 +458,7 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 			return fmt.Errorf("scan a finding of a lens: %w", err)
 		}
 		_, blockID, _ := graphstore.ParseFindingID(id)
-		finding.Address = refs.BlockRef(core.LensAddress(lens), blockID)
+		finding.Address = refs.BlockRef(graphkit.LensAddress(lens), blockID)
 		findings[lens] = append(findings[lens], finding)
 	}
 	rows.Close()
@@ -490,7 +491,7 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string, wholeChain bool) (nodeLenses, error) {
 	ctx = refs.WithResultNodes(ctx)
 	notFound := core.Errorf(apicode.NotFound, "no node %q", address)
-	kind, id, ok := core.DecodeNodeAddress(address)
+	kind, id, ok := graphkit.DecodeNodeAddress(address)
 	if !ok || !slices.Contains(lensStandsOnKinds, kind) || (wholeChain && kind != graphstore.KindLens) {
 		return nodeLenses{}, notFound
 	}
@@ -501,7 +502,7 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	if !found {
 		return nodeLenses{}, notFound
 	}
-	on := core.FarEndOf(node, address)
+	on := graphkit.FarEndOf(node, address)
 	named := node.Ref
 	if slices.Contains(pinnedKinds, on.Kind) {
 		pinned, err := refs.PinnedParent(ctx, q, on.Kind, on.Id)
@@ -613,7 +614,7 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 		}
 		return lens
 	}
-	answer := nodeLenses{On: core.EndOf(node), Lenses: make([]lensRead, len(placed)), Chains: make([]lensChain, len(chains))}
+	answer := nodeLenses{On: graphkit.EndOf(node), Lenses: make([]lensRead, len(placed)), Chains: make([]lensChain, len(chains))}
 	answer.On.Address = named
 	if isLens {
 		lens := whole(node.ID)
@@ -635,11 +636,11 @@ var pinnedKinds = refs.PinnedKinds()
 
 func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
 	if kind == graphstore.KindArtifact {
-		return core.DocumentAtAddress(ctx, q, who, id)
+		return graphkit.DocumentAtAddress(ctx, q, who, id)
 	}
 	ref, parsed := text.ParseRef(address, text.Origins{})
 	if !parsed || ref.Pin == 0 {
-		return core.NodeOf(ctx, q, who, "", kind, id)
+		return graphkit.NodeOf(ctx, q, who, "", kind, id)
 	}
 	node, found, err := refs.Node(ctx, q, who, kind, id, true)
 	if err != nil || found || !slices.Contains(pinnedKinds, kind) {
@@ -648,11 +649,11 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 	var removed model.GraphNode
 	if kind == refs.BlockNodeKind {
 		documentKey, _, _ := strings.Cut(id, "#")
-		document, held, readErr := core.DocumentAtAddress(ctx, q, who, documentKey)
+		document, held, readErr := graphkit.DocumentAtAddress(ctx, q, who, documentKey)
 		if readErr != nil || !held {
 			return model.GraphNode{}, false, readErr
 		}
-		removed, err = core.PinnedBlockNode(ctx, q, who, document, node, false, id, ref)
+		removed, err = graphkit.PinnedBlockNode(ctx, q, who, document, node, false, id, ref)
 	} else {
 		item, held, readErr := refs.Node(ctx, q, who, ref.Item, ref.ID, true)
 		if readErr != nil || !held {

@@ -12,13 +12,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -102,7 +102,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
 	owner := apitest.DocumentCaller{Name: "the project's owner", Present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", apitest.BrokerTestPerson) }}
 	keyOf := func(caller apitest.DocumentCaller, route core.ApiRouteForTest, key string) string {
-		if caller.Anonymous || !core.KeyedMethodForTest(route) {
+		if caller.Anonymous || !usecases.KeyedMethodForTest(route) {
 			return ""
 		}
 		return key
@@ -275,7 +275,7 @@ func callerOf(t *testing.T, rig *testserver.PrivateDocumentRig, caller apitest.D
 	if answer.Code != http.StatusOK {
 		return ""
 	}
-	return api.CallerHeaderValueForTest(apitest.DecodeBody[access.MeV2ForTest](t, answer))
+	return usecases.CallerHeaderValueForTest(apitest.DecodeBody[access.MeV2ForTest](t, answer))
 }
 
 func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *testing.T) {

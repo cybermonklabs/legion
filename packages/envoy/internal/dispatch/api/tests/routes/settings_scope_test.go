@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -165,7 +166,7 @@ func controllerRuleRoutes(routes []core.ApiRouteForTest) []string {
 	var named []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if api.CallerRuleAlternativeForTest(route.Caller) == routing.ControllerRule {
+		if requestkit.CallerRuleAlternativeForTest(route.Caller) == routing.ControllerRule {
 			named = append(named, name)
 		}
 		for _, rule := range route.Authorities {

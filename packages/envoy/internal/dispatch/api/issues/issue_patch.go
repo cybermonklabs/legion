@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -48,7 +49,7 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 	}
 	call.Writer, call.Key = writer, r.PathValue("key")
 	call.Outliving, call.AdviceRoute = core.OutlivingTheClient(r), core.RouteName(r.Context())
-	written, err := s.WriteIssue(r.Context(), call)
+	written, err := issuekit.Of(s.Server).WriteIssue(r.Context(), call)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -57,7 +58,7 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 		routing.WriteJSON(w, http.StatusOK, written.AdmissionReply)
 		return
 	}
-	core.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &written.Issue)
+	issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &written.Issue)
 	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: written.Issue, NeedsChange: written.NeedsChange,
 		AdmissionChecked: call.Fields.CheckAdmission}, written.Advice))
 }

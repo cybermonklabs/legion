@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -31,12 +32,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
-		IDs: core.V2DocumentIDs(),
+		IDs: documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.OwnerBusyRefusal,
 			{Condition: apicode.ArtifactTouched, Code: apicode.ArtifactNotUntouched},
 			{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
-			core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal,
+			documentkit.TransactionPastBoundRefusal, documentkit.CommitPastBoundRefusal,
 		},
 		RefusalForm: routing.RefusalProblem,
 	}

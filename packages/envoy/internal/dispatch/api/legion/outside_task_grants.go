@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -30,7 +31,7 @@ func (s *Server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !writer.ProvesProjectDaemon(project) {
-		s.WriteHandlerError(w, r, core.ErrReportDaemon)
+		s.WriteHandlerError(w, r, legionkit.ErrReportDaemon)
 		return
 	}
 	_, found, err := core.ProjectVisibility(ctx, s.Deps.Store.Pool, project)

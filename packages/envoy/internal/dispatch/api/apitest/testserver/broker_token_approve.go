@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -18,7 +19,7 @@ import (
 func ApproveRows(served *api.ServerForTest) []core.ApiRouteForTest {
 	var rows []core.ApiRouteForTest
 	for _, route := range api.ServerRoutesForTest(served) {
-		if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule routing.AuthorityRule) bool {
+		if slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule routing.AuthorityRule) bool {
 			return slices.Contains(rule.Scopes, model.ScopeApprove)
 		}) {
 			rows = append(rows, route)
@@ -29,14 +30,14 @@ func ApproveRows(served *api.ServerForTest) []core.ApiRouteForTest {
 
 func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage {
 	t.Helper()
-	if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) {
+	if slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) {
 		return json.RawMessage(RouteProbeBody(route))
 	}
 	for _, rule := range route.Authorities {
 		if !slices.Contains(rule.Scopes, model.ScopeApprove) {
 			continue
 		}
-		member := api.UnionMemberForTest(route.Body)
+		member := requestkit.UnionMemberForTest(route.Body)
 		if _, named := route.Body.Arms[rule.Value]; rule.Where.In != routing.PartBody || member == "" || rule.Where.Name != member || !named {
 			t.Fatalf("%s %s: its rule %s needs %s, and the walk probes only a rule on an arm of a union",
 				route.Method, route.Pattern, rule, model.ScopeApprove)
@@ -57,7 +58,7 @@ func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.Raw
 	if err != nil {
 		t.Fatalf("%s %s: the arm %s writes no JSON object: %v", route.Method, route.Pattern, arm, err)
 	}
-	members[api.UnionMemberForTest(route.Body)] = arm
+	members[requestkit.UnionMemberForTest(route.Body)] = arm
 	encoded, err := json.Marshal(members)
 	if err != nil {
 		t.Fatalf("%s %s: encode the arm %s: %v", route.Method, route.Pattern, arm, err)

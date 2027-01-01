@@ -8,7 +8,11 @@ import (
 	"strings"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apirequestkit "github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -52,23 +56,12 @@ func undecidedIDRoutes(routes []core.ApiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-func countAsFrequency(n int) string {
-	switch n {
-	case 1:
-		return "once"
-	case 2:
-		return "twice"
-	default:
-		return core.CountInWords(n, "time")
-	}
-}
-
 func readClassRefusals(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
 		name, entry := route.Method+" "+route.Pattern, route.Read
 		if route.CallerIntrospection {
-			if !callerIntrospectionRoutes(name) {
+			if !apirequestkit.CallerIntrospectionRoutes(name) {
 				refused = append(refused, name+": this route may not state CallerIntrospection")
 			}
 			if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
@@ -92,12 +85,12 @@ func readClassRefusals(routes []core.ApiRoute) []string {
 		switch entry.AsOf {
 		case routing.AsOfAnswers, routing.AsOfNoHistory:
 		case routing.AsOfCaller:
-			if !asOfCallerRows(name) {
-				refused = append(refused, name+": its read class's AsOf is asOfCaller, which only "+apiaccess.AsOfCallerRow+" and "+asOfCallerV2Row+" may hold: the route would answer a read-only token's cut with the present")
+			if !usecases.AsOfCallerRows(name) {
+				refused = append(refused, name+": its read class's AsOf is asOfCaller, which only "+apiaccess.AsOfCallerRow+" and "+apirequestkit.AsOfCallerV2Row+" may hold: the route would answer a read-only token's cut with the present")
 			}
 		case routing.AsOfMemberReads:
-			if !asOfMemberReadsRows(name) {
-				refused = append(refused, name+": its read class's AsOf is asOfMemberReads, which only "+asOfMemberReadsRow+" and "+asOfMemberReadsV2Row+" may hold: the route must leave each single read to answer a read-only token's cut")
+			if !apirequestkit.AsOfMemberReadsRows(name) {
+				refused = append(refused, name+": its read class's AsOf is asOfMemberReads, which only "+apirequestkit.AsOfMemberReadsRow+" and "+apirequestkit.AsOfMemberReadsV2Row+" may hold: the route must leave each single read to answer a read-only token's cut")
 			}
 		case routing.AsOfUnset:
 			refused = append(refused, name+": a GET route whose read class leaves AsOf unset")
@@ -126,11 +119,11 @@ func (s *server) routes() []core.ApiRoute {
 }
 
 func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
-	declared := s.servedDeclarations(s.Registries().SortedDeclarations())
+	declared := requestkit.Of(s.Server).ServedDeclarations(s.Registries().SortedDeclarations())
 	rows := s.registeredRows()
 	routes := make([]core.ApiRoute, 0, len(declared)+2*len(rows))
 	for _, declaration := range declared {
-		for _, route := range testHookRoutes(declaration.Decl, core.V1Route(s.Server, declaration.Decl)) {
+		for _, route := range requestkit.TestHookRoutes(declaration.Decl, requestkit.V1Route(s.Server, declaration.Decl)) {
 			route.Ref = declaration.Ref
 			routes = append(routes, route)
 		}
@@ -140,7 +133,7 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 		if row.Row.Kind == routing.KindComputation {
 			computations[row.Row.Method+" "+row.Row.Pattern] = true
 		}
-		for _, route := range mountRow(row.Row) {
+		for _, route := range requestkit.MountRow(row.Row) {
 			route.Ref = row.Ref
 			routes = append(routes, route)
 		}
@@ -154,14 +147,14 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 		if !route.Decoded() || route.Read.AsOf == routing.AsOfAnswers {
 			routes[index].Description += routing.AsOfDescription(route.Read, route.AbsentFields)
 		}
-		if callerRuleAlternative(route.Caller) == routing.ControllerRule {
-			routes[index].Description += core.ControllerRuleText
+		if requestkit.CallerRuleAlternative(route.Caller) == routing.ControllerRule {
+			routes[index].Description += apiaccess.ControllerRuleText
 		}
 	}
-	if faults := core.ApprovePolicyFaults(routes); len(faults) > 0 {
+	if faults := asks.ApprovePolicyFaults(routes); len(faults) > 0 {
 		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
 	}
-	if faults := core.DelegationPolicyFaults(routes); len(faults) > 0 {
+	if faults := apiaccess.DelegationPolicyFaults(routes); len(faults) > 0 {
 		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
 	}
 	return routes, s.mountBrokerReplays(routes)
@@ -184,8 +177,8 @@ func routeIndexEntries(routes []core.ApiRoute) []core.RouteIndexEntry {
 		entries[index] = core.RouteIndexEntry{
 			Method:      route.Method,
 			Path:        route.Pattern,
-			Auth:        callerRuleAuth(route.Caller),
-			Scopes:      callerRuleScopes(route.Caller),
+			Auth:        apirequestkit.CallerRuleAuth(route.Caller),
+			Scopes:      apirequestkit.CallerRuleScopes(route.Caller),
 			Description: route.Description,
 		}
 	}

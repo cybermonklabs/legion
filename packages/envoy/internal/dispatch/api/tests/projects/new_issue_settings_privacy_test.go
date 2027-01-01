@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
@@ -181,7 +182,7 @@ func TestNewIssueSettingsReachTheirRowOnlyUnderTheirOwnerRules(t *testing.T) {
 			decoded.Body = issues.PutNewIssueSettingsInputForTest{Label: set.Label, Session: set.Session}
 			decoded.Members = map[string]json.RawMessage{"label": label, "session": session}
 		}
-		return api.WithDecodedV2ForTest(sent, decoded)
+		return requestkit.WithDecodedV2ForTest(sent, decoded)
 	}
 	answers := func(what string, handler http.HandlerFunc, sent *http.Request, status int) {
 		t.Helper()

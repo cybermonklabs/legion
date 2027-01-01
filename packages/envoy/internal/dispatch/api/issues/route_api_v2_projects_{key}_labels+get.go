@@ -43,9 +43,9 @@ func (s *Server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
 			from issues i
 			cross join lateral unnest(i.labels) with ordinality as item(label, position)
 			where i.project_key = $1
-			order by item.label collate "C", `+core.IssueListOrder+`, item.position
+			order by item.label collate "C", `+IssueListOrder+`, item.position
 		) i
-		order by `+core.IssueListOrder+`, i.position`, key)
+		order by `+IssueListOrder+`, i.position`, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

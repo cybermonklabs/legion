@@ -319,18 +319,18 @@ func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, erro
 		}
 		return "", false, core.Errorf(code, "%s is given %d times; it takes one value", key, len(values))
 	}
-	bound := func(key string) (core.LegionObservationBound, bool, error) {
+	bound := func(key string) (LegionObservationBound, bool, error) {
 		raw, present, err := once(key, apicode.InvalidQuery)
 		if err != nil || !present {
-			return core.LegionObservationBound{}, present, err
+			return LegionObservationBound{}, present, err
 		}
 		parsed, err := parseLegionObservationBound(raw)
 		if err != nil {
-			return core.LegionObservationBound{}, true, core.Errorf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", key)
+			return LegionObservationBound{}, true, core.Errorf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", key)
 		}
 		return parsed, true, nil
 	}
-	window := func(fromKey, toKey string) (from, to core.LegionObservationBound, present bool, err error) {
+	window := func(fromKey, toKey string) (from, to LegionObservationBound, present bool, err error) {
 		from, hasFrom, err := bound(fromKey)
 		if err != nil {
 			return from, to, false, err
@@ -398,13 +398,13 @@ var legionObservationBoundRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]
 
 var errLegionObservationBoundShape = errors.New("the bound does not have the RFC3339 shape")
 
-func parseLegionObservationBound(raw string) (core.LegionObservationBound, error) {
+func parseLegionObservationBound(raw string) (LegionObservationBound, error) {
 	if !legionObservationBoundRFC3339.MatchString(raw) {
-		return core.LegionObservationBound{}, errLegionObservationBoundShape
+		return LegionObservationBound{}, errLegionObservationBoundShape
 	}
 	parsed, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
-		return core.LegionObservationBound{}, err
+		return LegionObservationBound{}, err
 	}
 	var fraction string
 	if at := strings.IndexByte(raw, '.'); at >= 0 {
@@ -414,5 +414,32 @@ func parseLegionObservationBound(raw string) (core.LegionObservationBound, error
 		}
 		fraction = strings.TrimRight(raw[at+1:end], "0")
 	}
-	return core.LegionObservationBound{Whole: parsed.UTC().Truncate(time.Second), Fraction: fraction}, nil
+	return LegionObservationBound{Whole: parsed.UTC().Truncate(time.Second), Fraction: fraction}, nil
+}
+
+type LegionObservationBound struct {
+	Whole    time.Time `json:"-" dispatch:"private"`
+	Fraction string    `json:"-" dispatch:"private"`
+}
+
+func (b LegionObservationBound) After(other LegionObservationBound) bool {
+	if !b.Whole.Equal(other.Whole) {
+		return b.Whole.After(other.Whole)
+	}
+	return b.Fraction > other.Fraction
+}
+
+func (b LegionObservationBound) CeilToMicrosecond() time.Time {
+	count := 0
+	for index := range 6 {
+		count *= 10
+		if index < len(b.Fraction) {
+			count += int(b.Fraction[index] - '0')
+		}
+	}
+	at := b.Whole.Add(time.Duration(count) * time.Microsecond)
+	if len(b.Fraction) > 6 {
+		at = at.Add(time.Microsecond)
+	}
+	return at
 }

@@ -29,14 +29,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"still revokes their own. 204. Needs the person and approve scopes; a " +
 			"credential scoped to one project is refused. 404 MACHINE_LOGIN_NOT_FOUND for a uuid the broker holds " +
 			"no machine login of (an id that is not a uuid is the broker's 400 CREDENTIAL_ID_INPUT), and " +
-			core.BrokerRelayText + ".",
+			BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).revokeMachineLoginV2,
 		Resource: "machine-logins", Kind: routing.KindItem, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeMachineLoginCall)},
+		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: BrokerRefusalAnswers(brokerRevokeMachineLoginCall)},
 		ApproveOnly: true,
 		Scope:       routing.ScopeDeployment,
 		IDs:         &routing.IDRoute{Reason: "a machine login id"},
-		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
+		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
 		RefusalForm: routing.RefusalProblem,
 	}
 })

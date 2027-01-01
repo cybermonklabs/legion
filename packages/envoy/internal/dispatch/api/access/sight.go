@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -42,7 +43,7 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 		return s.HoldOpenViewer(message, next)
 	case routing.SightPath, routing.SightProjectSettings:
 		if s.HeldByTheHiddenTargetCheck(route) {
-			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
+			// The hidden-target check outside (WithinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
 		if _, addressed := core.SightRows[route.ProjectOf]; !addressed {
@@ -88,18 +89,18 @@ func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model
 		route.Caller.Kind == routing.CallerExclusionRosterReader && s.ReadsExclusionRoster(caller, key) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
 		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
-		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
+		route.AccessAccountsReach && ListsServiceAccount(caller, s.Deps.AccessAccounts)
 }
 
 func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
 	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
 	if err == nil && !sees && route.IDs != nil && route.IDs.OrDefinition {
-		found, sees, err = core.ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
+		found, sees, err = ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
 	}
 	if err != nil || found && sees {
 		return nil, err
 	}
-	code, message := core.SightNotFound(route.ProjectOf, route.IDs)
+	code, message := SightNotFound(route.ProjectOf, route.IDs)
 	refusal = core.Errorf(code, "%s", message)
 	if route.SendsOnLaterPost && core.CredentialProvesSession(caller) {
 		return core.MissingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
@@ -137,3 +138,42 @@ func SightClassMessage(route core.ApiRoute) (string, bool) {
 func sightUntilPrivateMessage(what string) string {
 	return what + " does not yet hold what it answers to the projects its caller sees, so it answers no restricted member"
 }
+
+var (
+	sightDefinitionQuery = `select ` + core.DefinitionVisible("d", "$2") + ` from definitions d where d.id = $1`
+)
+
+func SightNotFound(of routing.ProjectPath, ids *routing.IDRoute) (apicode.Code, string) {
+	row, held := core.SightRows[of]
+	if !held {
+		return apicode.NotFound, "row not found"
+	}
+	code, message := row.Code, row.Noun+" not found"
+	if ids != nil && row.Kind != "" && ids.Kind == row.Kind && !ids.NotFound.IsZero() {
+		code = ids.NotFound
+		if ids.NotFoundMessage != "" {
+			message = ids.NotFoundMessage
+		}
+	}
+	return code, message
+}
+
+func ReadSightDefinition(ctx context.Context, q core.Queryer, id string, viewer model.Viewer) (found, sees bool, err error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	canonical, valid := access.CanonicalID(id)
+	if !valid {
+		return false, false, nil
+	}
+	return core.ScanSeen(q.QueryRow(ctx, sightDefinitionQuery, canonical, access.VisibilityArgument(viewer)), "the definition "+canonical)
+}
+
+func SightClassRefusal(route core.ApiRoute, viewer model.Viewer) error {
+	if message, held := SightClassMessage(route); held {
+		return core.FullMemberRefusal(message, viewer)
+	}
+	return nil
+}
+
+var (
+	PrivacyStoresReachRows = map[string]string{ProjectPrivacyStatePattern: http.MethodGet, ProjectPrivacyAckPattern: http.MethodPut}
+)

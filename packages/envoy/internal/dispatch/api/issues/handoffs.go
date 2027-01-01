@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -146,11 +147,11 @@ func insertHandoff(ctx context.Context, tx pgx.Tx, issueKey, phase, body string,
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
-	return core.ScanHandoff(tx.QueryRow(ctx, `
+	return legionkit.ScanHandoff(tx.QueryRow(ctx, `
 		insert into handoffs (issue_key, phase, version, body, author, step_session)
 		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
 		from handoffs where issue_key = $1::text and phase = $2::text
-		returning `+core.HandoffColumns, issueKey, phase, body, author, stepSession))
+		returning `+legionkit.HandoffColumns, issueKey, phase, body, author, stepSession))
 }
 
 func (s *Server) listHandoffs(w http.ResponseWriter, r *http.Request) {
@@ -165,13 +166,13 @@ func (s *Server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readHandoffSummaries(ctx context.Context, key string) ([]model.HandoffSummary, error) {
 	var handoffs []model.HandoffSummary
-	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			select `+core.HandoffColumns+`
+			select `+legionkit.HandoffColumns+`
 			from handoffs
 			where issue_key = $1
 			order by created_at desc, phase, version desc
@@ -180,7 +181,7 @@ func (s *Server) readHandoffSummaries(ctx context.Context, key string) ([]model.
 			return err
 		}
 		handoffs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
-			return core.ScanHandoff(row)
+			return legionkit.ScanHandoff(row)
 		})
 		if err != nil {
 			return err
@@ -200,8 +201,8 @@ func (s *Server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 		writeHandoffPhaseError(w, r, phase)
 		return
 	}
-	s.WriteHandoff(w, r, fmt.Sprintf("issue %s has no %s handoff", issueKey, phase), `
-		select `+core.HandoffColumns+`, body
+	legionkit.Of(s.Server).WriteHandoff(w, r, fmt.Sprintf("issue %s has no %s handoff", issueKey, phase), `
+		select `+legionkit.HandoffColumns+`, body
 		from handoffs
 		where issue_key = $1 and phase = $2
 		order by version desc

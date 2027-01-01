@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 
@@ -24,7 +25,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: core.AsOfCommentListAtACut + " " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: []displaymodel.ShapedComment{}, Params: issueCommentsQuery{},
-		Also: []routing.StatusBody{{Status: http.StatusOK, Body: core.CommentThreadPage{}}},
+		Also: []routing.StatusBody{{Status: http.StatusOK, Body: conversationkit.CommentThreadPage{}}},
 	},
 	AbsentFields: asof.CommentFields("/*"),
 })

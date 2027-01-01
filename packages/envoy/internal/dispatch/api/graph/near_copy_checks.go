@@ -15,13 +15,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const nearCopyChecksPageQuery = `
-select ` + core.NearCopyCheckColumns + `, null::text
+select ` + graphkit.NearCopyCheckColumns + `, null::text
   from near_copy_checks
  where project_key = $1
    and ($2::timestamptz is null or created_at >= $2)
@@ -50,7 +51,7 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 	if !core.ProjectSeen(r.Context())(project) {
 		project = ""
 	}
-	limit, err := core.ParseEventLimit(query.Get("limit"), core.NearCopyChecksPageMax)
+	limit, err := core.ParseEventLimit(query.Get("limit"), graphkit.NearCopyChecksPageMax)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -93,7 +94,7 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var check model.NearCopyCheck
-		if err := core.ScanNearCopyCheck(rows, &check); err != nil {
+		if err := graphkit.ScanNearCopyCheck(rows, &check); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -108,7 +109,7 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		next := page.Checks[limit-1].ID
 		page.NextAfter = &next
 	}
-	if err := core.ProjectNearCopyParents(r.Context(), pool, page.Checks); err != nil {
+	if err := graphkit.ProjectNearCopyParents(r.Context(), pool, page.Checks); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -117,8 +118,8 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 
 func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {
 	var checks [1]model.NearCopyCheck
-	err := core.ScanNearCopyCheck(q.QueryRow(ctx, `
-		select `+core.NearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
+	err := graphkit.ScanNearCopyCheck(q.QueryRow(ctx, `
+		select `+graphkit.NearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
 	`, id), &checks[0])
 	if err != nil {
 		return model.NearCopyCheck{}, err
@@ -126,7 +127,7 @@ func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.N
 	if !core.ProjectSeen(ctx)(checks[0].Project) {
 		return model.NearCopyCheck{}, pgx.ErrNoRows
 	}
-	if err := core.ProjectNearCopyParents(ctx, q, checks[:]); err != nil {
+	if err := graphkit.ProjectNearCopyParents(ctx, q, checks[:]); err != nil {
 		return model.NearCopyCheck{}, err
 	}
 	return checks[0], nil

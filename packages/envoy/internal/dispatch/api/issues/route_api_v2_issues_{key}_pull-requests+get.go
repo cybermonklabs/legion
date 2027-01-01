@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -23,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "pull-requests", Kind: routing.KindCollection,
 		Query:       core.PageQuery{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: pageOfIssuePullRequestV2{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
+		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal),
 		RefusalForm: routing.RefusalProblem,
 	}
 })

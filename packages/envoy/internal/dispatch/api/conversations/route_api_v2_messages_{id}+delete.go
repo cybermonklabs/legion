@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -31,13 +32,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "messages", Kind: routing.KindItem, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.Message{}},
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathMessage, HidesRow: core.MissingMessageV2,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathMessage, HidesRow: conversationkit.MissingMessageV2,
 		IDs: v2MessageIDs(),
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&Server{Server: apiMoveServer}).rereadMessage(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, core.NotAuthorRefusal, correctionOfDirectRefusal, core.PostDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, core.NotAuthorRefusal, correctionOfDirectRefusal, core.PostDeletedRefusal,
 			deleteRacedSendRefusal,
 		},
 	}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -24,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getIssueCoverageV2,
 		Resource: "coverage", Kind: routing.KindReport,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
-		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal),
+		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal),
 		RefusalForm: routing.RefusalProblem,
 	}
 })

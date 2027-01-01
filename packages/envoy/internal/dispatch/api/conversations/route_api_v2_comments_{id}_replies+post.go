@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -32,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "replies", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: commentReplyInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: core.CommentWriteResponse{},
+			Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{},
 			Also: []routing.StatusBody{
 				{Status: http.StatusOK, Body: model.Comment{}},
 				{Status: http.StatusOK, Body: model.CommentDelivery{}},
@@ -45,7 +46,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, core.AnchorDocumentMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
-			core.MentionInvalidRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
+			conversationkit.MentionInvalidRefusal, conversationkit.CommentInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
 			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal,
 		},
 		Delegation: routing.DelegationCommentReply,

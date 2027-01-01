@@ -13,26 +13,27 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func readBodyAs(route core.ApiRouteForTest, request *http.Request, delegated bool) error {
-	decoder := api.MustV2DecoderForTest(route)
+	decoder := usecases.MustV2DecoderForTest(route)
 	if !delegated {
-		_, err := api.V2DecoderReadBodyForTest(decoder, request)
+		_, err := usecases.V2DecoderReadBodyForTest(decoder, request)
 		return err
 	}
-	request = api.WithDecodedV2ForTest(request, &core.V2RequestForTest{Delegated: true})
-	data, err := api.V2DecoderReadJSONBytesForTest(decoder, request)
+	request = requestkit.WithDecodedV2ForTest(request, &core.V2RequestForTest{Delegated: true})
+	data, err := usecases.V2DecoderReadJSONBytesForTest(decoder, request)
 	if err != nil {
 		return err
 	}
-	_, decodeErr, refusal := api.DecodeDelegatedBodyForTest(&route, request, data)
+	_, decodeErr, refusal := usecases.DecodeDelegatedBodyForTest(&route, request, data)
 	return cmp.Or(decodeErr, refusal)
 }
 
@@ -67,7 +68,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			if rule.Where.In != routing.PartBody {
 				continue
 			}
-			held := api.CallerRuleScopesForTest(route.Caller)
+			held := requestkit.CallerRuleScopesForTest(route.Caller)
 			if !slices.ContainsFunc(rule.Scopes, func(scope string) bool { return !slices.Contains(held, scope) }) {
 				heldByTheRoute++
 				continue

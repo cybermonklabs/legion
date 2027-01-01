@@ -14,6 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -134,7 +138,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	var artifact model.Artifact
 	var lock store.OwnerLock
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if artifact, err = s.LoadArtifactForRequest(ctx, tx, r); err != nil {
+		if artifact, err = documentkit.Of(s.Server).LoadArtifactForRequest(ctx, tx, r); err != nil {
 			return err
 		}
 		if artifact.Kind != "doc" {
@@ -150,7 +154,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	version, err := core.SettledVersionNumber(r.Context(), tx, artifact.ID)
+	version, err := documentkit.SettledVersionNumber(r.Context(), tx, artifact.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -189,7 +193,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		if state == "changes_requested" {
 			selected = docs.ApprovalOptionRequestChanges
 		}
-		answered, event, err := s.AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor)
+		answered, event, err := conversationkit.Of(s.Server).AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -197,7 +201,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		appended = append(appended, event)
 		askID = &answered.ID
 	}
-	review, reviewEvents, err := s.QueueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
+	review, reviewEvents, err := documentkit.Of(s.Server).QueueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -209,7 +213,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	s.Publish(r.Context(), core.AppendedEvents(appended...)...)
 	if reason != nil {
-		s.StoreDisplayTrees(r.Context(), artifact.ID, *reason)
+		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
 	routing.WriteJSON(w, http.StatusCreated, *review)
 }
@@ -284,7 +288,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	var held requestedDocuments
 	var waitingOnPerson string
 	var formSummary *core.SpecFormSummary
-	requesting, err := s.AskUses().RequestApproval(r.Context(), asking.ApprovalRequest{
+	requesting, err := conversationkit.Of(s.Server).AskUses().RequestApproval(r.Context(), asking.ApprovalRequest{
 		Summary: summary,
 		Hold: func(ctx context.Context, tx pgx.Tx) (_ asking.Requested, err error) {
 			held, err = s.holdRequestedDocuments(ctx, tx, r, input.IncludeVerification, summary)
@@ -293,7 +297,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		Judge: func(ctx context.Context, tx pgx.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error) {
 			var err error
 			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
-				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, core.TermsUnheld(), documents, specform.ActRequest)
+				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, conversationkit.TermsUnheld(), documents, specform.ActRequest)
 				if err != nil || readBack != nil {
 					return nil, err
 				}
@@ -333,7 +337,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	ask := *requesting.Ask
 	ask.WaitingOnPerson = waitingOnPerson
 	s.Publish(r.Context(), requesting.Events...)
-	s.StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
+	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
 	status = http.StatusOK
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
 		status = http.StatusCreated
@@ -356,7 +360,7 @@ func (s *Server) holdRequestedDocuments(
 	ctx context.Context, tx pgx.Tx, r *http.Request, withVerification bool, summary string,
 ) (requestedDocuments, error) {
 	refused := func(err error) (requestedDocuments, error) { return requestedDocuments{}, err }
-	artifact, err := s.LoadArtifactForRequest(ctx, tx, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(ctx, tx, r)
 	if err != nil {
 		return refused(err)
 	}
@@ -424,7 +428,7 @@ func (s *Server) ApprovalRequestDocuments(ctx context.Context, q core.Queryer, a
 		return nil, core.Errorf(apicode.NotSpecDocument,
 			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone")
 	}
-	settled, err := core.SettledVersionNumber(ctx, q, artifact.ID)
+	settled, err := documentkit.SettledVersionNumber(ctx, q, artifact.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -485,14 +489,14 @@ func RefuseLongSummary(documents []model.AskApprovalDocument, summary string) er
 
 func (s *Server) verificationDocumentFor(ctx context.Context, q core.Queryer, issueKey string) (model.AskApprovalDocument, error) {
 	const noVerification = "the issue has no Verification document to approve beside this one; write verification.md first, or request approval of this document alone"
-	verification, held, err := s.VerificationDocument(ctx, q, issueKey, "")
+	verification, held, err := checkkit.Of(s.Server).VerificationDocument(ctx, q, issueKey, "")
 	if err != nil {
 		return model.AskApprovalDocument{}, fmt.Errorf("read the issue's Verification document: %w", err)
 	}
 	if !held {
 		return model.AskApprovalDocument{}, core.Errorf(apicode.NoVerificationDocument, "%s", noVerification)
 	}
-	version, err := core.SettledVersionNumber(ctx, q, verification.ID)
+	version, err := documentkit.SettledVersionNumber(ctx, q, verification.ID)
 	if err != nil {
 		return model.AskApprovalDocument{}, err
 	}
@@ -526,7 +530,7 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	}
 	var artifact model.Artifact
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if artifact, err = s.LoadArtifactForRequest(ctx, tx, r); err != nil {
+		if artifact, err = documentkit.Of(s.Server).LoadArtifactForRequest(ctx, tx, r); err != nil {
 			return err
 		}
 		if err := PlanReviewDocumentRefusal(artifact); err != nil {
@@ -581,7 +585,7 @@ func PlanReviewDocumentRefusal(artifact model.Artifact) error {
 }
 
 func PlanReviewVersionRefusal(ctx context.Context, q core.Queryer, artifactID string, version int) error {
-	latest, err := core.SettledVersionNumber(ctx, q, artifactID)
+	latest, err := documentkit.SettledVersionNumber(ctx, q, artifactID)
 	if err != nil {
 		return err
 	}

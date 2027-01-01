@@ -20,6 +20,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=agent", "id={session_id}"),
 	WriteClass:  routing.ScopeSession,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.UserAgentState{}, Request: userAgentStateInput{},
+		Status: http.StatusOK, Response: UserAgentState{}, Request: userAgentStateInput{},
 	},
 })

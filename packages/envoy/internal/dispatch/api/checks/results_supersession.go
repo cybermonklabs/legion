@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -62,7 +63,7 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	earlierContext, laterContext := measurementContext(input.EarlierContext), measurementContext(input.LaterContext)
-	if !core.ValidResultRunBranch(earlierContext.Branch) || laterContext.Branch != earlierContext.Branch ||
+	if !checkkit.ValidResultRunBranch(earlierContext.Branch) || laterContext.Branch != earlierContext.Branch ||
 		earlierContext.Environment == "" || laterContext.Environment == "" {
 		core.WriteError(w, r, apicode.ResultSupersessionInput, "both measurements must name the same branch and describe their respective environments")
 		return
@@ -183,10 +184,10 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.View
 	if !later.RecordedAt.IsZero() && !later.Actor.Proven {
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionForbidden, "the later measurement must have been recorded by a verified author")
 	}
-	if !core.IndependentSupersessionActor(annotation.Actor, later) {
+	if !checkkit.IndependentSupersessionActor(annotation.Actor, later) {
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
 	}
-	earlier, err := core.ScanCheckResult(q.QueryRow(ctx, core.CheckResultSelect+`
+	earlier, err := checkkit.ScanCheckResult(q.QueryRow(ctx, checkkit.CheckResultSelect+`
 		where id = $1 and check_artifact_id = $2 and check_block_id = $3 and `+access.ResultClause("check_results", "$4"),
 		annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID, access.VisibilityArgument(viewer)))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -252,7 +253,7 @@ func (s *Server) supersessionRepository(ctx context.Context, q store.Queryer, re
 	if err != nil {
 		return "", err
 	}
-	if core.ParentReadThroughOwn(heads, *own, repo) {
+	if checkkit.ParentReadThroughOwn(heads, *own, repo) {
 		return *own, nil
 	}
 	return repo, nil
@@ -261,7 +262,7 @@ func (s *Server) supersessionRepository(ctx context.Context, q store.Queryer, re
 func (s *Server) verifySupersessionBranch(ctx context.Context, repository, branch, commit string) error {
 	ctx, cancel := s.Clock().WithTimeout(ctx, githubapp.RequestTimeout)
 	defer cancel()
-	contains, err := s.ExactResultCommitOnBranch(ctx, repository, branch, commit)
+	contains, err := checkkit.Of(s.Server).ExactResultCommitOnBranch(ctx, repository, branch, commit)
 	switch {
 	case errors.Is(err, githubapp.ErrNoBranch):
 		return core.Errorf(apicode.ResultSupersessionInput, "the annotation must name an existing branch of the measurement's repository")
@@ -275,12 +276,12 @@ func (s *Server) verifySupersessionBranch(ctx context.Context, repository, branc
 }
 
 func validateSupersessionBranches(earlier, later displaymodel.CheckResult, annotation displaymodel.CheckResultSupersession) error {
-	attested := core.VerifiedLegacyBranchAttestation(annotation)
+	attested := checkkit.VerifiedLegacyBranchAttestation(annotation)
 	if annotation.LegacyBranchesAttested && earlier.RunBranch != "" && later.RunBranch != "" {
 		return core.Errorf(apicode.ResultSupersessionInput, "attest_legacy_branches requires a missing historical run branch")
 	}
 	for _, result := range []displaymodel.CheckResult{earlier, later} {
-		if core.MatchesSupersessionBranch(result, annotation.LaterContext.Branch, attested) {
+		if checkkit.MatchesSupersessionBranch(result, annotation.LaterContext.Branch, attested) {
 			continue
 		}
 		if result.RunBranch != "" {
@@ -321,7 +322,7 @@ func invalidSupersessionPair() error {
 }
 
 func readCheckResult(ctx context.Context, q core.Queryer, id string) (displaymodel.CheckResult, error) {
-	result, err := core.ScanCheckResult(q.QueryRow(ctx, core.CheckResultSelect+` where id = $1`, id))
+	result, err := checkkit.ScanCheckResult(q.QueryRow(ctx, checkkit.CheckResultSelect+` where id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultNotFound, "result not found")
 	}

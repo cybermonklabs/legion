@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -42,7 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		BodyLimit: handoffBodyLimit,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, handoffInputRefusal,
+			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
 			{Condition: apicode.HandoffBodyPastCap, Code: apicode.CapExceededTooLarge},
 		},

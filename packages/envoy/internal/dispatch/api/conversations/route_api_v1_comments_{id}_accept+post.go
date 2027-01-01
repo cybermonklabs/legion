@@ -40,7 +40,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:         &routing.IDRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.AcceptedComment{}, Request: core.ActorInput{}, OptionalRequest: true,
+		Status: http.StatusOK, Response: AcceptedComment{}, Request: core.ActorInput{}, OptionalRequest: true,
 		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 	},
 })

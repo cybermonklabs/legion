@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -22,7 +24,7 @@ func TestTheDaemonAndDeliveryWritesTakeNoRequestKey(t *testing.T) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		if core.KeyedMethodForTest(route) {
+		if usecases.KeyedMethodForTest(route) {
 			t.Errorf("%s is a daemon or delivery write, and the keyed layer keys it", name)
 		}
 		if route.Version == core.ApiV2ForTest {
@@ -48,9 +50,9 @@ func TestAPostThatWritesNothingStatesNoRequestKeyAndTakesNoKey(t *testing.T) {
 			continue
 		}
 		readOnly[name] = true
-		if !core.ApiRouteStoresNothingForTest(&route) || !route.NoRequestKey || core.KeyedMethodForTest(route) {
+		if !core.ApiRouteStoresNothingForTest(&route) || !route.NoRequestKey || usecases.KeyedMethodForTest(route) {
 			t.Errorf("%s writes nothing (stores nothing: %t), states NoRequestKey %t, and the keyed layer keys it %t: want a POST that writes nothing to state NoRequestKey and take no key",
-				name, core.ApiRouteStoresNothingForTest(&route), route.NoRequestKey, core.KeyedMethodForTest(route))
+				name, core.ApiRouteStoresNothingForTest(&route), route.NoRequestKey, usecases.KeyedMethodForTest(route))
 		}
 	}
 	for name, mounted := range readOnly {
@@ -65,7 +67,7 @@ func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 	t.Parallel()
 	mounts := func(row core.RouteRowForTest) []string {
 		var got []string
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			if route.Resource != row.Resource || route.List != row.List || !core.ApiRouteColumnsForTest(&route) {
 				t.Errorf("%s %s carries %+v, not the row's columns", route.Method, route.Pattern, core.ApiRouteRouteRowForTest(&route))
 			}
@@ -96,8 +98,8 @@ func TestARowMissingAColumnRefusesToMount(t *testing.T) {
 	write.Shape = core.RouteShapeForTest{Status: http.StatusCreated, Response: struct{}{}}
 	write.Scope, write.ProjectOf = routing.ScopeDeployment, routing.ProjectPathNone
 	write.IDs = &routing.IDRoute{Reason: "a made-up widget's id"}
-	routes := api.MountRowForTest(write)
-	if faults := slices.Concat(api.ServerUndecidableWritesForTest(served, routes), api.ShapelessRoutesForTest(routes), api.UndecidedIDRoutesForTest(routes)); len(faults) > 0 {
+	routes := requestkit.MountRowForTest(write)
+	if faults := slices.Concat(api.ServerUndecidableWritesForTest(served, routes), requestkit.ShapelessRoutesForTest(routes), api.UndecidedIDRoutesForTest(routes)); len(faults) > 0 {
 		t.Fatalf("a row whose columns say everything was refused: %q", faults)
 	}
 
@@ -108,13 +110,13 @@ func TestARowMissingAColumnRefusesToMount(t *testing.T) {
 	}{
 		{"Scope", func(row *core.RouteRowForTest) { row.Scope = "" }, api.ServerUndecidableWritesFuncForTest(served)},
 		{"ProjectOf", func(row *core.RouteRowForTest) { row.Scope = routing.ScopeProject }, api.ServerUndecidableWritesFuncForTest(served)},
-		{"Shape", func(row *core.RouteRowForTest) { row.Shape = core.RouteShapeForTest{} }, api.ShapelessRoutesForTest},
-		{"Query", func(row *core.RouteRowForTest) { row.Shape.Params = struct{}{} }, api.ShapelessRoutesForTest},
+		{"Shape", func(row *core.RouteRowForTest) { row.Shape = core.RouteShapeForTest{} }, requestkit.ShapelessRoutesForTest},
+		{"Query", func(row *core.RouteRowForTest) { row.Shape.Params = struct{}{} }, requestkit.ShapelessRoutesForTest},
 		{"IDs", func(row *core.RouteRowForTest) { row.IDs = nil }, api.UndecidedIDRoutesForTest},
 	} {
 		row := write
 		missing.strip(&row)
-		if faults := missing.guard(api.MountRowForTest(row)); len(faults) != 2 {
+		if faults := missing.guard(requestkit.MountRowForTest(row)); len(faults) != 2 {
 			t.Errorf("a row missing its %s column was answered %q, want both its mounts refused", missing.column, faults)
 		}
 	}

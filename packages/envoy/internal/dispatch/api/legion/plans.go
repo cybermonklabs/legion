@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -57,7 +58,7 @@ type finishedIssuesRead struct {
 // snapshot, so an answer holds no issue written after the moment its access was checked.
 func (s *Server) readProjectFinished(ctx context.Context, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	var read finishedIssuesRead
-	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err

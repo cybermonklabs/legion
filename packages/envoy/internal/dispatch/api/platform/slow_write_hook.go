@@ -97,3 +97,12 @@ func (s *Server) waitSlowWrite(ctx context.Context, arm *slowWriteArm) bool {
 		return false
 	}
 }
+
+func SlowWriteLayerCodes() []apicode.Code { return []apicode.Code{apicode.SlowWriteCutOff} }
+
+func (s *Server) Slowed(handler http.HandlerFunc) http.HandlerFunc {
+	if !s.Deps.TestHooks.Enabled {
+		return handler
+	}
+	return (&Server{Server: s.Server}).SlowedByTestHook(handler)
+}

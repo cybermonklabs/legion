@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).createAgentTokenV2,
 		Resource: "agent-tokens", Kind: routing.KindCollection, Key: "{id}",
 		Body:              routing.RequestBody{Kind: routing.BodyJSON, Type: createAgentTokenInput{}},
-		Shape:             core.RouteShape{Status: http.StatusCreated, Response: core.CreateAgentTokenResponse{}},
+		Shape:             core.RouteShape{Status: http.StatusCreated, Response: CreateAgentTokenResponse{}},
 		Scope:             routing.ScopeSession,
 		AnswerHoldsSecret: true,
 		Refusals: []apicode.Refusal{

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -118,7 +119,7 @@ func TestAVerifiedCloseByTheDaemonClosesAProtectedMergeWithPassingChecksOnce(t *
 
 	t.Run("a new request_id on the closed issue is answered already_closed and recorded", func(t *testing.T) {
 		before, records := rig.EventsBesideReceipts(t), rig.CloseRecords(t)
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeAlreadyClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), issuekit.CloseOutcomeAlreadyClosedForTest)
 		if after := rig.EventsBesideReceipts(t); after != before || rig.CloseRecords(t) != records+1 {
 			t.Fatalf("closing a closed issue moved the event log from %d to %d and the records from %d to %d", before, after, records, rig.CloseRecords(t))
 		}
@@ -127,7 +128,7 @@ func TestAVerifiedCloseByTheDaemonClosesAProtectedMergeWithPassingChecksOnce(t *
 	t.Run("the close state names the verified close and its newest request", func(t *testing.T) {
 		state := rig.CloseState(t, testserver.TourPerson("alice"))
 		if state.State != "closed" || state.Disposition == nil || *state.Disposition != model.IssueCloseVerified || len(state.Blockers) != 0 ||
-			state.Request == nil || state.Request.Outcome != core.CloseOutcomeAlreadyClosedForTest {
+			state.Request == nil || state.Request.Outcome != issuekit.CloseOutcomeAlreadyClosedForTest {
 			t.Fatalf("the close state is %+v, want closed, verified, no blocker and the already_closed request", state)
 		}
 	})
@@ -870,7 +871,7 @@ func TestTheAnswersOfACloseTellNoNumberOfTheChildrenTheirReaderCannotSee(t *test
 	apitest.SeedExec(t, rig.Database, "make the children's project private", `update projects set visibility = 'private' where key = $1`, childProject)
 	type told struct {
 		refused, repeated, stored string
-		blockers                  []core.IssueCloseBlockerForTest
+		blockers                  []issuekit.IssueCloseBlockerForTest
 	}
 	read := func() told {
 		t.Helper()
@@ -1073,7 +1074,7 @@ func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
 
 	rig.ProtectedMerge(t, 71)
 	state = rig.CloseState(t, actor)
-	var openPulls []core.IssueCloseBlockerForTest
+	var openPulls []issuekit.IssueCloseBlockerForTest
 	for _, blocker := range state.Blockers {
 		if blocker.Rule == apicode.ClosePullRequestOpen.Name() {
 			openPulls = append(openPulls, blocker)
@@ -2153,7 +2154,7 @@ func TestAVerifiedCloseTakesADefectAsAnsweredByItsDeliveredTask(t *testing.T) {
 		t.Helper()
 		testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, undelivered)
 		state := rig.CloseState(t, rig.Daemon)
-		if !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+		if !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 			return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{receipt})
 		}) {
 			t.Fatalf("the close state has blockers %+v, want the defect %s open", state.Blockers, receipt)

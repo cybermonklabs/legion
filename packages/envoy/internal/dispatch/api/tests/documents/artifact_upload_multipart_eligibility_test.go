@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
@@ -139,7 +140,7 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 	want := classify(ordinaryErr)
 	want.established = established
 	discarded := request(discardedWrap)
-	actor, repeatedErr := documents.RepeatedUploadActorForTest(discarded, core.ArtifactUploadMediaTypeForTest(discarded))
+	actor, repeatedErr := documents.RepeatedUploadActorForTest(discarded, documentkit.ArtifactUploadMediaTypeForTest(discarded))
 	got := classify(repeatedErr)
 	got.established = repeatedErr == nil
 	if got.established != want.established {
@@ -154,8 +155,8 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 			t.Errorf("discarded refusal=%d %s %q, want ordinary refusal=%d %s %q",
 				got.status, got.code, got.message, want.status, want.code, want.message)
 		}
-	} else if !reflect.DeepEqual(actor, core.ArtifactUploadInputSuppliedForTest(&input)) {
-		t.Errorf("discarded actor=%+v, want ordinary actor=%+v", actor, core.ArtifactUploadInputSuppliedForTest(&input))
+	} else if !reflect.DeepEqual(actor, documentkit.ArtifactUploadInputSuppliedForTest(&input)) {
+		t.Errorf("discarded actor=%+v, want ordinary actor=%+v", actor, documentkit.ArtifactUploadInputSuppliedForTest(&input))
 	}
 	return want
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -131,7 +132,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			path = append(path, segment)
 		}
 		callers := []string{"alice"}
-		if len(api.CallerRuleScopesForTest(route.Caller)) == 0 {
+		if len(requestkit.CallerRuleScopesForTest(route.Caller)) == 0 {
 			callers = append(callers, "agent-token")
 		}
 		for _, caller := range callers {

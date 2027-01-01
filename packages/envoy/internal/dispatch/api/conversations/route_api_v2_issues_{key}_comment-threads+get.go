@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -28,6 +29,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:    commentThreadsV2Query{},
 		List:     core.ThreadList,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[commentThreadLogItemV2]{}},
-		Refusals: core.ThreadLogRefusals(),
+		Refusals: documentkit.ThreadLogRefusals(),
 	}
 })

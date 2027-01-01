@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,7 +27,7 @@ func (s *Server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	targets, err := s.ReferenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], trees)
+	targets, err := graphkit.Of(s.Server).ReferenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

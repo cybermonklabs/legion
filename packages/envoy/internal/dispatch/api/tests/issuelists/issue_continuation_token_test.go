@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -29,7 +31,7 @@ const (
 func issueListRoutesV2(t *testing.T) map[string]core.ApiRouteForTest {
 	t.Helper()
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
+	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
 		if route.Method == http.MethodGet && (route.Pattern == issueListPatternV2 || route.Pattern == projectIssueListPatternV2) {
 			routes[route.Pattern] = route
 		}
@@ -113,7 +115,7 @@ func TestTheNextLinkKeepsTheQueryButItsPagingKeys(t *testing.T) {
 	for _, row := range rows {
 		route := routes[row.pattern]
 		request := decodedIssueListRequest(t, route, row.sent)
-		values := core.V2QueryValues(request)
+		values := issues.V2QueryValues(request)
 		sentValues := cloneQueryValues(values)
 		target := continuation.NextTarget(request.URL.EscapedPath(), values, testPageToken)
 		if target != row.want {
@@ -126,7 +128,7 @@ func TestTheNextLinkKeepsTheQueryButItsPagingKeys(t *testing.T) {
 		if !maps.EqualFunc(values, sentValues, slices.Equal[[]string]) {
 			t.Errorf("%s: building the link changed the decoder's record of the query from %v to %v", row.name, sentValues, values)
 		}
-		followed := core.V2QueryValues(decodedIssueListRequest(t, route, target))
+		followed := issues.V2QueryValues(decodedIssueListRequest(t, route, target))
 		_, offset := followed["offset"]
 		_, continued := followed["continuation"]
 		if offset || continued || !slices.Equal(followed["page_token"], []string{testPageToken}) ||
@@ -200,7 +202,7 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 		if route.Pattern == projectIssueListPatternV2 {
 			path = "/api/v2/projects/P/issues"
 		}
-		return continuation.FilterDigest(core.V2QueryValues(decodedIssueListRequest(t, route, path+"?"+query)))
+		return continuation.FilterDigest(issues.V2QueryValues(decodedIssueListRequest(t, route, path+"?"+query)))
 	}
 
 	sent := "status=done&project=P&limit=2&continuation=true&status=todo"

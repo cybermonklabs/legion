@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -21,10 +22,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "spec-form", Kind: routing.KindReport,
 		Query: specFormV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: specFormRead{}},
-		IDs:   core.V2DocumentIDs(),
+		IDs:   documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
-			core.VersionMissingRefusal, NoSettledVersionRefusal,
+			documentkit.VersionMissingRefusal, NoSettledVersionRefusal,
 		},
 		RefusalForm: routing.RefusalProblem,
 	}

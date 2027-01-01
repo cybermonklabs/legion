@@ -240,3 +240,7 @@ func (s *Server) EventFeedHead(ctx context.Context) (int64, error) {
 	slog.Warn("dispatch: whoami has no event_head to answer: no horizon is proven yet and an event insert of this database has been open since before every mark", "wait", eventFeedHeadWait)
 	return 0, ErrEventHeadUnproven
 }
+
+func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return s.ReadEventPage(ctx, who, core.PlainEventRows, query, arguments...)
+}

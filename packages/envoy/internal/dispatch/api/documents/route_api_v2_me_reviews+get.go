@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "reviews", Kind: routing.KindCollection,
 		TimeFields:  []string{"created_at"},
 		Query:       ownhistory.V2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.MyReviewRead]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[MyReviewRead]{}},
 		List:        routing.ListBounds{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
 		Refusals:    core.ListRefusals(ownhistory.V2FiltersRefusal),
 		RefusalForm: routing.RefusalProblem,

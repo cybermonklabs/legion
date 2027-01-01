@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -35,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: riskWritten{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, core.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RiskInputInvalid, Code: apicode.RiskInput},
 			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			visibilityWiderRefusal, nodeAttributeInvalidRefusal, authorProvedRefusal,

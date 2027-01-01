@@ -15,9 +15,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:       routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:        routing.SightPath,
 	Description:  "A project document's blocks and tokens, by slug or unambiguous filename.",
-	Handler:      (*core.Server).GetArtifactBlocks,
+	Handler:      func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).GetArtifactBlocks(w, r) },
 	Successor:    core.DeletedFor(http.MethodGet, "/projects/{key}/artifacts?issue=none&slug={slug}&include=blocks"),
-	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: core.AsOfBlocksAtACut, WriteNote: core.DocsCompactionNote},
+	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: AsOfBlocksAtACut, WriteNote: core.DocsCompactionNote},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: []model.ArtifactBlock{}, Params: core.AsOfQuery{}},
 	AbsentFields: asof.BlockFields("/*"),
 })

@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -88,9 +89,9 @@ func (rig *PrivateDocumentRig) Place(t *testing.T, project string) DocumentPlace
 	}](t, spec).Slug, Document: document.ID, DocumentSlug: document.Slug}
 }
 
-// gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
+// gate holds each such route on that row (sightPath), or the document check does (WithinSeenDocument).
 func DocumentPathOf(route core.ApiRouteForTest) routing.ProjectPath {
-	switch of := api.DocumentRowOfForTest(route); {
+	switch of := usecases.DocumentRowOfForTest(route); {
 	case of == routing.ProjectPathArtifact:
 		return of
 	case access.HoldsSegmentsForTest(route.Pattern, "/issues/{key}/artifacts"):

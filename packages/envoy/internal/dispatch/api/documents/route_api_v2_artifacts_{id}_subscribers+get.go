@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -25,8 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listArtifactSubscribersV2,
 		Resource: "subscribers", Kind: routing.KindCollection, Key: "{session_id}",
 		Query:       artifactSubscribersV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.Subscriber]{}},
-		IDs:         core.V2DocumentIDs(),
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[conversationkit.Subscriber]{}},
+		IDs:         documentkit.V2DocumentIDs(),
 		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.EnvoyListenerRefusals(core.DocumentDeletedRefusal, core.SessionPositionRefusal)...)...),
 		RefusalForm: routing.RefusalProblem,
 	}

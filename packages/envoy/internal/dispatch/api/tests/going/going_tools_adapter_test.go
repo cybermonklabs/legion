@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,7 +39,7 @@ func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
 		if !ok || !reflect.DeepEqual(tool.Spec.Arguments, spec.Arguments) || len(tool.Routes) == 0 {
 			t.Fatalf("shared registry lost the live field or its route: %+v", tool)
 		}
-		catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV2ForTest)
+		catalogue, err := going.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV2ForTest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +56,7 @@ type candidateTestDoer func(*http.Request) (*http.Response, error)
 
 func (d candidateTestDoer) Do(r *http.Request) (*http.Response, error) { return d(r) }
 
-func candidateReadForTest(ctx context.Context, doer core.GoingDoer, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+func candidateReadForTest(ctx context.Context, doer going.GoingDoer, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	allowIssue := func(keys []string) (map[string]bool, error) {
 		return map[string]bool{"TEST-1": len(keys) == 1 && keys[0] == "TEST-1"}, nil
 	}

@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "known-sessions", Kind: routing.KindCollection,
 		Query:       knownSessionsV2Query{},
 		List:        routing.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.KnownSession]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[KnownSession]{}},
 		Refusals:    core.ListRefusals(apicode.Refusal{Condition: apicode.KnownSessionIDsInvalid, Code: apicode.InvalidQuery}),
 		RefusalForm: routing.RefusalProblem,
 	}

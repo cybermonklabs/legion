@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -90,7 +91,7 @@ func setNoStoreNoReferrer(header http.Header) {
 }
 
 func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
-	api.NameCredential(&r.ctx.apiDeps, req)
+	requestkit.NameCredential(&r.ctx.apiDeps, req)
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		apirefusal.Write(w, req, refusalform.V1, apicode.BrowserSignInRequired, "a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential")
 		return
@@ -260,7 +261,7 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, req *http.Request) {
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	setNoStoreNoReferrer(w.Header())
 	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
-	api.NameCredential(&r.ctx.apiDeps, req)
+	requestkit.NameCredential(&r.ctx.apiDeps, req)
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		apirefusal.Write(w, req, refusalform.V1, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return

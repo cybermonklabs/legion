@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"names already stays as they were, and nothing is written. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 " +
 			"already is 409 ACCESS_LIST_FULL. Adding a person appends project.access_changed naming the caller. Answers the project's access.",
 		Handler:     (&Server{Server: s}).putProjectAccessPerson,
-		GoingExempt: core.GoingWriteProjectAccess,
+		GoingExempt: GoingWriteProjectAccess,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		Scope:       routing.ScopeProject,
 		ProjectOf:   routing.ProjectPathProject,

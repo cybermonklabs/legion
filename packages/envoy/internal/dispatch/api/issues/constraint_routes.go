@@ -14,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,17 +36,17 @@ type constraintInput struct {
 }
 
 func (input constraintInput) constraintShape() string {
-	standard := !core.BlankText(input.Standard) || !core.BlankText(input.Reference)
-	measurement := !core.BlankText(input.Measurement) || !core.BlankText(input.Value) || !core.BlankText(input.TakenWhere)
+	standard := !issuekit.BlankText(input.Standard) || !issuekit.BlankText(input.Reference)
+	measurement := !issuekit.BlankText(input.Measurement) || !issuekit.BlankText(input.Value) || !issuekit.BlankText(input.TakenWhere)
 	const shapes = "a constraint is a standard with its reference (standard, reference), or a measurement with its value and where it was taken (measurement, value, taken_where)"
 	switch {
 	case standard && measurement:
 		return shapes + ", and this one names fields of both"
-	case standard && (core.BlankText(input.Standard) || core.BlankText(input.Reference)):
+	case standard && (issuekit.BlankText(input.Standard) || issuekit.BlankText(input.Reference)):
 		return shapes + ", and this standard leaves out " + missingFields(map[string]string{
 			"standard": input.Standard, "reference": input.Reference,
 		})
-	case measurement && (core.BlankText(input.Measurement) || core.BlankText(input.Value) || core.BlankText(input.TakenWhere)):
+	case measurement && (issuekit.BlankText(input.Measurement) || issuekit.BlankText(input.Value) || issuekit.BlankText(input.TakenWhere)):
 		return shapes + ", and this measurement leaves out " + missingFields(map[string]string{
 			"measurement": input.Measurement, "value": input.Value, "taken_where": input.TakenWhere,
 		})
@@ -56,7 +59,7 @@ func (input constraintInput) constraintShape() string {
 func missingFields(fields map[string]string) string {
 	var missing []string
 	for _, name := range []string{"standard", "reference", "measurement", "value", "taken_where"} {
-		if value, named := fields[name]; named && core.BlankText(value) {
+		if value, named := fields[name]; named && issuekit.BlankText(value) {
 			missing = append(missing, name)
 		}
 	}
@@ -64,30 +67,30 @@ func missingFields(fields map[string]string) string {
 }
 
 type constraintRead struct {
-	Address         string                   `json:"address"`
-	ID              string                   `json:"id"`
-	Standard        *string                  `json:"standard"`
-	StandardTree    displaymodel.DisplayTree `json:"standard_tree,omitempty"`
-	Reference       *string                  `json:"reference"`
-	ReferenceTree   displaymodel.DisplayTree `json:"reference_tree,omitempty"`
-	Measurement     *string                  `json:"measurement"`
-	MeasurementTree displaymodel.DisplayTree `json:"measurement_tree,omitempty"`
-	Value           *string                  `json:"value"`
-	ValueTree       displaymodel.DisplayTree `json:"value_tree,omitempty"`
-	TakenWhere      *string                  `json:"taken_where"`
-	TakenWhereTree  displaymodel.DisplayTree `json:"taken_where_tree,omitempty"`
-	Author          *core.ReasoningAuthor    `json:"author"`
-	CreatedAt       time.Time                `json:"created_at"`
-	State           string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility      string                   `json:"visibility" enum:"project,author"`
+	Address         string                    `json:"address"`
+	ID              string                    `json:"id"`
+	Standard        *string                   `json:"standard"`
+	StandardTree    displaymodel.DisplayTree  `json:"standard_tree,omitempty"`
+	Reference       *string                   `json:"reference"`
+	ReferenceTree   displaymodel.DisplayTree  `json:"reference_tree,omitempty"`
+	Measurement     *string                   `json:"measurement"`
+	MeasurementTree displaymodel.DisplayTree  `json:"measurement_tree,omitempty"`
+	Value           *string                   `json:"value"`
+	ValueTree       displaymodel.DisplayTree  `json:"value_tree,omitempty"`
+	TakenWhere      *string                   `json:"taken_where"`
+	TakenWhereTree  displaymodel.DisplayTree  `json:"taken_where_tree,omitempty"`
+	Author          *graphkit.ReasoningAuthor `json:"author"`
+	CreatedAt       time.Time                 `json:"created_at"`
+	State           string                    `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility      string                    `json:"visibility" enum:"project,author"`
 }
 
-func (constraint *constraintRead) texts(visit core.TextVisit) {
-	core.VisitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard)
-	core.VisitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference)
-	core.VisitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement)
-	core.VisitTreeTextOf(visit, &constraint.ValueTree, constraint.Value)
-	core.VisitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
+func (constraint *constraintRead) texts(visit graphkit.TextVisit) {
+	graphkit.VisitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard)
+	graphkit.VisitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference)
+	graphkit.VisitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement)
+	graphkit.VisitTreeTextOf(visit, &constraint.ValueTree, constraint.Value)
+	graphkit.VisitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
 }
 
 func (constraint *constraintRead) shape(reader *texttrees.Reader) {
@@ -101,7 +104,7 @@ type issueConstraints struct {
 
 func (input constraintInput) constraintAttributes() graphstore.ConstraintAttributes {
 	carried := func(value string) string {
-		if core.BlankText(value) {
+		if issuekit.BlankText(value) {
 			return ""
 		}
 		return value
@@ -113,7 +116,7 @@ func (input constraintInput) constraintAttributes() graphstore.ConstraintAttribu
 }
 
 func namedOrNull(text string) *string {
-	if core.BlankText(text) {
+	if issuekit.BlankText(text) {
 		return nil
 	}
 	return &text
@@ -129,7 +132,7 @@ func (s *Server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, input constraintInput) {
-	caller, ok := s.ReasoningCallerOf(w, r, input.Actor)
+	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -157,15 +160,15 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 		return
 	}
 	defer tx.Rollback(ctx)
-	at, err := core.TransactionNow(ctx, tx)
+	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	id := uuid.NewString()
-	written, err := core.WriteReasoningNodes(ctx, tx, core.ReasoningWrite{
+	written, err := issuekit.WriteReasoningNodes(ctx, tx, issuekit.ReasoningWrite{
 		ReasoningCaller: caller, Issue: key, At: at,
-		Nodes: []core.ReasoningNode{{
+		Nodes: []issuekit.ReasoningNode{{
 			Kind: graphstore.KindConstraint, Id: id, Visibility: input.Visibility,
 			ParentKind: graphstore.KindIssue, ParentID: key, Attributes: input.constraintAttributes(),
 		}},
@@ -187,7 +190,7 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
-	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.texts)...)
+	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.texts)...)
 	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
@@ -232,7 +235,7 @@ func (s *Server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(constraints) == 0 {
-		if err := s.RequireIssueExists(ctx, key); err != nil {
+		if err := checkkit.Of(s.Server).RequireIssueExists(ctx, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -263,7 +266,7 @@ func (s *Server) readIssueConstraints(ctx context.Context, reader model.Actor, k
 		constraint.Address = refs.StoreRef(graphstore.KindConstraint, constraint.ID)
 		constraint.CreatedAt = constraint.CreatedAt.UTC()
 		if authorKind != nil && authorID != nil {
-			constraint.Author = &core.ReasoningAuthor{Kind: *authorKind, ID: *authorID}
+			constraint.Author = &graphkit.ReasoningAuthor{Kind: *authorKind, ID: *authorID}
 		}
 		constraints = append(constraints, constraint)
 	}

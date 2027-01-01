@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -31,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:       issueHandoffsV2Query{},
 		List:        v2HandoffList,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[handoffV2]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal, handoffInputRefusal),
+		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal, handoffInputRefusal),
 		RefusalForm: routing.RefusalProblem,
 	}
 })

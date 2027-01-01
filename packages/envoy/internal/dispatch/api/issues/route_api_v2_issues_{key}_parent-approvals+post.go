@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -46,7 +47,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.SpecFormError{}}}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 			{Condition: apicode.ParentApprovalNotOwningArchitect, Code: apicode.ParentApproverRequired},
 			{Condition: apicode.ParentApprovalExceedsAuthority, Code: apicode.ParentApprovalNeedsPerson},
 		}...),

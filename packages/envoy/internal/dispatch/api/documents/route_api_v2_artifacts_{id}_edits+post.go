@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -29,10 +30,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:  (&Server{Server: s}).editArtifactV2,
 		Resource: "edits", Kind: routing.KindCollection,
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.EditArtifactInput{}},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: documentkit.EditArtifactInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.EditArtifactResponse{}, Advice: displaymodel.WriteAdvice{},
-			OtherAdvice: []any{core.DocumentWriteAdvice{}},
+			Status: http.StatusOK, Response: EditArtifactResponse{}, Advice: displaymodel.WriteAdvice{},
+			OtherAdvice: []any{DocumentWriteAdvice{}},
 			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 				{Status: http.StatusConflict, Body: core.EditLostError{}},
@@ -41,13 +42,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		WritesContent: true,
-		IDs:           core.V2DocumentIDs(),
+		IDs:           documentkit.V2DocumentIDs(),
 		Refusals: core.DocumentWriteRefusals(core.PlanDocumentWriteRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal, core.OwnerBusyRefusal,
-			core.DocumentPreconditionRefusal, core.QuoteAmbiguousRefusal, core.EditLostRefusal, core.TargetMissingRefusal, core.EarlierPageRefusedRefusal,
+			documentkit.DocumentPreconditionRefusal, core.QuoteAmbiguousRefusal, core.EditLostRefusal, core.TargetMissingRefusal, core.EarlierPageRefusedRefusal,
 			core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.AskBlockRefusedRefusal, core.CiCheckRuleBrokenRefusal, core.CheckBranchesInvalidRefusal, core.DocumentPastSizeBoundRefusal,
 			core.AnsweredAskKeptRefusal,
-			core.DocumentLiveRefusal,
+			DocumentLiveRefusal,
 			apicode.Refusal{Condition: apicode.EditOpInvalid, Code: apicode.InvalidOp},
 			apicode.Refusal{Condition: apicode.ReplaceFieldsInvalid, Code: apicode.ReplaceFields},
 			apicode.Refusal{Condition: apicode.QuoteSpansBlocks, Code: apicode.TargetSpansBlocks},

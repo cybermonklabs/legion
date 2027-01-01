@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -25,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "steps", Kind: routing.KindCollection, Key: "{id}",
 		Query:       issueStepsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepRecord]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
+		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal),
 		RefusalForm: routing.RefusalProblem,
 	}
 })

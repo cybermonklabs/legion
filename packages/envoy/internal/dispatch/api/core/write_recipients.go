@@ -46,14 +46,14 @@ type writeValueResponse struct {
 	writeRecipientFields
 }
 
-type writeEventCapture struct {
+type WriteEventCapture struct {
 	mu       sync.Mutex
 	ids      []int64
 	closed   bool
 	complete bool
 }
 
-func (capture *writeEventCapture) observe(id int64) {
+func (capture *WriteEventCapture) observe(id int64) {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	if capture.closed {
@@ -64,34 +64,28 @@ func (capture *writeEventCapture) observe(id int64) {
 	}
 }
 
-func (capture *writeEventCapture) finish() []int64 {
+func (capture *WriteEventCapture) finish() []int64 {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.closed = true
 	return capture.ids
 }
 
-type writeCaptureKey struct{}
+type WriteCaptureKey struct{}
 
-func PartialWriteRecipients(ctx context.Context) {
-	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
-		capture.markPartial()
-	}
-}
-
-func (capture *writeEventCapture) markPartial() {
+func (capture *WriteEventCapture) MarkPartial() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.complete = false
 }
 
 func WithholdWriteRecipients(ctx context.Context) {
-	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
+	if capture, ok := ctx.Value(WriteCaptureKey{}).(*WriteEventCapture); ok {
 		capture.withhold()
 	}
 }
 
-func (capture *writeEventCapture) withhold() {
+func (capture *WriteEventCapture) withhold() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.ids, capture.closed, capture.complete = nil, true, false
@@ -103,11 +97,11 @@ func ReportsWriteRecipients(route ApiRoute) bool {
 
 func (s *Server) NameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		capture := &writeEventCapture{complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
+		capture := &WriteEventCapture{complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
 			capture.ids, capture.complete = previous[0].EventIDs, previous[0].Known
 		}
-		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), writeCaptureKey{}, capture))
+		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), WriteCaptureKey{}, capture))
 		defer capture.finish()
 		next(&WriteRecipientWriter{ResponseWriter: w, server: s, request: r, capture: capture}, r)
 	}
@@ -117,7 +111,7 @@ type WriteRecipientWriter struct {
 	http.ResponseWriter
 	server  *Server
 	request *http.Request
-	capture *writeEventCapture
+	capture *WriteEventCapture
 }
 
 func (w *WriteRecipientWriter) WriteHeader(status int) {
@@ -711,7 +705,7 @@ func TopLevelMember(body []byte, name string) (start, end int, found bool) {
 func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {
-	case displaymodel.ShapedComment, model.Comment, replayedComment:
+	case displaymodel.ShapedComment, model.Comment, ReplayedComment:
 		kind = "comment.created"
 	case ShapedMessage, model.Message:
 		kind = "message.created"

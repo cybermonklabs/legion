@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -14,7 +15,7 @@ import (
 func RouteDescription(route core.Route) string { return core.RouteRouteForTest(&route).Description }
 
 // CallerAuth is the auth the route indexes print for a caller rule.
-func CallerAuth(rule routing.Caller) string { return api.CallerRuleAuthForTest(rule) }
+func CallerAuth(rule routing.Caller) string { return requestkit.CallerRuleAuthForTest(rule) }
 
 func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
 	var declared []core.RouteDeclForTest

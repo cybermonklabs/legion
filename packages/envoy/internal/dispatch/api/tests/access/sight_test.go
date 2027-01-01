@@ -20,10 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -147,7 +150,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == routing.SightPath && api.ServerHeldByTheHiddenTargetCheckForTest(fixture.Rig.Served, route):
-						// The hidden-target check outside the gate (withinSeenTarget) is the one check
+						// The hidden-target check outside the gate (WithinSeenTarget) is the one check
 						if runs != 0 && !marked || testserver.RefusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
@@ -167,8 +170,8 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 							name, route.Sight, path, login, response.Code, response.Body.String())
 					case hiddenPrivate && login == apitest.SightOutsider && (route.Sight == routing.SightUntilPrivate || route.Sight == routing.SightOpenOnly) &&
 						testserver.DocumentPathOf(route) == routing.ProjectPathArtifact && !strings.Contains(route.Pattern, "{kind}"):
-						// route the gate does not hold (withinSeenDocument) answers a document it
-						byID := api.ReadsDocumentByIDForTest(route, api.DocumentRowOfForTest(route))
+						// route the gate does not hold (WithinSeenDocument) answers a document it
+						byID := requestkit.ReadsDocumentByIDForTest(route, usecases.DocumentRowOfForTest(route))
 						if byID && (runs != 1 || !marked) || !byID && (runs != 0 || response.Code != http.StatusNotFound) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the document check's answer of a missing document",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
@@ -228,7 +231,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	}
 	body := map[string]any{"body": "A write that reaches nothing."}
 	admitsABearerAlone := func(route core.ApiRouteForTest) bool {
-		return api.CallerRuleAuthForTest(route.Caller) == "bearer" && route.Sight == routing.SightPath
+		return requestkit.CallerRuleAuthForTest(route.Caller) == "bearer" && route.Sight == routing.SightPath
 	}
 	visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, admitsABearerAlone)
 	bearerOnly := 0
@@ -307,7 +310,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 // TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey: on a write the gate judges, sightOutsider's
 // rename of HIDDEN's issue with a body the route's decoder refuses (a number where the title goes)
 // is answered the gate's 404, as the same rename of an issue nobody holds is, and not the
-// decoder's 400. A comment's create is judged by the hidden-target check alone (withinSeenTarget),
+// decoder's 400. A comment's create is judged by the hidden-target check alone (WithinSeenTarget),
 // which hands the same kind of undecodable comment on HIDDEN's issue on marked, so the decoder's
 // 400 answers it as it answers the comment on an issue nobody holds: one answer for both. Neither
 // refusal claims its idempotency key: the key, sent again with a body the route takes on SEEN's
@@ -398,27 +401,27 @@ func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 	}
 }
 
-// TestEachSightRuleRefusesTheRowThatBreaksIt holds each rule of sightClassRefusals to the made-up
+// TestEachSightRuleRefusesTheRowThatBreaksIt holds each rule of SightClassRefusals to the made-up
 // row that breaks it, and to a row of the same shape that keeps it.
 func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	t.Parallel()
 	row := func(method, pattern string, caller routing.CallerKind, scope routing.WriteScope, sight routing.SightClass) core.ApiRouteForTest {
-		return api.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: routing.Caller{Kind: caller}, Scope: scope, Sight: sight, Versions: routing.OnlyV2})[0]
+		return requestkit.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: routing.Caller{Kind: caller}, Scope: scope, Sight: sight, Versions: routing.OnlyV2})[0]
 	}
 	session := func(route core.ApiRouteForTest) core.ApiRouteForTest {
 		route.ProjectOf = routing.ProjectPathSession
 		return route
 	}
 	reach := func(pattern string, admins bool) core.ApiRouteForTest {
-		return api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath,
+		return requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: routing.OnlyV2})[0]
 	}
 	privacyReach := func(method, pattern string, caller routing.CallerKind) core.ApiRouteForTest {
-		return api.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: routing.Caller{Kind: caller}, Sight: routing.SightPath,
+		return requestkit.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: routing.Caller{Kind: caller}, Sight: routing.SightPath,
 			PrivacyStoresReach: true, Versions: routing.OnlyV2})[0]
 	}
 	roster := row(http.MethodGet, "/projects/{key}/exclusion-roster", routing.CallerExclusionRosterReader, "", routing.SightPath)
-	rosterV1 := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster",
+	rosterV1 := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster",
 		Caller: routing.Caller{Kind: routing.CallerExclusionRosterReader}, Sight: routing.SightPath})[0]
 	for _, rule := range []struct {
 		name          string
@@ -451,20 +454,20 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			roster, "this route is not the read of a project's exclusion roster"},
 		{"an exclusion roster's service reads the roster at v2 alone", rosterV1, roster, "this route is not the read of a project's exclusion roster"},
 		{"a privacy store reaches only privacy-state routes", privacyReach(http.MethodGet, "/projects/{key}/issues", routing.CallerPrivacyStore),
-			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
-		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, routing.CallerSignedIn),
-			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
-		{"a privacy store writes no privacy state", privacyReach(http.MethodPut, core.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore),
-			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
-		{"a privacy store reads no acknowledgement", privacyReach(http.MethodGet, core.ProjectPrivacyAckPatternForTest, routing.CallerPrivacyStore),
-			privacyReach(http.MethodPut, core.ProjectPrivacyAckPatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
+			privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, routing.CallerSignedIn),
+			privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"a privacy store writes no privacy state", privacyReach(http.MethodPut, apiaccess.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore),
+			privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"a privacy store reads no acknowledgement", privacyReach(http.MethodGet, apiaccess.ProjectPrivacyAckPatternForTest, routing.CallerPrivacyStore),
+			privacyReach(http.MethodPut, apiaccess.ProjectPrivacyAckPatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
 		{"a row with no method and another path reaches nothing", privacyReach("", "/projects/{key}/issues", routing.CallerPrivacyStore),
-			privacyReach(http.MethodPut, core.ProjectPrivacyAckPatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
+			privacyReach(http.MethodPut, apiaccess.ProjectPrivacyAckPatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
 	} {
-		if refused := api.SightClassRefusalsForTest([]core.ApiRouteForTest{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
+		if refused := usecases.SightClassRefusalsForTest([]core.ApiRouteForTest{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)
 		}
-		if refused := api.SightClassRefusalsForTest([]core.ApiRouteForTest{rule.keeps}); len(refused) != 0 {
+		if refused := usecases.SightClassRefusalsForTest([]core.ApiRouteForTest{rule.keeps}); len(refused) != 0 {
 			t.Errorf("%s: the row that keeps it was refused %q", rule.name, refused)
 		}
 	}

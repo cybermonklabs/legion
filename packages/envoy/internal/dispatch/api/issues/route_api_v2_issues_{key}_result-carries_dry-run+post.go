@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -15,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     (&Server{Server: s}).dryRunResultCarry,
 		GoingExempt: "a dry run writes nothing; dispatch_result's record row is the write",
 		Resource:    "dry-run", Kind: routing.KindComputation,
-		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.CarryCheckResultInput{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CarryCheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: checkResultDryRun{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals:    carryResultRefusals(),

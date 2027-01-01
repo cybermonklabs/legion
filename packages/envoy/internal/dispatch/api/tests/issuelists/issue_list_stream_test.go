@@ -485,7 +485,7 @@ func TestAPageOfIssuesPlansUnderItsOwnSettings(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read a page: %v", err)
 	}
-	requireOwnPlanSettings(t, usualPlanSettings(t, database), "a page", settings, []string{core.PlainReadWorkMemForTest, "force_custom_plan", "1.1", "", ""})
+	requireOwnPlanSettings(t, usualPlanSettings(t, database), "a page", settings, []string{apiMoveIssues.PlainReadWorkMemForTest, "force_custom_plan", "1.1", "", ""})
 }
 
 func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
@@ -3174,7 +3174,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `
 		update issues set route = case when listed.place % 23 = 12 then case listed.place % 2 when 0 then 'role:sre' else 'role:unheld' end end
 		from (
-			select i.key, row_number() over (order by i.closed_at is not null, `+core.IssueListOrderForTest+`) as place
+			select i.key, row_number() over (order by i.closed_at is not null, `+apiMoveIssues.IssueListOrderForTest+`) as place
 			from issues i where i.project_key = $1
 		) listed
 		where issues.key = listed.key`, corpus.PublicProject); err != nil {
@@ -3362,11 +3362,11 @@ func mainPriorityAnswer(t *testing.T, served *api.ServerForTest, priority string
 	placed, err := pgx.CollectRows(rows, func(read pgx.CollectableRow) (placedIssue, error) {
 		var total, place int64
 		var more, inPage bool
-		var row core.IssueSummaryRowForTest
+		var row apiMoveIssues.IssueSummaryRowForTest
 		if err := read.Scan(frozenSummaryTargets(&row, &total, &more, &inPage, &place)...); err != nil {
 			return placedIssue{}, err
 		}
-		issue, err := core.IssueSummaryRowResolveWithForTest(&row, nil)
+		issue, err := apiMoveIssues.IssueSummaryRowResolveWithForTest(&row, nil)
 		return placedIssue{place, issue}, err
 	})
 	if err != nil {

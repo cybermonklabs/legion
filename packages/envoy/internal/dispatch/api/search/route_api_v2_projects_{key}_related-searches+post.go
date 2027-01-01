@@ -35,11 +35,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for "+
 			"a project that does not exist, and for a private project the caller may not read, with one body for both. It answers for the forms of /api/v1/projects/{key}/related, so the Link of "+
 			"that route's GET names this POST: the GET's query fields go in this route's JSON body.",
-			contracts.IssueTitleMax, relatedExcludeLimit, core.SearchOwnWindowBudgetDescription(core.RelatedVectorArmsLead)),
+			contracts.IssueTitleMax, relatedExcludeLimit, SearchOwnWindowBudgetDescription(core.RelatedVectorArmsLead)),
 		Handler:  (&Server{Server: s}).postRelatedSearchV2,
 		Resource: "related-searches", Kind: routing.KindComputation, DelegationRead: true,
 		Query: relatedSearchV2Query{},
-		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.RelatedRequest{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: RelatedRequest{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.Suggestions{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal, excludeIssueInvalidRefusal},

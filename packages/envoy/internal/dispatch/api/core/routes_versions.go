@@ -61,10 +61,7 @@ func (next Successor) ThreadsAt(pattern string) Successor {
 
 var (
 	jsonBodyLimit   = BodyLimitOf(MaxJSONRequestBytes, ErrJSONTooLarge)
-	UploadBodyLimit = BodyLimitOf(keyedBodyMax, ErrUploadTooLarge)
-
-	MarkdownRoundTripBodyLimit = BodyLimitOf(MarkdownRoundTripLimit, ErrMarkdownRoundTripTooLarge)
-	FileRoundTripBodyLimit     = BodyLimitOf(FileRoundTripLimit, ErrFileRoundTripTooLarge)
+	UploadBodyLimit = BodyLimitOf(KeyedBodyMax, ErrUploadTooLarge)
 )
 
 func BodyLimitOf(bytes int64, tooLarge *apicode.Refused) routing.BodyLimit {
@@ -215,60 +212,4 @@ func (declaration RouteDecl) BodyLimitForAPI() routing.BodyLimit {
 		return declaration.BodyLimit
 	}
 	return jsonBodyLimit
-}
-
-func DocumentOwnerOf(pattern string) routing.DocumentOwnerKind {
-	switch {
-	case addresses(pattern, "/api/v1/issues/{key}/artifacts/{slug}"):
-		return routing.DocumentOwnerIssue
-	case addresses(pattern, "/api/v1/projects/{key}/artifacts/{slug}"):
-		return routing.DocumentOwnerProject
-	}
-	return routing.DocumentOwnerNone
-}
-
-func V1Route(s *Server, declaration RouteDecl) ApiRoute {
-	row := RouteRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
-		Description: declaration.Description,
-		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
-		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		ApproveOnly: declaration.ApproveOnly, ApproveApprovalAsks: declaration.ApproveApprovalAsks, Delegation: declaration.Delegation,
-		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.BodyLimitForAPI(),
-		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
-		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
-		StatusChangeForm: declaration.StatusChangeForm,
-		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
-		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, ResultsScope: declaration.ResultsScope, DeploysScope: declaration.DeploysScope,
-		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
-	}
-	if declaration.Describe != nil {
-		row.Description = declaration.Describe(s)
-	}
-	switch {
-	case declaration.HandlerKey != "":
-		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
-	case declaration.Handler != nil:
-		row.Handler = s.bound(declaration.Handler)
-	}
-	if strings.Contains(row.Pattern, "{session_id}") {
-		row.SessionPath = "session_id"
-	}
-	if declaration.Replay != nil {
-		row.Replay = declaration.Replay(s)
-	}
-	row.RefuseKey = declaration.RefuseKey
-	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
-		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
-			return authorize(s, w, r, stored)
-		}
-	}
-	row.DocumentOwner = DocumentOwnerOf(row.Pattern)
-	if declaration.ResolvesQueryIDPrefix {
-		row.Refusals = []apicode.Refusal{RefPrefixAmbiguousRefusal}
-	}
-	return ApiRoute{
-		RouteRow: row, Version: ApiV1, Successor: declaration.Successor,
-		HandlerKey: declaration.HandlerKey,
-	}
 }

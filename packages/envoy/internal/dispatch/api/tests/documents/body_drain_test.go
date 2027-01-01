@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -287,7 +288,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 	}
 }
 
-// TestADrainAnswersAtOnceAfterAFailedReadOrAtItsOwnDeadline serves drainBeforeAnswer under the
+// TestADrainAnswersAtOnceAfterAFailedReadOrAtItsOwnDeadline serves DrainBeforeAnswer under the
 // answer boundary on a drain clock an hour behind, so each drain deadline (readFor) has passed when
 // it is set. A handler whose own read failed on a drain deadline is answered within a second,
 // saying Connection: close, and no drain reads after it: the handler moves the drain clock two
@@ -633,7 +634,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 // A drain is bounded in time as well as in bytes: a body that stops arriving is waited
 // for at most bodyDrainLimit, and then the answer goes out as it stood, with the connection closed
 // after it, rather than the request held open for as long as its client cares to. Both drains: the
-// one every early answer waits behind (drainBeforeAnswer), here an upload to a closed issue and a
+// one every early answer waits behind (DrainBeforeAnswer), here an upload to a closed issue and a
 // message pressed by another login, and the keyed layer's reading of a repeat found in flight.
 //
 // The drain's deadline stays on the connection once a drain ends short of the body's end, whether
@@ -659,7 +660,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	drainDeadline := start.Add(api.BodyDrainLimitForTest)
+	drainDeadline := start.Add(requestkit.BodyDrainLimitForTest)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), BodyDrainClock: clocktest.New(start)})
 	server := httptest.NewUnstartedServer(handler)
 	listener := &deadlineListener{Listener: server.Listener}
@@ -745,7 +746,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 // A client that asks to be told to continue before it
 // sends its body (Expect: 100-continue) and is refused early gets the refusal with none of its body
 // sent and no 100 Continue ahead of it, and the connection closes after it. Nothing of Dispatch
-// reads such a body: the drain leaves it (drainBeforeAnswer), and the keyed layer answers a repeat
+// reads such a body: the drain leaves it (DrainBeforeAnswer), and the keyed layer answers a repeat
 // found in flight at once rather than reading it to judge its digest. A read would have net/http
 // send 100 Continue and wait for the whole body before the refusal went out.
 func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {

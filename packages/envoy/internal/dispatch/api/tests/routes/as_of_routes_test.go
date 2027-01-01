@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -89,7 +90,7 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	if got := core.V2AsOfForTest(entry); got != entry {
 		t.Errorf("v2AsOf(%+v) = %+v, want the member-reads class unchanged", entry, got)
 	}
-	for _, name := range []string{api.AsOfMemberReadsRowForTest, api.AsOfMemberReadsV2RowForTest} {
+	for _, name := range []string{requestkit.AsOfMemberReadsRowForTest, requestkit.AsOfMemberReadsV2RowForTest} {
 		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: strings.TrimPrefix(name, "GET "), Read: entry}})
 		if refusals := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route}); len(refusals) != 0 {
 			t.Fatalf("%s without an AtACut was refused: %v", name, refusals)

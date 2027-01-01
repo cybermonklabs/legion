@@ -10,8 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 
+	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -154,7 +156,7 @@ func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 func NamedArchitectureSources(ctx context.Context, q core.Queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
 	named := make([]string, 0, len(repos))
 	for _, raw := range repos {
-		owner, name, err := core.ParseSourceRepo(raw)
+		owner, name, err := checkkit.ParseSourceRepo(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -172,4 +174,15 @@ func NamedArchitectureSources(ctx context.Context, q core.Queryer, key string, r
 		}
 	}
 	return held, nil
+}
+
+func projectSourcesRefusal(ctx context.Context, q core.Queryer, key string) error {
+	var held bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from architecture_sources where project_key = $1)`, key).Scan(&held); err != nil {
+		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
+	}
+	if !held {
+		return ProjectSourceMissingError(key)
+	}
+	return nil
 }

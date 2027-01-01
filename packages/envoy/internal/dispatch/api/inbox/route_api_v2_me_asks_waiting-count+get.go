@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(GET /api/v1/me/replies). A snooze that ends moves the count at the next read.",
 		Handler:  (&Server{Server: s}).getAsksWaitingCount,
 		Resource: "waiting-count", Kind: routing.KindReport,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.AsksWaitingCount{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: AsksWaitingCount{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

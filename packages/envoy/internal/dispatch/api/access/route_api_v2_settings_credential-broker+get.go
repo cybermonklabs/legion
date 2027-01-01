@@ -19,9 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"code for a person to type, and dispatch_sign_in whether it serves a Dispatch sign-in " +
 			"(BROKER_DISPATCH_SIGNIN=on), so whether a page offers a sign-in's guidance; each false for a Dispatch " +
 			"with no broker. Needs the person scope.",
-		Handler:  s.GetCredentialCapabilities,
+		Handler:  Of(s).GetCredentialCapabilities,
 		Resource: "credential-broker", Kind: routing.KindSingleton,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.CredentialCapabilities{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: CredentialCapabilities{}},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
 		RefusalForm: routing.RefusalProblem,
 	}

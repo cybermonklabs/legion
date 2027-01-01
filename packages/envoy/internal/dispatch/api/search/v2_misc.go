@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -90,8 +91,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, core.SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
-	core.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
+	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
+	searchkit.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {
 	core.PageQuery `dispatch:"private"`
@@ -170,16 +171,16 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.SearchParameters, *apicode.Refused) {
+func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchkit.SearchParameters, *apicode.Refused) {
 	text := strings.TrimSpace(query.Q)
 	if problem := searchTextProblem(text); problem != nil {
-		return core.SearchParameters{}, problem
+		return searchkit.SearchParameters{}, problem
 	}
 	var projects []string
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
 		if !core.ProjectKeyPattern.MatchString(project) {
-			return core.SearchParameters{}, core.Errorf(apicode.InvalidProject, "%s", core.ProjectKeyProblem("project", project))
+			return searchkit.SearchParameters{}, core.Errorf(apicode.InvalidProject, "%s", core.ProjectKeyProblem("project", project))
 		}
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
@@ -187,30 +188,30 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.Searc
 	}
 	numberProject := strings.TrimSpace(query.NumberProject)
 	if numberProject != "" && !core.ProjectKeyPattern.MatchString(numberProject) {
-		return core.SearchParameters{}, core.Errorf(apicode.InvalidNumberProject, "%s", core.ProjectKeyProblem("number_project", numberProject))
+		return searchkit.SearchParameters{}, core.Errorf(apicode.InvalidNumberProject, "%s", core.ProjectKeyProblem("number_project", numberProject))
 	}
 	kinds, _ := parseSearchKinds(query.Kind)
-	parameters := core.SearchParameters{Text: text, NumberProject: numberProject, Since: query.From, Until: query.To,
+	parameters := searchkit.SearchParameters{Text: text, NumberProject: numberProject, Since: query.From, Until: query.To,
 		Kinds: kinds, KindsNamed: len(query.Kind) > 0, Limit: query.Limit, Offset: query.Offset, KeywordsOnly: query.KeywordsOnly, Trees: texttrees.Wanted(r)}
 	if query.Status != nil {
 		if parameters.Status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.Status) {
-			return core.SearchParameters{}, searchStatusRefusal()
+			return searchkit.SearchParameters{}, searchStatusRefusal()
 		}
 	}
 	if query.Author != nil {
 		if parameters.Author = strings.TrimSpace(*query.Author); !searchAuthorTaken(parameters.Author) {
-			return core.SearchParameters{}, searchAuthorRefusal()
+			return searchkit.SearchParameters{}, searchAuthorRefusal()
 		}
 	}
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
-		return core.SearchParameters{}, core.Errorf(apicode.InvalidQuery, "from must be before to")
+		return searchkit.SearchParameters{}, core.Errorf(apicode.InvalidQuery, "from must be before to")
 	}
 	if len(projects) == 1 {
 		parameters.Project = projects[0]
 	} else {
 		parameters.Projects = projects
 	}
-	reading := core.ReadSearchQuery(text)
+	reading := searchkit.ReadSearchQuery(text)
 	parameters.Reading = &reading
 	return parameters, nil
 }

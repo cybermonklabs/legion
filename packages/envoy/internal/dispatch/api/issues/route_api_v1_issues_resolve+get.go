@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -19,6 +20,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor:    core.DeletedFor(http.MethodGet, "/issues?ref={ref}"),
 	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route resolves owner/repo#n by the external links that the issues held at the cut."},
-	Shape:        core.RouteShape{Status: http.StatusOK, Response: core.IssueRefResolved{}, Params: issueResolveQuery{}},
+	Shape:        core.RouteShape{Status: http.StatusOK, Response: issuekit.IssueRefResolved{}, Params: issueResolveQuery{}},
 	AbsentFields: []asof.AbsentField{},
 })

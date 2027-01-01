@@ -23,12 +23,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller Dispatch calls a restricted member is listed their own machines' and pods' logins alone, and so " +
 			"is any caller while the broker cannot ask Dispatch what kind of member the caller is, unless the broker " +
 			"kept the caller as a full member within the hour. Needs the person " +
-			"scope. " + core.BrokerPageText + ". " + core.BrokerRelayText + ".",
+			"scope. " + BrokerPageText + ". " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listMachineLoginsV2,
 		Resource: "machine-logins", Kind: routing.KindCollection, Key: "{id}",
-		Query:       core.BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.LauncherCredentialResp]{}, Refusals: core.BrokerRefusalAnswers(brokerMachineLoginsCall)},
-		Refusals:    core.ListRefusals(core.BrokerRefusals(nil, brokerMachineLoginsCall)...),
+		Query:       BrokerListV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.LauncherCredentialResp]{}, Refusals: BrokerRefusalAnswers(brokerMachineLoginsCall)},
+		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerMachineLoginsCall)...),
 		RefusalForm: routing.RefusalProblem,
 	}
 })

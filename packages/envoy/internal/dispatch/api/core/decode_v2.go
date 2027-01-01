@@ -8,7 +8,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
-	"net/url"
+
 	"reflect"
 	"slices"
 	"strings"
@@ -53,14 +53,6 @@ func V2Query[T any](r *http.Request) T {
 	return query
 }
 
-func V2QueryValues(r *http.Request) url.Values {
-	decoded, ok := DecodedV2(r)
-	if !ok {
-		panic(fmt.Sprintf("v2QueryValues: the decoder read no query of %s %s: only the handler of a route it reads reads one", r.Method, r.Pattern))
-	}
-	return decoded.Values
-}
-
 func V2Body[T any](r *http.Request) T {
 	body, ok := V2BodyArm(r).(T)
 	if !ok {
@@ -85,14 +77,6 @@ func V2BodyBytes(r *http.Request) []byte {
 	return decoded.Raw
 }
 
-func v2Upload(r *http.Request) *routing.UploadFile {
-	decoded, ok := DecodedV2(r)
-	if !ok || !decoded.BodyRead {
-		panic(fmt.Sprintf("v2Upload: the decoder read no upload of %s %s", r.Method, r.Pattern))
-	}
-	return decoded.File
-}
-
 func RequestSession(r *http.Request) string {
 	return strings.TrimSpace(RequestSessionSent(r))
 }
@@ -111,7 +95,7 @@ func (request *V2Request) SessionSent() string {
 	return ""
 }
 
-func (route ApiRoute) v2Bound() bool {
+func (route ApiRoute) V2Bound() bool {
 	return route.Version == ApiV2 && route.Decoded()
 }
 

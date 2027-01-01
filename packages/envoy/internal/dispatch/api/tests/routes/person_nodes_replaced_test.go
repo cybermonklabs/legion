@@ -155,21 +155,21 @@ func replacedPersonNodesShowing(hides bool) string {
 	order by page.created_at desc, page.kind, page.id desc`
 }
 
-func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (core.PersonNodesForTest, bool, error) {
+func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (graph.PersonNodesForTest, bool, error) {
 	login := model.CanonicalLogin(rawLogin)
 	reader, err := api.ServerGraphReaderForTest(s, ctx, credential)
 	if err != nil {
-		return core.PersonNodesForTest{}, false, err
+		return graph.PersonNodesForTest{}, false, err
 	}
 	viewer, err := refs.ViewerArg(reader)
 	if err != nil {
-		return core.PersonNodesForTest{}, false, err
+		return graph.PersonNodesForTest{}, false, err
 	}
 	seen := refs.VisibilityArg(credential)
-	response := core.PersonNodesForTest{Person: login, Rows: []core.PersonNodeForTest{}, Limit: limit, Offset: offset}
+	response := graph.PersonNodesForTest{Person: login, Rows: []graph.PersonNodeForTest{}, Limit: limit, Offset: offset}
 	var shown bool
 	if err := api.ServerDepsForTest(s).Store.Pool.QueryRow(ctx, replacedPersonPageShownQuery, login, seen).Scan(&shown); err != nil {
-		return core.PersonNodesForTest{}, false, err
+		return graph.PersonNodesForTest{}, false, err
 	}
 	if !shown {
 		return response, login == caller.ID, nil
@@ -177,10 +177,10 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, 
 	query := replacedPersonNodesShowing(!access.SeesEveryRow(*reader.Viewer))
 	rows, err := api.ServerDepsForTest(s).Store.Pool.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
-		return core.PersonNodesForTest{}, false, err
+		return graph.PersonNodesForTest{}, false, err
 	}
-	response.Rows, err = pgx.CollectRows(rows, func(scanned pgx.CollectableRow) (core.PersonNodeForTest, error) {
-		var row core.PersonNodeForTest
+	response.Rows, err = pgx.CollectRows(rows, func(scanned pgx.CollectableRow) (graph.PersonNodeForTest, error) {
+		var row graph.PersonNodeForTest
 		var body string
 		var stored refs.StoredNode
 		var deletedAt *time.Time
@@ -188,10 +188,10 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, 
 		var scope *string
 		if err := scanned.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
 			&stored.State, &stored.Visibility, &row.EditedAt, &deletedAt, &deletedBy, &scope); err != nil {
-			return core.PersonNodeForTest{}, err
+			return graph.PersonNodeForTest{}, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title, row.TitlePiece = refs.FirstLineWithin(body, api.ServerDepsForTest(s).Origins, core.PersonNodeTitleRunesForTest)
+		row.Title, row.TitlePiece = refs.FirstLineWithin(body, api.ServerDepsForTest(s).Origins, graph.PersonNodeTitleRunesForTest)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if row.EditedAt != nil {
 			row.EditedAt = new(row.EditedAt.UTC())
@@ -228,7 +228,7 @@ func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Ha
 			core.WriteErrorForTest(w, r, apicode.NotFound, "not found")
 			return
 		}
-		core.PersonNodeTitleTreesForTest(read.Rows, texttrees.Wanted(r))
+		graph.PersonNodeTitleTreesForTest(read.Rows, texttrees.Wanted(r))
 		if enveloped {
 			routing.WriteJSON(w, http.StatusOK, core.NewPageForTest(read.Rows, read.Total, page))
 			return
@@ -466,8 +466,8 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 						continue
 					}
 					read := apitest.DecodeBody[struct {
-						core.PersonNodesForTest
-						Items []core.PersonNodeForTest `json:"items"`
+						graph.PersonNodesForTest
+						Items []graph.PersonNodeForTest `json:"items"`
 					}](t, whole)
 					rows := slices.Concat(read.Rows, read.Items)
 					if len(rows) != read.Total {

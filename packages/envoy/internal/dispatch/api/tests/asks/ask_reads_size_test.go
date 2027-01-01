@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -188,11 +190,11 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 
 	call.route = apitest.V2IssueAsksRoute
 	b.Stage(call, "issueHeldQuery", core.IssueHeldQueryForTest, key)
-	_, fallback, _ := core.V2AskListForTest.Limits()
+	_, fallback, _ := conversationkit.V2AskListForTest.Limits()
 	for _, form := range []struct {
 		thread bool
 		limit  int
-	}{{false, fallback}, {true, routing.IncludedPageDefault(core.V2AskListForTest)}} {
+	}{{false, fallback}, {true, routing.IncludedPageDefault(conversationkit.V2AskListForTest)}} {
 		call.route = apitest.V2IssueAsksRoute
 		if form.thread {
 			call.route += "?include=thread"
@@ -250,9 +252,9 @@ func (b *readSize) replyRows(sql string, listed bool, arg any) []model.Comment {
 	replies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) {
 		if listed {
 			var askID string
-			return core.ScanCommentForTest(row, &askID)
+			return conversationkit.ScanCommentForTest(row, &askID)
 		}
-		return core.ScanCommentForTest(row)
+		return conversationkit.ScanCommentForTest(row)
 	})
 	if err != nil {
 		b.t.Fatalf("scan reply rows: %v", err)
@@ -273,9 +275,9 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 			blocks[owner] = append(blocks[owner], reply.ID)
 		}
 	}
-	b.Stage(call, "scopedCommentSideTablesQuery", core.ScopedCommentSideTablesQueryForTest,
+	b.Stage(call, "scopedCommentSideTablesQuery", conversationkit.ScopedCommentSideTablesQueryForTest,
 		append([]any{ids, (*time.Time)(nil), refs.VisibilityArg(call.who)}, refs.CommentScopeArgs(replies)...)...)
-	times, timesArguments := core.FailedAttemptTimesQueryForTest(b.t.Context(), ids, `target`, model.IntentPostComment)
+	times, timesArguments := conversationkit.FailedAttemptTimesQueryForTest(b.t.Context(), ids, `target`, model.IntentPostComment)
 	b.Stage(call, "failedAttemptTimesSQL(target)", times, timesArguments...)
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
@@ -314,7 +316,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 	keys := b.ids("the open asks' issues",
 		`select distinct issue_key from asks where id = any($1::uuid[]) and issue_key is not null`, open)
 	var gates pgx.Batch
-	core.QueueApprovalGatesForTest(b.t.Context(), &gates, keys)
+	documentkit.QueueApprovalGatesForTest(b.t.Context(), &gates, keys)
 	gateNames := map[string]string{
 		inboxsql.GateReviews: "inboxsql.GateReviews", inboxsql.GateOpenAsks: "inboxsql.GateOpenAsks",
 		inboxsql.GateVersions: "inboxsql.GateVersions",
@@ -340,7 +342,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 			filter.WaitsOn = &call.who.ID
 		}
 		b.Stage(call, "asks.SnapshotTime", asks.SnapshotTime)
-		ids := b.askPage(call, "asks.Across("+mode+")", asks.Across(credential, filter, &asks.Page{Limit: routing.IncludedPageDefault(core.V2AskListForTest)}))
+		ids := b.askPage(call, "asks.Across("+mode+")", asks.Across(credential, filter, &asks.Page{Limit: routing.IncludedPageDefault(conversationkit.V2AskListForTest)}))
 		b.askDetails(call, ids)
 		b.askThreads(call, ids, true)
 	}
@@ -348,9 +350,9 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 
 func (b *readSize) commentThread(call askSizeCall) {
 	id := call.subject
-	b.Stage(call, "commentRowQuery", core.CommentRowQueryForTest, id)
+	b.Stage(call, "commentRowQuery", conversationkit.CommentRowQueryForTest, id)
 	b.Stage(call, "commentThreadRepliesQuery", conversations.CommentThreadRepliesQueryForTest, id)
-	root, err := core.ScanCommentForTest(b.conn.QueryRow(b.t.Context(), core.CommentRowQueryForTest, id))
+	root, err := conversationkit.ScanCommentForTest(b.conn.QueryRow(b.t.Context(), conversationkit.CommentRowQueryForTest, id))
 	if err != nil {
 		b.t.Fatalf("read comment %s: %v", id, err)
 	}

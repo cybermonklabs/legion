@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -132,11 +133,11 @@ func (r *discoveryRig) startClaimDiscovery(t *testing.T, ctx context.Context, ca
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answer := httptest.NewRecorder()
-		body, _, err := api.ServerReadIssueChecksForTest(r.served, poolguard.WithTransactionTracking(ctx), r.issue, core.NoCommitNamed, false, nil, nil)
+		body, _, err := api.ServerReadIssueChecksForTest(r.served, poolguard.WithTransactionTracking(ctx), r.issue, checkkit.NoCommitNamed, false, nil, nil)
 		if err != nil {
 			http.Error(answer, err.Error(), http.StatusInternalServerError)
 		} else {
-			issues.AnswerCompatibilityCurrencyForTest(body.Checks, core.NoCommitNamed)
+			issues.AnswerCompatibilityCurrencyForTest(body.Checks, checkkit.NoCommitNamed)
 			routing.WriteJSON(answer, http.StatusOK, body)
 		}
 		response <- answer

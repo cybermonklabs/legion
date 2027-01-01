@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -57,7 +57,7 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 			if selector == "kind" {
 				request.SetPathValue("kind", arm)
 			}
-			_, err := api.V2DecoderReadBodyForTest(api.MustV2DecoderForTest(route), request)
+			_, err := usecases.V2DecoderReadBodyForTest(usecases.MustV2DecoderForTest(route), request)
 			return err
 		}
 		name := route.Method + " " + route.Pattern

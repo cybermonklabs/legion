@@ -7,6 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -53,13 +55,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     (&Server{Server: s}).createDefinition,
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "definitions", Kind: routing.KindCollection, Key: "{id}",
-		Body:   routing.RequestBody{Kind: routing.BodyJSON, Type: core.DefineInput{}},
-		Shape:  core.RouteShape{Status: http.StatusCreated, Response: core.DefinitionRead{}},
+		Body:   routing.RequestBody{Kind: routing.BodyJSON, Type: graphkit.DefineInput{}},
+		Shape:  core.RouteShape{Status: http.StatusCreated, Response: graphkit.DefinitionRead{}},
 		Scope:  routing.ScopeSession,
 		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayDefinition),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, core.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
+			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, defineModelRefusal,
+			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
 		},
 	}
 })

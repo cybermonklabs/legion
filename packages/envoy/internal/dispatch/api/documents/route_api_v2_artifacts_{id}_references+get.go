@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -23,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "references", Kind: routing.KindCollection,
 		Query:       artifactReferencesV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[artifactReferenceV2]{}},
-		IDs:         core.V2DocumentIDs(),
+		IDs:         documentkit.V2DocumentIDs(),
 		Refusals:    core.ListRefusals(core.DocumentMissingRefusal),
 		RefusalForm: routing.RefusalProblem,
 	}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -14,7 +15,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern: "/api/v1/artifacts/{id}",
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
-	Description: "Read a document's metadata and current version. " + core.DocumentRetiredText +
+	Description: "Read a document's metadata and current version. " + DocumentRetiredText +
 		" At a cut the header comes from the retirement record as it stood then. Writes of a retired document's " +
 		"text are refused: 409 DECISIONS_ARE_NODES for an issue's decisions document and 409 DOCUMENT_RETIRED " +
 		"for any other, and a refusal carries no such header. A rename writes only the name, and Dispatch " +
@@ -24,10 +25,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Artifact reads and lists, including issue and reference reads, report size for each version. Version " +
 		"write responses and events also give size. It is the byte count of a file, image or stored Markdown. " +
 		"Metadata reads use the row's length without rendering the Markdown or reading document history.",
-	Handler:      (*core.Server).GetArtifact,
+	Handler:      func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).GetArtifact(w, r) },
 	Successor:    core.SuccessorIs(http.MethodGet, "/artifacts/{id}"),
 	ID:           &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: core.AsOfDocumentAtACut},
-	Shape:        core.RouteShape{Status: http.StatusOK, Response: core.ArtifactRead{}, Params: core.AsOfQuery{}},
+	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: AsOfDocumentAtACut},
+	Shape:        core.RouteShape{Status: http.StatusOK, Response: documentkit.ArtifactRead{}, Params: core.AsOfQuery{}},
 	AbsentFields: asof.DocumentFields(""),
 })

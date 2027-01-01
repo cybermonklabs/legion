@@ -120,3 +120,9 @@ func (s *Server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 	}
 	routing.WriteJSON(w, http.StatusOK, projectPrivacyAck{Project: key, Store: storeName, Revision: input.Revision, Held: input.Held})
 }
+
+const (
+	ProjectPrivacyStatePattern = "/projects/{key}/privacy-state"
+
+	ProjectPrivacyAckPattern = ProjectPrivacyStatePattern + "/acks/{" + core.ProjectPrivacyStorePath + "}"
+)

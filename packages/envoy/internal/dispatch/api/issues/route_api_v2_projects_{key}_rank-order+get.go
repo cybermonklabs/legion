@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:       core.ReadNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +
 			"issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the " +
-			"project's delivery-rank revision. " + core.DeliveryRankRule + " Each write that changes the order appends, in its " +
+			"project's delivery-rank revision. " + DeliveryRankRule + " Each write that changes the order appends, in its " +
 			"own transaction, one quiet project.updated on the project whose changed is [rank_order] and whose rank_order " +
 			"is {revision, keys} after the write, with the revision advanced, so a reader that missed an event reads the " +
 			"order here. An order that cannot be read, a dependency closure past the delivery-rank bound or a cycle, " +

@@ -362,7 +362,7 @@ func (s *Server) AdmittedCredential(w http.ResponseWriter, r *http.Request) (*mo
 	case !ok:
 		return nil, false
 	case caller.Credential == nil:
-		return scopelessCredential, true
+		return ScopelessCredential, true
 	}
 	return caller.Credential, true
 }

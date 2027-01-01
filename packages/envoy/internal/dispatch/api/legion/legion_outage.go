@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -75,8 +77,8 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 	title := fmt.Sprintf("Legion outage %d", input.Item)
 	body := fmt.Sprintf("Legion opened this outage for project %s. Its undelivered obligations are recorded in the comments until the outage ends.", project)
 	actor := model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefix + project}
-	create := core.CreateIssueInput{Project: project, Title: title, Force: true, Spec: &body, Actor: &actor}
-	outage := &core.OutageCreate{
+	create := issuekit.CreateIssueInput{Project: project, Title: title, Force: true, Spec: &body, Actor: &actor}
+	outage := &issuekit.OutageCreate{
 		Item:    input.Item,
 		Comment: outageJoinComment(input),
 		Before: func(ctx context.Context, tx pgx.Tx) (bool, error) {
@@ -101,7 +103,7 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 			return core.QueueRequestKeyRecovery(ctx, b, core.OutageRecovery{Answer: core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue}})
 		},
 	}
-	s.CreateIssueFrom(w, r, create, outage)
+	issuekit.Of(s.Server).CreateIssueFrom(w, r, create, outage)
 }
 
 func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input core.LegionOutageInput, writer core.IssueWriter) {
@@ -150,7 +152,7 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	var event *model.Event
 	if !ended {
-		if event, _, err = s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(issue), writer.Actor, outageJoinComment(input)); err != nil {
+		if event, _, err = conversationkit.Of(s.Server).QueueIssueComment(ctx, tx, writes, core.IssueOwner(issue), writer.Actor, outageJoinComment(input)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

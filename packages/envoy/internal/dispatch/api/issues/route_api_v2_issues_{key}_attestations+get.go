@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -25,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listIssueAttestations,
 		Resource: "attestations", Kind: routing.KindReport,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.IssueAttestations{}},
-		Refusals:    []apicode.Refusal{core.IssueMissingRefusal},
+		Refusals:    []apicode.Refusal{documentkit.IssueMissingRefusal},
 		RefusalForm: routing.RefusalProblem,
 	}
 })

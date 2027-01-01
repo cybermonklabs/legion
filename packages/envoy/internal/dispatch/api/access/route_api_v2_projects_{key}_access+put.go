@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A value the project has already is no change and writes nothing, except that visibility public cancels a switch " +
 			"to private that is not cancelled yet. Answers the project's access as the write left it.",
 		Handler:     (&Server{Server: s}).putProjectAccess,
-		GoingExempt: core.GoingWriteProjectAccess,
+		GoingExempt: GoingWriteProjectAccess,
 		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: projectAccessInput{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		Scope:       routing.ScopeProject,

@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -34,13 +36,13 @@ func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 			route := api.V1RouteForTest(served, testserver.KeyedRigRoute(pattern))
 			route.Version, route.Columns = core.ApiV2ForTest, row.problem
 			if row.broker {
-				route.Refusals = []apicode.Refusal{core.BrokerUnconfiguredRefusalForTest}
+				route.Refusals = []apicode.Refusal{access.BrokerUnconfiguredRefusalForTest}
 			}
 			routes := []core.ApiRouteForTest{route}
 			(*api.ServerBrokerRoutesForTest(served)) = api.ServerMountBrokerReplaysForTest(served, routes)
 			route = routes[0]
 			mux := http.NewServeMux()
-			mux.HandleFunc(http.MethodPost+" "+pattern, api.RouteContextForTest(api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Route: &route}),
+			mux.HandleFunc(http.MethodPost+" "+pattern, api.RouteContextForTest(requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Route: &route}),
 				api.ServerGateCallerScopesForTest(served, route, api.ServerKeyedWritesForTest(served, route, func(w http.ResponseWriter, r *http.Request) {
 					core.WriteErrorForTest(w, r, apicode.InvalidBody, "the marker probe refuses this body")
 				})))))
@@ -50,7 +52,7 @@ func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 			}
 			var marked bool
 			if err := database.Pool.QueryRow(t.Context(), `select headers::jsonb ? $3 from request_keys where login = $1 and idempotency_key = $2`,
-				"alice", row.name, api.StoredOwnRefusalForTest).Scan(&marked); err != nil {
+				"alice", row.name, core.StoredOwnRefusalForTest).Scan(&marked); err != nil {
 				t.Fatal(err)
 			}
 			if marked != row.marked {
@@ -60,7 +62,7 @@ func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 			if repeat.Code != first.Code || repeat.Body.String() != first.Body.String() || repeat.Header().Get("Content-Type") != first.Header().Get("Content-Type") || !apitest.Replayed(repeat) {
 				t.Fatalf("repeat = %d %s, want the first answer %d %s", repeat.Code, repeat.Body, first.Code, first.Body)
 			}
-			if _, disclosed := repeat.Header()[api.StoredOwnRefusalForTest]; disclosed {
+			if _, disclosed := repeat.Header()[core.StoredOwnRefusalForTest]; disclosed {
 				t.Error("the private marker reached the replay's response headers")
 			}
 			if !row.problem && !row.broker {
@@ -82,7 +84,7 @@ func TestV1BrokerReplayFollowsItsMountedV2Successor(t *testing.T) {
 	modern := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{
 		RouteRow: core.RouteRowForTest{
 			Method: http.MethodPost, Pattern: "/api/v2/new-broker-entry",
-			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Refusals: []apicode.Refusal{core.BrokerUnconfiguredRefusalForTest},
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Refusals: []apicode.Refusal{access.BrokerUnconfiguredRefusalForTest},
 		},
 		Version: core.ApiV2ForTest,
 	})
@@ -101,7 +103,7 @@ func TestV1BrokerReplayFollowsItsMountedV2Successor(t *testing.T) {
 	}
 	runs := 0
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+legacy.Pattern, api.RouteContextForTest(api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV1ForTest, Route: &legacy}),
+	mux.HandleFunc(http.MethodPost+" "+legacy.Pattern, api.RouteContextForTest(requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV1ForTest, Route: &legacy}),
 		api.ServerGateCallerScopesForTest(served, legacy, api.ServerKeyedWritesForTest(served, legacy, func(w http.ResponseWriter, r *http.Request) {
 			runs++
 			core.WriteErrorForTest(w, r, apicode.InvalidBody, "the route refuses this body")
@@ -114,7 +116,7 @@ func TestV1BrokerReplayFollowsItsMountedV2Successor(t *testing.T) {
 	var marked bool
 	if err := database.Pool.QueryRow(t.Context(),
 		`select headers::jsonb ? $3 from request_keys where login = $1 and idempotency_key = $2`,
-		"alice", key, api.StoredOwnRefusalForTest).Scan(&marked); err != nil {
+		"alice", key, core.StoredOwnRefusalForTest).Scan(&marked); err != nil {
 		t.Fatal(err)
 	}
 	if !marked {
@@ -127,7 +129,7 @@ func TestV1BrokerReplayFollowsItsMountedV2Successor(t *testing.T) {
 		[]byte(`{"code":"GRANT_MOVING","error":"`+canary+`","answer_id":"answer-new-route"}`),
 		`{"Content-Type":["application/json"]}`)
 	repeat := apitest.KeyedRequest(t, mux, http.MethodPost, legacy.Pattern, nil, "alice", key)
-	body := apitest.DecodeBody[core.BrokerRefusalV2ForTest](t, repeat)
+	body := apitest.DecodeBody[access.BrokerRefusalV2ForTest](t, repeat)
 	if repeat.Code != http.StatusConflict || !apitest.Replayed(repeat) || body.Code != "GRANT_MOVING" ||
 		body.Error != "the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again" ||
 		body.AnswerID != "answer-new-route" || strings.Contains(repeat.Body.String(), canary) || runs != 1 {

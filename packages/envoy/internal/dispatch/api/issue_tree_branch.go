@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -68,7 +69,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		(&apiissues.Server{Server: s.Server}).WriteIssuePlan(w, r, key, source, asked, tx)
 		return
 	}
-	if asked.View == conversationView {
+	if asked.View == requestkit.ConversationView {
 		s.writeIssueConversation(w, r, tx, key, source, asked)
 		return
 	}

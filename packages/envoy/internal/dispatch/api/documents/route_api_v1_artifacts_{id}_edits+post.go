@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -32,13 +33,13 @@ var RoutePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		"These Markdown size refusals return 413 CAP_EXCEEDED, put the reason in error and write nothing. " +
 		editDecodeCapDescription + " Other decode-cap refusals return 413 CAP_EXCEEDED and write nothing. " +
 		core.PlanDocumentWriteText("An edit of"),
-	Handler:       (*core.Server).EditArtifact,
+	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },
 	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    routing.ScopeProject,
 	WritesContent: true,
 	ID:            &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.EditArtifactResponse{}, Request: core.EditArtifactInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusOK, Response: EditArtifactResponse{}, Request: documentkit.EditArtifactInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []routing.StatusBody{
 			{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 			{Status: http.StatusConflict, Body: core.EditLostError{}},

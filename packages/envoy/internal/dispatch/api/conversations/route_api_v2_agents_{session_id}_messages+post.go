@@ -34,6 +34,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},
 		Scope: routing.ScopeSession, SessionPath: "session_id",
 		Replay:   core.ReplayRecovered(s, (&Server{Server: s}).replayAgentMessage),
-		Refusals: core.MessageWriteRefusals(core.RecoveryUnreadableRefusal),
+		Refusals: MessageWriteRefusals(RecoveryUnreadableRefusal),
 	}
 })

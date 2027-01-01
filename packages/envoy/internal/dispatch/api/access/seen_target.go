@@ -167,12 +167,12 @@ func markPathIDHidden(r *http.Request) (*http.Request, bool) {
 	if !ok {
 		return r, false
 	}
-	return core.MarkHidden(r, []string{id}, nil), true
+	return MarkHidden(r, []string{id}, nil), true
 }
 
 func markedByKey(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, core.MarkHidden(r, nil, []string{PathIssueKey(r)}))
+		handler(w, MarkHidden(r, nil, []string{PathIssueKey(r)}))
 	}
 }
 
@@ -196,7 +196,7 @@ func (s *Server) MarkHiddenTargets(r *http.Request, documents, asks []string) (*
 	if len(hiddenDocuments) == 0 && len(hiddenAsks) == 0 {
 		return r, nil
 	}
-	return core.MarkHidden(r, slices.Concat(hiddenDocuments, hiddenAsks), nil), nil
+	return MarkHidden(r, slices.Concat(hiddenDocuments, hiddenAsks), nil), nil
 }
 
 func (s *Server) MarkHiddenThreads(r *http.Request, threads []string) (*http.Request, error) {
@@ -204,7 +204,7 @@ func (s *Server) MarkHiddenThreads(r *http.Request, threads []string) (*http.Req
 	if err != nil || len(hidden) == 0 {
 		return r, err
 	}
-	return core.MarkHidden(r, hidden, nil), nil
+	return MarkHidden(r, hidden, nil), nil
 }
 
 func (s *Server) unseen(ctx context.Context, statement string, ids []string) ([]string, error) {
@@ -225,4 +225,59 @@ func (s *Server) unseen(ctx context.Context, statement string, ids []string) ([]
 		return nil, fmt.Errorf("read which rows a request names its caller does not see: %w", err)
 	}
 	return unseen, nil
+}
+
+func MarkHidden(r *http.Request, ids, issues []string) *http.Request {
+	return r.WithContext(access.Hide(r.Context(), ids, issues))
+}
+
+func (s *Server) WithinSeenTarget(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	hides, hidden := (&Server{Server: s.Server}).SeenTargetOf(route, handler)
+	if hides == nil {
+		return handler
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, _, ok := s.AdmittedCaller(w, r)
+		if !ok {
+			return
+		}
+		r = core.RequestWithViewer(r, caller)
+		viewer, err := s.RequestViewer(r.Context())
+		if err != nil {
+			s.WriteAuthenticationError(w, r, core.ViewerReadRefusal(err))
+			return
+		}
+		if access.SeesEveryRow(viewer) {
+			handler(w, r)
+			return
+		}
+		stop := core.AuthTimeOf(r.Context()).Span()
+		hide, err := hides(asof.WithoutCut(r.Context()), s.Deps.Store.Pool, r, viewer)
+		stop()
+		switch {
+		case err != nil:
+			s.WriteHandlerError(w, r, err)
+		case hide:
+			hidden(w, r)
+		default:
+			handler(w, r)
+		}
+	}
+}
+
+func (s *Server) SeenStepTarget(ctx context.Context, q core.Queryer, route *core.ApiRoute, path core.PathValues, viewer model.Viewer) (context.Context, error) {
+	hides, _ := (&Server{Server: s.Server}).SeenTargetOf(*route, nil)
+	if hides == nil || access.SeesEveryRow(viewer) {
+		return ctx, nil
+	}
+	stop := core.AuthTimeOf(ctx).Span()
+	hide, err := hides(asof.WithoutCut(ctx), q, path, viewer)
+	stop()
+	if err != nil || !hide {
+		return ctx, err
+	}
+	if id, named := access.CanonicalID(path.PathValue("id")); named {
+		return access.Hide(ctx, []string{id}, nil), nil
+	}
+	return access.Hide(ctx, nil, []string{PathIssueKey(path)}), nil
 }

@@ -20,5 +20,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.DeletedFor(http.MethodGet, "/issues/{key}"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.IssueSummary{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: IssueSummary{}},
 })

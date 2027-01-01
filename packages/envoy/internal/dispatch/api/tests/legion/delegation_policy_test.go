@@ -13,10 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -57,11 +60,11 @@ func delegationInventoryRead(route core.ApiRouteForTest) bool {
 }
 
 func delegationInventoryNeedsScope(route core.ApiRouteForTest) bool {
-	if len(dispatchapi.CallerRuleScopesForTest(route.Caller)) != 0 {
+	if len(requestkit.CallerRuleScopesForTest(route.Caller)) != 0 {
 		return true
 	}
 	for _, rule := range route.Authorities {
-		if dispatchapi.HoldsForForTest(rule, &core.V2RequestForTest{}) && len(rule.Scopes) != 0 {
+		if requestkit.HoldsForForTest(rule, &core.V2RequestForTest{}) && len(rule.Scopes) != 0 {
 			return true
 		}
 	}
@@ -241,7 +244,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 	t.Parallel()
 	marked := func(row core.RouteRowForTest) []core.ApiRouteForTest {
-		mounted := dispatchapi.MountRowForTest(row)
+		mounted := requestkit.MountRowForTest(row)
 		for at := range mounted {
 			mounted[at].DelegationRead = true
 		}
@@ -250,7 +253,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 	rank := core.RouteRowForTest{Method: http.MethodPost, Pattern: "/widget-ranks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Resource: "widget-ranks", Kind: routing.KindComputation}
 	t.Run("a computation at both versions", func(t *testing.T) {
 		table := marked(rank)
-		if faults := core.DelegationPolicyFaults(table); len(faults) != 0 {
+		if faults := access.DelegationPolicyFaults(table); len(faults) != 0 {
 			t.Fatalf("faults = %q; want none", faults)
 		}
 		for _, route := range table {
@@ -272,7 +275,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 		{"a PUT state", "PUT /api/v2/widgets/{id}/state", marked(state)},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
-			faults := core.DelegationPolicyFaults(refused.table)
+			faults := access.DelegationPolicyFaults(refused.table)
 			if len(faults) != 1 || !strings.HasPrefix(faults[0], refused.route+" ") {
 				t.Fatalf("faults = %q; want one naming %s", faults, refused.route)
 			}
@@ -289,7 +292,7 @@ func TestTheDelegationPolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 			Body: routing.RequestBody{Kind: routing.BodyJSON},
 		}
 		change(&row)
-		return dispatchapi.MountRowForTest(row)[0]
+		return requestkit.MountRowForTest(row)[0]
 	}
 	resolving := func(change func(*core.RouteRowForTest)) core.ApiRouteForTest {
 		return mounted(func(row *core.RouteRowForTest) {
@@ -324,7 +327,7 @@ func TestTheDelegationPolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 		{"a route file's read of what stores something", routeFile, ofRouteFile(func(route *core.ApiRouteForTest) { route.DelegationRead = true })},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			faults := core.DelegationPolicyFaults([]core.ApiRouteForTest{test.route})
+			faults := access.DelegationPolicyFaults([]core.ApiRouteForTest{test.route})
 			if test.fault == "" {
 				if len(faults) != 0 {
 					t.Fatalf("faults = %q; want none", faults)
@@ -346,7 +349,7 @@ func TestADelegatedWriteWithTwoForbiddenMembersIsRefusedForTheFirstByName(t *tes
 		t.Fatal(err)
 	}
 	for range 100 {
-		err := dispatchapi.DelegationBodyRefusalForTest(core.ApiRouteForTest{Delegation: routing.DelegationIssueComment}, members, data)
+		err := usecases.DelegationBodyRefusalForTest(core.ApiRouteForTest{Delegation: routing.DelegationIssueComment}, members, data)
 		if err == nil || !strings.Contains(err.Error(), `member "mentions" `) {
 			t.Fatalf("the refusal of a delegated comment that sends mentions and target = %v, want it to name mentions", err)
 		}

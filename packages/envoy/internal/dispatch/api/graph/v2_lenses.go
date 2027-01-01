@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -15,7 +16,7 @@ type lensKindsQuery struct {
 }
 
 type lensKindsRead struct {
-	core.Page[core.LensKindRead] `dispatch:"private"`
+	core.Page[graphkit.LensKindRead] `dispatch:"private"`
 }
 
 func (s *Server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +28,7 @@ func (s *Server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	paged := core.PageOf(catalogue, query.PageQuery)
-	answer := lensKindsRead{core.NewPage(core.ReadLensKinds(paged.Items, reader), paged.Total, core.PageQuery{Limit: paged.Limit, Offset: paged.Offset})}
+	answer := lensKindsRead{core.NewPage(graphkit.ReadLensKinds(paged.Items, reader), paged.Total, core.PageQuery{Limit: paged.Limit, Offset: paged.Offset})}
 	reader.Resolve()
 	routing.WriteJSON(w, http.StatusOK, answer)
 }

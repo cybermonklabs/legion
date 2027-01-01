@@ -5,6 +5,7 @@ import (
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -23,9 +24,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).listProjectArtifacts(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/projects/{key}/artifacts"),
-	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the documents that the project held then, each with its name, its versions and its approval at the cut. " + core.AsOfRemovedDocumentNotListed},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the documents that the project held then, each with its name, its versions and its approval at the cut. " + AsOfRemovedDocumentNotListed},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: []core.ArtifactRead{}, Params: apiaccess.ProjectArtifactsQuery{},
+		Status: http.StatusOK, Response: []documentkit.ArtifactRead{}, Params: apiaccess.ProjectArtifactsQuery{},
 	},
 	AbsentFields: asof.DocumentFields("/*"),
 })

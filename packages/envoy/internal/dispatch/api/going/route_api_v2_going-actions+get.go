@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-actions", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightDeployment,
-		Read:  s.DeclaredRead("GET " + core.GoingCataloguePath),
+		Read:  s.DeclaredRead("GET " + GoingCataloguePath),
 		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+
 			"routes: every tool spec agents operate Dispatch with that writes but %s%s, "+
 			"each carried whole - its own name (action), its own description, the arguments it takes (request), each "+

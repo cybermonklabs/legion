@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -22,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).dryRunIssueResultV2,
 		Resource: "dry-run", Kind: routing.KindComputation, DelegationRead: true,
-		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.CheckResultInput{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: checkResultDryRun{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals:    checkResultRefusals(),

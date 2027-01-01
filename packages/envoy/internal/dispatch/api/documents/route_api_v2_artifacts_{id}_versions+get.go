@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -22,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "versions", Kind: routing.KindCollection, Key: "{number}",
 		Query:       artifactVersionsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.Version]{}},
-		IDs:         core.V2DocumentIDs(),
+		IDs:         documentkit.V2DocumentIDs(),
 		Refusals:    core.ListRefusals(core.DocumentMissingRefusal, core.DocumentDeletedRefusal),
 		RefusalForm: routing.RefusalProblem,
 	}

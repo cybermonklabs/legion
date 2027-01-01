@@ -21,6 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -69,7 +72,7 @@ func refusalCodeOf(err error) string {
 	if errors.As(err, &refusal) {
 		return refusal.Code.Name()
 	}
-	var unknown *api.QueryKeyUnknownErrorForTest
+	var unknown *requestkit.QueryKeyUnknownErrorForTest
 	if errors.As(err, &unknown) {
 		return apicode.QueryKeyUnknown.Name()
 	}
@@ -93,8 +96,8 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(routing.ListBounds{})
 	_, err := decodeQuery(t, route, "/api/v2/widgets?project=A&zz_undeclared=1&pinned=perhaps")
-	var unknown *api.QueryKeyUnknownErrorForTest
-	if !errors.As(err, &unknown) || api.QueryKeyUnknownErrorKeyForTest(unknown) != "zz_undeclared" || !slices.Equal(api.QueryKeyUnknownErrorDeclaredForTest(unknown), widgetQueryDeclares) {
+	var unknown *requestkit.QueryKeyUnknownErrorForTest
+	if !errors.As(err, &unknown) || requestkit.QueryKeyUnknownErrorKeyForTest(unknown) != "zz_undeclared" || !slices.Equal(requestkit.QueryKeyUnknownErrorDeclaredForTest(unknown), widgetQueryDeclares) {
 		t.Fatalf("decoded with %#v, want the key zz_undeclared refused, naming %v", err, widgetQueryDeclares)
 	}
 
@@ -112,7 +115,7 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	bare := testserver.MadeUpRow()
 	bare.List = routing.ListBounds{}
 	_, err = decodeQuery(t, testserver.MadeUpV2Route(bare), "/api/v2/widgets?session=s-1&limit=5")
-	if !errors.As(err, &unknown) || api.QueryKeyUnknownErrorKeyForTest(unknown) != "limit" || !slices.Equal(api.QueryKeyUnknownErrorDeclaredForTest(unknown), []string{"session"}) {
+	if !errors.As(err, &unknown) || requestkit.QueryKeyUnknownErrorKeyForTest(unknown) != "limit" || !slices.Equal(requestkit.QueryKeyUnknownErrorDeclaredForTest(unknown), []string{"session"}) {
 		t.Fatalf("a route with no query read limit: %#v, want it refused, naming session alone", err)
 	}
 }
@@ -326,7 +329,7 @@ func TestTheV2DecoderIgnoresAnUndeclaredUploadField(t *testing.T) {
 	if fields.Name != "notes.txt" || fields.Summary == nil || *fields.Summary != "Two lines" {
 		t.Fatalf("the upload's fields decoded as %+v", fields)
 	}
-	file := core.V2UploadForTest(decoded)
+	file := documents.V2UploadForTest(decoded)
 	if file == nil || file.Name != "notes.txt" || file.ContentType != "text/plain" || string(file.Content) != "first\nsecond\n" {
 		t.Fatalf("the upload's file decoded as %+v", file)
 	}
@@ -360,7 +363,7 @@ func TestTheV2DecoderIgnoresAnUndeclaredBodyMember(t *testing.T) {
 
 func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	t.Parallel()
-	if faults := api.UndecodableRoutesForTest(slices.Concat(api.MountRowForTest(testserver.MadeUpRow()), []core.ApiRouteForTest{widgetListRoute(routing.ListBounds{}), madeUpStateRoute()})); len(faults) > 0 {
+	if faults := usecases.UndecodableRoutesForTest(slices.Concat(requestkit.MountRowForTest(testserver.MadeUpRow()), []core.ApiRouteForTest{widgetListRoute(routing.ListBounds{}), madeUpStateRoute()})); len(faults) > 0 {
 		t.Fatalf("well-formed rows were refused: %q", faults)
 	}
 	type untagged struct {
@@ -437,7 +440,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	} {
 		row := testserver.MadeUpRow()
 		broken.change(&row)
-		if faults := api.UndecodableRoutesForTest([]core.ApiRouteForTest{testserver.MadeUpV2Route(row)}); len(faults) != 1 || !strings.Contains(faults[0], broken.names) {
+		if faults := usecases.UndecodableRoutesForTest([]core.ApiRouteForTest{testserver.MadeUpV2Route(row)}); len(faults) != 1 || !strings.Contains(faults[0], broken.names) {
 			t.Errorf("%s: refused %q, want the row refused once, naming %q", name, faults, broken.names)
 		}
 	}
@@ -446,7 +449,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	infra979.Undecoded = true
 	infra979.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
 	infra979.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person}}
-	faults := api.UndecodableRoutesForTest(api.MountRowForTest(infra979))
+	faults := usecases.UndecodableRoutesForTest(requestkit.MountRowForTest(infra979))
 	if len(faults) != 2 || !strings.HasPrefix(faults[0], "GET /api/v1/widgets: declares Authorities") ||
 		!strings.HasPrefix(faults[1], "GET /api/v2/widgets: declares Authorities") {
 		t.Fatalf("a row of the INFRA-979 tree that declares authorities was answered %q, want both of its mounts refused", faults)
@@ -481,8 +484,8 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 		routing.WriteJSON(w, http.StatusOK, widgetEcho{State: query.State, Days: query.Days, Include: query.Include, Title: body.Title, Owner: body.Owner})
 	}
 
-	mounts := api.MountRowForTest(row)
-	if faults := api.UndecodableRoutesForTest(mounts); len(faults) > 0 {
+	mounts := requestkit.MountRowForTest(row)
+	if faults := usecases.UndecodableRoutesForTest(mounts); len(faults) > 0 {
 		t.Fatalf("the row served in both versions was refused: %q", faults)
 	}
 	mux := http.NewServeMux()
@@ -558,7 +561,7 @@ func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 	}
 	well := testserver.MadeUpRow()
 	well.Query = renderedWidgetQuery{}
-	if faults := api.UndecodableRoutesForTest([]core.ApiRouteForTest{testserver.MadeUpV2Route(well)}); len(faults) > 0 {
+	if faults := usecases.UndecodableRoutesForTest([]core.ApiRouteForTest{testserver.MadeUpV2Route(well)}); len(faults) > 0 {
 		t.Fatalf("a list whose include renders one member was refused: %q", faults)
 	}
 	for name, broken := range map[string]struct {
@@ -572,7 +575,7 @@ func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 	} {
 		row := testserver.MadeUpRow()
 		row.Query = broken.query
-		if faults := api.UndecodableRoutesForTest([]core.ApiRouteForTest{testserver.MadeUpV2Route(row)}); len(faults) != 1 || !strings.Contains(faults[0], broken.names) {
+		if faults := usecases.UndecodableRoutesForTest([]core.ApiRouteForTest{testserver.MadeUpV2Route(row)}); len(faults) != 1 || !strings.Contains(faults[0], broken.names) {
 			t.Errorf("%s: refused %q, want the row refused once, naming %q", name, faults, broken.names)
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -63,13 +64,13 @@ func (rig *KeyedRig) V2Writes(write http.HandlerFunc) http.Handler {
 }
 
 func (rig *KeyedRig) V2Answers(answers func(route core.ApiRouteForTest) http.HandlerFunc) http.Handler {
-	route := api.MountRowForTest(core.RouteRowForTest{
+	route := requestkit.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 	})[0]
 	gated := api.ServerGateCallerScopesForTest(rig.Server, route, answers(route))
 	mux := http.NewServeMux()
 	mux.HandleFunc(route.Method+" "+route.Pattern,
-		api.RouteContextForTest(api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Route: &route}),
+		api.RouteContextForTest(requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Route: &route}),
 			api.ServerAddInvocationStepsToRefusalsForTest(rig.Server, route, gated))))
 	return mux
 }
@@ -170,8 +171,8 @@ func RequestDigestOf(t *testing.T, request *http.Request, pattern string) string
 			limit = route.BodyLimit.Bytes
 		}
 	}
-	api.WriteRequestFieldsForTest(digest, request, request.Method, pattern, routing.PatternWildcards(pattern))
-	body, err := api.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)
+	requestkit.WriteRequestFieldsForTest(digest, request, request.Method, pattern, routing.PatternWildcards(pattern))
+	body, err := requestkit.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer core.KeyedBodyCloseForTest(body)
 	if err != nil {
 		t.Fatalf("read the request's body: %v", err)

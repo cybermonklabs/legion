@@ -13,7 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"io"
 	"log/slog"
 	"maps"
@@ -54,7 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheLegionEpochHeaderParses holds parseLegionEpoch to the header's grammar, one row each, on a
+// TestTheLegionEpochHeaderParses holds ParseLegionEpoch to the header's grammar, one row each, on a
 // write of the FENCEA daemon: each request is read off the wire by net/http (http.ReadRequest), so
 // a value is what net/http's own trim of a field line leaves. FENCEA/1, FENCEA/2 with a space
 // before and after it, and FENCEA/9223372036854775807 take; no field line is a write that names no
@@ -102,7 +107,7 @@ func TestTheLegionEpochHeaderParses(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the request off the wire: %v", err)
 			}
-			epoch, named, err := api.ParseLegionEpochForTest(request.Header, fenceTestProject)
+			epoch, named, err := requestkit.ParseLegionEpochForTest(request.Header, fenceTestProject)
 			if row.refused {
 				var refusal *apicode.Refused
 				if !errors.As(err, &refusal) || refusal.Code != apicode.EpochInput {
@@ -122,7 +127,7 @@ const (
 	fencePrivateProject = "FENCEP"
 )
 
-var fenceOutcomes = []string{api.RaiseOutcomeRaisedForTest, api.RaiseOutcomeUnchangedForTest, api.RaiseOutcomeBusyForTest, api.RaiseOutcomeNotCheckedForTest, core.RaiseOutcomeRefusedForTest, core.RaiseOutcomeInputForTest}
+var fenceOutcomes = []string{requestkit.RaiseOutcomeRaisedForTest, requestkit.RaiseOutcomeUnchangedForTest, requestkit.RaiseOutcomeBusyForTest, requestkit.RaiseOutcomeNotCheckedForTest, core.RaiseOutcomeRefusedForTest, core.RaiseOutcomeInputForTest}
 
 const earlierBuildAdmit = `
 	with registered as (
@@ -411,7 +416,7 @@ func (rig *fenceRig) requireCheckingProcess(t *testing.T, instance, what string)
 
 func (rig *fenceRig) raiseCounts(t *testing.T) map[string]int64 {
 	t.Helper()
-	return fenceSamples(t, rig.registry, api.LegionFenceRaisesMetricForTest)
+	return fenceSamples(t, rig.registry, requestkit.LegionFenceRaisesMetricForTest)
 }
 
 func (rig *fenceRig) requireRaisesCounted(t *testing.T, before, moved map[string]int64) {
@@ -419,29 +424,29 @@ func (rig *fenceRig) requireRaisesCounted(t *testing.T, before, moved map[string
 	after := rig.raiseCounts(t)
 	for outcome := range after {
 		if !slices.Contains(fenceOutcomes, outcome) {
-			t.Errorf("%s counts an outcome %q, which is none of %v", api.LegionFenceRaisesMetricForTest, outcome, fenceOutcomes)
+			t.Errorf("%s counts an outcome %q, which is none of %v", requestkit.LegionFenceRaisesMetricForTest, outcome, fenceOutcomes)
 		}
 	}
 	for _, outcome := range fenceOutcomes {
 		if got := after[outcome] - before[outcome]; got != moved[outcome] {
-			t.Errorf("%s{outcome=%q} moved by %d, want %d", api.LegionFenceRaisesMetricForTest, outcome, got, moved[outcome])
+			t.Errorf("%s{outcome=%q} moved by %d, want %d", requestkit.LegionFenceRaisesMetricForTest, outcome, got, moved[outcome])
 		}
 	}
 }
 
-func requireFenceAnswer(t *testing.T, what string, response *httptest.ResponseRecorder, project string, epoch int64) api.LegionFenceAnswerForTest {
+func requireFenceAnswer(t *testing.T, what string, response *httptest.ResponseRecorder, project string, epoch int64) requestkit.LegionFenceAnswerForTest {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s answered %d %s, want 200 with %s's fence at epoch %d", what, response.Code, response.Body.String(), project, epoch)
 	}
-	answer := apitest.DecodeBody[api.LegionFenceAnswerForTest](t, response)
+	answer := apitest.DecodeBody[requestkit.LegionFenceAnswerForTest](t, response)
 	if answer.Project != project || answer.Epoch != epoch {
 		t.Fatalf("%s answered %s, want %s's fence at epoch %d", what, response.Body.String(), project, epoch)
 	}
 	return answer
 }
 
-func requireSameFence(t *testing.T, what string, answer api.LegionFenceAnswerForTest, fence legion.Fence) {
+func requireSameFence(t *testing.T, what string, answer requestkit.LegionFenceAnswerForTest, fence legion.Fence) {
 	t.Helper()
 	sameTime := (answer.RaisedAt == nil) == (fence.RaisedAt == nil) && (answer.RaisedAt == nil || answer.RaisedAt.Equal(*fence.RaisedAt))
 	sameBy := (answer.RaisedBy == nil) == (fence.RaisedBy == nil) && (answer.RaisedBy == nil || *answer.RaisedBy == *fence.RaisedBy)
@@ -600,7 +605,7 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 			t.Errorf("%s answered %d %s, want its outer layer's 403 %s", outer.name, response.Code, response.Body.String(), outer.code)
 		}
 	}
-	requireSameFence(t, "FENCEA's fence after the refused raises", api.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), stood)
+	requireSameFence(t, "FENCEA's fence after the refused raises", requestkit.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), stood)
 	if private := rig.fence(t, fencePrivateProject); private.Epoch != 0 {
 		t.Errorf("the refused raise of %s left its fence %s, want 0", fencePrivateProject, describeFence(private))
 	}
@@ -714,7 +719,7 @@ func TestARaiseAtOrBelowTheFenceAnswersAtOnce(t *testing.T) {
 			what := fmt.Sprintf("%s, a raise to %d", state, epoch)
 			answer := requireFenceAnswer(t, what, testwait.Receive(t, what, rig.sent(rig.raiseBy(t, fenceTestProject, epoch))), fenceTestProject, fence.Epoch)
 			requireSameFence(t, what, answer, fence)
-			requireSameFence(t, what+", the stored fence", api.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), fence)
+			requireSameFence(t, what+", the stored fence", requestkit.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), fence)
 		}
 	}
 
@@ -840,7 +845,7 @@ func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
 	if waited < 5*time.Second || waited >= 10*time.Second {
 		t.Errorf("the raise answered FENCE_BUSY %v after it was sent, want no sooner than 5 s, its lock wait's bound, and sooner than two of them", waited)
 	}
-	requireSameFence(t, "the fence after FENCE_BUSY", api.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), stood)
+	requireSameFence(t, "the fence after FENCE_BUSY", requestkit.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), stood)
 	release()
 	if response := testwait.Receive(t, "the held write", write); response.Code != http.StatusOK {
 		t.Fatalf("the held write answered %d %s, want 200 once released", response.Code, response.Body.String())
@@ -1231,7 +1236,7 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 	if got := rig.tester(t, fenceOtherProject); got != session {
 		t.Fatalf("FENCEB's daemon's write stored the tester %q, want %q", got, session)
 	}
-	requireSameFence(t, "FENCEA's fence while its raise is held", api.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), stood)
+	requireSameFence(t, "FENCEA's fence while its raise is held", requestkit.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), stood)
 	release()
 	requireFenceAnswer(t, "FENCEA's held raise", testwait.Receive(t, "FENCEA's raise", held), fenceTestProject, 3)
 	if fence := rig.fence(t, fenceOtherProject); fence.Epoch != otherEpoch {
@@ -1259,7 +1264,7 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 // replay that counts nothing, and the GET answers 3. A read counts nothing of either counter.
 //
 // The read holds a private project to the callers that see it, by the request's one read of what
-// its caller sees (the sight gate, SightPath, and getLegionFence): its owner at a browser and a
+// its caller sees (the sight gate, SightPath, and GetLegionFence): its owner at a browser and a
 // token of the owner that lists it read its fence; another person at a browser, a token of the
 // owner that lists another project, and another project's daemon are each answered 404
 // PROJECT_NOT_FOUND, with the body of a key no project holds, as a write's project check answers a
@@ -1343,7 +1348,7 @@ func TestTheFenceRead(t *testing.T) {
 	}
 	rig.requireRaisesCounted(t, before, map[string]int64{"raised": 2})
 	if after := fenceCheckSamples(t, rig.registry); after != checks {
-		t.Errorf("the reads and the raises moved %s:\nbefore %q\nafter  %q", api.LegionFenceChecksMetricForTest, checks, after)
+		t.Errorf("the reads and the raises moved %s:\nbefore %q\nafter  %q", requestkit.LegionFenceChecksMetricForTest, checks, after)
 	}
 }
 
@@ -1351,7 +1356,7 @@ func fenceCheckSamples(t *testing.T, registry *metrics.Registry) string {
 	t.Helper()
 	var samples strings.Builder
 	for line := range strings.Lines(apitest.Scrape(t, registry)) {
-		if strings.HasPrefix(line, api.LegionFenceChecksMetricForTest+"{") {
+		if strings.HasPrefix(line, requestkit.LegionFenceChecksMetricForTest+"{") {
 			samples.WriteString(line)
 		}
 	}
@@ -1395,7 +1400,7 @@ func (rig *fenceRig) daemonWriteOf(t *testing.T, project, method, path string, e
 
 func (rig *fenceRig) checkCounts(t *testing.T) map[string]int64 {
 	t.Helper()
-	return fenceSamples(t, rig.registry, api.LegionFenceChecksMetricForTest)
+	return fenceSamples(t, rig.registry, requestkit.LegionFenceChecksMetricForTest)
 }
 
 func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, moved map[string]int64) {
@@ -1407,7 +1412,7 @@ func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, mov
 	}
 	for _, name := range slices.Sorted(maps.Keys(series)) {
 		if got := after[name] - before[name]; got != moved[name] {
-			t.Errorf("%s: %s %s moved by %d, want %d", what, api.LegionFenceChecksMetricForTest, name, got, moved[name])
+			t.Errorf("%s: %s %s moved by %d, want %d", what, requestkit.LegionFenceChecksMetricForTest, name, got, moved[name])
 		}
 	}
 }
@@ -1494,7 +1499,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		return func(t *testing.T) *http.Request { return rig.daemonWrite(t, method, path, 2, body) }
 	}
 	publishSessionSet := write(http.MethodPut, "/api/v2/issues/"+issue.Key+"/role-holder-session-set", map[string]any{
-		"holders": []core.IssueRoleHolderSetEntryForTest{
+		"holders": []legionkit.IssueRoleHolderSetEntryForTest{
 			{Role: "tester", Session: "ses-a-deposed-tester"},
 			{Role: "tester", Session: "ses-another-deposed-tester"},
 		},
@@ -1849,7 +1854,7 @@ func TestTheFirstRaiseCutsAnUnfencedWrite(t *testing.T) {
 // TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence: an epoch-2 write of FENCEA's daemon
 // passes the first check at fence 2 and is held there (AfterFenceCheck); FENCEA's fence is raised
 // to 3, and released, the write's transaction is refused at its step. That refusal writes one line
-// of legionFenceRefusedMessage naming the route, the project, epoch 2, fence 3, STALE_EPOCH and
+// of LegionFenceRefusedMessage naming the route, the project, epoch 2, fence 3, STALE_EPOCH and
 // check="transaction", which the first check's refusal does not add to its own line.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
@@ -1867,13 +1872,13 @@ func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
 		http.StatusConflict, contracts.StaleEpochCode, "")
 	var refusals []map[string]any
 	for _, line := range logtest.JSONLines(t, logged.String()) {
-		if line["msg"] == api.LegionFenceRefusedMessageForTest {
+		if line["msg"] == requestkit.LegionFenceRefusedMessageForTest {
 			refusals = append(refusals, line)
 		}
 	}
 	want := map[string]any{
 		"route": "PUT /api/v1/issues/{key}/role-holders", "project": fenceTestProject, "epoch": float64(2), "named": true,
-		"fence": float64(3), "code": contracts.StaleEpochCode, "check": api.FenceCheckTransactionForTest,
+		"fence": float64(3), "code": contracts.StaleEpochCode, "check": requestkit.FenceCheckTransactionForTest,
 	}
 	if len(refusals) != 1 || refusals[0]["level"] != "INFO" {
 		t.Fatalf("the step's refusal logged %v, want one INFO line holding %v", refusals, want)
@@ -2017,7 +2022,7 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     pass the gate, which a raise from 4 to 5 holds (AfterRaiseGate), before the server's fake
 //     clock moves to their bound; the related-check record's first attempt then begins on that
 //     expired context and fails before any statement. Each of the two records is retried in the
-//     background (retryRecord; persistSuggestions logs its failure and is not retried); released,
+//     background (RetryRecord; persistSuggestions logs its failure and is not retried); released,
 //     the raise commits 5, and each retry, which takes the create's fence step over, reads 5 and is
 //     refused: no row of either commits after the raise returned.
 //
@@ -2107,10 +2112,10 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	awaitFenceLockWait(t, rig.Database, raiseBackend, legion.FenceGateNamespace, "the raise to 5 while the create's transaction holds the gate", raise)
 	release()
 	testwait.Receive(t, "the raise to 5 to hold the gate", raiseHolds)
-	nearCopyEnd := fake.Now().Add(core.NearCopyRecordTimeoutForTest)
+	nearCopyEnd := fake.Now().Add(graphkit.NearCopyRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the bound of the near-copy record's first attempt", nearCopyEnd)
 	fake.Set(nearCopyEnd)
-	relatedEnd := nearCopyEnd.Add(core.RelatedRecordTimeoutForTest)
+	relatedEnd := nearCopyEnd.Add(searchkit.RelatedRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the bound of the related-check record's first attempt", relatedEnd)
 	fake.Set(relatedEnd)
 	answered = testwait.Receive(t, "the create", created)
@@ -2424,7 +2429,7 @@ func TestARefusalAtCommitLeavesTheKeyToTheNewLeader(t *testing.T) {
 
 // TestAKeyedDaemonWriteKeepsItsCommitMark: with FENCEA's fence at 2, a keyed
 // write of FENCEA's daemon at FENCEA/2 at /api/v2 is stored, and its key is marked committed in its
-// own transaction (markRequestKeyCommitted, the commit mark the transaction takes after the fence's
+// own transaction (MarkRequestKeyCommitted, the commit mark the transaction takes after the fence's
 // step) with its answer kept; a repeat under the key is answered that answer, a replay, and runs no
 // transaction.
 func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
@@ -3061,10 +3066,10 @@ func TestARoomTheFenceFailedIsItsFailureButAtTheRequestsOwnEpoch(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"the request's own refused commit", core.WithFencedWrite(context.Background(), "FENCEA", 1), refused, http.StatusConflict, stale},
-		{"a room failed at the request's own epoch", core.WithFencedWrite(context.Background(), "FENCEA", 1), failedRoom, http.StatusConflict, stale},
-		{"a room failed below the request's epoch", core.WithFencedWrite(context.Background(), "FENCEA", 2), failedRoom, http.StatusServiceUnavailable, unavailable},
-		{"a room failed by another project's write", core.WithFencedWrite(context.Background(), "FENCEB", 1), failedRoom, http.StatusServiceUnavailable, unavailable},
+		{"the request's own refused commit", apilegion.WithFencedWrite(context.Background(), "FENCEA", 1), refused, http.StatusConflict, stale},
+		{"a room failed at the request's own epoch", apilegion.WithFencedWrite(context.Background(), "FENCEA", 1), failedRoom, http.StatusConflict, stale},
+		{"a room failed below the request's epoch", apilegion.WithFencedWrite(context.Background(), "FENCEA", 2), failedRoom, http.StatusServiceUnavailable, unavailable},
+		{"a room failed by another project's write", apilegion.WithFencedWrite(context.Background(), "FENCEB", 1), failedRoom, http.StatusServiceUnavailable, unavailable},
 		{"a room failed, met by no daemon write", context.Background(), failedRoom, http.StatusServiceUnavailable, unavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {

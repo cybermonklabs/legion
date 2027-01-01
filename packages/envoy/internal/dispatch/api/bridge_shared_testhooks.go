@@ -5,7 +5,9 @@ package api
 import (
 	"context"
 	apiMoveContext "context"
+	apicontext "context"
 	apiMoveHttp "net/http"
+	apihttp "net/http"
 	apiMoveTime "time"
 
 	"log/slog"
@@ -17,20 +19,36 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apirequestkit "github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	apiroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	apievents "github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
+	apimodel "github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -45,24 +63,7 @@ import (
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var AllowedStepForTest = allowedStep
-
-type AskRewriteRunForTest = askRewriteRun
-
 const BackgroundExitWarningForTest = backgroundExitWarning
-const AuthSecondsMetricForTest = authSecondsMetric
-
-var BuildGoingCatalogueForTest = buildGoingCatalogue
-
-var CallerHeaderValueForTest = callerHeaderValue
-
-var CallerRuleAuthForTest = callerRuleAuth
-
-var CallerRuleScopesForTest = callerRuleScopes
-
-type CapabilityCheckAnswerForTest = capabilityCheckAnswer
-
-func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
 
 type CommentRelayFieldsForTest struct {
 	Actor   model.Actor
@@ -82,11 +83,7 @@ func DeliveryHubServerForTest(v *core.DeliveryHub) *server {
 	}(v.Server)
 }
 
-var DocumentRowOfForTest = documentRowOf
-
 var DocumentSocketPathForTest = documentSocketPath
-
-const GapInputNotDeclaredForTest = gapInputNotDeclared
 
 type GateReaderFieldsForTest struct {
 	S *server
@@ -101,43 +98,7 @@ func GateReaderSForTest(v *apidelivery.GateReader) *server {
 	}(v.S)
 }
 
-var GoingStepsForTest = goingSteps
-
-func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
-
-type HandlerRefusalFieldsForTest struct {
-	Code    string
-	Message string
-	Status  int
-}
-
-type HandlerRefusalForTest = handlerRefusal
-
-func HandlerRefusalStatusForTest(v *handlerRefusal) int { return v.status }
-
 var HeldV2AnswersForTest = &heldV2Answers
-
-var HoldsForForTest = holdsFor
-
-type HubClockOfFieldsForTest struct {
-	Clock clock.Clock
-}
-
-const KeyedBodyInMemoryForTest = keyedBodyInMemory
-
-type LayerJudgementForTest = layerJudgement
-
-func LayerJudgementInputRefusalForTest(v *layerJudgement) error { return v.inputRefusal }
-
-func LayerJudgementRefusalForTest(v *layerJudgement) error { return v.refusal }
-
-const ListAnswerCacheBytesForTest = listAnswerCacheBytes
-
-const SocketAccessRefreshIntervalForTest = socketAccessRefreshInterval
-
-const MaintenanceLeaseForTest = maintenanceLease
-
-var MaintenancePassForTest = maintenancePass
 
 type MessageRelayFieldsForTest struct {
 	Actor   model.Actor
@@ -146,84 +107,51 @@ type MessageRelayFieldsForTest struct {
 	S       *server
 }
 
-var MountRowForTest = mountRow
-
 var MountedPolicyForTest = mountedPolicy
-
-var MustV2DecoderForTest = mustV2Decoder
 
 func NewCommentRelayForTest(f CommentRelayFieldsForTest) *conversations.CommentRelay {
 	return &conversations.CommentRelay{Actor: f.Actor, Comment: f.Comment, Intent: f.Intent, S: f.S.Server}
 }
 
-var NewDeliveryHubForTest = newDeliveryHub
+var NewDeliveryHubForTest = func(s *server, lifetime apicontext.Context, clock apicore.HubClock) *apicore.DeliveryHub {
+	return apirequestkit.NewDeliveryHub(func() *apicore.Server {
+		if s == nil {
+			return nil
+		}
+		return s.Server
+	}(), lifetime, clock)
+}
 
-var NewEventStreamRelayForTest = newEventStreamRelay
+var NewEventStreamRelayForTest = func(s *server, lifetime apicontext.Context) *apievents.EventStreamRelay {
+	return apirequestkit.NewEventStreamRelay(func() *apicore.Server {
+		if s == nil {
+			return nil
+		}
+		return s.Server
+	}(), lifetime)
+}
 
 func NewGateReaderForTest(f GateReaderFieldsForTest) *apidelivery.GateReader {
 	return &apidelivery.GateReader{S: f.S.Server}
 }
 
-func NewHandlerRefusalForTest(f HandlerRefusalFieldsForTest) *handlerRefusal {
-	return &handlerRefusal{code: f.Code, message: f.Message, status: f.Status}
-}
-
-func NewHubClockOfForTest(f HubClockOfFieldsForTest) *hubClockOf {
-	return &hubClockOf{clock: f.Clock}
-}
-
-var NewListAnswerCacheForTest = newListAnswerCache
-
 func NewMessageRelayForTest(f MessageRelayFieldsForTest) *conversations.MessageRelay {
 	return &conversations.MessageRelay{Actor: f.Actor, Intent: f.Intent, Message: f.Message, S: f.S.Server}
-}
-
-func NewPlannedStepForTest(f PlannedStepFieldsForTest) *plannedStep {
-	return &plannedStep{body: f.Body, path: f.Path, route: f.Route, values: f.Values}
 }
 
 func NewServerForTest(f core.ServerFieldsForTest) *server {
 	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerQuestionsState: core.ServerQuestionsState{QuestionMapSeal: f.ServerQuestionsState.QuestionMapSeal}, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
 }
 
-func NewSuggestionScheduleForTest(f SuggestionScheduleFieldsForTest) *suggestionSchedule {
-	return &suggestionSchedule{minGap: f.MinGap, page: f.Page}
-}
-
 var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
 
-func PlannedStepBodyForTest(v *plannedStep) *[]byte { return &v.body }
-
-func PlannedStepCallForTest(v *plannedStep) *commandCall { return &v.call }
-
-type PlannedStepFieldsForTest struct {
-	Body   []byte
-	Path   string
-	Route  *core.ApiRoute
-	Values core.StepPath
-}
-
-type PlannedStepForTest = plannedStep
-
-func PlannedStepPathForTest(v *plannedStep) *string { return &v.path }
-
-func PlannedStepRouteForTest(v *plannedStep) *core.ApiRoute { return v.route }
-
 var ReadClassRefusalsForTest = readClassRefusals
-
-var ReadKeyedBodyForTest = readKeyedBody
-
-var ReadsDocumentByIDForTest = readsDocumentByID
 
 var RegisterForTest = register
 
 var RegisterWithForTest = registerWith
-
-const RoomReadIntervalForTest = roomReadInterval
-
-const DefaultSocketCheckBoundForTest = defaultSocketCheckBound
 
 var RouteContextForTest = routeContext
 
@@ -233,21 +161,15 @@ func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v
 
 var RouteLayerTableForTest = routeLayerTable
 
-var RouteMountedAtForTest = routeMountedAt
-
 var RoutePolicyReportForTest = &routePolicyReport
-
-var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
-
-var RunSuggestionOutcomeSweepForTest = runSuggestionOutcomeSweep
-
-var ServedAtForTest = servedAt
 
 func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
 
 var ServerActingPersonForTest = (*server).ActingPerson
 
-var ServerAddInvocationStepsToRefusalsForTest = (*server).addInvocationStepsToRefusals
+var ServerAddInvocationStepsToRefusalsForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, handler)
+}
 
 func ServerAdviceQueryHookForTest(v *server) *func(context.Context, pgx.Tx, string) error {
 	return &v.Hooks.AdviceQueryHook
@@ -263,11 +185,13 @@ func ServerAfterIssueLoadForTest(v *server) *func(ctx context.Context, key strin
 
 var ServerAppendEventForTest = (*server).AppendEvent
 
-var ServerApplyAskRewriteForTest = (*server).applyAskRewrite
+var ServerApplyAskRewriteForTest = func(s *server, ctx apicontext.Context, run apiasks.AskRewriteRun, read reviewer.Text, rewrite reviewer.Text, record apimodel.AskRewriteEdit) (apiasks.AskRewriteWrite, string, error) {
+	return apiasks.Of(s.Server).ApplyAskRewrite(ctx, run, read, rewrite, record)
+}
 
 var ServerAskReadsForTest = (*server).AskReads
 
-var ServerAskRoutesForTest = (*server).askRoutes
+var ServerAskRoutesForTest = func(s *server) *apiroutes.Routes { return apiasks.Of(s.Server).AskRoutes() }
 
 func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
 
@@ -297,7 +221,9 @@ func ServerBrokerTokenStillLiveFuncForTest(v *server) func(r *http.Request) erro
 	return (&apiaccess.Server{Server: v.Server}).BrokerTokenStillLive
 }
 
-var ServerCallerOfForTest = (*server).callerOf
+var ServerCallerOfForTest = func(s *server, r *apihttp.Request) (apicore.RuleCaller, error) {
+	return apirequestkit.Of(s.Server).CallerOf(r)
+}
 
 var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
@@ -333,7 +259,9 @@ func ServerDepsForTest(v *server) *core.Deps { return &v.Deps }
 
 func ServerDetachedForTest(v *server) *duty.Work { return &v.Detached }
 
-var ServerDocumentSocketHandlerForTest = (*server).documentSocketHandler
+var ServerDocumentSocketHandlerForTest = func(s *server, socket apidocuments.DocumentSocket) apihttp.Handler {
+	return apiusecases.Of(s.Server).DocumentSocketHandler(socket)
+}
 
 func ServerDuplicateBoundForTest(v *server) *time.Duration { return &v.DuplicateBound }
 
@@ -351,25 +279,13 @@ func ServerEmbedBudgetForTest(v *ServerForTest) *time.Duration { return &v.Embed
 
 func ServerWriteSearchBudgetForTest(v *ServerForTest) *time.Duration { return &v.WriteSearchBudget }
 
-var KeptNamesReadableQueryForTest = keptNamesReadableQuery
+var ServerGateCallerRuleLateForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apiusecases.Of(s.Server).GateCallerRuleLate(route, next)
+}
 
-var PossibleDuplicateUnreadableTextForTest = possibleDuplicateUnreadableText
-
-const NearCopyCheckUnrecordedUnreadableForTest = nearCopyCheckUnrecordedUnreadable
-
-var KeptPlacesOfForTest = keptPlacesOf
-
-func KeptPlaceNamesOfForTest(p keptPlace) []keptName { return p.names }
-
-func KeptNameKindOfForTest(n keptName) string { return n.kind }
-
-func KeptNameIdOfForTest(n keptName) string { return n.id }
-
-var AnswerLessNamesForTest = answerLessNames
-
-var ServerGateCallerRuleLateForTest = (*server).gateCallerRuleLate
-
-var ServerGateCallerScopesForTest = (*server).gateCallerScopes
+var ServerGateCallerScopesForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apirequestkit.Of(s.Server).GateCallerScopes(route, next)
+}
 
 var ServerGoingBodiesForTest = func(apiMoveServer *server, arg0 string, arg1 apiMoveModel.Actor) func(apiMoveContext.Context, []going.Hit) (map[string]going.Body, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingBodies(arg0, arg1)
@@ -385,7 +301,9 @@ func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
 
 func ServerGraphExcerptLogsForTest(v *server) **slog.Logger { return &v.GraphExcerptLogs }
 
-var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
+var ServerHandlerRefusalOfForTest = func(s *server, r *apihttp.Request, err error) apirequestkit.HandlerRefusal {
+	return apirequestkit.Of(s.Server).HandlerRefusalOf(r, err)
+}
 
 var ServerGraphReaderForTest = (*server).GraphReader
 
@@ -405,7 +323,9 @@ func ServerInboxStatementBoundForTest(v *server) *time.Duration { return &v.Inbo
 
 func ServerIssueMapWalkLimitForTest(v *server) *int { return &v.IssueMapWalkLimit }
 
-var ServerJudgeLimitedTokenForTest = (*server).judgeLimitedToken
+var ServerJudgeLimitedTokenForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return apirequestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)
+}
 
 var ServerJudgeStepForTest = (*server).judgeStep
 
@@ -413,13 +333,15 @@ var ServerKeepGoingReviewForTest = func(apiMoveServer *server, arg0 apiMoveConte
 	return (&apigoing.Server{Server: apiMoveServer.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
 }
 
-var ServerKeyedWritesForTest = (*server).keyedWrites
+var ServerKeyedWritesForTest = func(s *server, mounted apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apiusecases.Of(s.Server).KeyedWrites(mounted, handler)
+}
 
 func ServerLifetimeForTest(v *server) *context.Context { return &v.Lifetime }
 
 func ServerListAnswersForTest(v *server) **core.ListAnswerCache { return &v.ListAnswers }
 
-var ServerListenAgentAtItsDirectoryForTest = func(apiMoveServer *server, arg0 string) (*apiMoveCore.AgentListener, error) {
+var ServerListenAgentAtItsDirectoryForTest = func(apiMoveServer *server, arg0 string) (*apigoing.AgentListener, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).ListenAgentAtItsDirectory(arg0)
 }
 
@@ -439,9 +361,13 @@ func ServerLiveWriterBeforePickForTest(v *server) *func(socket *core.LiveSocket,
 
 var ServerLoadArtifactForTest = (*server).LoadArtifact
 
-var ServerLoadCommentForTest = (*server).LoadComment
+var ServerLoadCommentForTest = func(s *server, ctx context.Context, q core.Queryer, id string) (apiMoveModel.Comment, error) {
+	return conversationkit.Of(s.Server).LoadComment(ctx, q, id)
+}
 
-var ServerLoadMessageForTest = (*server).LoadMessage
+var ServerLoadMessageForTest = func(s *server, ctx context.Context, q core.Queryer, issueKey string, id string) (apiMoveModel.Message, error) {
+	return conversationkit.Of(s.Server).LoadMessage(ctx, q, issueKey, id)
+}
 
 func ServerMeaningBoundForTest(v *server) *time.Duration { return &v.MeaningBound }
 
@@ -461,13 +387,21 @@ func ServerQuestionBlocksCacheForTest(v *server) **refs.QuestionBlocksCache {
 
 func ServerQuestionMapHooksForTest(v *server) **refs.QuestionHooks { return &v.QuestionMapHooks }
 
-var ServerQueueIssueCommentForTest = (*server).QueueIssueComment
+var ServerQueueIssueCommentForTest = func(s *server, ctx context.Context, tx pgx.Tx, queue core.WriteQueue, owner core.Owner, author apiMoveModel.Actor, body string) (*apiMoveModel.Event, string, error) {
+	return conversationkit.Of(s.Server).QueueIssueComment(ctx, tx, queue, owner, author, body)
+}
 
-var ServerReadCloseChecksForTest = (*server).ReadCloseChecks
+var ServerReadCloseChecksForTest = func(s *server, ctx context.Context, key string, edit *core.CloseBasisEdit, readOnly bool) (*core.CloseCheckRead, error) {
+	return issuekit.Of(s.Server).ReadCloseChecks(ctx, key, edit, readOnly)
+}
 
-var ServerReadCommentListBasisForTest = (*server).ReadCommentListBasis
+var ServerReadCommentListBasisForTest = func(s *server, ctx context.Context, owner core.Owner) (conversationkit.CommentListBasis, error) {
+	return conversationkit.Of(s.Server).ReadCommentListBasis(ctx, owner)
+}
 
-var ServerReadDecisionNodeForTest = (*server).ReadDecisionNode
+var ServerReadDecisionNodeForTest = func(s *server, ctx context.Context, q core.Queryer, who apiMoveModel.Actor, document apiMoveModel.Artifact, blockID string) (displaymodel.Decision, bool, error) {
+	return issuekit.Of(s.Server).ReadDecisionNode(ctx, q, who, document, blockID)
+}
 
 var ServerReadDisplayTreesForTest = (*server).ReadDisplayTrees
 
@@ -479,9 +413,11 @@ var ServerReadGoingStreamForTest = func(apiMoveServer *server, arg0 apiMoveConte
 	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingStream(arg0, arg1, arg2)
 }
 
-var ServerReadIssueChecksForTest = (*server).ReadIssueChecks
+var ServerReadIssueChecksForTest = func(s *server, ctx context.Context, issueKey string, at string, readOnly bool, gate *checkkit.CiGate, trees *texttrees.Reader) (checkkit.IssueCheckResults, *checkkit.ComparisonReader, error) {
+	return apidelivery.Of(s.Server).ReadIssueChecks(ctx, issueKey, at, readOnly, gate, trees)
+}
 
-var ServerReadIssueWorkflowForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string) (apiMoveCore.IssueWorkflowSnapshot, error) {
+var ServerReadIssueWorkflowForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string) (legionkit.IssueWorkflowSnapshot, error) {
 	return (&apidelivery.Server{Server: apiMoveServer.Server}).ReadIssueWorkflow(arg0, arg1)
 }
 
@@ -507,11 +443,15 @@ func ServerReferencesBoundForTest(v *server) *time.Duration { return &v.Referenc
 
 var ServerRefuseLimitedTokenForTest = (*server).RefuseLimitedToken
 
-var ServerRelatedCheckForTest = (*server).RelatedCheck
+var ServerRelatedCheckForTest = func(s *server, ctx context.Context, input searchkit.RelatedInput) *displaymodel.Suggestions {
+	return searchkit.Of(s.Server).RelatedCheck(ctx, input)
+}
 
-var ServerReleaseRequestKeyForTest = (*server).releaseRequestKey
+var ServerReleaseRequestKeyForTest = func(s *server, ctx apicontext.Context, claim apicore.RequestKeyClaim) {
+	apirequestkit.Of(s.Server).ReleaseRequestKey(ctx, claim)
+}
 
-var ServerRepairIssueAsksForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 *apiMoveTime.Time, arg2 []string) (apiMoveCore.IssueAskRepair, apiMoveTime.Time, []string, error) {
+var ServerRepairIssueAsksForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 *apiMoveTime.Time, arg2 []string) (issuekit.IssueAskRepair, apiMoveTime.Time, []string, error) {
 	return (&usecases.Server{Server: apiMoveServer.Server}).RepairIssueAsks(arg0, arg1, arg2)
 }
 
@@ -547,7 +487,9 @@ var ServerRouteRowsForTest = (*server).routeRows
 
 var ServerRoutesForTest = (*server).routes
 
-var ServerRunKeywordSearchForTest = (*server).RunKeywordSearch
+var ServerRunKeywordSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound apiMoveTime.Duration) (displaymodel.SearchResponse, error) {
+	return searchkit.Of(s.Server).RunKeywordSearch(ctx, parameters, bound)
+}
 
 func ServerRunRankOrdersFuncForTest(v *server) func(ctx context.Context, wake <-chan struct{}) {
 	return (&apiissues.Server{Server: v.Server}).RunRankOrders
@@ -569,9 +511,9 @@ var ServerSettleRelayIntentForTest = func(apiMoveServer *server, arg0 apiMoveCon
 	return (&conversations.Server{Server: apiMoveServer.Server}).SettleRelayIntent(arg0, arg1, arg2, arg3, arg4)
 }
 
-var ServerSettleRequestKeyForTest = (*server).settleRequestKey
-
-type KeySettlementForTest = keySettlement
+var ServerSettleRequestKeyForTest = func(s *server, ctx apicontext.Context, r *apihttp.Request, claim apicore.RequestKeyClaim, answer *apicore.KeyedAnswer, settlement apicore.KeySettlement) {
+	apirequestkit.Of(s.Server).SettleRequestKey(ctx, r, claim, answer, settlement)
+}
 
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
@@ -589,15 +531,23 @@ func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, st
 	return &v.Hooks.StatusChangeAfterStep
 }
 
-var ServerSubscribersOfForTest = (*server).SubscribersOf
+var ServerSubscribersOfForTest = func(s *server, w apiMoveHttp.ResponseWriter, r *apiMoveHttp.Request, subjects ...conversationkit.EventSubject) ([]conversationkit.Subscriber, bool) {
+	return conversationkit.Of(s.Server).SubscribersOf(w, r, subjects...)
+}
 
 func ServerSuggestionTimeoutForTest(v *server) *time.Duration { return &v.SuggestionTimeout }
 
-var ServerTimeAuthForTest = (*server).timeAuth
+var ServerTimeAuthForTest = func(s *server, next apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apirequestkit.Of(s.Server).TimeAuth(next)
+}
 
-var ServerUndecidableWritesForTest = (*server).undecidableWrites
+var ServerUndecidableWritesForTest = func(s *server, routes []apicore.ApiRoute) []string {
+	return apiusecases.Of(s.Server).UndecidableWrites(routes)
+}
 
-var ServerVerificationDocumentForTest = (*server).VerificationDocument
+var ServerVerificationDocumentForTest = func(s *server, ctx context.Context, q core.Queryer, issueKey string, slug string) (apiMoveModel.Artifact, bool, error) {
+	return checkkit.Of(s.Server).VerificationDocument(ctx, q, issueKey, slug)
+}
 
 var ServerViewerOfForTest = (*server).ViewerOf
 
@@ -611,39 +561,14 @@ var ServerWriteBroadcastForTest = func(apiMoveServer *server, arg0 apiMoveContex
 
 var ServerWriteHandlerErrorForTest = (*server).WriteHandlerError
 
-var ServerWriteNeedsASignedInPersonForTest = (*server).writeNeedsASignedInPerson
-
-var StepAnswerOfForTest = stepAnswerOf
-
-const StoredProblemRepresentationForTest = storedProblemRepresentation
-
-const SuggestionOutcomePageForTest = suggestionOutcomePage
-
-var SuggestionOutcomeScheduleForTest = suggestionOutcomeSchedule
-
-func SuggestionScheduleClockForTest(v *suggestionSchedule) *clock.Clock { return &v.clock }
-
-type SuggestionScheduleFieldsForTest struct {
-	MinGap time.Duration
-	Page   int
+var ServerWriteNeedsASignedInPersonForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apirequestkit.Of(s.Server).WriteNeedsASignedInPerson(route, handler)
 }
 
-type SuggestionScheduleForTest = suggestionSchedule
-
-func SuggestionScheduleMinGapForTest(v *suggestionSchedule) time.Duration { return v.minGap }
-
-func SuggestionScheduleWaitingForTest(v *suggestionSchedule) *func(at time.Time, ok bool) {
-	return &v.hooks.Waiting
-}
-
-const TaggedAnswerCacheControlForTest = core.TaggedAnswerCacheControl
-
-var UndecodableRoutesForTest = undecodableRoutes
-
-var UnionMemberForTest = unionMember
+const TaggedAnswerCacheControlForTest = documentkit.TaggedAnswerCacheControl
 
 var V1RouteForTest = func(apiMoveServer *server, arg0 apiMoveCore.RouteDecl) apiMoveCore.ApiRoute {
-	return apiMoveCore.V1Route(func() *apiMoveCore.Server {
+	return requestkit.V1Route(func() *apiMoveCore.Server {
 		if apiMoveServer == nil {
 			return nil
 		}
@@ -653,12 +578,4 @@ var V1RouteForTest = func(apiMoveServer *server, arg0 apiMoveCore.RouteDecl) api
 
 var WithAPIVersionForTest = withAPIVersion
 
-var WithDecodedV2ForTest = withDecodedV2
-
-var WithMountForTest = withMount
-
 var WithMountedRouteForTest = withMountedRoute
-
-var WithStepActorForTest = withStepActor
-
-var WriteRequestFieldsForTest = writeRequestFields

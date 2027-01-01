@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -30,6 +31,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:     routing.ScopeProject,
 	DelegationRead: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: checkResultDryRun{}, Request: core.CheckResultInput{},
+		Status: http.StatusOK, Response: checkResultDryRun{}, Request: checkkit.CheckResultInput{},
 	},
 })

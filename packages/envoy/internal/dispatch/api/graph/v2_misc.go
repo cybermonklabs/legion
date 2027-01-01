@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,7 +65,7 @@ func (s *Server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	query := core.V2Query[referenceTargetsV2Query](r)
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	targets, err := s.ReferenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
+	targets, err := graphkit.Of(s.Server).ReferenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -85,9 +86,9 @@ func referenceTargetsV2ETag(answer core.Page[displaymodel.ReferenceTarget]) stri
 }
 
 func (s *Server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	s.AnswerMarkdownRoundTrip(w, r, core.V2Body[core.MarkdownRoundTripInput](r))
+	s.AnswerMarkdownRoundTrip(w, r, core.V2Body[MarkdownRoundTripInput](r))
 }
 
 func (s *Server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	s.AnswerFileRoundTrip(w, r, core.V2Body[core.FileRoundTripInput](r))
+	s.AnswerFileRoundTrip(w, r, core.V2Body[FileRoundTripInput](r))
 }

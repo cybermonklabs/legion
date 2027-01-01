@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -31,13 +32,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"in milliseconds, and read_stage the step that read ended in (connect, terms, keys or score), both null on a "+
 			"row written before they were recorded. limit 1 to %d (default %d) and offset. "+
 			"404 PROJECT_NOT_FOUND for a project that does not exist.",
-			core.DuplicateCandidateLimit, core.NearCopyChecksPageMax, core.NearCopyChecksPageMax),
+			graphkit.DuplicateCandidateLimit, graphkit.NearCopyChecksPageMax, graphkit.NearCopyChecksPageMax),
 		Handler:  (&Server{Server: s}).listNearCopyChecksV2,
 		Resource: "near-copy-checks", Kind: routing.KindCollection, Key: "{id}",
 		TimeFields:  []string{"created_at"},
 		Query:       nearCopyChecksV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.NearCopyCheck]{}},
-		List:        routing.ListBounds{Default: core.NearCopyChecksPageMax, Max: core.NearCopyChecksPageMax},
+		List:        routing.ListBounds{Default: graphkit.NearCopyChecksPageMax, Max: graphkit.NearCopyChecksPageMax},
 		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, apicode.Refusal{Condition: apicode.NearCopyCheckWindowInvalid, Code: apicode.InvalidQuery}),
 		RefusalForm: routing.RefusalProblem,
 	}

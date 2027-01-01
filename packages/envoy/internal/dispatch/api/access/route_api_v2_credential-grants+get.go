@@ -32,13 +32,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"sessions that act for them alone; while the broker cannot ask Dispatch what kind of member the caller " +
 			"is, the list holds no other grant either, unless the broker kept the caller as a full member within the " +
 			"hour. The list is not the set of grants the caller may revoke: the revoke route decides that by its " +
-			"own rule. Needs the person scope. " + core.BrokerPageText + ". " +
-			core.BrokerRelayText + ".",
+			"own rule. Needs the person scope. " + BrokerPageText + ". " +
+			BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listCredentialGrantsV2,
 		Resource: "credential-grants", Kind: routing.KindCollection, Key: "{id}",
-		Query:       core.BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: core.BrokerRefusalAnswers(brokerGrantsCall)},
-		Refusals:    core.ListRefusals(core.BrokerRefusals(nil, brokerGrantsCall)...),
+		Query:       BrokerListV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: BrokerRefusalAnswers(brokerGrantsCall)},
+		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerGrantsCall)...),
 		RefusalForm: routing.RefusalProblem,
 	}
 })

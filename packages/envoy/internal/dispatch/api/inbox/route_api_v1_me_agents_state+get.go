@@ -18,5 +18,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/me/marks?kind=agent"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.UserAgentStates{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: UserAgentStates{}},
 })

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,7 +23,7 @@ func RefusedByTheGate(route core.ApiRouteForTest, response *httptest.ResponseRec
 		return true
 	}
 	if route.Sight == routing.SightPath || route.Sight == routing.SightProjectSettings {
-		notFound, message := core.SightNotFoundForTest(route.ProjectOf, route.IDs)
+		notFound, message := access.SightNotFoundForTest(route.ProjectOf, route.IDs)
 		name, status, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), notFound)
 		return response.Code == status && refusal.Code == name && refusal.Error == message
 	}

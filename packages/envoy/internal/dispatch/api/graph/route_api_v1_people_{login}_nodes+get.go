@@ -23,5 +23,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/nodes?person={login}"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.PersonNodes{}, Params: apiaccess.MyAnswersQuery{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: PersonNodes{}, Params: apiaccess.MyAnswersQuery{}},
 })

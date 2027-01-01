@@ -17,11 +17,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).postFileRoundTrip(arg0, arg1)
 	},
 	GoingExempt:    core.GoingWriteNoToolYet,
-	BodyLimit:      core.FileRoundTripBodyLimit,
+	BodyLimit:      FileRoundTripBodyLimit,
 	Successor:      core.SuccessorIs(http.MethodPost, "/markdown-file-round-trips"),
 	WriteClass:     routing.ScopeNoWrite,
 	DelegationRead: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.MarkdownRoundTripResponse{}, Request: core.FileRoundTripInput{},
+		Status: http.StatusOK, Response: MarkdownRoundTripResponse{}, Request: FileRoundTripInput{},
 	},
 })

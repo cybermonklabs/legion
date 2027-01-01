@@ -1,0 +1,157 @@
+package usecases
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+func (s *Server) ResolverOf(of routing.ProjectPath) (core.ProjectResolver, bool) {
+	switch of {
+	case routing.ProjectPathIssue:
+		return requestkit.Of(s.Server).ProjectOfIssue, true
+	case routing.ProjectPathProject:
+		return requestkit.Of(s.Server).ProjectOfProject, true
+	case routing.ProjectPathArtifact:
+		return requestkit.Of(s.Server).ProjectOfArtifact, true
+	case routing.ProjectPathAsk:
+		return requestkit.Of(s.Server).ProjectOfAsk, true
+	case routing.ProjectPathComment:
+		return (&conversations.Server{Server: s.Server}).ProjectOfComment, true
+	case routing.ProjectPathMessage:
+		return requestkit.Of(s.Server).ProjectOfMessage, true
+	case routing.ProjectPathResult:
+		return requestkit.Of(s.Server).ProjectOfCheckResult, true
+	}
+	return nil, false
+}
+
+func (s *Server) SecondProjectResolverFor(route core.ApiRoute) core.ProjectResolver {
+	if route.ProjectOf == routing.ProjectPathResult {
+		return checks.ProjectOfRetractedCheck
+	}
+	return nil
+}
+
+func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if route.Scope != routing.ScopeProject && route.Scope != routing.ScopeDeployment {
+		return handler
+	}
+	mounted := route
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, broker, err := s.BrokerCredentialActor(r)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		tie := core.TieOf(caller)
+		if !broker || !tie.Tied() {
+			handler(w, r)
+			return
+		}
+		viewed := r
+		if err := s.projectScopeRefusal(r.Context(), s.Database(), tie, caller.Credential, func(context.Context) (model.Viewer, error) {
+			viewed = core.RequestWithViewer(viewed, caller)
+			return s.RequestViewer(viewed.Context())
+		}, &mounted, r); err != nil {
+			s.WriteHandlerError(w, viewed, err)
+			return
+		}
+		handler(w, viewed)
+	}
+}
+
+func (s *Server) projectScopeRefusal(
+	ctx context.Context,
+	q core.Queryer,
+	callerProject core.ProjectTie,
+	token *model.Credential,
+	viewer func(context.Context) (model.Viewer, error),
+	route *core.ApiRoute,
+	path core.PathValues,
+) error {
+	if !callerProject.Tied() {
+		return nil
+	}
+	switch route.Scope {
+	case routing.ScopeProject:
+	case routing.ScopeDeployment:
+		return core.Errorf(apicode.ProjectScopeDeployment,
+			"this request's credential names %s, and %s %s belongs to the deployment rather than to a project",
+			callerProject.Named(), route.Method, route.Pattern)
+	default:
+		return nil
+	}
+	delegatedWrite := token != nil && token.Delegated && !route.DelegationRead
+	resolve, addressed := s.ResolverOf(route.ProjectOf)
+	if !addressed {
+		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+	}
+	reads, err := viewer(ctx)
+	if err != nil {
+		return fmt.Errorf("read which projects the caller reads: %w", err)
+	}
+	reader := reads
+	reader.Restricted = (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly
+	credential := callerProject.Credential(reader, token)
+	stop := core.AuthTimeOf(ctx).Span()
+	belongsTo, private, err := resolve(ctx, q, path)
+	stop()
+	if err != nil {
+		return fmt.Errorf("read the project of the write's target: %w", err)
+	}
+	// (WithinSeenTarget). The check does not hide which ids exist, and it does not claim
+	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
+		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+	}
+	if (route.HidesRow != nil || private && requestkit.ReadsDocumentByID(*route, documentRowOf(*route))) && !reads.Reads(belongsTo) {
+		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+	}
+	if second := s.SecondProjectResolverFor(*route); second != nil {
+		stop := core.AuthTimeOf(ctx).Span()
+		checkProject, checkPrivate, err := second(ctx, q, path)
+		stop()
+		if err != nil {
+			return fmt.Errorf("read the project of the retracted check: %w", err)
+		}
+		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
+			route.HidesRow != nil && !reads.Reads(checkProject) {
+			return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+		}
+	}
+	return nil
+}
+
+func (s *Server) UndecidableWrites(routes []core.ApiRoute) []string {
+	var undecidable []string
+	for _, route := range routes {
+		if route.Method == http.MethodGet {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		switch route.Scope {
+		case routing.ScopeSession, routing.ScopeDeployment, routing.ScopeProjectInBody, routing.ScopeNoWrite:
+		case routing.ScopeProject:
+			if _, addressed := s.ResolverOf(route.ProjectOf); !addressed {
+				undecidable = append(undecidable, name+": classed as a project's write, but its address names no object whose project can be resolved")
+			}
+		default:
+			source := "routeDecl.WriteClass"
+			if route.Columns {
+				source = "its Scope column"
+			}
+			undecidable = append(undecidable, name+": no write class ("+source+")")
+		}
+	}
+	return undecidable
+}

@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends " +
 			"project.access_changed naming the caller, and answers the project's access.",
 		Handler:     (&Server{Server: s}).deleteProjectAccessPerson,
-		GoingExempt: core.GoingWriteProjectAccess,
+		GoingExempt: GoingWriteProjectAccess,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		Scope:       routing.ScopeProject,
 		ProjectOf:   routing.ProjectPathProject,

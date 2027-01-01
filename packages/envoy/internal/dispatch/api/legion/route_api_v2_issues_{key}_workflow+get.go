@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -21,6 +22,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).getIssueWorkflow, Resource: "workflow", Kind: routing.KindSingleton,
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: IssueWorkflowRead{}},
 		NoCommand: "program-only:task-workflow",
-		Refusals:  core.StoredVersionRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal)...),
+		Refusals:  core.StoredVersionRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal)...),
 	}
 })
