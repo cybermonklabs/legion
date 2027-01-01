@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -431,7 +432,7 @@ func (w *writer) answerFixed(code apicode.Code, message string, headers ...[2]st
 	for _, pair := range headers {
 		header.Set(pair[0], pair[1])
 	}
-	apirefusal.Write(w, w.request, apirefusal.FormOfPath(w.request), code, message)
+	apirefusal.Write(w, w.request, routing.FormOfPath(w.request), code, message)
 	header.Set("Content-Length", strconv.Itoa(w.heldLen))
 	w.observation.FixedBody, w.observation.Refusal = int64(w.heldLen), code.Name()
 }

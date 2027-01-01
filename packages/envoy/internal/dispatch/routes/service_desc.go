@@ -6,14 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func ServiceDescLink(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if path := r.URL.EscapedPath(); apirefusal.UnderV2(path) {
+		if path := r.URL.EscapedPath(); routing.UnderV2(path) {
 			document := requestkit.OpenAPIV2Path
-			if apirefusal.UnderRoot(path, core.InternalPrefix) {
+			if routing.UnderRoot(path, core.InternalPrefix) {
 				document = requestkit.OpenAPIInternalPath
 			}
 			header, link := w.Header(), "<"+document+">"+core.ServiceDescRel

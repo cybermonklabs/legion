@@ -1,4 +1,4 @@
-package apirefusal
+package routing
 
 import (
 	"net/http"
@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // InternalRoot is the root of the calls that only Dispatch's own programs make. They are rows of
@@ -14,12 +16,16 @@ const InternalRoot = "/api/internal"
 
 // FormOfPath is the form of a refusal that a layer outside the API's routes writes for r:
 // V2Problem under /api/v2 and InternalRoot, and V1 under every other path.
-func FormOfPath(r *http.Request) Form {
-	if UnderV2(filepath.Clean("/" + r.URL.EscapedPath())) {
-		return V2Problem
+func FormOfPath(r *http.Request) refusalform.Form {
+	if UnderV2(CleanedPath(r)) {
+		return refusalform.V2Problem
 	}
-	return V1
+	return refusalform.V1
 }
+
+// CleanedPath is the escaped path of r, rooted, without doubled slashes and without the segments
+// "." and "..".
+func CleanedPath(r *http.Request) string { return filepath.Clean("/" + r.URL.EscapedPath()) }
 
 // UnderV2 says that escapedPath lies under a root of /api/v2's rows: /api/v2 or InternalRoot.
 func UnderV2(escapedPath string) bool { return UnderRoot(escapedPath, "/api/v2", InternalRoot) }

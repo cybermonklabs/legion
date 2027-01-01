@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -68,7 +69,7 @@ func TestHTTPAnswerRecoverySeesBufferedTransportCommitment(t *testing.T) {
 				}
 				body, err := io.ReadAll(response.Body)
 				_ = response.Body.Close()
-				if err != nil || response.StatusCode != 500 || response.Header.Get("Content-Type") != apirefusal.ProblemContentType || !strings.HasSuffix(string(body), `"code":"INTERNAL","error":"internal server error"}`+"\n") {
+				if err != nil || response.StatusCode != 500 || response.Header.Get("Content-Type") != apirefusal.ProblemContentType || string(body) != `{"type":"`+dispatchwire.ProblemTypeBase+`#internal","title":"Internal Server Error","status":500,"detail":"internal server error","code":"INTERNAL","error":"internal server error"}`+"\n" {
 					t.Fatalf("buffered panic = %d %q %v", response.StatusCode, body, err)
 				}
 				if response.Header.Get("Content-Encoding") != "" || response.Header.Get("ETag") != "" {
