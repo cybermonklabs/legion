@@ -2888,6 +2888,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy that was first published on a private subject is judged as that record, whatever subject it arrives on.
   The relay names no private origin to an edge listener's socket, which judges such a copy by the project that the record carries.
   The listener's durable, whose filter is every subject, acknowledges a copy stored on a private subject with no fan-out.
+  The stream takes each private family by its own name and never `private.>`, so none is stored before its writers, its readers and its login level are settled; a private project's wake (`bus.PrivateLegionWakeSubjects`) is one that it takes.
+  Two private filters of one session that overlap in part merge token by token and never into `private.>`, so its consumer takes private records alone, and no private project's wake.
   Dispatch reads a name it recorded, on whichever form, through `subjectnames`, the one place that joins these two rules.
   It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
   It builds a role's topic there too (`subjectnames.RoleTopic`), under the role's own project or `_` and never under the project of the issue that the message is about, because the listener refuses a Legion role under another project and takes any other role there for a different one.

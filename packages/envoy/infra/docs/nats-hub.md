@@ -587,6 +587,11 @@ service's five is missing later:
    `ENVOY_STREAMS_OPERATOR_MADE`.
 3. Set both to `true` again.
 
+The same steps add a subject that a release brings to the subjects of `ENVOY_NOTIFICATIONS`: a
+listener with `ENVOY_STREAMS_OPERATOR_MADE=1` leaves the stream as it is. In step 2, start the session
+listener of that release. Do step 3 only once `nats stream info ENVOY_NOTIFICATIONS` lists the
+subject: a listener that could not add it can start all the same.
+
 These steps are for a hub before the layout step `containment`
 ([The account layout](#the-account-layout)). At that step the account `CLIENTS` imports no stream
 create or update, so neither the listener nor `buckets create` can make a store in it, with the
