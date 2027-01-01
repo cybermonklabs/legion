@@ -89,7 +89,7 @@ function writeFile(file: string, contents: unknown): string {
 }
 
 function commandEnvironment(home: string): Record<string, string | undefined> {
-  return { HOME: home, PATH: process.env.PATH };
+  return { HOME: home, PATH: process.env["PATH"] };
 }
 
 function errorOf(config: EnvoyConfig): string {
@@ -1256,7 +1256,7 @@ describe("a ! command in envoy.json", () => {
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
     const restore = captureEnvironment(["TMPDIR"]);
-    process.env.TMPDIR = path.join(home, "no-such-directory");
+    process.env["TMPDIR"] = path.join(home, "no-such-directory");
     try {
       expect(await dispatchSettings(env, config)).toMatchObject({ enabled: false });
     } finally {
@@ -1392,7 +1392,7 @@ describe("a ! command in envoy.json", () => {
   async function inScratchTmp(body: () => Promise<void>): Promise<string[]> {
     const scratch = tempDir();
     const restore = captureEnvironment(["TMPDIR"]);
-    process.env.TMPDIR = scratch;
+    process.env["TMPDIR"] = scratch;
     try {
       await body();
     } finally {
@@ -1614,7 +1614,7 @@ ${end === "release" ? exit : ""}
 `;
       const child = Bun.spawn([process.execPath, "-e", reader], {
         env: {
-          PATH: process.env.PATH ?? "",
+          PATH: process.env["PATH"] ?? "",
           TMPDIR: scratch,
           COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${shellQuote(pidFile)}; wait`,
           FILE: file,
