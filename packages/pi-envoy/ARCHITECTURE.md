@@ -179,7 +179,8 @@ claude-envoy is the same design for Claude Code.
   A copy that comes while a subagent still saves the post goes back, also where the main agent follows the topic; each reader that already has the post takes no second copy.
   A subagent that ends before its store confirms the line gives the post up: it is answered `done`, and the log says so.
   If the relay closes while a parent card is prepared or waits for the store, the frame goes back at once, and a later relay of that session shows the card or finds its line.
-  A card that Oh My Pi has lost unwritten is handed over again at a heartbeat (`handBackWithdrawn` in `src/unwritten-frames.ts`), and one that it drops at a change of session goes back with that session.
+
+- A card that Oh My Pi has lost unwritten is handed over again at a heartbeat (`handBackWithdrawn` in `src/unwritten-frames.ts`), and one that it drops at a change of session goes back with that session.
   An idle Oh My Pi can still have the card: after a run ends it holds a waiting card for a second before it starts the card's turn, and neither `isIdle()` nor `hasPendingMessages()` tells of it.
   So each card goes out under a tag (`hostTag`), and the heartbeat asks for that tag with `withdrawQueued()` before it hands the card again or gives it up.
   A card that Oh My Pi gives back is handed again, and one that a run has taken stays there.
@@ -194,6 +195,10 @@ claude-envoy is the same design for Claude Code.
   The plugin takes the next frame as soon as it has handed this one to the records, which keep the frames in order: a frame that waits for the records would otherwise hold the later ones back, where no Stop reaches them.
   A command can end while the session stops, after its relay closed and before its journal does, so its frame then saves the outcome by itself.
   The notice of a message that the session could not be shown is a card with that message's identity, and the message counts as handled only once the card's line is saved, since a kill before that would lose the message and the word of its loss.
+  Oh My Pi's `pendingWork()` names the next deadline among the timers an extension makes with `ctx.setInterval` and `ctx.setTimeout`, and counts no plain timer (`src/session-timers.ts`).
+  So work that only keeps a registration or a view fresh runs on plain timers, each of which catches and logs its own error: the registry heartbeat, the plan reread and the context frame's trailing publish.
+  Work the session owes runs on the host's timers, so a session that owes it shows a wakeup: the hand-back of an unwritten card, notice or turn, and of a Stop's notice that Dispatch did not take (`src/unwritten-frames.ts`); the retry of a Stop that its person has not heard of, which on the native path the heartbeat also looks for, since such an end can be saved after the Stop; the start's registration retry until a registration is accepted; and the heartbeat itself while a saved task report can be replayed, since its registration recovers the role whose regain replays the report.
+  Each of these stops once nothing is owed, and at shutdown.
 
 - Oh My Pi lists a line, and gives it to the model, before its store holds it, so the plugin asks for the save itself, with `flushSyncThenConfirm()` of Oh My Pi's session manager.
   Oh My Pi's published types leave that function out, so an update can drop it without a word: a test on the pinned build guards it, and where it is missing each line counts as saved once it is written, which the plugin logs at its start.

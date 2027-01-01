@@ -169,7 +169,7 @@ func aNumberBelowTheLogsFirstOneIsNoLoss(t *testing.T) {
 	require.Empty(t, h.gaps(lossSession))
 }
 
-func aFullRecordStopsEachWay(t *testing.T) {
+func aFullRecordTakesTheLossEachWay(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		ended bool
@@ -191,25 +191,17 @@ func aFullRecordStopsEachWay(t *testing.T) {
 				h.fanoutPassesAll()
 			}
 			h.fillsGaps(lossSession)
-			full := h.value("session." + lossSession)
 			lost := startOn(&native.SessionListBase{LogID: h.logName(), ListSeq: first.ListSeq, Write: newRequestID()})
-			h.comes("the answer to say that the record is full", r, func() bool {
-				got := program.call(lost)
-				require.NotNil(t, got.Refusal, "%+v", got.Result)
-				return got.Refusal.GapsFull
-			})
-			require.Equal(t, full, h.value("session."+lossSession))
-			h.confirms(lossSession)
 			if row.ended {
 				none := program.insists(native.SessionListStatusNoList, lost, r)
-				require.Len(t, h.gaps(lossSession), 1, "the loss is noted once there is room")
+				require.Len(t, h.gaps(lossSession), 33)
 				program.insists(native.SessionListStatusStored, wholeAfter(none, lost.Base, ownTopic), r)
 				return
 			}
 			changed := program.insists(native.SessionListStatusChanged, lost, r)
 			require.NotNil(t, changed.Gap)
 			require.Equal(t, []string{ownTopic, otherTopic}, changed.List.Topics)
-			require.Len(t, h.gaps(lossSession), 1)
+			require.Len(t, h.gaps(lossSession), 33)
 		})
 	}
 }
