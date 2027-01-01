@@ -32,6 +32,12 @@ export interface Guess extends LineWords {
   readonly typedOver?: Partial<Record<keyof LineWords, true>>;
 }
 
+export interface Typed {
+  readonly by: string;
+  readonly at: number;
+  readonly left?: true;
+}
+
 export interface Line {
   readonly key: string;
   readonly parent: string | null;
@@ -51,7 +57,7 @@ export interface Line {
   readonly clashedAt?: number;
   readonly failed?: string;
   readonly tried?: boolean;
-  readonly typedAt?: number;
+  readonly typed?: Typed;
   readonly respondsTo?: string;
 }
 
@@ -338,7 +344,7 @@ export function withOpened(lines: readonly Line[], line: Line): readonly Line[] 
 }
 
 export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWords): Line {
-  const { after, key, negative, parent, savedNegative, savedText = "", text, typedAt } = line;
+  const { after, key, negative, parent, savedNegative, savedText = "", text, typed } = line;
   return {
     after,
     guess: wordsOf(guess),
@@ -350,7 +356,7 @@ export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWor
     savedText,
     stored: { id, kind },
     text,
-    typedAt,
+    typed,
   };
 }
 
@@ -552,12 +558,22 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   };
 }
 
+type KeptLine = Line & { readonly typedAt?: unknown };
+
+function withTyped({ typedAt, ...line }: KeptLine): Line {
+  if (typeof typedAt !== "number" || (line.typed?.at ?? Number.NEGATIVE_INFINITY) >= typedAt) {
+    return line;
+  }
+  return { ...line, typed: { at: typedAt, by: "" } };
+}
+
 export function linesOfKept(raw: string | null): readonly Line[] {
   if (raw === null) return [];
   try {
     const held: unknown = JSON.parse(raw);
     if (!Array.isArray(held)) return [];
-    return withoutRested((held as Line[]).filter((line) => isLineKey(line.key)));
+    const kept = (held as KeptLine[]).filter((line) => isLineKey(line.key));
+    return withoutRested(kept.map(withTyped));
   } catch {
     return [];
   }
