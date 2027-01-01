@@ -114,6 +114,14 @@ const resolveAttempts = 3
 // image wraps Oh My Pi twice and that one is a script, the one beside path.
 // A file replaced while it is checked is checked again; when it is replaced during each of
 // resolveAttempts checks, the error wraps ErrReplaced.
+//
+// For the memory guard: where the entry the start names resolves to no such file, because a file
+// the launcher checks is missing or unsafe, or is replaced while the launcher checks it in each of
+// three checks in a row (after a replacement, as in an upgrade, it checks again), because the
+// launcher cannot read the entry, cannot read the omp.real beside the wrapper and may not take it
+// as execute-only (as root, or where an ACL or a security module refuses the read), or cannot read
+// the omp.real beside the entry where it checks that file, or because neither file is compiled, the
+// launcher expects no executable, and that role has no agent.
 func ResolveSessionAgent(path string) (string, error) {
 	var err error
 	for range resolveAttempts {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -13,7 +14,6 @@ import (
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -204,12 +204,44 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 }
 
 func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
-	caller, err := requestkit.Of(k.server).CallerOf(r)
+	ctx, q := r.Context(), k.Database()
+	own := core.IssueOwner(r.PathValue("key"))
+	if r.PathValue("key") == "" {
+		_, document, err := k.DocumentOwnerOf(ctx, q, r.PathValue("id"), core.ApiV2, core.RefusesDeleted)
+		if err != nil {
+			return err
+		}
+		own = document
+	}
+	if _, _, err := k.Writer(r, input.Actor); err != nil {
+		return err
+	}
+	if _, err := askroutes.NewAskOf(input, true); err != nil {
+		return err
+	}
+	if input.AskedOf != nil {
+		if _, err := k.MayBeAsked(ctx, *input.AskedOf, func() (string, error) {
+			return k.AskReads().In(q).OwnerProject(ctx, own.IssueKey, own.ArtifactID)
+		}); err != nil {
+			return err
+		}
+	}
+	under, err := askroutes.UnderOf(asking.Owner{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID}, input)
 	if err != nil {
 		return err
 	}
-	_, err = Of(k.server).judgeNewAsk(r.Context(), k.Database(), caller, r, input, true)
-	return err
+	if err := core.OpenOwnerRefusal(ctx, q, own, core.RefusedWhenClosed); err != nil {
+		return err
+	}
+	if under != nil {
+		if under.Reader, err = k.UnderReader(r); err != nil {
+			return err
+		}
+		if _, err := conversationkit.PlaceAskUnder(ctx, q, *own.IssueKey, *under, uuid.NewString(), time.Now()); err != nil {
+			return err
+		}
+	}
+	return conversationkit.Of(k.Server).RefuseAskQuote(ctx, q, own, input.Anchor)
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request) {

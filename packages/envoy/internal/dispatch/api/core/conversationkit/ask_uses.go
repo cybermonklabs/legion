@@ -70,6 +70,14 @@ func (s askServer) ClaimQuoted(ctx context.Context, tx pgx.Tx, owner asking.Owne
 	return Of(s.Server).claimAnchorDocument(ctx, tx, core.OwnerOf(owner.IssueKey, owner.ArtifactID), quote, docs.MarkAsk)
 }
 
+func (s *Server) RefuseAskQuote(ctx context.Context, q core.Queryer, owner core.Owner, quote *model.AnchorInput) error {
+	if quote == nil {
+		return nil
+	}
+	_, err := s.anchorDocument(ctx, q, owner, quote, docs.MarkAsk)
+	return err
+}
+
 func (s askServer) Comparisons(id string) *compare.Comparisons {
 	return Of(s.Server).askComparisons(id)
 }
