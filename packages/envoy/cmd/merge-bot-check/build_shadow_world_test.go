@@ -81,6 +81,14 @@ type shadowWorldPart struct {
 	read buildPartRead
 	// targets is the part's failed-targets.json; nil where the part lists none.
 	targets []shadowFailedTarget
+	// bepExit is the exit the BEP's finish event gives; nil gives the part's group.exit.
+	bepExit *int
+	// runs are the counts of runs the BEP's test summaries give; a test with none has one.
+	runs map[string]int
+	// spec replaces keys of the part's part.json.
+	spec map[string]any
+	// file edits the part's failed-targets.json.
+	file func(*mergebot.FailedTargetsFile)
 }
 
 type shadowWorldTrain struct {
@@ -92,6 +100,13 @@ type shadowWorldTrain struct {
 	logs map[string][]shadowTrainLog
 	// exit is the exit the run record gives; nil gives Bazel's exit for the BEP (trainExit).
 	exit *int
+	// bepExit is the exit the BEP's finish event gives; nil gives the run record's exit.
+	bepExit *int
+	// runs are the counts of runs the BEP's test summaries give; a test with none has one for
+	// each of its logs, or one.
+	runs map[string]int
+	// workspace is the workspace directory the BEP's started event names.
+	workspace string
 }
 
 // trainExit is the exit Bazel gives for a BEP: 1 when a target failed to build, else 3 when a
@@ -123,6 +138,10 @@ type shadowWorld struct {
 	train      []shadowWorldTrain
 	comments   []shadowComment
 	queries    map[string][]queryTarget
+	// queryCounts replace the target count of a commit's <commit>.json.
+	queryCounts map[string]int
+	// noTester are the stagings Dispatch serves without a tester.
+	noTester map[string]bool
 	// baseDates are the committer dates GitHub gives each commit; a commit with none is not found.
 	baseDates map[string]time.Time
 	failOn    string
@@ -137,18 +156,20 @@ type shadowWorld struct {
 func newShadowWorld(t *testing.T) *shadowWorld {
 	t.Helper()
 	w := &shadowWorld{
-		groupSizes: map[string]int{shadowGroupID: 2, shadowPlantedGroupID: 2},
-		journal:    []dispatchJournalEntry{},
-		checks:     map[string][]shadowCheckRun{},
-		refRuns:    map[string][]workflowRun{},
-		window:     []shadowWindowRun{},
-		parts:      map[string]shadowWorldPart{},
-		reports:    map[string][]targetReportBatch{},
-		principals: map[string]string{},
-		queries:    map[string][]queryTarget{shadowGroupCommit: shadowQuery, shadowPlantedCommit: shadowQuery},
-		baseDates:  map[string]time.Time{shadowBaseCommit: shadowTime("2026-12-23T09:30:00Z")},
-		group:      shadowGroupCommit,
-		planted:    shadowPlantedCommit,
+		groupSizes:  map[string]int{shadowGroupID: 2, shadowPlantedGroupID: 2},
+		journal:     []dispatchJournalEntry{},
+		checks:      map[string][]shadowCheckRun{},
+		refRuns:     map[string][]workflowRun{},
+		window:      []shadowWindowRun{},
+		parts:       map[string]shadowWorldPart{},
+		reports:     map[string][]targetReportBatch{},
+		principals:  map[string]string{},
+		queries:     map[string][]queryTarget{shadowGroupCommit: shadowQuery, shadowPlantedCommit: shadowQuery},
+		queryCounts: map[string]int{},
+		noTester:    map[string]bool{},
+		baseDates:   map[string]time.Time{shadowBaseCommit: shadowTime("2026-12-23T09:30:00Z")},
+		group:       shadowGroupCommit,
+		planted:     shadowPlantedCommit,
 	}
 	member := func(n int, head string) goalMember { return goalMember{Number: n, Head: sha(head)} }
 	staging := func(id, group, commit, started, verdict string, members ...goalMember) shadowStaging {
@@ -328,7 +349,7 @@ func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, res
 		slices.Sort(read.BEP.Built)
 		read.Exit = &exit
 		w.parts[name] = shadowWorldPart{read: read, targets: failed}
-		jobs = append(jobs, buildJob{Name: name, Run: name, Role: "part", Part: part, ManagerUID: "uid-" + name, End: "complete", GroupExit: strconv.Itoa(exit), Objects: []buildObject{}})
+		jobs = append(jobs, buildJob{Name: name, Run: "rk-" + name, Role: "part", Part: part, ManagerUID: "uid-" + name, End: "complete", GroupExit: strconv.Itoa(exit), Objects: []buildObject{}})
 	}
 	return jobs, outcome, reports
 }
@@ -342,7 +363,7 @@ func (w *shadowWorld) push(id string, n int, reason string, named []string, name
 		labels = shadowTests
 	}
 	prefix := fmt.Sprintf("mbb-%s-%d", id[len(id)-4:], n)
-	plan := buildJob{Name: prefix + "-plan", Run: prefix + "-plan", Role: "plan", ManagerUID: "uid-" + prefix + "-plan", End: "complete", Objects: []buildObject{}}
+	plan := buildJob{Name: prefix + "-plan", Run: "rk-" + prefix + "-plan", Role: "plan", ManagerUID: "uid-" + prefix + "-plan", End: "complete", Objects: []buildObject{}}
 	parts, outcome, reports := w.runParts(prefix, s.SHA, s.BaseSHA, labels, results, records)
 	intended := s.StartedAt.Add(time.Duration(n) * time.Minute)
 	recorded := intended.Add(10 * time.Minute)
@@ -376,7 +397,7 @@ func (w *shadowWorld) buildOnlyPart(id string, n int) {
 		Complete: true, Command: "test", Commit: s.SHA, Base: s.BaseSHA, Options: maps.Clone(bep.Options),
 		Built: []string{"//a:lib"}, Failed: map[string]string{}, Tests: map[string]bepTest{},
 	}}}
-	s.Pushes[i].Build.Jobs = append(s.Pushes[i].Build.Jobs, buildJob{Name: name, Run: name, Role: "part", Part: 3, ManagerUID: "uid-" + name, End: "complete", GroupExit: "4", Objects: []buildObject{}})
+	s.Pushes[i].Build.Jobs = append(s.Pushes[i].Build.Jobs, buildJob{Name: name, Run: "rk-" + name, Role: "part", Part: 3, ManagerUID: "uid-" + name, End: "complete", GroupExit: "4", Objects: []buildObject{}})
 }
 
 // noResult adds push n of a staging whose run gave no result: its plan Job alone, and outcome none.
@@ -386,7 +407,7 @@ func (w *shadowWorld) noResult(id string, n int, reason string, named []string, 
 	intended := s.StartedAt.Add(time.Duration(n) * time.Minute)
 	recorded := intended.Add(10 * time.Minute)
 	s.Pushes = append(s.Pushes, buildPush{N: n, Ref: fmt.Sprintf("checks/staged-build/%s/%d", id, n), Reason: reason, IntendedAt: intended, SentAt: &intended,
-		Build: &buildService{Jobs: []buildJob{{Name: name, Run: name, Role: "plan", ManagerUID: "uid-" + name, End: "lost", Objects: []buildObject{}}},
+		Build: &buildService{Jobs: []buildJob{{Name: name, Run: "rk-" + name, Role: "plan", ManagerUID: "uid-" + name, End: "lost", Objects: []buildObject{}}},
 			Result: &buildResult{Outcome: "none", Reason: "lost", RecordedAt: &recorded}}, Named: named, NamedOf: namedOf})
 }
 
@@ -441,11 +462,20 @@ func (w *shadowWorld) comment(id, created, body string) shadowComment {
 
 func shadowObjects(t *testing.T, part shadowWorldPart, commit, base string) map[string][]byte {
 	t.Helper()
-	files := map[string][]byte{"bep.json": bepLines(t, part.read.BEP)}
+	exit := 0
+	if part.read.Exit != nil {
+		exit = *part.read.Exit
+	}
+	if part.bepExit != nil {
+		exit = *part.bepExit
+	}
+	files := map[string][]byte{"bep.json": bepLinesWith(t, part.read.BEP, bepShape{exit: exit, runs: part.runs, partial: !part.read.BEP.Complete})}
 	if part.read.Exit != nil {
 		files["group.exit"] = fmt.Appendf(nil, "%d 0\n", *part.read.Exit)
 	}
-	files["part.json"] = mustJSON(t, map[string]any{"commit": commit, "base": base, "base_files": part.read.BaseFiles})
+	spec := map[string]any{"commit": commit, "base": base, "base_files": part.read.BaseFiles}
+	maps.Copy(spec, part.spec)
+	files["part.json"] = mustJSON(t, spec)
 	for label, cases := range part.read.TestXML {
 		files[testLogDir(label)+"test.xml"] = junitXML(cases)
 	}
@@ -454,6 +484,9 @@ func shadowObjects(t *testing.T, part shadowWorldPart, commit, base string) map[
 			Packages: []string{}, BazelOptions: []string{"--config=ci"}}
 		for _, target := range part.targets {
 			file.Targets = append(file.Targets, mergebot.FailedTarget{Label: target.Label, Status: target.Status, Inputs: []string{}, Class: "sh_test", Records: target.Records})
+		}
+		if part.file != nil {
+			part.file(&file)
 		}
 		files[mergebot.FailedTargetsName] = mustJSON(t, file)
 	}
@@ -478,7 +511,19 @@ func shadowArchive(t *testing.T, train shadowWorldTrain) []byte {
 		}
 	}
 	var events []byte
-	for line := range bytes.Lines(bepLines(t, train.bep)) {
+	exit := trainExit(train.bep)
+	if train.exit != nil {
+		exit = *train.exit
+	}
+	if train.bepExit != nil {
+		exit = *train.bepExit
+	}
+	runs := map[string]int{}
+	for label, logs := range train.logs {
+		runs[label] = len(logs)
+	}
+	maps.Copy(runs, train.runs)
+	for line := range bytes.Lines(bepLinesWith(t, train.bep, bepShape{exit: exit, runs: runs, workspace: train.workspace, partial: !train.bep.Complete})) {
 		var event map[string]any
 		if err := json.Unmarshal(line, &event); err != nil {
 			t.Fatal(err)
@@ -526,6 +571,55 @@ func servedComment(c shadowComment) map[string]any {
 		"resolved": false, "edited_at": c.EditedAt, "deleted_at": c.DeletedAt, "created_at": c.CreatedAt, "mentions": []any{}}
 }
 
+// servedPush is a push as Dispatch's staging route serves it, written key by key so that a change
+// to the checker's own types does not change what Dispatch serves.
+func servedPush(p buildPush) map[string]any {
+	push := map[string]any{"n": p.N, "ref": p.Ref, "intended_at": p.IntendedAt}
+	if p.Reason != "" {
+		push["reason"] = p.Reason
+	}
+	if p.SentAt != nil {
+		push["sent_at"] = *p.SentAt
+	}
+	if len(p.Named) > 0 {
+		push["named"] = p.Named
+	}
+	if p.NamedOf != 0 {
+		push["named_of"] = p.NamedOf
+	}
+	if p.Build == nil {
+		return push
+	}
+	jobs := []map[string]any{}
+	for _, j := range p.Build.Jobs {
+		objects := []map[string]any{}
+		for _, o := range j.Objects {
+			objects = append(objects, map[string]any{"name": o.Name, "generation": o.Generation, "size": o.Size, "sha256": o.SHA256})
+		}
+		job := map[string]any{"name": j.Name, "role": j.Role, "part": j.Part, "manager_uid": j.ManagerUID, "end": j.End, "objects": objects}
+		if j.Run != "" {
+			job["run"] = j.Run
+		}
+		if j.GroupExit != "" {
+			job["group_exit"] = j.GroupExit
+		}
+		jobs = append(jobs, job)
+	}
+	var result any
+	if r := p.Build.Result; r != nil {
+		served := map[string]any{"outcome": r.Outcome}
+		if r.Reason != "" {
+			served["reason"] = r.Reason
+		}
+		if r.RecordedAt != nil {
+			served["recorded_at"] = *r.RecordedAt
+		}
+		result = served
+	}
+	push["build"] = map[string]any{"jobs": jobs, "result": result}
+	return push
+}
+
 type shadowServed struct {
 	client  *apiClient
 	stub    *stubRunner
@@ -538,13 +632,20 @@ type shadowServed struct {
 // objects, git and the query files. Each object of a Job takes the size and digest of its bytes.
 func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 	t.Helper()
-	s := &shadowServed{stub: &stubRunner{objects: map[string][]byte{}, failOn: w.failOn}, queries: filepath.Join(t.TempDir(), "queries")}
+	staged := map[string]string{"go.mod": "module legion-staged\n", "MODULE.bazel": "module(name = \"legion-staged\")\n"}
+	s := &shadowServed{stub: &stubRunner{objects: map[string][]byte{}, failOn: w.failOn, blobs: map[string]map[string]string{
+		shadowBaseCommit: stubBaseFiles, sha("9f9f"): stubBaseFiles, shadowGroupCommit: staged, shadowPlantedCommit: staged,
+	}}, queries: filepath.Join(t.TempDir(), "queries")}
 	if err := os.Mkdir(s.queries, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for commit, query := range w.queries {
 		scratch := t.TempDir()
-		run := writeQueryRun(t, scratch, &queryRun{Commit: commit, Exit: new(int), Targets: new(len(query))})
+		count := len(query)
+		if n, ok := w.queryCounts[commit]; ok {
+			count = n
+		}
+		run := writeQueryRun(t, scratch, &queryRun{Commit: commit, Exit: new(int), Targets: new(count)})
 		for from, to := range map[string]string{writeQueryFile(t, scratch, query): commit + ".jsonl", run: commit + ".json"} {
 			if err := os.Rename(from, filepath.Join(s.queries, to)); err != nil {
 				t.Fatal(err)
@@ -565,7 +666,7 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 				sum := sha256.Sum256(files[name])
 				o := buildObject{Name: name, Generation: generation, Size: int64(len(files[name])), SHA256: hex.EncodeToString(sum[:])}
 				jobs[i].Objects = append(jobs[i].Objects, o)
-				s.stub.objects[objectURL(stubObjects, jobs[i].Run, o)] = files[name]
+				s.stub.objects[stubObjects+jobs[i].Run+"/"+name+"#"+strconv.FormatInt(generation, 10)] = files[name]
 			}
 		}
 	}
@@ -606,6 +707,18 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 	var served []map[string]json.RawMessage
 	if err := json.Unmarshal(stagings, &served); err != nil {
 		t.Fatal(err)
+	}
+	for i, staging := range w.stagings {
+		if w.noTester[staging.ID] {
+			delete(served[i], "tester")
+		}
+		if len(staging.Pushes) > 0 {
+			pushes := []map[string]any{}
+			for _, p := range staging.Pushes {
+				pushes = append(pushes, servedPush(p))
+			}
+			served[i]["pushes"] = mustJSON(t, pushes)
+		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
@@ -677,6 +790,16 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 			runs := w.checks[head]
 			if runs == nil {
 				runs = []shadowCheckRun{}
+			}
+			// Without filter=all, GitHub gives only the latest run of each name.
+			if q.Get("filter") != "all" && len(runs) > 1 {
+				latest := runs[0]
+				for _, run := range runs[1:] {
+					if run.StartedAt.After(latest.StartedAt) {
+						latest = run
+					}
+				}
+				runs = []shadowCheckRun{latest}
 			}
 			encode(map[string]any{"total_count": len(runs), "check_runs": runs})
 		case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && !strings.Contains(strings.TrimPrefix(path, "/repos/acme/widgets/commits/"), "/"):

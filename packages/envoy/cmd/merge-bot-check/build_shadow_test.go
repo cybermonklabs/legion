@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+const shadowCommentLine = "comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"
 
 // Passing controls: each world is read live through the stand-ins and replayed from its
 // recording, and both pass.
@@ -174,6 +178,121 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.checks[sha("a1a1")] = []shadowCheckRun{{ID: 9, Name: "merge-bot", HeadSHA: sha("a1a1"), StartedAt: shadowTime("2026-12-24T10:21:00Z"), ExternalID: &external}}
 			return w
 		}, []string{"PASS: build-shadow"}},
+		// A second run that names a target the first run failed to build builds it: a part with
+		// no test, which Bazel ends with exit 4, passes, and no member owes a test report.
+		{"a-second-run-that-builds-a-target-the-first-run-did-not", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			g := shadowGroupStaging
+			s := w.staging(g)
+			setShadowPart(w, "mbb-0001-1-p1", func(r *buildPartRead) {
+				r.Exit = new(1)
+				r.BEP.Built = []string{shadowA, shadowB}
+				r.BEP.Failed = map[string]string{"//a:lib": "ANALYSIS_FAILURE: //a:lib does not compile"}
+			})
+			part := w.parts["mbb-0001-1-p1"]
+			part.targets = []shadowFailedTarget{{Label: "//a:lib", Status: "FAILED_TO_BUILD"}}
+			w.parts["mbb-0001-1-p1"] = part
+			s.Pushes[0].Build.Jobs[1].GroupExit = "1"
+			s.Pushes[0].Build.Result.Outcome = "failed"
+			name := "mbb-0001-2-p1"
+			w.parts[name] = shadowWorldPart{read: buildPartRead{Job: name, Exit: new(4), BaseFiles: shadowBaseFiles(), TestXML: map[string][]testCase{}, BEP: &bepRead{
+				Complete: true, Command: "test", Commit: s.SHA, Base: s.BaseSHA, Options: map[string]string{"remote_cache": shadowCache, "remote_upload_local_results": "true"},
+				Built: []string{"//a:lib"}, Failed: map[string]string{}, Tests: map[string]bepTest{},
+			}}}
+			intended := s.StartedAt.Add(2 * time.Minute)
+			recorded := intended.Add(10 * time.Minute)
+			s.Pushes = append(s.Pushes, buildPush{N: 2, Ref: "checks/staged-build/" + g + "/2", Reason: "second_run", IntendedAt: intended, SentAt: &intended,
+				Build: &buildService{Jobs: []buildJob{
+					{Name: "mbb-0001-2-plan", Run: "rk-mbb-0001-2-plan", Role: "plan", ManagerUID: "uid-mbb-0001-2-plan", End: "complete", Objects: []buildObject{}},
+					{Name: name, Run: "rk-" + name, Role: "part", Part: 1, ManagerUID: "uid-" + name, End: "complete", GroupExit: "4", Objects: []buildObject{}},
+				}, Result: &buildResult{Outcome: "passed", RecordedAt: &recorded}}, Named: []string{"//a:lib"}, NamedOf: 1})
+			members := []dispatchReportMember{}
+			for _, m := range s.Members {
+				members = append(members, dispatchReportMember{Number: m.Number, Head: m.Head})
+			}
+			w.reports[s.SHA] = append(w.reports[s.SHA], targetReportBatch{Run: g + "/2", Commit: s.SHA, Reports: []targetReport{},
+				Selection: &dispatchTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: []string{"//a:lib"}, Universe: []string{"//a:lib"}, NotSelected: []string{}, Members: members}})
+			return w
+		}, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:lib",
+			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)",
+		}},
+		// A first run's records that are a part of the base's records match the base.
+		{"a-first-run-whose-records-are-a-part-of-the-base-records", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b", "another-b"}})
+			return w
+		}, []string{"//b:b_test: first run failed, second run not run, train failed, base match yes"}},
+		// Any Unicode space bounds a member and a label.
+		{"a-comment-with-no-break-spaces", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.comments[0].Body = "Planted break for the rehearsal:\u00a0#104\u00a0makes\u00a0//c:c_test\u00a0fail."
+			return w
+		}, []string{shadowCommentLine}},
+		// Dispatch leaves tester out of older rows: such a row does not stop the read of its day.
+		{"a-day-whose-first-row-has-no-tester", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			const id = "01a2a77e-4300-7000-8000-000000000003"
+			ended := shadowTime("2026-12-24T09:00:00Z")
+			w.stagings = append([]shadowStaging{{
+				buildStaging: buildStaging{ID: id, BaseSHA: sha("9f9f"), SHA: sha("d1d1"), Tree: sha("8e8e"), StartedAt: shadowTime("2026-12-24T08:00:00Z"), EndedAt: &ended,
+					Verdict: "passed", Tester: "github", Members: []goalMember{{Number: 99, Head: sha("a9a9")}}},
+				GroupID: "e05a272a-0909-5a1f-8bbb-000000000003", Left: []dispatchStagingLeft{},
+			}}, w.stagings...)
+			w.noTester[id] = true
+			return w
+		}, []string{"group e05a272a-0909-5a1f-8bbb-000000000001 holds 2 of size 2"}},
+		// One FLAKY rule on both sides: a FLAKY result counts as failed in a part that exits 3.
+		{"a-flaky-test-in-a-failed-second-run-and-train-part", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldC(t)
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FLAKY"},
+				map[string][]string{shadowA: {"new-a"}, shadowB: {"flaky-b"}})
+			w.train = nil
+			w.trainRun(map[string]string{shadowA: "FAILED", shadowB: "FLAKY"}, map[string]string{shadowA: "new-a"})
+			w.train[0].logs[shadowB] = []shadowTrainLog{
+				{path: "test_attempts/attempt_1.log", text: "flaky-b", status: "FAILED", run: 1, shard: 1, attempt: 1},
+				{path: "test.log", text: "flaky-b", status: "PASSED", run: 1, shard: 1, attempt: 2},
+			}
+			return w
+		}, []string{"the train's full run gives failed: new failures //a:a_test, //b:b_test"}},
+		// The train's records take the workspace its BEP names, as the bot's writer does.
+		{"a-train-record-with-workspace-paths", func(t *testing.T) *shadowWorld {
+			const record = "<workspace>/b/b_test.sh: assertion failed"
+			w := newShadowWorldD(t)
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {record}})
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {record}})
+			w.train[0].logs[shadowB] = []shadowTrainLog{failedLog("/work/legion/b/b_test.sh: assertion failed")}
+			w.train[0].workspace = "/work/legion"
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
+		// A test tagged biome-output has its records parsed as Biome's, as the bot's writer does.
+		{"a-biome-output-test", func(t *testing.T) *shadowWorld {
+			const record = "b/probe.ts:1:26 lint/suspicious/noExplicitAny\n\n  × Unexpected any. Specify a different type."
+			w := newShadowWorldD(t)
+			query := slices.Clone(shadowQuery)
+			query[2].Tags = []string{"biome-output"}
+			w.queries[shadowGroupCommit] = query
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {record}})
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {record}})
+			w.train[0].logs[shadowB] = []shadowTrainLog{failedLog("b/probe.ts:1:26 lint/suspicious/noExplicitAny ━━━━━━━━━━\n\n" +
+				"  × Unexpected any. Specify a different type.\n\n" +
+				"Checked 1 file in 5ms. No fixes applied.\nFound 1 error.\n" +
+				"check ━━━━━━━━━━\n\n  × Some errors were emitted while running checks.")}
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
+		// Run-record labels are read as BEP and query labels are: @@ names the main repository.
+		{"train-labels-with-the-main-repository-prefix", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.train[0].labels = []string{"@@//a:a_test", "@@//b:b_test"}
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -243,6 +362,33 @@ func TestBuildShadowLiveReadsItsDays(t *testing.T) {
 	if creates := slices.DeleteFunc(slices.Clone(served.stub.calls), func(call string) bool { return !strings.HasPrefix(call, "gcloud logging read") }); len(creates) != 3 {
 		t.Errorf("%d audit reads, want one for each of the three pushes: %q", len(creates), creates)
 	}
+	// Each object is read at the Job's run key and the object's generation.
+	generation := func(job, object string) string {
+		for _, s := range w.stagings {
+			for _, p := range s.Pushes {
+				if p.Build == nil {
+					continue
+				}
+				for _, j := range p.Build.Jobs {
+					for _, o := range j.Objects {
+						if j.Name == job && o.Name == object {
+							return strconv.FormatInt(o.Generation, 10)
+						}
+					}
+				}
+			}
+		}
+		t.Fatalf("the world serves no object %s of Job %s", object, job)
+		return ""
+	}
+	for _, call := range []string{
+		"gcloud storage cat gs://build-objects/out/legion/rk-mbb-0001-1-p1/bep.json#" + generation("mbb-0001-1-p1", "bep.json"),
+		"gcloud storage cat gs://build-objects/out/legion/rk-mbb-0002-1-p2/failed-targets.json#" + generation("mbb-0002-1-p2", "failed-targets.json"),
+	} {
+		if !slices.Contains(served.stub.calls, call) {
+			t.Errorf("no storage read %q: %q", call, served.stub.calls)
+		}
+	}
 }
 
 // A recording whose evidence was not read never passes.
@@ -253,12 +399,13 @@ func TestBuildShadowRecordThatReadNothingIsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A key the recording lacks is deleted; a list that was read empty is kept empty.
 	for _, tc := range []struct {
 		name, key string
 		value     any
 		want      string
 	}{
-		{"no stagings", "stagings", nil, "UNKNOWN: the record holds no read of the bot's stagings"},
+		{"no stagings", "stagings", nil, "UNKNOWN: the recording: stagings is absent"},
 		{"no train part", "train", []any{}, "UNKNOWN: no train run was read"},
 		{"no comments", "comments", nil, "UNKNOWN: the comments of INFRA-7964 were not read"},
 		{"no groups", "groups", nil, "UNKNOWN: Dispatch's groups were not read"},
@@ -270,9 +417,86 @@ func TestBuildShadowRecordThatReadNothingIsUnknown(t *testing.T) {
 			if err := json.Unmarshal(b, &r); err != nil {
 				t.Fatal(err)
 			}
-			r[tc.key] = tc.value
-			code, text := replayRecord(t, "build-shadow", r)
+			if tc.value == nil {
+				delete(r, tc.key)
+			} else {
+				r[tc.key] = tc.value
+			}
+			code, text := replayShadowRecord(t, r)
 			checkResult(t, fixtureCase{tc.name, 3, tc.want}, code, text)
+		})
+	}
+}
+
+// replayShadowRecord replays a build-shadow recording. A panic fails the case, not the whole test.
+func replayShadowRecord(t *testing.T, r map[string]any) (code int, text string) {
+	t.Helper()
+	defer func() {
+		if p := recover(); p != nil {
+			t.Errorf("the replay panicked: %v", p)
+			code, text = -1, ""
+		}
+	}()
+	return replayRecord(t, "build-shadow", r)
+}
+
+// A recording is read as strictly as the live read: a key it lacks, a null outside a pointer, too
+// few staging days or an issue that is no issue key reads UNKNOWN, never a judgement of nothing.
+func TestBuildShadowRecordGapsAreUnknown(t *testing.T) {
+	t.Parallel()
+	sized := func(t *testing.T) *shadowWorld {
+		w := newShadowWorld(t)
+		w.groupSizes[shadowGroupID] = 3
+		return w
+	}
+	for _, tc := range []struct {
+		name  string
+		world func(*testing.T) *shadowWorld
+		edit  func(map[string]any)
+		code  int
+		// one asks for exactly one FAIL or UNKNOWN line.
+		one  bool
+		want string
+	}{
+		{"no staging days", newShadowWorld, func(r map[string]any) { delete(r, "staging_days") }, 3, false, "UNKNOWN: the recording: staging_days is absent"},
+		{"thirteen staging days", newShadowWorld, func(r map[string]any) { r["staging_days"] = r["staging_days"].([]any)[:13] }, 3, false,
+			"UNKNOWN: Dispatch's stagings of 2026-12-13 were not read"},
+		{"no runs of main", newShadowWorldB, func(r map[string]any) { delete(r, "main_runs") }, 3, false, "UNKNOWN: the recording: main_runs is absent"},
+		{"a group below its size with no members", sized, func(r map[string]any) {
+			recordDelete(r, "members", "groups", 0)
+			recordDelete(r, "left_out", "groups", 0)
+		}, 3, false, "UNKNOWN: the recording: groups[0].members is absent"},
+		{"a staging with no start", newShadowWorld, func(r map[string]any) { recordDelete(r, "started_at", "stagings", 0) }, 3, false,
+			"UNKNOWN: the recording: stagings[0].started_at is absent"},
+		{"a part with null tests", newShadowWorldB, func(r map[string]any) {
+			bep := stackValue(r, "pushes", 0, "evidence", "parts", 0, "bep").(map[string]any)
+			bep["tests"], bep["failed"] = nil, map[string]any{shadowA: "not built"}
+		}, 3, false, "UNKNOWN: the recording: pushes[0].evidence.parts[0].bep.tests is null, and only a pointer takes null"},
+		{"a part with no exit", newShadowWorldB, func(r map[string]any) { stackSet(r, nil, "pushes", 0, "evidence", "parts", 0, "exit") }, 3, true,
+			"UNKNOWN: run " + shadowGroupStaging + "/1: part mbb-0001-1-p1's Bazel exit was not read"},
+		{"a comment written at the start", newShadowWorld, func(r map[string]any) { stackSet(r, "2026-12-24T11:00:00Z", "comments", 0, "created_at") }, 1, true,
+			"no comment on INFRA-7964 written before the planted group " + shadowPlantedStaging + " started at 2026-12-24T11:00:00Z names #104 and //c:c_test\n"},
+		{"an issue that is no issue key", newShadowWorld, func(r map[string]any) { r["issue"] = "not an issue" }, 3, false,
+			"UNKNOWN: the record's issue \"not an issue\" is no Dispatch issue key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, record, _ := tc.world(t).live(t)
+			b, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r map[string]any
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatal(err)
+			}
+			tc.edit(r)
+			code, text := replayShadowRecord(t, r)
+			fc := fixtureCase{tc.name, tc.code, tc.want}
+			checkResult(t, fc, code, text)
+			if tc.one {
+				checkVerdictLines(t, fc, text, nil)
+			}
 		})
 	}
 }
@@ -385,6 +609,7 @@ func TestBuildShadowHelpGivesPurposeEvidenceRulesAndExits(t *testing.T) {
 	text := stdout.String() + stderr.String()
 	for _, want := range []string{
 		"the train's full run", "planted break", "Evidence:", "Rules:", "second run", "target set", "failure records", "named_of", "run-record.json", "artifacts",
+		"A FLAKY result counts as failed in a part that exits 1 or 3, and as passed in a part that exits 0",
 		"comment", "INFRA-7964", "14 UTC days", "largest size", "every ready pull request", "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN",
 		"-group", "-planted", "-train-run", "-issue", "-objects", "-query-dir", "-ref-prefix", "-principal", "-cluster", "-project", "-namespace",
 	} {
@@ -404,21 +629,48 @@ func TestBuildShadowHelpGivesPurposeEvidenceRulesAndExits(t *testing.T) {
 	}
 }
 
-// Spec R3: build-shadow's code names no bucket, workflow, identity or operator: each location
-// comes from a flag. The control is a planted literal of each kind, which the scan must find. An
-// import path names a Go module, not a location the check reads, so the scan leaves the import
-// block out; a second control shows it still finds a literal after that block.
+// Spec R3: build-shadow's code names no bucket, workflow, identity, Job name or operator: each
+// location comes from a flag. The control plants a literal of each kind, which the scan must find
+// alone, and the prose that names a gs:// prefix, which it must not find. An import path names a
+// Go module, not a location the check reads, so the scan leaves the import block out; a second
+// control shows it still finds a literal after that block.
 func TestBuildShadowCodeNamesNoLocation(t *testing.T) {
 	t.Parallel()
-	forbidden := []string{"gs://theorem", "gs://build", ".iam.gserviceaccount.com", ".github/workflows/", "cybermonklabs", "sjawhar"}
+	forbidden := []*regexp.Regexp{
+		regexp.MustCompile(`gs://[a-z0-9]`),
+		regexp.MustCompile(`\.iam\.gserviceaccount\.com`),
+		regexp.MustCompile(`svc\.id\.goog`),
+		regexp.MustCompile(`\.github/workflows/[A-Za-z0-9_.-]`),
+		regexp.MustCompile(`[A-Za-z0-9_-]\.ya?ml\b`),
+		regexp.MustCompile(`mb[bm]-`),
+		regexp.MustCompile(`cybermonklabs`),
+		regexp.MustCompile(`sjawhar`),
+	}
 	scan := func(text string) []string {
 		var found []string
 		for _, f := range forbidden {
-			if strings.Contains(text, f) {
-				found = append(found, f)
+			if f.MatchString(text) {
+				found = append(found, f.String())
 			}
 		}
 		return found
+	}
+	for _, planted := range []struct{ text, want string }{
+		{`const objects = "gs://build-objects/out/"`, `gs://[a-z0-9]`},
+		{`const who = "dispatch@build-project.iam.gserviceaccount.com"`, `\.iam\.gserviceaccount\.com`},
+		{`const member = "build-project.svc.id.goog[builds/dispatch]"`, `svc\.id\.goog`},
+		{`const dir = ".github/workflows/ci"`, `\.github/workflows/[A-Za-z0-9_.-]`},
+		{`const workflow = "ci.yaml"`, `[A-Za-z0-9_-]\.ya?ml\b`},
+		{`const job = "mbb-" + key`, `mb[bm]-`},
+		{`const repo = "cybermonklabs/legion"`, `cybermonklabs`},
+		{`const who = "sjawhar"`, `sjawhar`},
+	} {
+		if found := scan(planted.text); !slices.Equal(found, []string{planted.want}) {
+			t.Errorf("the scan finds %q in the planted %s, want [%s]", found, planted.text, planted.want)
+		}
+	}
+	if found := scan(`errors.New("--objects must be the gs:// prefix of the Jobs' objects")`); len(found) != 0 {
+		t.Errorf("the scan finds %q in prose that names no location", found)
 	}
 	withoutImports := func(source string) string {
 		start := strings.Index(source, "\nimport (\n")
@@ -430,9 +682,6 @@ func TestBuildShadowCodeNamesNoLocation(t *testing.T) {
 			return source
 		}
 		return source[:start] + source[start+end+len("\n)\n"):]
-	}
-	if found := scan("gs://theorem-build-io/out/ gs://build-objects/ dispatch@x.iam.gserviceaccount.com .github/workflows/ci.yaml cybermonklabs/legion sjawhar"); len(found) != len(forbidden) {
-		t.Fatalf("the scan finds %q of the planted literals, want all of %q", found, forbidden)
 	}
 	const imported = "package main\n\nimport (\n\t\"github.com/sjawhar/envoy/clock\"\n)\n\n"
 	if found := scan(withoutImports(imported + "const who = \"sjawhar\"\n")); !slices.Equal(found, []string{"sjawhar"}) {
