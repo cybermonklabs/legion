@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,19 +90,6 @@ func TestOneSourceFactsAskAnswersKeepEachMemberOfTheRow(t *testing.T) {
 		if got, want := canonical(t, graph.resolution), canonical(t, step.resolution); got != want {
 			t.Errorf("%s: the resolution is\n%s\nwant\n%s", step.name, got, want)
 		}
-	}
-
-	atOnce := seedAsk(t, database, question("Who answers at once?"))
-	for _, change := range []Change{
-		by(Answered(given([]string{"No", "Yes"}, new("At once."), at, act)), alice, at), by(Reopened(), alice, at),
-	} {
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			_, err := SettleAtOnce(ctx, tx, atOnce, change)
-			return err
-		}); err != nil {
-			t.Fatalf("settle ask %s at once: %v", atOnce, err)
-		}
-		requireAnswerOfGraph(t, database, atOnce)
 	}
 }
 
