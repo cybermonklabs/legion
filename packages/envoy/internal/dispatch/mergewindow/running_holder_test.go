@@ -781,3 +781,40 @@ func TestARepinMovesNoRunningHolderLimit(t *testing.T) {
 	r.pass(false)
 	r.requireFreed("the first pass after T+90m, the limit from T")
 }
+
+// A required merge-window run of Dispatch's own App that still runs is no running required check:
+// the window posts that check, and readiness does not count it, so #1, whose ci-ok passed, is
+// ready with no running check. Each row requires merge-window, pinned to Dispatch's App or to no
+// App, with its newest run in progress.
+//
+// Fails where RunningHolder counts the window's own run as a running required check.
+func TestTheWindowsOwnRunIsNoRunningRequiredCheck(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		pins []int64
+	}{
+		{"pinned_to_dispatchs_app", []int64{mergewindowtest.DispatchApp}},
+		{"unpinned", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := pull(1, issueAt("ACME", 10), func(p *mergewindow.PullRequest) {
+				o := p.GitHubReadiness
+				o.Rules.Required = append(o.Rules.Required, checknames.MergeWindowCheck)
+				if row.pins != nil {
+					o.Rules.Checks.CheckApps[checknames.MergeWindowCheck] = row.pins
+				}
+				o.Rules.Checks.Version = mergewindowtest.RulesVersion(*o.Rules)
+				o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+					Name: checknames.MergeWindowCheck, App: mergewindowtest.DispatchApp, Run: 7, State: "IN_PROGRESS",
+				})
+			})
+			producer := mergewindow.AdmissionProducer{DispatchApp: mergewindowtest.DispatchApp}
+			checks, ok := mergewindow.RunningHolder(p, "base", producer, mergewindow.BranchRulesAdmission)
+			if !ok || len(checks) != 0 {
+				t.Fatalf("RunningHolder is %v, ok %t; want no running check, ok true", checks, ok)
+			}
+		})
+	}
+}
