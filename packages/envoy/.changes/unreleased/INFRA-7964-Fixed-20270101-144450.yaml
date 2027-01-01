@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge bot no longer takes a pull request that it landed into its next group, and no longer starts a group on `main` as it stood before one of its own merges. After a landing, the window can judge again before it reads the merge: its read still holds the landed pull request open and ready, on the old `main`. The bot now records no group from a judgment on a commit that `main` held before a merge it landed, and leaves out each head that its merge journal holds as merged. It starts no staging on such a commit or with such a head, also from a group that it recorded before the landing ended.
+time: 2027-01-01T14:44:50Z
+custom:
+  Issue: INFRA-7964
