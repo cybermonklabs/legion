@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,8 +75,17 @@ func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
 		"body": "A note." + p.f.Plant("planted90message", "a message by the member's agent in HIDDEN", issue.Key)}), http.StatusCreated, "planted90message")
 	ask, asked := p.wrote("the agent's question", p.signed(http.MethodPost, on+"/asks", map[string]any{
 		"question": "Which way?" + p.f.Plant("planted90question", "a question by the member's agent in HIDDEN", issue.Key), "asked_of": apitest.SightControl}), http.StatusCreated, "planted90question")
-	open, _ := p.wrote("the agent's open question", p.signed(http.MethodPost, on+"/asks", map[string]any{
+	open, opened := p.wrote("the agent's open question", p.signed(http.MethodPost, on+"/asks", map[string]any{
 		"question": "Which way next?" + p.f.Plant("planted90openquestion", "an open question by that agent", issue.Key), "asked_of": apitest.SightControl}), http.StatusCreated, "planted90openquestion")
+	if opened {
+		if open.OpenedEventID <= 0 {
+			p.t.Fatalf("open question %s has no opening event ID", open.ID)
+		}
+		id := strconv.FormatInt(open.OpenedEventID, 10)
+		p.f.WalkCalls["GET /api/v2/events/{id}"] = []apitest.SightCall{{
+			Target: "/api/v2/events/" + id + "?assignee=me&kind=ask", Sent: []string{id}, Held: id,
+		}}
+	}
 	if asked {
 		p.wrote("the member's answer", p.as(apitest.SightControl, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 			"text": "That way." + p.f.Plant("planted90answer", "the member's answer to that agent", issue.Key)}), http.StatusOK, "planted90answer")
