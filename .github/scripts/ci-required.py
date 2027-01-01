@@ -213,7 +213,7 @@ SERVED_ROUTES = API + '/tests/routes'
 API_SUBJECT_TESTS = {
     '': ('routes', 'requests'), 'core': ('routes', 'requests'), 'access': ('access', 'sight'),
     'documents': ('documents', 'artifacts'), 'legion': ('legion', 'workflow'),
-    'issues': ('issues', 'issuelists', 'issuestate', 'projects'),
+    'issues': ('issues', 'issuelists', 'issuestate', 'closes', 'projects'),
 }
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',

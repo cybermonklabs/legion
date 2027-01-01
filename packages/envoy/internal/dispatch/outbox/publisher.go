@@ -2368,7 +2368,7 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, outcomes f
 // under a comment at the head of a thread anchored on it. The read is made all the same, so a
 // credit read that failed still ends the event's destinations and backs it off.
 //
-// A session that left the thread (comment_thread_follows, threadLeave) is left out of a reply,
+// A session that left the thread (recipients.Leaves, threadLeave) is left out of a reply,
 // its edit and its delete, of the edit and the delete of the thread's first comment, and of the
 // thread's resolution and reopening, whatever it wrote there or the thread's document credits it
 // for, except where a mention of the comment decides its copy, the same exemption the claim's

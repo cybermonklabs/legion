@@ -14,7 +14,8 @@ A new test of a subject that has more than one goes to the one of its topic:
 |`artifacts`|artifacts: uploads, versions, approvals, reviews and reads, a document's socket and its search, and suggestions of similar issues|
 |`issues`|an issue's fields, tree, links and steps|
 |`issuelists`|the lists of issues and their query plans|
-|`issuestate`|status changes, closes, claims and role holders|
+|`issuestate`|status changes, a parent's status, folds, claims and role holders|
+|`closes`|an issue's close: its checks, its asks and what it settles; its park, its stop and its reopen|
 |`legion`|Legion's fence, board, issues and agents, and the reports and the reviews of its runs|
 |`workflow`|Legion's plans and tasks, their approval and settlement, and a parent's approval|
 |`projects`|projects, priorities and ranks|
