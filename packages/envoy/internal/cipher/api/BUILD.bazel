@@ -198,6 +198,7 @@ go_test(
         "r9_answer_test.go",
         "refusal_record_test.go",
         "release_command_test.go",
+        "release_waited_test.go",
         "renew_liveness_test.go",
         "request_approver_test.go",
         "request_detail_test.go",
