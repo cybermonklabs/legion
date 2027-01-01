@@ -49,6 +49,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to the sources in `packages/dispatch/web/src` or `packages/proof-editor/src`, or to a root file that `DESIGN_CONFIGS` names, selects the design check, `//scripts:check_biome_design`.
   A change to a file that `DESIGN_CONFIGS` names, at the root or in those sources, or to `bun.lock`, `MODULE.bazel`, `scripts/package.json`, `scripts/check-biome-design.sh` or a `.grit` file in `scripts/biome-design`, selects the check's own test, `//scripts:check_biome_design_test`.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
+  A change to the daemon's store, `packages/daemon/internal/store`, or to its migrations, `packages/daemon/internal/store/migrations`, selects `//packages/daemon/cmd/legion-store-check:legion-store-check_test`, which refuses a migration that it would apply to a store with data when its `reviewed.json` does not list it with the sha256 of its SQL, as `store.Migrations` gives it, without the lines that begin with `--`.
+  When the selector selects a test by name, in the list above or because the test reads a changed file in the graph below, it also selects each shard of that test, `<name>_shard_<n>`, that Bazel lists as a small, non-manual test at the tested commit.
   The selection fails if a change that selects one of these tests removes its package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list a selected one as a small, non-manual test.
   It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
   Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
@@ -66,7 +68,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files, a module extension or a repository rule name, and `ci-required.py`.
   The graph also records the files that repository rules read, and it serves a commit with its key only where those files match; a Go file that only `@legion_vet_tags` read matches where `bazel/go/vet_tag_matrix.py` reads the same build constraint in it.
   A push to `main` whose inputs a kept graph has starts no Bazel, and keeps that graph under its own key.
-  The selection restores the graph of its comparison base, or else the newest graph of the base's inputs; when none serves the base, it asks Bazel, which takes about two minutes.
+  The selection restores the graph of its comparison base, or else the newest graph of the base's inputs, or else the newest graph of `main`.
+  From a graph of another commit it makes the base's: Bazel reads only the packages of the graph whose `BUILD` file or list of files differs between the two commits, those that load what a repository rule makes of the tree's directories, and those that they bring into the graph.
+  Where the two commits differ in `ci-required.py`, in a `.bzl` file that the graph loads or in a file that Bazel reads outside the packages, it asks Bazel for the whole graph, which takes about two minutes.
+  It does the same where the kept graph is damaged, or where Bazel's answer fails or lacks a package or a target that it should hold.
 
 - `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
