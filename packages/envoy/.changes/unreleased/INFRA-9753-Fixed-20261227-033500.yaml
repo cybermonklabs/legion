@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A listener that starts beside another on a stream of three copies no longer waits 10 or 36 seconds for one unanswered request. When one of them creates ClickHouse's durable or the retention durable, no NATS server answers a request about it for about a millisecond, and again as its leader is elected about 50 ms later. A listener that asked in such a moment asked once and waited out the whole limit: 10 s for ClickHouse's durable, and 36 s for the retention durable. It now sends the unanswered read or create again after 630 ms, as it already did for its reads of the stream, and it waits until the retention durable that it made has a leader.
-  A request of the start that is sent again now stays open, and the first answer of any send counts. Before, an answer that came after the next send was dropped, so a hub that took seconds to answer made a start slower than one send would.
-  The create of ClickHouse's durable has 10 s of its own, after the read before it and the check of the listener's grant.
-  Before a listener switches the notification stream to interest retention, it reads the stream again, so it keeps a change that a newer listener made before that read. A change made between that read and the write can still be overwritten.
-time: 2026-12-27T03:35:00Z
-custom:
-    Issue: INFRA-9753

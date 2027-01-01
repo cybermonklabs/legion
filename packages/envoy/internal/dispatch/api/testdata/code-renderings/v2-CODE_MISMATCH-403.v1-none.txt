@@ -1,2 +1,0 @@
-v2 problem v2 CODE_MISMATCH 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#code_mismatch","title":"Forbidden","status":403,"detail":"m","code":"CODE_MISMATCH","error":"m"}
-v2 v2 CODE_MISMATCH 403, v1 none	403	application/json	{}	{"code":"CODE_MISMATCH","error":"m"}

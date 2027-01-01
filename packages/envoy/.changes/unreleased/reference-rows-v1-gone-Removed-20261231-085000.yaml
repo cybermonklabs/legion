@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  `GET /api/v1/reference-rows` and `GET /api/v1/reference-row-count`, the pages of an issue's Referenced by list and its count, are gone and answer `410 API_V1_ENDED`. Call `GET /api/v2/reference-rows` and `GET /api/v2/reference-row-count`, which take the same query and give the same answer.
-time: 2026-12-31T08:50:00Z
-custom:
-  Issue: INFRA-10465

@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `dispatch handoff-read` without `--version` reads the newest handoff of a phase at
-  `GET /api/v2/issues/{key}/handoffs`, in place of
-  `GET /api/v1/issues/{key}/handoffs/{phase}/latest`. What it prints is the same, except that an
-  issue that does not exist is now `ISSUE_NOT_FOUND`, not `HANDOFF_NOT_FOUND`.
-time: 2026-12-31T03:25:00Z
-custom:
-  Issue: INFRA-10463

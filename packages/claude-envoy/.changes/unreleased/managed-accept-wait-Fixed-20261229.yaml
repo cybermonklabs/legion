@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  In a Legion worker on Codex, keep a person's message open while Dispatch does not answer, refuses the session's sign-in or has a server error. Before, the third such try put a notice with a summary in place of the message.
-time: 2026-12-29T03:20:00Z
-custom:
-  Issue: INFRA-8612

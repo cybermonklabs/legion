@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When a waiting line includes both owed work and ready tasks, /state explains that the owed issue gets a free slot before new starts.
-time: 2026-12-31T07:52:21Z
-custom:
-  Issue: INFRA-9347

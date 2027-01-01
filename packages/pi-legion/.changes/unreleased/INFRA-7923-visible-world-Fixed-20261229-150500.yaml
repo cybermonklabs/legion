@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-    Visible-world checks reuse a scanner bundle across child processes to avoid
-    repeated module loading within their existing deadline. Direct source-CLI
-    checks, scan inputs and assertions remain.
-time: 2026-12-29T15:05:00Z
-custom:
-    Issue: INFRA-7923

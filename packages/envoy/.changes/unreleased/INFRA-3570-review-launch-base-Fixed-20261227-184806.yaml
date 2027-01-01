@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  Dispatch includes the prepared review's pull request before its first launch.
-  Confirmation records the exact observed base commit or its absence.
-  Retrying the same launch keeps that value, which the protected join check uses.
-time: 2026-12-27T18:48:06Z
-custom:
-  Issue: INFRA-3570

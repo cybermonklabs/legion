@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  A session shows a message of the source `program`, which a program of the deployment publishes under `notifications.team.program.`, with no note that it does not recognise the source. A repeat of such a message is known by its event id alone, never by its dedupe key.
-  The `envoy_publish` description names the topics that Envoy now refuses: those kept for programs, a daemon's agent input and the refused-message end lane.
-time: 2026-12-29T06:30:00Z
-custom:
-    Issue: INFRA-7057

@@ -1,3 +1,0 @@
-v1 v2 ACTOR_SESSION_MISMATCH 403, v1 ACTOR_SESSION_MISMATCH 403	403	application/json	{}	{"code":"ACTOR_SESSION_MISMATCH","error":"m"}
-v2 problem v2 ACTOR_SESSION_MISMATCH 403, v1 ACTOR_SESSION_MISMATCH 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#actor_session_mismatch","title":"Forbidden","status":403,"detail":"m","code":"ACTOR_SESSION_MISMATCH","error":"m"}
-v2 v2 ACTOR_SESSION_MISMATCH 403, v1 ACTOR_SESSION_MISMATCH 403	403	application/json	{}	{"code":"ACTOR_SESSION_MISMATCH","error":"m"}

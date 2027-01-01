@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A listener that takes the role service's sends stops taking them when its NATS connection moves to a server that asks its clients for no credential, where anyone could publish one. It logs `role pass stopped`, shows `envoy_listener_role_pass_subscribed` at 0, answers a send that still reaches it as unavailable, and serves everything else as before. It takes them again once it is back on a server that asks for a credential. Before, it checked this only when it started.
-time: 2026-12-28T23:40:00Z
-custom:
-  Issue: INFRA-9913

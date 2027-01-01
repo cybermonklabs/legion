@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `fixtures/native-session-grant.json`, the NATS rights of a session on the path `native`, gains the
-  session's own end of the ACP relay. A test now holds the file equal to `natsgrant.NativeSession`,
-  which builds these rights.
-time: 2026-12-28T16:30:00Z
-custom:
-  Issue: INFRA-9024

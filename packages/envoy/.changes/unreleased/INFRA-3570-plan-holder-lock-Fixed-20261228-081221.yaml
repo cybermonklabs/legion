@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A write to a plan document by the plan holder's architect waits for the owner lock of the holder's own issue, instead of a refusal at once. A request that holds that lock for a moment, such as the daemon's launch confirmation of the holder's planner, no longer makes the write fail with 409 STATE_STALE "the plan holder's issue is changing".
-time: 2026-12-28T08:12:21Z
-custom:
-  Issue: INFRA-3570

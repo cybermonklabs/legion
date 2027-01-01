@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  A priority change Dispatch records for an issue while the daemon runs now reaches the daemon's record of
-  that issue, also when the issue is admitted and running. An issue listing read before such a change and
-  written after it no longer puts back the older priority, and an older priority event delivered again
-  leaves the newer priority.
-time: 2026-12-28T10:10:15Z
-custom:
-    Issue: INFRA-3570

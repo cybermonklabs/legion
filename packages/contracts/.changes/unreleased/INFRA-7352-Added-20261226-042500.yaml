@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Export Dispatch invocation header names, retain status-change reasons in issue-event payloads, accept `status` as the kind of an issue event's `cause`, and preserve the invocation declaration when assembling OpenAPI entries.
-time: 2026-12-26T04:25:00Z
-custom:
-  Issue: INFRA-7352

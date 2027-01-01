@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    When CI for a pull request is read from GitHub and Dispatch asks for another full read of the same commit while that read runs, the later request is no longer dropped. A check run that GitHub listed only after the first read asked now shows after the next pass, not after someone asks again. Several requests made before a pass still cost one read.
-time: 2026-12-28T19:45:00Z
-custom:
-    Issue: INFRA-7369

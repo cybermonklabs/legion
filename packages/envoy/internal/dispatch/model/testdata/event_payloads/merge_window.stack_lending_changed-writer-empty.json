@@ -1,9 +1,0 @@
-{
-  "type": "merge_window.stack_lending_changed",
-  "payload": {
-    "repo": "acme/widgets",
-    "pass": 602,
-    "pass_at": "2026-12-20T10:10:00Z",
-    "lending": []
-  }
-}

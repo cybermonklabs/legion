@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A database login that listens on Dispatch's channel `delivery_freshness` no longer gets the text of the last delivery reconcile's error, which quotes GitHub and can name a repository.
-  The notification now says only whether there is an error (migration `20261230134816`), and the server reads the text from `delivery_settings`.
-  The live delivery view's `freshness` frame now carries the whole error, as the view's snapshot does, and no longer its first 1,000 characters.
-  While a release rolls, a server of the release before shows the first 1,000 characters of an error that it read itself, and after a notification "The last delivery reconcile failed." in their place.
-time: 2026-12-30T13:52:00Z
-custom:
-  Issue: INFRA-10022

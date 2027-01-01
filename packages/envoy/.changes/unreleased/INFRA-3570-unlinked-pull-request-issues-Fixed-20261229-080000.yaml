@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A pull request that arrives before Dispatch knows the GitHub repository id of its issue's project now gets its issue once that id is recorded. Before this, it stayed without an issue until its next event, or for good if it was merged. A pull request of a fork's parent is judged again after a read that GitHub failed to answer, and an event no longer keeps an issue that has moved to another repository. A pull request no longer takes over the issue of an earlier one that had the same repository name and number.
-time: 2026-12-29T08:00:00Z
-custom:
-  Issue: INFRA-3570

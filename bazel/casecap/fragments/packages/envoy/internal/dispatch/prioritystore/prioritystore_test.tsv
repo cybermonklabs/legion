@@ -1,6 +1,0 @@
-["TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten"]	300
-["TestAPriorityReadRefusesANullField"]	300
-["TestAPriorityReadRefusesAnAttributeInAnotherCase"]	300
-["TestAPriorityRoundTripsThroughCreateReadAndAPartialUpdate"]	300
-["TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt"]	300
-["TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem"]	300

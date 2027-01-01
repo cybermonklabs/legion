@@ -1,5 +1,0 @@
-kind: Fixed
-body: While GitHub's rate limit refuses the read of a repository role file's branch head, a retried launch no longer sends that read again before the limit ends.
-time: 2026-12-31T09:34:42Z
-custom:
-    Issue: INFRA-3663

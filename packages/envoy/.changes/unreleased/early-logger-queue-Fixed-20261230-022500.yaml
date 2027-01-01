@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  With `DISPATCH_GITHUB_READ_BROKER_PROFILE` set, a blocked log pipe no longer holds a
-  request or the merge window's work when the GitHub reader registers its broker session.
-  A logger made before Dispatch's log queue starts now writes to the queue once it has started.
-time: 2026-12-30T02:25:00Z
-custom:
-  Issue: INFRA-7297

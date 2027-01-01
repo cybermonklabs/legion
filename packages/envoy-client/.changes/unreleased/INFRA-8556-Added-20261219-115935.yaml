@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  A search answer marked `degraded: meaning_partial`, which Dispatch gives when the search ran its
-  meaning half without one of its slices, or without all of them, prints "Part of the meaning
-  search did not run: some results were found by keyword only." and carries the mark in its details. A client released
-  before this drops the mark and prints no notice.
-time: 2026-12-19T11:59:35Z
-custom:
-    Issue: INFRA-8556

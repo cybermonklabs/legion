@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `/metrics` gains the series of the event log: horizon lag, and committed events by type.
-time: 2026-12-28T16:20:00Z
-custom:
-  Issue: INFRA-7297

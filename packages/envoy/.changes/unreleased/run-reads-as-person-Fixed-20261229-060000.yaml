@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A run of the assistant that a person starts from the command bar at their own sign-in reads
-  what that person sees, with the private projects they belong to.
-  A run started with a personal token still reads the projects that the token reads.
-time: 2026-12-29T06:00:00.000000000Z
-custom:
-    Issue: run-reads-as-person

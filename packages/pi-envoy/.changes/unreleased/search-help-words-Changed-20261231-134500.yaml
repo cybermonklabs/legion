@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  `dispatch search --help` shows that the words before the first flag are the query. A flag's name after
-  one dash, such as `-project`, ends those words and is refused, so it is no longer searched for.
-time: 2026-12-31T13:45:00Z
-custom:

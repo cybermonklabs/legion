@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A request for the approval of two documents (`POST /api/v1/artifacts/{id}/approval-requests`, and its v2
-  form) lists both in the `approval` it answers, each with the version that the request asks about. The
-  list was missing where the request had just named the second document, and named the version asked about
-  before where it asked again about a newer one.
-time: 2026-12-29T10:15:00Z
-custom:
-  Issue: INFRA-8427

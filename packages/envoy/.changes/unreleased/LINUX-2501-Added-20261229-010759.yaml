@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The agent stream history route's API document describes the answer to a picture's cursor: one piece of
-  the picture's bytes in `image`, with the cursor of its next piece, and an empty `frames` array. The route
-  already relayed such an answer unchanged.
-time: 2026-12-29T01:07:59Z
-custom:
-  Issue: LINUX-2501

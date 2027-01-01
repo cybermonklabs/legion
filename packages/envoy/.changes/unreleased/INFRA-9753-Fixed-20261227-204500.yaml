@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A listener start sends a lost create of ClickHouse's durable again, also when the read before it was answered slowly. After a read of about 3.4 s or more, the start waited out the create's whole 10 s for its first answer.
-  A listener sends an unanswered request about the retention durable again after a reconnect and at each keeper pass too, not only at a start. A keeper pass waits 10 s before it does. While a listener waits for the leader of a retention durable that it made, it logs one warning: "envoy nats durable has no leader yet, waiting".
-  A listener does not switch the notification stream to interest retention while the stream carries a subject that no retention durable covers. It now also logs that when the subject was added just before the switch.
-  When the NATS client refuses the second send of a start's request because the connection is being made again, the answer to the first send still counts. Before, the refusal ended the wait.
-time: 2026-12-27T20:45:00Z
-custom:
-    Issue: INFRA-9753

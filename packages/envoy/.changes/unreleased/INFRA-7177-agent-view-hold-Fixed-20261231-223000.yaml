@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The live view of an agent shows new output sooner when the agent is slow to answer. When a view opens or connects again, Dispatch first asks the agent for its newest turns, and holds new output until they come. Before, an agent that did not answer within 2 seconds was asked again only 10 seconds later, and had 2 seconds again, so new output could stay hidden for 12 seconds or more. Now Dispatch asks again at once and waits longer each time, so the view shows what it held as soon as the agent answers.
-  The new metric `envoy_dispatch_agent_replays_unanswered_total` counts the requests that an agent did not answer in time.
-time: 2026-12-31T22:30:00Z
-custom:
-  Issue: INFRA-7177

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  `scripts/scoped-daemon-proof.py` no longer reads the candidate daemon's database. It requires that the daemon acknowledges its own project's wake on its own reader. The inputs `--scratch-db-port`, `--scratch-db-user` and `--scratch-db-passfile` are gone, and so is `wake_applied_event_id` in the result. `--consumer` takes only `legion-go-<KEY>-wake-project`, or `legion-go-<KEY>-private-wake` with `--private`. The proof answers `UNKNOWN` where another client of its account is connected. Without `--private` the proof now has a reader that a daemon opens.
-
-  The auth service no longer gives a Legion daemon rights to changing consumer names, `legion-go-<KEY>-<kind>~<id>`. Before the broker moves to this release, each daemon under a `daemon/-/-` entry must run with `consumer_names: fixed`.
-time: 2026-12-30T15:00:00Z
-custom:
-  Issue: INFRA-9626

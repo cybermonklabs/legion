@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  A document version's block index reads the rendering's block offsets where they stand, in place
-  of a per-block record copied from each offset. A version write no longer copies every block of
-  the document before it indexes it; the index's answers are unchanged.
-time: 2026-12-28T21:21:09Z
-custom:
-  Issue: INFRA-7430

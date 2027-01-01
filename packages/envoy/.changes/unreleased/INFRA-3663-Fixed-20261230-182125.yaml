@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A call to github.com, the host git uses, names the rate headers on the airlock's call line, and a
-  403 there names `class` only where its rate headers or a documented rate message name a limit,
-  with `inspection_gap` where its body was not read whole. A 403 whose body is a documented
-  permission message, or that names no limit, names none; a 429 still names `git_transport` alone.
-time: 2026-12-30T18:21:25Z
-custom:
-  Issue: INFRA-3663

@@ -1,6 +1,0 @@
-kind: Changed
-body: |
-  The log line of a hook prompt that finished undelivered names the time at which the issue's comment posts `comment_posts_at`, where it was `message_posts_at`. A saved log query that reads the old name needs the new one.
-time: 2026-12-28T09:39:09Z
-custom:
-  Issue: INFRA-9374

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A message that Oh My Pi refused on a topic no longer holds the session's saved place in the
-  notification stream back once the session, or its subagent, has left that topic. Before, each start
-  asked for every message since then again.
-time: 2026-12-31T04:00:00Z
-custom:
-  Issue: INFRA-8612

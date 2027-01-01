@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Stopping a client ends the connection that its core subscribe is making in place of a closed one.
-  Before, that subscribe went on for up to ten tries.
-time: 2026-12-28T12:30:00Z
-custom:
-    Issue: INFRA-7347

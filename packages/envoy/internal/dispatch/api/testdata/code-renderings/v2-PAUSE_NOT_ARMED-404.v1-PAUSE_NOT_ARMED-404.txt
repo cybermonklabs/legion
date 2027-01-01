@@ -1,3 +1,0 @@
-v1 v2 PAUSE_NOT_ARMED 404, v1 PAUSE_NOT_ARMED 404	404	application/json	{}	{"code":"PAUSE_NOT_ARMED","error":"m"}
-v2 problem v2 PAUSE_NOT_ARMED 404, v1 PAUSE_NOT_ARMED 404	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#pause_not_armed","title":"Not Found","status":404,"detail":"m","code":"PAUSE_NOT_ARMED","error":"m"}
-v2 v2 PAUSE_NOT_ARMED 404, v1 PAUSE_NOT_ARMED 404	404	application/json	{}	{"code":"PAUSE_NOT_ARMED","error":"m"}

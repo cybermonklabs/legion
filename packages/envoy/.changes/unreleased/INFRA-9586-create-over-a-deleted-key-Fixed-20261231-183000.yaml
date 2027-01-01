@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A create of a key of a NATS bucket is refused as too large before anything is sent where the read
-  that follows a refused first write would not fit in one line of the NATS protocol. A create over a
-  deleted key made that read, and the server closed the connection on it. Only a connection with an
-  inbox prefix of more than 43 bytes is affected.
-time: 2026-12-31T18:30:00Z
-custom:
-    Issue: INFRA-9586

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch checks older or unstamped versions individually when saved plan task starts agree across a run. It also checks the version before each restart and walks the stored text when the saved starts cannot be verified.
-time: 2026-12-24T22:10:22Z
-custom:
-    Issue: INFRA-3570

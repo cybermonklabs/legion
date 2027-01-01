@@ -1,9 +1,0 @@
-{
-  "type": "project.access_changed",
-  "payload": {
-    "project": "ACME",
-    "change": "visibility",
-    "visibility": "public",
-    "rank_revision": 7
-  }
-}

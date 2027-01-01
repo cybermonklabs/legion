@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The Dispatch stand-in of the skill scenarios answers the read that the plugins make at a session's
-  start for the answers the session missed, which sends `targeted_comments=true` beside
-  `command_outcomes=true`. It answered that read 404 `REBUILD_NOT_CAPTURED`, so the scorer counted it as
-  a read the capture lacks.
-time: 2026-12-28T18:05:00Z
-custom:
-  Issue: INFRA-9373

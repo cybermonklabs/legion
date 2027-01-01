@@ -1,5 +1,0 @@
-{
-  "name": "host-abi-test-dispatch",
-  "description": "Fixture: discovers and connects to host-abi server via pointer file walk",
-  "mcpServers": "./.mcp.json"
-}

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    A frame held by the host keeps the newest first-handling offer for the same stored message, not
-    the first. A restarted listener offers a held direct Send again with a new proof subject, and
-    `claimFirstHandling` now claims at that subject. Before, it claimed at the subject of the
-    listener that had stopped, so no listener recorded the handling.
-time: 2026-12-30T08:09:57Z
-custom:
-    Issue: LINUX-2501

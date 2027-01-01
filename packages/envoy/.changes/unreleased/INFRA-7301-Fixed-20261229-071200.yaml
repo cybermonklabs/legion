@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Block embedding states read queued window text once the old search triggers are no longer authoritative. Settling an already-stored vector restores its current text and covered blocks without rewriting unchanged vector rows, including when a text changes away and back across the search upkeep cutover. An intermediate satisfied edit no longer replaces a later issue edit waiting for its vector.
-time: 2026-12-29T07:12:00Z
-custom:
-  Issue: INFRA-7301

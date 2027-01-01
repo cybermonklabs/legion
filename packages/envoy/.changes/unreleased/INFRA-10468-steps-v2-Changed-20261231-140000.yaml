@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The help that Dispatch serves for `dispatch steps` names `ISSUE_NOT_FOUND`, the code that the
-  command now shows for an issue that does not exist. It named `NOT_FOUND`.
-time: 2026-12-31T14:00:00Z
-custom:
-  Issue: INFRA-10468

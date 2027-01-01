@@ -1,3 +1,0 @@
-v1 v2 JSON_CONTENT_TYPE 415, v1 JSON_CONTENT_TYPE 415	415	application/json	{}	{"code":"JSON_CONTENT_TYPE","error":"m"}
-v2 problem v2 JSON_CONTENT_TYPE 415, v1 JSON_CONTENT_TYPE 415	415	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#json_content_type","title":"Unsupported Media Type","status":415,"detail":"m","code":"JSON_CONTENT_TYPE","error":"m"}
-v2 v2 JSON_CONTENT_TYPE 415, v1 JSON_CONTENT_TYPE 415	415	application/json	{}	{"code":"JSON_CONTENT_TYPE","error":"m"}

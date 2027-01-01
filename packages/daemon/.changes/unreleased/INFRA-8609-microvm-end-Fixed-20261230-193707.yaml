@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-    In a microVM pod the launcher says that the work of an agent has ended only when it has seen that
-    nothing of it is left. Before, a job in which each process starts the next one and exits could go on
-    after that word, and so could what a command left when the launcher could not look at the processes.
-time: 2026-12-30T19:37:07Z
-custom:
-    Issue: INFRA-8609

@@ -1,7 +1,0 @@
---- a/packages/envoy/internal/dispatch/api/core/plan_dependencies.go
-+++ b/packages/envoy/internal/dispatch/api/core/plan_dependencies.go
-@@ -257,3 +257,3 @@
- 	}
--	return Errorf(apicode.PlanInput, "would create a dependency cycle: %s", strings.Join(path, " → "))
-+	return nil
- }
