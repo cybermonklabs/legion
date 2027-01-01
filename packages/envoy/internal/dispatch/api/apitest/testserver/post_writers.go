@@ -428,7 +428,7 @@ func (rig *ReleaseOneRig) DirectPost(t *testing.T, session string, replyTo *stri
 	t.Helper()
 	body := map[string]any{"body": apitest.InventoryBody("A direct post of the capture"), "delivery": "steer"}
 	if replyTo != nil {
-		body["reply_to"] = *replyTo
+		body["reply_to"], body["reply_to_block"] = *replyTo, "b1"
 	}
 	return rig.AnsweredID(t, "a direct post to "+session, rig.Alice(t, http.MethodPost, "/api/v2/agents/"+session+"/comments", body))
 }

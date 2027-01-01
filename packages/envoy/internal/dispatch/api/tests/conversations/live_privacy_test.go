@@ -758,7 +758,7 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 	messageAnswer := model.MessageEventPayload{ReplyBody: "The quay floods.", ThreadTarget: "session:" + openAgent, ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: cited}, Message: model.Message{
 		Body: "Not today.", Target: new("session:" + openAgent), InReplyTo: new(answered), Deliveries: []model.MessageDelivery{},
 	}}
-	commentAnswer := model.CommentEventPayload{ReplyBlockProjects: &[]string{}, ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: cited}, Comment: model.Comment{
+	commentAnswer := model.CommentEventPayload{ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: cited}, Comment: model.Comment{
 		Body: "Not today.", DirectSessionID: new(openAgent), ReplyTo: new(answered), Answers: new(answered),
 		ReplyBlock: &model.ReplyBlock{Node: "comment/" + answered, BlockID: "b1", Text: "The quay floods."},
 	}}

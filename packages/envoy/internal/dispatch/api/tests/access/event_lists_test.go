@@ -531,7 +531,6 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 		return namingEvent{plantedEvent{name: name, kind: "comment.created", direct: true, payload: map[string]any{
 			"id": plantDirectCommentBy(t, f, "", &readMessage, "session:"+seen, seen), "direct_session_id": seen, "body": "An answer",
 			"reply_to": readMessage, "answers": post, "reply_block": map[string]any{"node": "comment/" + post, "block_id": "b1", "text": words, "removed": false},
-			"reply_block_projects": []string{},
 		}}, hidden, append(kept, "An answer", post), instead}
 	}
 	question := plantDocumentQuestion(t, f, f.Hidden.Document)

@@ -59,7 +59,8 @@ func ruledEventsOf(t *testing.T, f *testserver.SightFixture) []ruledEvent {
 	database, seen := f.Rig.Database, f.Seen
 	session, first, second := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	apitest.SeedSession(t, database, session, seen.Key)
-	message, direct := plantMessage(t, f, "person:alice", "session:"+session), plantDirectComment(t, f, "person:alice", session)
+	head, direct := plantMessage(t, f, "person:alice", "session:"+session), plantDirectComment(t, f, "person:alice", session)
+	message := plantMessageBy(t, f, "", &head, "person:alice", "session:"+session)
 	question := plantDocumentQuestion(t, f, seen.Document)
 	result := testserver.SeedCheckResult(t, f.Rig, seen).Result
 	alice := model.Actor{Kind: "user", ID: "alice"}
