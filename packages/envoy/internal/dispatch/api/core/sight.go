@@ -432,8 +432,13 @@ func FullMemberRefusal(message string, viewer model.Viewer) error {
 	return nil
 }
 
+// Administers reports whether viewer is one of admins and no limited member.
+func Administers(viewer model.Viewer, admins []string) bool {
+	return !viewer.Restricted && viewer.Person != "" && slices.Contains(admins, viewer.Person)
+}
+
 func AdminReachesCaller(viewer model.Viewer, caller model.Actor, ownSignIn bool, key string, admins []string) bool {
-	if viewer.Restricted || viewer.Person == "" || !slices.Contains(admins, viewer.Person) {
+	if !Administers(viewer, admins) {
 		return false
 	}
 	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)

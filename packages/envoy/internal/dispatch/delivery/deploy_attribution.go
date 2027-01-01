@@ -27,6 +27,13 @@ const attributionPassCalls = 100
 
 const attributionTurnCalls = 10
 
+const mergeOfPullRequest = `(
+				select nullif(merged.merge_commit_sha, '') from delivery_pull_requests merged
+				where lower(merged.repo) = lower(pr.repo) and merged.number = pr.number and merged.merged_at is not null
+				order by merged.merged_at desc, nullif(merged.merge_commit_sha, '') is null, merged.repo collate "C"
+				limit 1
+			)`
+
 const unattributedPullRequestsQuery = `
 	select repo, number, merge_commit_sha, merged_at
 	from (
@@ -35,12 +42,12 @@ const unattributedPullRequestsQuery = `
 				partition by lower(pr.repo) order by pr.attribution_tried_at nulls first, pr.merged_at, pr.number
 			) as turn
 		from delivery_pull_requests pr
-		where pr.merged_at is not null and pr.merge_commit_sha is not null and pr.merge_commit_sha <> ''
-			and pr.deploy_id is null
+		where pr.merged_at is not null and pr.deploy_id is null
 			and not exists (
 				select 1 from delivery_pull_requests other
 				where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
 			)
+			and pr.merge_commit_sha = ` + mergeOfPullRequest + `
 			and exists (
 				select 1 from deploys d
 				where lower(d.repo) = lower(pr.repo) and d.recorded_at >= pr.merged_at and d.deployed_at >= pr.merged_at
@@ -60,12 +67,39 @@ const deployCandidatesQuery = `
 	where lower(d.repo) = lower($1) and d.recorded_at >= $2 and d.deployed_at >= $2
 	order by d.deployed_at, d.id`
 
-const deploysOfOtherRowsQuery = `
+const deployOfOtherRow = `lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
+		and pr.deploy_id is null and pr.merged_at is not null
+		and coalesce(other.deploy_merge_sha, '') in ('', ` + mergeOfPullRequest + `)`
+
+const pullRequestsWithDeploysOfOtherRowsQuery = `
+	select distinct lower(pr.repo) as repo, pr.number
+	from delivery_pull_requests pr
+	join delivery_pull_requests other on ` + deployOfOtherRow + `
+	order by repo, number`
+
+const deployOfOtherRowQuery = `
 	update delivery_pull_requests pr
 	set deploy_id = other.deploy_id, deploy_merge_sha = other.deploy_merge_sha, deploy_attributed_at = other.deploy_attributed_at
 	from delivery_pull_requests other
-	where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
-		and pr.deploy_id is null and pr.merged_at is not null
+	where lower(pr.repo) = lower($1) and pr.number = $2 and ` + deployOfOtherRow + `
+	returning pr.repo, pr.number, pr.merged_at`
+
+const foundDeployQuery = `
+	update delivery_pull_requests pr
+	set deploy_id = $4, deploy_merge_sha = $3, deploy_attributed_at = now()
+	where lower(pr.repo) = lower($1) and pr.number = $2 and pr.deploy_id is null
+		and not exists (
+			select 1 from delivery_pull_requests attributed
+			where lower(attributed.repo) = lower($1) and attributed.number = $2 and attributed.deploy_id is not null
+		)
+		and $3 = ` + mergeOfPullRequest + `
+	returning pr.repo, pr.number, pr.merged_at`
+
+const deployOfAnotherMergeQuery = `
+	update delivery_pull_requests pr
+	set deploy_id = null, deploy_merge_sha = null, deploy_attributed_at = null, deployed_event_at = null
+	where lower(pr.repo) = lower($1) and pr.number = $2 and pr.deploy_merge_sha <> ''
+		and pr.deploy_merge_sha <> ` + mergeOfPullRequest + `
 	returning pr.repo, pr.number, pr.merged_at`
 
 type unattributedPullRequest struct {
@@ -109,10 +143,13 @@ func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 		}
 		switch ended {
 		case passAttributed:
-			if err := attributePullRequest(ctx, r.pool, pr, holder); err != nil {
+			stored, err := attributePullRequest(ctx, r.pool, pr, holder)
+			if err != nil {
 				return fmt.Errorf("attribute %s#%d to deploy %d: %w", pr.repo, pr.number, holder, err)
 			}
-			attributed++
+			if stored {
+				attributed++
+			}
 		case passTried:
 			if err := markAttributionTried(ctx, r.pool, pr); err != nil {
 				return fmt.Errorf("record that the turn of %s#%d ended with no holder: %w", pr.repo, pr.number, err)
@@ -256,67 +293,75 @@ func listDeployCandidates(ctx context.Context, pool *store.Pool, pr unattributed
 }
 
 func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	rows, err := pool.Query(ctx, pullRequestsWithDeploysOfOtherRowsQuery)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, deploysOfOtherRowsQuery)
+	type pullRequest struct {
+		Repo   string
+		Number int
+	}
+	listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pullRequest])
 	if err != nil {
 		return err
 	}
-	taken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (unattributedPullRequest, error) {
-		var pr unattributedPullRequest
+	for _, pr := range listed {
+		if err := duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+				return err
+			}
+			_, err := writeAttributions(ctx, tx, deployOfOtherRowQuery, pr.Repo, pr.Number)
+			return err
+		}); err != nil {
+			return fmt.Errorf("%s#%d: %w", pr.Repo, pr.Number, err)
+		}
+	}
+	return nil
+}
+
+func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) (stored bool, err error) {
+	err = duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockPullRequestRows(ctx, tx, pr.repo, pr.number); err != nil {
+			return err
+		}
+		written, err := writeAttributions(ctx, tx, foundDeployQuery, pr.repo, pr.number, pr.merge, deploy)
+		stored = written > 0
+		return err
+	})
+	return stored, err
+}
+
+func lockPullRequestRows(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	_, err := tx.Exec(ctx, `select from delivery_pull_requests where lower(repo) = lower($1) and number = $2
+		order by repo collate "C" for no key update`, repo, number)
+	return err
+}
+
+func writeAttributions(ctx context.Context, tx pgx.Tx, update string, args ...any) (written int, err error) {
+	type attributedRow struct {
+		repo     string
+		number   int
+		mergedAt *time.Time
+	}
+	rows, err := tx.Query(ctx, update, args...)
+	if err != nil {
+		return 0, err
+	}
+	attributed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (attributedRow, error) {
+		var pr attributedRow
 		err := row.Scan(&pr.repo, &pr.number, &pr.mergedAt)
 		return pr, err
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
-	for _, pr := range taken {
-		if err := logAttribution(ctx, tx, pr.repo, pr.number, pr.mergedAt); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
-}
-
-func logAttribution(ctx context.Context, tx pgx.Tx, repo string, number int, mergedAt time.Time) error {
 	logChange := "select " + advisorystore.DeliveryChangeLogCall(`'pull_request'`, "null::text", "$1::text", "$2::integer::text", "$3::timestamptz", "$3::timestamptz")
-	_, err := tx.Exec(ctx, logChange, repo, number, mergedAt)
-	return err
-}
-
-func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) error {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select from delivery_pull_requests where lower(repo) = lower($1) and number = $2
-		order by repo collate "C" for no key update`, pr.repo, pr.number); err != nil {
-		return err
-	}
-	tag, err := tx.Exec(ctx, `update delivery_pull_requests pr
-		set deploy_id = attribution.deploy_id, deploy_merge_sha = attribution.deploy_merge_sha, deploy_attributed_at = attribution.deploy_attributed_at
-		from (
-			select deploy_id, deploy_merge_sha, deploy_attributed_at, true as stored from delivery_pull_requests
-			where lower(repo) = lower($1) and number = $2 and deploy_id is not null
-			union all
-			select $4::bigint, $3::text, now(), false
-			order by stored desc, deploy_attributed_at
-			limit 1
-		) attribution
-		where lower(pr.repo) = lower($1) and pr.number = $2 and pr.deploy_id is null`, pr.repo, pr.number, pr.merge, deploy)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() > 0 {
-		if err := logAttribution(ctx, tx, pr.repo, pr.number, pr.mergedAt); err != nil {
-			return err
+	for _, pr := range attributed {
+		if _, err := tx.Exec(ctx, logChange, pr.repo, pr.number, pr.mergedAt); err != nil {
+			return 0, err
 		}
 	}
-	return tx.Commit(ctx)
+	return len(attributed), nil
 }
 
 func pullRequestShipJoin(alias string) string {

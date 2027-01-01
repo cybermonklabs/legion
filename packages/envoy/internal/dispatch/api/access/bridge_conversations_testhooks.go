@@ -19,6 +19,8 @@ var AgentOpenAsksQueryForTest = agentOpenAsksQuery
 
 const AgentStreamBufferBytesForTest = agentStreamBufferBytes
 
+const AgentStreamReplayBoundForTest = agentStreamReplayBound
+
 func AgentStreamReplayStateForTest(v *AgentStreamReplay) replayAnswer { return v.state }
 
 const AgentStreamRetryForTest = agentStreamRetry

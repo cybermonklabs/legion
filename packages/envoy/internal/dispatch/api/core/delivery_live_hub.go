@@ -149,6 +149,7 @@ func (h *DeliveryHub) dropLocked(conn deliveryLiveConn, id string) {
 	delete(subs, id)
 	if len(subs) == 0 {
 		delete(g.conns, conn)
+		delete(g.seenUnfetchable, conn)
 	}
 	g.leaveLocked(sub)
 	if len(g.conns) == 0 {
@@ -193,6 +194,8 @@ type hubGeneration struct {
 	conns map[deliveryLiveConn]map[string]*deliverySub
 	reads int
 
+	seenUnfetchable map[deliveryLiveConn]unfetchableCount
+
 	change               delivery.ChangeCursor
 	waiting              map[int64]struct{}
 	epoch                int64
@@ -234,6 +237,7 @@ type deliveryView struct {
 	seq                   int64
 	readingSeq            int64
 	changedAt             *time.Time
+	unfetchable           unfetchableCount
 	from, at              time.Time
 	expiry                time.Time
 	issues, ancestors     map[string]struct{}
@@ -406,6 +410,7 @@ func (h *DeliveryHub) holdSubsLocked(g *hubGeneration, view *deliveryView, check
 		case view.spec.readAs(sub.caller, reader.viewer).key != view.spec.key:
 			checked.readers[h.moveSubLocked(g, sub, reader, checked.epoch, now)] = reader
 		default:
+			sub.needsVerdict = sub.needsVerdict || sub.missesProject != reader.missesProject
 			sub.epoch, sub.missesProject = checked.epoch, reader.missesProject
 		}
 	}
@@ -420,6 +425,7 @@ func (h *DeliveryHub) moveSubLocked(g *hubGeneration, sub *deliverySub, reader s
 	}
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
+	delete(g.seenUnfetchable, sub.conn)
 	h.answerJoinedLocked(g, moved, now)
 	return moved
 }
@@ -492,6 +498,8 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 		views:    map[string]*deliveryView{},
 		conns:    map[deliveryLiveConn]map[string]*deliverySub{},
 		p0:       map[string]struct{}{},
+
+		seenUnfetchable: map[deliveryLiveConn]unfetchableCount{},
 	}
 	h.inbox.Store(g.inbox)
 	if !h.Running.Go(func() { h.intake(g) }, func() { h.work(g) }, func() { h.followAccess(ctx) }) {
