@@ -186,6 +186,87 @@ func TestLiveARefusedLookupOfAConsumerThatOnlyARepeatConfirmedEndsOpen(t *testin
 	}
 }
 
+// TestLiveACloseEndsARequestOfNextThatTheReadersConnectionLeavesUnanswered ends a reader's pull and never
+// answers the create of its next consumer on the reader's connection, under a JetStream client's timeout
+// of 10s. Close, called while that create waits, returns within a second, and Next ends with ErrClosed.
+// It catches a request of Next, the create or the lookup of a consumer among them, that ends with Next's
+// caller alone: Next holds the reader's lock, so Close would wait out the whole of the client's timeout.
+func TestLiveACloseEndsARequestOfNextThatTheReadersConnectionLeavesUnanswered(t *testing.T) {
+	t.Parallel()
+	rig, dial := newRepeatRig(t)
+	rig.publish(t, 1)
+	var armed, ended atomic.Bool
+	created := make(chan struct{}, 1)
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		switch {
+		case !armed.Load() || fromAgain(req):
+			return false
+		case strings.HasPrefix(target, apiPull) && ended.CompareAndSwap(false, true):
+			endPull(req, "409", "Leadership Change")
+			return true
+		case strings.HasPrefix(target, apiCreate):
+			select {
+			case created <- struct{}{}:
+			default:
+			}
+			return true
+		}
+		return false
+	})
+	js, err := jetstream.NewWithAPIPrefix(rig.conn, "standin.API", jetstream.WithDefaultTimeout(goesOnWithin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(testwait.Context(t), js, "LOG", 1, WithDial(dial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := r.Next(testwait.Context(t))
+		answered <- err
+	}()
+	testwait.Receive(t, "the create of the reader's next consumer", created)
+	began := time.Now()
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(began)
+	if err := testwait.Receive(t, "the end of Next", answered); !errors.Is(err, ErrClosed) || took > time.Second {
+		t.Fatalf("Close took %s and Next ended with %v, want within 1s and ErrClosed", took.Round(time.Millisecond), err)
+	}
+}
+
+// TestLiveARefusedReadUnderAShortDeadlineEndsWithItsRefusal leaves a read of the log's state unanswered on
+// the reader's connection, under a caller deadline of 2s and a JetStream client's timeout of 10s, and the
+// server refuses the read on a connection of its own. The read ends with that refusal. It catches a reader
+// whose first send takes all of a caller deadline shorter than the client's timeout, so that no time is
+// left for the second.
+func TestLiveARefusedReadUnderAShortDeadlineEndsWithItsRefusal(t *testing.T) {
+	t.Parallel()
+	const apiInfo = "$JS.API.STREAM.INFO."
+	seed, user := testnats.User(t)
+	url := testnats.StartNkeyDenied(t, user, "standin.API.STREAM.INFO.>")
+	rig := rigOn(t, testnats.Connect(t, url))
+	dial := bus.DialWith(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(againInbox))
+	var armed atomic.Bool
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		return armed.Load() && strings.HasPrefix(target, apiInfo) && !fromAgain(req)
+	})
+	js, err := jetstream.NewWithAPIPrefix(rig.conn, "standin.API", jetstream.WithDefaultTimeout(goesOnWithin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := openReader(t, liveRig{js: js, conn: rig.conn, stream: rig.stream}, 1, WithDial(dial))
+	armed.Store(true)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+	defer cancel()
+	if _, err := r.Info(ctx); !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("the read under a deadline of 2s: %v, want the refusal of its repeat", err)
+	}
+}
+
 // TestLiveACreateWhoseRepeatIsUnansweredTooKeepsItsName ends a reader's pull, and then loses the answers
 // to the create of its next consumer and to that create's repeat on a connection of its own, though the
 // server makes the consumer. The reader sends the create again under the same name, gets that consumer

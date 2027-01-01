@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/sessionmove"
+	"github.com/sjawhar/envoy/internal/sessionmove/live/livetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -324,6 +325,33 @@ func TestAReadWhoseReplySubscriptionIsRefusedIsDenied(t *testing.T) {
 	}
 	if last := hub.conn.LastError(); last == nil || !strings.Contains(last.Error(), `Subscription to "`+natsgrant.SessionMoveInbox+".") {
 		t.Fatalf("the hub's connection read no refusal of a subscription under %s (its last error is %v), so the test proves nothing", natsgrant.SessionMoveInbox, last)
+	}
+}
+
+// TestAHubWhoseConnectionClosedForGoodWritesNoRecord closes the hub's connection for good, as nats.go
+// does on a login that the server refuses twice, and sends a write of a move's record. The write fails
+// with nats.ErrConnectionClosed, and the stream holds no write. It catches a hub that sends the write on
+// a connection of its own whatever became of its own connection, so a move stores a record that none of
+// its later reads can follow.
+func TestAHubWhoseConnectionClosedForGoodWritesNoRecord(t *testing.T) {
+	t.Parallel()
+	s := livetest.Start(t, "")
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(livetest.Token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hub, err := Open([]string{s.URL}, natscred.ServiceFile(file, "--token-file"), clock.Real())
+	if err != nil {
+		t.Fatalf("open the hub: %v", err)
+	}
+	t.Cleanup(hub.Close)
+	hub.conn.Close()
+	subject := recordSubject + livetest.Session
+	if reply, err := hub.Request(testwait.Context(t), &nats.Msg{Subject: subject, Data: []byte("a record")}); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Fatalf("the write after the hub's connection closed answered %v, %v, want nats.ErrConnectionClosed", reply, err)
+	}
+	if stored, err := s.JS.GetLastMsg(recordStream, subject); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("the stream holds %v, %v after the write, want no message", stored, err)
 	}
 }
 

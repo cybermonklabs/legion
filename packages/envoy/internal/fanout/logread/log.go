@@ -60,8 +60,9 @@ func WithNotes(note func(unanswered.Note)) Option {
 
 // WithDial lets a refusal end the reading: each request that goes unanswered on the reader's connection
 // goes out again on a connection of its own that dial opens (bus.DefiniteOn), and so does a probe of a
-// pull whose heartbeat is missing. Without it the reader asks again on its own connection alone, and no
-// refusal ends the reading.
+// pull whose heartbeat is missing. The first send of a request then waits at most half of the time that
+// its caller has left, so the second keeps time. Without it the reader asks again on its own connection
+// alone, and no refusal ends the reading.
 func WithDial(dial bus.DefiniteDial) Option {
 	return func(o *options) error { o.dial = dial; return nil }
 }
@@ -118,6 +119,9 @@ func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint6
 func (r *Reader) Next(ctx context.Context) (route.Message, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	defer context.AfterFunc(r.ctx, stop)()
 	for {
 		m, err := r.read(ctx)
 		if err == nil {
@@ -386,7 +390,11 @@ func oneOf(err error, of []error) bool {
 }
 
 func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), subject string, data []byte, parse func(*nats.Msg) (T, error)) (T, error) {
-	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
+	limit := r.js.Options().DefaultTimeout
+	if deadline, ok := ctx.Deadline(); ok && r.dial != nil {
+		limit = min(limit, time.Until(deadline)/2)
+	}
+	answer, err := unanswered.Ask(ctx, limit, request)
 	if r.dial == nil || !unanswered.Is(err) {
 		return answer, err
 	}
