@@ -172,6 +172,7 @@ func TestFullRecord_GP2_OnlyAnOwnLossOfARecoveryNamesTheTopics(t *testing.T) {
 		"before the sign-in is stored":                       {func(w *coreCase) { w.refusesTheList(true) }, true},
 		"on a later connection, which sends no list":         {func(w *coreCase) { w.signs(); w.reconnects("ours") }, true},
 		"once the sign-in of this connection is stored":      {(*coreCase).signs, false},
+		"once another sign-in is stored after a reconnect":   {func(w *coreCase) { w.signs(); w.reconnects("ours"); w.signsForNames() }, false},
 		"once it is stored on a connection under new rights": {func(w *coreCase) { w.signs(); w.reconnects("other"); w.answer(coreList("stored", 101)); w.persist() }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -193,6 +194,38 @@ func (w *coreCase) signs() {
 	w.t.Helper()
 	w.answer(coreList(native.SessionListStatusStored, 100))
 	w.persist()
+}
+
+func (w *coreCase) signsForNames() {
+	w.t.Helper()
+	w.c.beats(followBeat{list: listNumber{logOne, 100}, answers: w.c.list.answers, listRead: true, names: true, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: w.c.box.number.Seq, receipts: w.c.box.receipts}, w.now)
+	w.pump()
+	if w.list == nil || !w.list.Start {
+		w.t.Fatalf("the service asks for names, and %+v goes, want a sign-in", w.list)
+	}
+	w.answer(coreList(native.SessionListStatusStored, 101))
+	if w.save != nil {
+		w.persist()
+	}
+}
+
+func TestFullRecord_GP2_ThePageThatComesOnceThereIsRoomWaitsForTheSignIn(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.says(1, boxHandled)
+	w.settles(nil)
+	w.b.listDue = true
+	w.b.needsRoom()
+	w.after(time.Second)
+	p := pageOf(2, 2)
+	p.Gaps = pageGaps(caseGap(7))
+	w.page(p)
+	w.hears("copy 1")
+	w.b.listDue = false
+	w.after(time.Second)
+	w.page(p)
+	w.hears("copy 1; " + gapKey(callID(7)) + "; copy 2")
 }
 
 func TestFullRecord_FO29_OnlyTheOrdinaryPageAfterTheListEndsTheMark(t *testing.T) {

@@ -98,7 +98,7 @@ func (c *mailCore) beatGoes(now time.Time) {
 func (c *mailCore) settles() {
 	m := c.list.mail()
 	c.box.slept, c.box.answerGaps, c.box.listDue, c.box.waitsUntil = m.slept, m.answerGaps, m.listDue, m.ownWaitsUntil
-	c.box.ending = c.box.ending || m.isEnding
+	c.box.ending, c.box.isSignedIn = c.box.ending || m.isEnding, m.isSigned
 	if m.signedIn {
 		c.box.opens(m.sign, m.first)
 	} else {

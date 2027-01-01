@@ -21,6 +21,7 @@ func inboxForCase(t *testing.T, slots int) *inbox {
 	b := newInbox(me, limits)
 	b.connect(boxStart)
 	b.opens(1, listNumber{logOne, 1})
+	b.isSignedIn = true
 	b.next(boxStart)
 	return b
 }
