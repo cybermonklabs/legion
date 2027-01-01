@@ -1198,3 +1198,62 @@ func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
 		}
 	}
 }
+
+// TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSchema stages an import
+// of the task workflow for OTHER and rolls back LEGION alone (--project LEGION). The way back of
+// 20261117034837_issue_plans holds <PROJECT>, so the runner refuses it and --help sends the
+// operator to run it by hand; it also drops tables and columns every project shares and deletes
+// its schema_version rows. So every project rolls back, and the import of OTHER must stop the
+// rollback past 20261228153458_task_workflow_imports: a refusal of <PROJECT> alone would let the
+// operator run it by hand. The control selects 20261117023932_outbox_kinds_with_the_plan_record,
+// whose way back deletes only the rows of the project it runs for, and stays with LEGION alone.
+func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSchema(t *testing.T) {
+	t.Parallel()
+	const (
+		issuePlans        = 20261117034837 // its way back holds <PROJECT> and drops what every project shares
+		planTasksParent   = 20261124022547 // the way back of issue_plans deletes its schema_version row too
+		planRecordOutbox  = 20261117023932 // its way back deletes the rows of one project alone
+		placeholder       = "holds <PROJECT>"
+		hardStop          = "project OTHER cannot go back past 20261228153458_task_workflow_imports"
+		importedByReceipt = "issues imported with Dispatch's receipt: 1"
+	)
+	st := migratedStore(t)
+	execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1), ('OTHER', 1)`, `begin;
+		alter table task_workflow_imports disable trigger user;
+		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+		values ('OTHER-1', 'OTHER', gen_random_uuid(), 1, '[]', '{}', '{}', '{"import_id": "runner-test"}', now());
+		alter table task_workflow_imports enable trigger user;
+		commit;`)
+	before := databaseState(t, st)
+	for _, tc := range []struct {
+		name   string
+		omit   []int
+		shared bool
+	}{
+		{name: "a way back left for the hand that drops what every project shares", omit: []int{issuePlans, planTasksParent, taskWorkflowImportsVersion}, shared: true},
+		{name: "a way back left for the hand that deletes the rows of one project", omit: []int{planRecordOutbox, taskWorkflowImportsVersion}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := runnerManifest(runnerVersions(t, func(v int) bool { return !slices.Contains(tc.omit, v) }))
+			for _, plan := range []bool{true, false} {
+				result, out := runTheRunner(t, st, waysback.Options{Manifest: target, Projects: []string{"LEGION"}, Plan: plan})
+				names := selectedNames(result)
+				if result.Code != waysback.ExitRefused || !slices.Contains(names, "20261228153458_task_workflow_imports") || !strings.Contains(out, placeholder) {
+					t.Fatalf("UNKNOWN: plan %t exited %d and selected %q, want 3, a refusal of <PROJECT> and 20261228153458_task_workflow_imports selected: the test's premise does not hold", plan, result.Code, names)
+				}
+				if !tc.shared {
+					if !slices.Equal(result.Projects, []string{"LEGION"}) || strings.Contains(out, "OTHER") || strings.Contains(out, "--project names") {
+						t.Errorf("plan %t: the projects %q, and the output names OTHER or refuses --project; want LEGION alone, as the way back changes the rows of the project it runs for alone", plan, result.Projects)
+					}
+					continue
+				}
+				if !slices.Equal(result.Projects, []string{"LEGION", "OTHER"}) || !strings.Contains(out, hardStop) || !strings.Contains(out, importedByReceipt) || !strings.Contains(out, "--project names LEGION") {
+					t.Errorf("plan %t: the projects %q, and the output does not refuse --project LEGION or the rollback of OTHER past its import (%q, %q); a refusal of <PROJECT> alone sends the operator to run by hand a way back that changes the schema OTHER shares", plan, result.Projects, hardStop, importedByReceipt)
+				}
+			}
+		})
+	}
+	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+		t.Fatalf("the runs changed the store: %q added, %q gone", extra, missing)
+	}
+}
