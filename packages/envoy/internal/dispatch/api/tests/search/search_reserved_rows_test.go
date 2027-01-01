@@ -27,10 +27,12 @@ import (
 
 type reservableRow struct{ kind, id, nodeKind, nodeID string }
 
-func (w *vectorArmWorld) reservableRows(t *testing.T, name string) []reservableRow {
+func (w *vectorArmWorld) reservableRows(t *testing.T, name string, issueVector []float32) []reservableRow {
 	t.Helper()
+	title, spec := "The "+name+" marlinspike", "The "+name+" plan."
+	w.embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = issueVector
 	issue := apitest.DecodeBody[model.Issue](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": w.project, "title": "The " + name + " marlinspike", "spec": "The " + name + " plan."}, "alice")).Key
+		map[string]any{"project": w.project, "title": title, "spec": spec}, "alice")).Key
 	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, name+".md", "# The "+name+" marlinspike\n\nThe "+name+" list.\n")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Who holds the "+name+" marlinspike?", "The mate", "The bosun")
 	apitest.AnswerSearchAsk(t, w.handler, ask, map[string]any{"text": "The mate."})
@@ -64,7 +66,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	const project, other = "KEPT", "OTHR"
 	w := newVectorArmWorldWith(t, project, testserver.TestServerOptions{ForceMeaningVectorWalk: true, RelatedBound: apitest.MeaningVerdictBound(t)})
 	apitest.CreateInteractionIssue(t, w.handler, other, "Another subject", "Its text.")
-	shared, reserved := w.reservableRows(t, "bronze"), w.reservableRows(t, "steel")
+	shared, reserved := w.reservableRows(t, "bronze", apitest.AngledVector(0.9, 30)), w.reservableRows(t, "steel", apitest.AngledVector(0.95, 31))
 	covering := []reservableRow{
 		{kind: "comment", id: w.searchAtCutWorld.Comment(t, "The tackle creaks."), nodeKind: refs.ItemComment.BlockKind()},
 		{kind: "message", id: w.Message(t, "The tackle holds."), nodeKind: refs.ItemMessage.BlockKind()},
@@ -73,6 +75,9 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	axis := 10
 	for similarity, rows := range map[float64][]reservableRow{0.9: shared, 0.95: slices.Concat(reserved, covering)} {
 		for _, row := range rows {
+			if row.kind == "issue" {
+				continue
+			}
 			axis++
 			apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds[row.kind], cutItem{kind: row.kind, id: row.id}.owner(), apitest.AngledVector(similarity, axis))
 		}
