@@ -2746,6 +2746,14 @@ function paneHead(): HTMLElement | null {
   );
 }
 
+function paneNamesAuthor(): boolean {
+  const pane = document.querySelector<HTMLElement>(
+    `[data-issue-threads-handoff="${OPEN_HANDOFF.id}"]`
+  );
+  if (pane === null) throw new Error("no open handoff is drawn");
+  return pane.textContent?.includes("Implementer") === true;
+}
+
 async function handoffSays(words: string): Promise<void> {
   await waitFor(() => {
     const field = document.querySelector<HTMLElement>(
@@ -2757,7 +2765,7 @@ async function handoffSays(words: string): Promise<void> {
 
 for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
   for (const [layout, width] of Object.entries({ "beside the list": 1_440, alone: 0 })) {
-    test(`under Agents, when ${change}, an open handoff ${layout} says in place of its text that it loads, keeps its head, and shows the text read again`, async () => {
+    test(`under Agents, when ${change}, an open handoff ${layout} says in place of its text that it loads, keeps its head without the author, and shows the author and the text read again`, async () => {
       const list = Promise.withResolvers<HandoffSummary[]>();
       const detail = Promise.withResolvers<Handoff>();
       const listReads = spyOn(api, "listHandoffs").mockImplementation(() => list.promise);
@@ -2769,9 +2777,11 @@ for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
         const head = paneHead();
         const back = screen.queryByRole("button", { name: "Back to the issue's threads" });
         expect(head).not.toBeNull();
+        expect(paneNamesAuthor()).toBe(true);
 
         act(() => refreshQueries(client, targets));
         await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
+        expect(paneNamesAuthor()).toBe(false);
         expect(screen.getByText("Loading handoff…")).toBeVisible();
         expect(paneHead()).toBe(head);
         expect(screen.queryByRole("button", { name: "Back to the issue's threads" })).toBe(back);
@@ -2779,6 +2789,7 @@ for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
         await waitFor(() => expect(detailReads).toHaveBeenCalled(), { timeout: 3_000 });
         await act(async () => detail.resolve(handoffRead("Read again")));
         await handoffSays("Read again");
+        expect(paneNamesAuthor()).toBe(true);
         expect(paneHead()).toBe(head);
         await act(async () => list.resolve([OPEN_HANDOFF]));
         expect(paneHead()).toBe(head);
@@ -2858,7 +2869,7 @@ test("under Agents, when the connection is lost and neither the handoffs nor the
   }
 });
 
-test("under Agents, while the page has no connection after a gap, the open handoff keeps its head and says that it loads", async () => {
+test("under Agents, while the page has no connection after a gap, the open handoff keeps its head without the author and says that it loads", async () => {
   const listReads = spyOn(api, "listHandoffs").mockResolvedValue([OPEN_HANDOFF]);
   const detailReads = spyOn(api, "getHandoff").mockResolvedValue(handoffRead("Read again"));
   const client = seededClient({ handoffs: [OPEN_HANDOFF] });
@@ -2872,11 +2883,13 @@ test("under Agents, while the page has no connection after a gap, the open hando
     await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
     await afterFrameAndTasks();
     expect(screen.getByText("Loading handoff…")).toBeVisible();
+    expect(paneNamesAuthor()).toBe(false);
     expect(paneHead()).toBe(head);
     expect(detailReads).not.toHaveBeenCalled();
 
     act(() => onlineManager.setOnline(true));
     await handoffSays("Read again");
+    expect(paneNamesAuthor()).toBe(true);
     expect(paneHead()).toBe(head);
   } finally {
     act(() => onlineManager.setOnline(true));

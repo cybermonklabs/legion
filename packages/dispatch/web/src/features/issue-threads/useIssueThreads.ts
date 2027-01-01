@@ -24,7 +24,6 @@ import type {
   AskRead,
   CommentRead,
   Handoff,
-  HandoffSummary,
   InboxRow,
   MessageRead,
   MyReplyRow,
@@ -36,7 +35,7 @@ import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
-import { type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
+import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
   askReadRow,
   comparePositions,
@@ -732,7 +731,7 @@ function newestAt(turns: readonly { readonly created_at: string }[]): string | u
 export type IssueThreadOpening =
   | { readonly kind: "elsewhere"; readonly issueKey: string; readonly thread: string }
   | { readonly kind: "failed" }
-  | { readonly kind: "handoff"; readonly handoff: HandoffSummary }
+  | { readonly kind: "handoff"; readonly handoff: HandoffHead }
   | { readonly kind: "held"; readonly thread: string }
   | { readonly kind: "missing" }
   | { readonly kind: "opening" }
@@ -767,11 +766,15 @@ export function useIssueThread(
     ],
   });
   const opening = threadOpening(issue, id, listed, reads);
-  const [shown, setShown] = useState<HandoffSummary | undefined>(undefined);
+  const [shown, setShown] = useState<HandoffHead | undefined>(undefined);
   const holds = opening?.kind === "opening" && shown?.id === id && !reads[3].isError;
   const kept = opening?.kind === "handoff" ? opening.handoff : holds ? shown : undefined;
-  if (kept?.id !== shown?.id) setShown(kept);
+  if (kept?.id !== shown?.id) setShown(kept === undefined ? undefined : unsigned(kept));
   return holds && shown !== undefined ? { handoff: shown, kind: "handoff" } : opening;
+}
+
+function unsigned({ created_at, id, issue_key, phase, version }: HandoffHead): HandoffHead {
+  return { created_at, id, issue_key, phase, version };
 }
 
 type ThreadReads = readonly [
