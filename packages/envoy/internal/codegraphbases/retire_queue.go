@@ -3,11 +3,14 @@ package codegraphbases
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,11 +34,16 @@ type pendingIndexDeletion struct {
 	CheckoutIdentity       *retirementIdentity                 `json:"checkoutIdentity,omitempty"`
 	ConservativeRollbacks  int                                 `json:"conservativeRollbacks,omitempty"`
 	QueuedAt               time.Time                           `json:"queuedAt,omitzero"`
-	HolderObservedAt       time.Time                           `json:"holderObservedAt,omitzero"`
+	Holders                map[string]retirementIndexHolder    `json:"holders,omitempty"`
 	VerificationCheckpoint *retirementCheckpoint               `json:"verificationCheckpoint,omitempty"`
 	Removals               map[string]retirementRemoval        `json:"removals,omitempty"`
 	RetryTargets           map[string]retirementDirectoryRetry `json:"retryTargets,omitempty"`
 	UnwitnessedTargets     []string                            `json:"discovery,omitempty"`
+}
+
+type retirementIndexHolder struct {
+	ObservedAt time.Time `json:"observedAt,omitzero"`
+	Held       bool      `json:"held,omitempty"`
 }
 
 // UnmarshalJSON decodes the versioned retirement receipt or a historical unversioned receipt.
@@ -124,10 +132,16 @@ func (c Consumer) reportRetirementRollbacks(checkout string, rollbacks int) {
 	}
 }
 
-func (r pendingIndexDeletion) deadline() time.Time {
+func (r pendingIndexDeletion) indexes() []string {
+	names := slices.Concat(slices.Collect(maps.Keys(r.Removals)), slices.Collect(maps.Keys(r.RetryTargets)), r.UnwitnessedTargets)
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func (r pendingIndexDeletion) indexDeadline(name string) time.Time {
 	start := r.QueuedAt
-	if r.HolderObservedAt.After(start) {
-		start = r.HolderObservedAt
+	if observed := r.Holders[name].ObservedAt; observed.After(start) {
+		start = observed
 	}
 	if start.IsZero() {
 		return time.Time{}
@@ -135,12 +149,68 @@ func (r pendingIndexDeletion) deadline() time.Time {
 	return start.Add(retirementDeadline)
 }
 
-func (r *pendingIndexDeletion) observeHolder(at time.Time) bool {
-	if !at.After(r.HolderObservedAt) {
+func (r pendingIndexDeletion) deadlines() (earliest, running time.Time) {
+	names := r.indexes()
+	if len(names) == 0 {
+		deadline := r.indexDeadline("")
+		return deadline, deadline
+	}
+	for _, name := range names {
+		deadline := r.indexDeadline(name)
+		if deadline.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || deadline.Before(earliest) {
+			earliest = deadline
+		}
+		if !r.Holders[name].Held && (running.IsZero() || deadline.Before(running)) {
+			running = deadline
+		}
+	}
+	return earliest, running
+}
+
+func (r pendingIndexDeletion) deadline() time.Time {
+	earliest, _ := r.deadlines()
+	return earliest
+}
+
+func (r *pendingIndexDeletion) observeHolder(name string, at time.Time, held bool) bool {
+	previous := r.Holders[name]
+	next := retirementIndexHolder{ObservedAt: previous.ObservedAt, Held: held}
+	if at.After(next.ObservedAt) {
+		next.ObservedAt = at
+	}
+	if next == previous {
 		return false
 	}
-	r.HolderObservedAt = at
+	if r.Holders == nil {
+		r.Holders = make(map[string]retirementIndexHolder)
+	}
+	r.Holders[name] = next
 	return true
+}
+
+func (r *pendingIndexDeletion) pruneHolders() {
+	for name := range r.Holders {
+		_, removal := r.Removals[name]
+		_, retry := r.RetryTargets[name]
+		if !removal && !retry {
+			delete(r.Holders, name)
+		}
+	}
+	if len(r.Holders) == 0 {
+		r.Holders = nil
+	}
+}
+
+func (r pendingIndexDeletion) content() [sha256.Size]byte {
+	r.Revision, r.Holders = 0, nil
+	body, err := json.Marshal(r)
+	if err != nil {
+		body = []byte(err.Error())
+	}
+	return sha256.Sum256(body)
 }
 
 func lockRetirementEntry(dir int, name string, create bool) (int, error) {
@@ -258,7 +328,8 @@ type pendingRetirement struct {
 	checkout string
 	queued   time.Time
 	deadline time.Time
-	revision uint64
+	running  time.Time
+	content  [sha256.Size]byte
 }
 
 func (c Consumer) reportRetirementDeadlines(pending []pendingRetirement, waiting func(string) bool, reported map[string]string) {
@@ -266,20 +337,20 @@ func (c Consumer) reportRetirementDeadlines(pending []pendingRetirement, waiting
 	for i, entry := range pending {
 		state := ""
 		switch {
-		case entry.deadline.IsZero():
-		case !entry.deadline.After(now):
+		case entry.running.IsZero():
+		case !entry.running.After(now):
 			state = "overdue"
-		case (waiting == nil || waiting(entry.name)) && entry.deadline.Sub(now) < retirementReadWindow+retirementReportAllowance:
+		case (waiting == nil || waiting(entry.name)) && entry.running.Sub(now) < retirementReadWindow+retirementReportAllowance:
 			state = "at risk"
 		}
 		if reported != nil {
-			key := state + " " + entry.deadline.Format(time.RFC3339Nano)
+			key := state + " " + entry.running.Format(time.RFC3339Nano)
 			if reported[entry.name] == key {
 				continue
 			}
 			reported[entry.name] = key
 		}
-		deadline := entry.deadline.UTC().Format(time.RFC3339)
+		deadline := entry.running.UTC().Format(time.RFC3339)
 		switch state {
 		case "overdue":
 			c.log("retire-index %q: still pending past its retirement deadline %s, queue position %d of %d", entry.checkout, deadline, i+1, len(pending))
@@ -326,7 +397,8 @@ func (c Consumer) listPendingRetirements(dir string) ([]pendingRetirement, error
 			failures = append(failures, fmt.Errorf("pending retirement %q does not match its checkout (%s)", filename, retirementPrivatePaths([]string{record.Checkout})))
 			continue
 		}
-		pending = append(pending, pendingRetirement{entry.Name(), record.Checkout, record.QueuedAt, record.deadline(), record.Revision})
+		earliest, running := record.deadlines()
+		pending = append(pending, pendingRetirement{entry.Name(), record.Checkout, record.QueuedAt, earliest, running, record.content()})
 	}
 	slices.SortFunc(pending, func(a, b pendingRetirement) int {
 		return cmp.Or(a.deadline.Compare(b.deadline), a.queued.Compare(b.queued), strings.Compare(a.name, b.name))
@@ -434,6 +506,14 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 		return err
 	}
 	defer unix.Close(lock)
+	if observation != nil && observation.probeHolders != nil {
+		held, err := observation.probeHolders()
+		if err != nil {
+			c.log("pending retirement %q: probe the index holder: %v", checkout, err)
+		} else if held {
+			return nil
+		}
+	}
 	attemptPath := pending + ".attempt"
 	last, stampReadErr := readRetirementAttempt(attemptPath)
 	if stampReadErr != nil {

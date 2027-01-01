@@ -59,8 +59,9 @@ func (m retirementMode) owner() bool {
 type retirementObservation struct {
 	opaque        bool
 	hidden        map[string]string
-	held          []string
-	holderSeen    time.Time
+	held          map[string]time.Time
+	holderSeen    map[string]time.Time
+	probeHolders  func() (bool, error)
 	admitVerifier func(context.Context) (context.Context, func(), error)
 }
 
@@ -197,8 +198,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	} else if !record.validName(filepath.Base(pending)) {
 		return fmt.Errorf("%w: pending retirement %q does not match checkout %q", errRetirementUnknown, pending, checkout)
 	}
-	holderPending := record.observeHolder(observation.holderSeen)
-	dirty = dirty || holderPending
+	holderPending := false
 	c.reportRetirementRollbacks(checkout, record.ConservativeRollbacks)
 	if len(record.UnwitnessedTargets) != 0 {
 		markOpaque()
@@ -342,6 +342,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		if err := checkOpenIndexEntry(unix.AT_FDCWD, queue, queueDir, unix.S_IFDIR); err != nil {
 			return err
 		}
+		record.pruneHolders()
 		body, err := json.Marshal(record)
 		if err != nil {
 			return err
@@ -438,6 +439,9 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		}
 		var progress *retirementVerificationYield
 		admit := func(persist func() error) (context.Context, func(), error) {
+			if record.Holders[name].Held && record.observeHolder(name, observation.holderSeen[name], false) {
+				holderPending = true
+			}
 			if holderPending {
 				if err := persist(); err != nil {
 					return nil, nil, err
@@ -463,9 +467,22 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			resume: resume, remember: remember, admit: admit,
 		})
 		var holder *retirementHolder
+		newlyHeld := false
 		if errors.As(err, &holder) {
-			dirty = record.observeHolder(holder.at) || dirty
-			observation.held = append(observation.held, holder.path)
+			index := name
+			var retry *retirementDirectoryRetry
+			if errors.As(err, &retry) {
+				index = filepath.Base(retry.Path)
+			}
+			wasHeld := record.Holders[index].Held
+			if !wasHeld || !c.retirementMode.owner() {
+				dirty = record.observeHolder(index, holder.at, true) || dirty
+			}
+			if observation.held == nil {
+				observation.held = make(map[string]time.Time)
+			}
+			observation.held[index] = holder.at
+			newlyHeld = !wasHeld
 		}
 		var deferRetry *retirementDirectoryRetry
 		switch {
@@ -514,7 +531,9 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			if c.retirementHeld != nil && status.Mode == "shared" && status.State == "ready" &&
 				status.IndexPath != "" && completeRetirementDirectoryIdentity(record.Removals[name]) {
 				markOpaque()
-				c.retirementHeld(checkout, record.Removals[name].DirectoryPath, checkoutDir)
+				if newlyHeld {
+					c.retirementHeld(checkout, record.Removals[name].DirectoryPath, checkoutDir)
+				}
 			}
 			keep = true
 			return false

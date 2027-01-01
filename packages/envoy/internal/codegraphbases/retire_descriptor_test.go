@@ -81,11 +81,12 @@ func TestRetirementDescriptorForDirectAndOrdinaryOwner(t *testing.T) {
 			c, checkout, index, evidence, identity, _ := retirementDescriptorFixture(t)
 			ctx, stop := context.WithTimeout(t.Context(), 8*time.Second)
 			defer stop()
-			db := lifecycleFlock(t, filepath.Join(index, legacyDatabase), unix.LOCK_SH)
+			var db *os.File
 			if route == "ordinary-owner" {
 				if err := c.QueueRetirement(ctx, checkout); err != nil {
 					t.Fatal(err)
 				}
+				db = lifecycleFlock(t, filepath.Join(index, legacyDatabase), unix.LOCK_SH)
 				done := make(chan error, 1)
 				go func() { done <- c.RunRetirementOwner(ctx, "descriptor-control", nil) }()
 				defer func() {
@@ -99,6 +100,7 @@ func TestRetirementDescriptorForDirectAndOrdinaryOwner(t *testing.T) {
 					return string(body) == identity
 				})
 			} else {
+				db = lifecycleFlock(t, filepath.Join(index, legacyDatabase), unix.LOCK_SH)
 				if err := c.RetireIndex(ctx, checkout); err != nil {
 					t.Fatal(err)
 				}

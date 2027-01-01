@@ -269,10 +269,15 @@ func holdRetirementSidecar(t *testing.T, sidecar string, killed bool) (release f
 
 func startRetirementOwner(t *testing.T, c Consumer, log *retirementSyncLog) (stop func()) {
 	t.Helper()
+	return startRetirementViewOwner(t, c, log, "fixture")
+}
+
+func startRetirementViewOwner(t *testing.T, c Consumer, log *retirementSyncLog, view string) (stop func()) {
+	t.Helper()
 	c.Log = log
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- c.RunRetirementOwner(ctx, "fixture", nil) }()
+	go func() { done <- c.RunRetirementOwner(ctx, view, nil) }()
 	stopped := false
 	stop = func() {
 		t.Helper()
@@ -392,17 +397,19 @@ func TestRetirementHourStartsAtTheLastObservedHolder(t *testing.T) {
 
 // TestRetirementRestartStartsTheHourFromTheStoredHolderTime checks ruling 198 item 3:
 // an owner that stops after it found a reader leaves that observation in the pending
-// record, and an owner that starts after the close takes the hour from it.
+// record, and an owner that starts after the close takes the hour from it. The reader
+// takes the index after the enqueue, so the first owner sees a holder-state change,
+// the only observation ruling 209 item 3 writes.
 func TestRetirementRestartStartsTheHourFromTheStoredHolderTime(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
 	cli, calls := retirementUnknownCLI(t)
 	c.CodeGraph = cli
 	fake := clocktest.New(time.Date(2000, time.January, 2, 1, 0, 0, 0, time.UTC))
 	c.retirementClock = fake
-	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
 	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
 		t.Fatal(err)
 	}
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
 	fake.Advance(2 * time.Minute)
 	lastHeld := fake.Now()
 	var first retirementSyncLog
@@ -471,8 +478,10 @@ func TestRetirementRetryHourWaitsForTheExclusiveHold(t *testing.T) {
 }
 
 // TestRetirementOwnerKeepsTheHourFromRunningWhileAReaderStays is ruling 198 item 5's
-// control for a holder that stays open: the deletion waits, no hour runs, and the
-// pending record keeps the owner's latest observation of the reader.
+// control for a holder that stays open: the deletion waits, no hour runs, and, under
+// ruling 209 items 2 and 3, the owner runs no status and the pending record keeps the
+// index held with the time the enqueue observed, unwritten while the holder state does
+// not change.
 func TestRetirementOwnerKeepsTheHourFromRunningWhileAReaderStays(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
 	cli, calls := retirementUnknownCLI(t)
@@ -484,6 +493,8 @@ func TestRetirementOwnerKeepsTheHourFromRunningWhileAReaderStays(t *testing.T) {
 	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
 		t.Fatal(err)
 	}
+	queued := fake.Now()
+	revision, enqueued := retirementRevision(t, retirePendingFile(c, checkout)), calls("status")
 	var log retirementSyncLog
 	stop := startRetirementOwner(t, c, &log)
 	awaitRetirementLog(t, "the owner finds the reader", &log, errLegacyBusy.Error())
@@ -492,8 +503,9 @@ func TestRetirementOwnerKeepsTheHourFromRunningWhileAReaderStays(t *testing.T) {
 	}
 	stop()
 	record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, checkout))
-	if err != nil || !record.HolderObservedAt.Equal(fake.Now()) {
-		t.Fatalf("the pending record does not hold the last observation of the reader at %s: %+v, %v", fake.Now().Format(time.RFC3339), record, err)
+	want := retirementIndexHolder{ObservedAt: queued, Held: true}
+	if err != nil || record.Holders[filepath.Base(index)] != want || record.Revision != revision {
+		t.Fatalf("the pending record does not keep the index held since %s at revision %d: %+v, %v", queued.Format(time.RFC3339), revision, record, err)
 	}
 	for _, line := range []string{"past its retirement deadline", "deadline at risk"} {
 		if strings.Contains(log.String(), line) {
@@ -502,6 +514,9 @@ func TestRetirementOwnerKeepsTheHourFromRunningWhileAReaderStays(t *testing.T) {
 	}
 	if got := calls("check"); got != 0 {
 		t.Fatalf("the owner ran %d locked checks while the reader stayed", got)
+	}
+	if got := calls("status") - enqueued; got != 0 {
+		t.Fatalf("the owner ran status %d times while the reader it found stored as a holder stayed, want 0", got)
 	}
 	assertLegacyIndex(t, index, true)
 }
@@ -712,4 +727,315 @@ func TestRetirementReportsTheDeadlineAtRiskWithItsQueuePosition(t *testing.T) {
 			}
 		})
 	}
+}
+
+func stepRetirementOwners(t *testing.T, fake *clocktest.Fake, owners int, pending string) {
+	t.Helper()
+	next := fake.Now().Add(retirementPoll)
+	fake.Advance(retirementPoll)
+	fake.AwaitArmedCountAt(t, "each owner's poll after its sweep", next.Add(retirementPoll), owners)
+	awaitRetirementAttemptEnd(t, pending)
+}
+
+func retirementRevision(t *testing.T, pending string) uint64 {
+	t.Helper()
+	record, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record.Revision
+}
+
+func retirementLatestHolder(record pendingIndexDeletion) time.Time {
+	var latest time.Time
+	for _, holder := range record.Holders {
+		if holder.ObservedAt.After(latest) {
+			latest = holder.ObservedAt
+		}
+	}
+	return latest
+}
+
+func addRetirementSibling(t *testing.T, checkout string) string {
+	t.Helper()
+	sibling := filepath.Join(checkout, ".codegraph")
+	for _, name := range legacyIndexNames {
+		lifecycleWrite(t, filepath.Join(sibling, name), "sibling")
+	}
+	lifecycleWrite(t, filepath.Join(sibling, legacyLock), "")
+	return sibling
+}
+
+// TestRetirementOwnersOfOneStoreLeaveAHeldIndexAlone checks ruling 209 items 1 to 3
+// and recheck finding N1. A reader takes the index after it is queued and holds it
+// for 60 polls. The workers of one store, one for each mount view, run one content
+// check and change the queue revision once, for the one holder-state change. The
+// close changes the revision once more, and the hour starts no later than the last
+// poll that found the reader. One worker is the control.
+func TestRetirementOwnersOfOneStoreLeaveAHeldIndexAlone(t *testing.T) {
+	const polls = 60
+	for _, views := range []int{1, 2} {
+		t.Run(fmt.Sprintf("views=%d", views), func(t *testing.T) {
+			c, checkout, index, _ := retireFixture(t)
+			cli, calls := retirementUnknownCLI(t)
+			c.CodeGraph = cli
+			fake := clocktest.New(time.Date(2000, time.January, 2, 1, 0, 0, 0, time.UTC))
+			c.retirementClock = fake
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			pending := retirePendingFile(c, checkout)
+			queued := retirementRevision(t, pending)
+			fake.Advance(time.Minute)
+			reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+			defer reader.Close()
+			status, warm, check := calls("status"), calls("warm"), calls("check")
+			var log retirementSyncLog
+			stops := make([]func(), views)
+			for i := range views {
+				stops[i] = startRetirementViewOwner(t, c, &log, fmt.Sprintf("view-%d", i))
+			}
+			awaitRetirementLog(t, "an owner finds the reader", &log, errLegacyBusy.Error())
+			awaitRetirementAttemptEnd(t, pending)
+			for range polls {
+				stepRetirementOwners(t, fake, views, pending)
+			}
+			lastHeld := fake.Now()
+			held := retirementRevision(t, pending)
+			status, warm, check = calls("status")-status, calls("warm")-warm, calls("check")-check
+			if status > 1 || warm > 1 || check != 0 || held-queued > 1 {
+				t.Errorf("%d owners on one store ran status %d times, %d warm-ups and %d locked checks, and changed the queue revision %d times in %d polls while one reader held the index; want at most one status call, one warm-up and one revision change for the one holder-state change, and no locked check",
+					views, status, warm, check, held-queued, polls)
+			}
+			if err := reader.Close(); err != nil {
+				t.Fatal(err)
+			}
+			stepRetirementOwners(t, fake, views, pending)
+			awaitRetirementState(t, "a locked check after the reader closes", func() (string, bool) {
+				return log.String(), calls("check") != 0
+			})
+			for _, stop := range stops {
+				stop()
+			}
+			if got := retirementRevision(t, pending) - held; got != 1 {
+				t.Errorf("the reader's close changed the queue revision %d times, want once", got)
+			}
+			fake.Advance(lastHeld.Add(time.Hour).Sub(fake.Now()))
+			var overdue bytes.Buffer
+			collector := c
+			collector.Log = &overdue
+			if err := collector.GC(t.Context(), strings.Repeat("a", 64)); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(overdue.String(), "still pending past its retirement deadline") {
+				t.Errorf("the hour started after the last poll that found the reader at %s: %s", lastHeld.Format(time.RFC3339Nano), &overdue)
+			}
+			assertLegacyIndex(t, index, true)
+		})
+	}
+}
+
+// TestRetirementHolderTimeWriteIsNotAQueueEvent checks ruling 209 item 2: a queue
+// write that changes only the stored holder time of an index, here an enqueue from
+// another process that finds a reader again, is not a queue event for the worker. In
+// the hold arm the worker holds the index and runs no content check. In the backoff
+// arm the reader holds a sibling and the worker has retried the free index five
+// times, so its backoff is longer than the writes take. The writes do not reset that
+// backoff: at most the one retry that was already running or due runs during them.
+func TestRetirementHolderTimeWriteIsNotAQueueEvent(t *testing.T) {
+	for _, arm := range []string{"hold", "backoff"} {
+		t.Run(arm, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			t.Setenv("CODEGRAPH_DIR", "")
+			c, checkout, index, _ := retireFixture(t)
+			cli, calls := retirementUnknownCLI(t)
+			c.CodeGraph = cli
+			fake := clocktest.New(time.Date(2000, time.January, 2, 1, 0, 0, 0, time.UTC))
+			c.retirementClock = fake
+			held := index
+			if arm == "backoff" {
+				held = addRetirementSibling(t, checkout)
+			}
+			reader := lifecycleFlock(t, filepath.Join(held, legacyLock), unix.LOCK_SH)
+			defer reader.Close()
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			pending := retirePendingFile(c, checkout)
+			var log retirementSyncLog
+			stop := startRetirementOwner(t, c, &log)
+			awaitRetirementLog(t, "the owner finds the reader", &log, errLegacyBusy.Error())
+			awaitRetirementAttemptEnd(t, pending)
+			allowed := 0
+			if arm == "backoff" {
+				base := calls("status")
+				for steps := 0; calls("status")-base < 5; steps++ {
+					if steps == 30 {
+						t.Fatalf("premise: the owner retried the free index %d times in %d minutes", calls("status")-base, steps)
+					}
+					stepRetirementOwner(t, fake, retirementRetryBackoffLimit, pending)
+				}
+				allowed = 1
+			}
+			writer := c
+			writer.CodeGraph = lifecycleCLI(t, `[ "$*" = 'status --json' ] || exit 11
+printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+			first, before := calls("status"), retirementRevision(t, pending)
+			const writes = 8
+			for range writes {
+				stepRetirementOwner(t, fake, retirementPoll, pending)
+				if err := writer.QueueRetirement(t.Context(), checkout); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stepRetirementOwner(t, fake, retirementPoll, pending)
+			stop()
+			if got := retirementRevision(t, pending) - before; got < writes {
+				t.Fatalf("premise: %d enqueues that found the reader changed the queue revision %d times", writes, got)
+			}
+			if got := calls("status") - first; got > allowed {
+				t.Errorf("the owner ran status %d times in %d polls after %d queue writes that changed only a holder time, want at most %d", got, writes+1, writes, allowed)
+			}
+			assertLegacyIndex(t, index, true)
+			assertLegacyIndex(t, held, true)
+		})
+	}
+}
+
+// TestRetirementServesAFreeIndexBesideAHeldSibling checks ruling 209 item 4 and
+// recheck finding N2: holder state is kept for each index, so a free index whose
+// sibling in the same receipt is held is retired by its own deadline once a
+// checkout-worker slot is free, and the held sibling waits. The arm with no reader
+// is the control.
+func TestRetirementServesAFreeIndexBesideAHeldSibling(t *testing.T) {
+	for _, siblingHeld := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sibling-held=%t", siblingHeld), func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			t.Setenv("CODEGRAPH_DIR", "")
+			c, checkout, index, _ := retireFixture(t)
+			sibling := addRetirementSibling(t, checkout)
+			calls := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("R209_CALLS", calls)
+			c.CodeGraph = retirementStatusCLI(t, `
+if [ "$*" = 'status --json' ]; then
+  printf 'status\n' >> "$R209_CALLS"
+  printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+  exit 0
+fi
+[ "$*" = 'retirement-verifier --native-root-fd 3' ] || exit 12
+case "$retirement_request" in
+  *'"directory":".codegraph"'*) path="$LIFECYCLE_CHECKOUT/.codegraph" ;;
+  *) path="$LIFECYCLE_INDEX_PATH" ;;
+esac
+printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$path"
+`)
+			fake := clocktest.New(time.Date(2000, time.January, 2, 1, 0, 0, 0, time.UTC))
+			c.retirementClock = fake
+			if siblingHeld {
+				reader := lifecycleFlock(t, filepath.Join(sibling, legacyLock), unix.LOCK_SH)
+				defer reader.Close()
+			}
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			pending := retirePendingFile(c, checkout)
+			queued, err := readJSONFile[pendingIndexDeletion](pending)
+			if err != nil || len(queued.Removals)+len(queued.RetryTargets) != 2 {
+				t.Fatalf("premise: the receipt does not name both indexes: %+v, %v", queued, err)
+			}
+			queue := filepath.Join(c.Root, pendingDeletions)
+			var slots []*os.File
+			for i := range retirementCheckoutWorkers {
+				slot := filepath.Join(queue, fmt.Sprintf("collection-worker-%d.lock", i))
+				lifecycleWrite(t, slot, "")
+				slots = append(slots, lifecycleFlock(t, slot, unix.LOCK_EX))
+			}
+			statusCalls := func() int {
+				body, err := os.ReadFile(calls)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				return strings.Count(string(body), "status\n")
+			}
+			enqueued := statusCalls()
+			var log retirementSyncLog
+			stop := startRetirementOwner(t, c, &log)
+			awaitRetirementState(t, "the owner's first attempt", func() (string, bool) {
+				return log.String(), statusCalls() > enqueued || strings.Contains(log.String(), errLegacyBusy.Error())
+			})
+			awaitRetirementAttemptEnd(t, pending)
+			db := filepath.Join(index, legacyDatabase)
+			lifecycleExists(t, db, true)
+			for _, slot := range slots {
+				if err := slot.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			present := func() bool {
+				_, err := os.Stat(db)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				return err == nil
+			}
+			deadline := queued.QueuedAt.Add(time.Hour)
+			for present() && fake.Now().Add(time.Minute).Before(deadline) {
+				stepRetirementOwner(t, fake, time.Minute, pending)
+			}
+			stop()
+			if present() {
+				t.Errorf("the free index was still present at %s with free worker slots, before its own deadline %s, while its sibling was held=%t: %s",
+					fake.Now().Format(time.RFC3339), deadline.Format(time.RFC3339), siblingHeld, log.String())
+			}
+			assertLegacyIndex(t, sibling, siblingHeld)
+		})
+	}
+}
+
+// TestRetirementReaderCloseStartsTheHourOfItsIndexAlone checks ruling 209 items 3
+// and 4, ruling 198 items 1 and 2, and recheck finding N3. A reader holds one of the
+// two indexes of a receipt, the fake clock moves on while the owner still finds the
+// reader, and then the reader closes. The sibling keeps the hour of its queue time,
+// and the closed index's hour starts at the owner's last observation of the reader.
+func TestRetirementReaderCloseStartsTheHourOfItsIndexAlone(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, index, _ := retireFixture(t)
+	sibling := addRetirementSibling(t, checkout)
+	cli, calls := retirementUnknownCLI(t)
+	c.CodeGraph = cli
+	queued := time.Date(2000, time.January, 2, 1, 0, 0, 0, time.UTC)
+	fake := clocktest.New(queued)
+	c.retirementClock = fake
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	if record, err := readJSONFile[pendingIndexDeletion](pending); err != nil || len(record.Removals) != 2 {
+		t.Fatalf("premise: the receipt does not witness both indexes: %+v, %v", record, err)
+	}
+	fake.Advance(10 * time.Minute)
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	var log retirementSyncLog
+	stop := startRetirementOwner(t, c, &log)
+	awaitRetirementLog(t, "the owner finds the reader", &log, errLegacyBusy.Error())
+	awaitRetirementAttemptEnd(t, pending)
+	stepRetirementOwner(t, fake, 30*time.Second, pending)
+	lastHeld := fake.Now()
+	checks := calls("check")
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stepRetirementOwner(t, fake, retirementPoll, pending)
+	awaitRetirementState(t, "the owner's locked check after the close", func() (string, bool) {
+		return log.String(), calls("check") > checks
+	})
+	stop()
+	checkRetirementHour(t, c, fake, queued.Add(time.Hour))
+	siblingReader := lifecycleFlock(t, filepath.Join(sibling, legacyLock), unix.LOCK_SH)
+	defer siblingReader.Close()
+	checkRetirementHour(t, c, fake, lastHeld.Add(time.Hour))
+	assertLegacyIndex(t, index, true)
+	assertLegacyIndex(t, sibling, true)
 }
