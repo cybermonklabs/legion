@@ -13,7 +13,7 @@ import (
 )
 
 // ReadSnapshot shares BEGIN and COMMIT round trips with its first and last batches. Where a request's
-// viewer is resolved in the snapshot (WithTransactionViewerSource), the first batch takes a round trip of
+// viewer is resolved in the snapshot (TransactionViewerSource), the first batch takes a round trip of
 // its own. TakeReadSnapshot keeps the connection until Release, including after Commit.
 type ReadSnapshot struct {
 	tx            *classedTx
@@ -126,7 +126,7 @@ func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Cl
 		opening.QueuedQueries = append(opening.QueuedQueries, observation...)
 	}
 	if source == nil {
-		opening.QueuedQueries = append(opening.QueuedQueries, AttemptFrom(ctx).faultedBatch(first).QueuedQueries...)
+		opening.QueuedQueries = append(opening.QueuedQueries, faultedOpening(ctx, first).QueuedQueries...)
 	}
 	if err := refuseBatchMode(s.conn.Conn(), opening); err != nil {
 		return err
@@ -166,7 +166,7 @@ func (s *ReadSnapshot) open(ctx context.Context, opening *pgx.Batch) error {
 var closedSnapshotTransaction = &classedTx{closed: true}
 
 // Tx is the snapshot's transaction, for a helper that takes one. Before Begin and after its end it answers
-// ErrTxClosed. TransactionContext gives its caller the context of the viewer resolved in it.
+// ErrTxClosed.
 func (s *ReadSnapshot) Tx() pgx.Tx {
 	if s.tx == nil {
 		return closedSnapshotTransaction
