@@ -1,14 +1,14 @@
 # nats-family-table-built-at-each-sign-in: a sign-in builds the table of families again.
 # package: ./natsgrant/
-# must fail: TestAProtectedConsumerAddsNoComparisonForEachFamily
+# must fail: TestASignInDoesNotBuildTheFamiliesAgain
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -279,7 +279,7 @@
- 	p.SubscribeDeny = slices.Clone(p.SubscribeDeny)
- 	// Most entries of a sign-in's grant are denies of protected consumers. They meet no family, so they are
- 	// left out here once and not compared again for each family.
--	table := sharedFamilies()
-+	table := familyTable{rows: protectedFamilies(), roots: sharedFamilies().roots}
- 	near := Permissions{Publish: table.near(p.Publish, overlap), PublishDeny: table.near(p.PublishDeny, overlap)}
- 	reachesNone := len(p.Publish) != 0 && len(near.Publish) == 0
- 	for _, family := range table.rows {
+@@ -258,7 +258,7 @@
+ 	// family does, so they are left out here once and not compared again for each family.
+ 	compared := p
+ 	compared.PublishDeny = slices.DeleteFunc(slices.Clone(p.PublishDeny), func(deny string) bool { return strings.HasPrefix(deny, jetStream) })
+-	for _, family := range sharedFamilies() {
++	for _, family := range protectedFamilies() {
+ 		if family.unheard && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {
+ 			p.SubscribeDeny = append(p.SubscribeDeny, family.deny)
+ 		}

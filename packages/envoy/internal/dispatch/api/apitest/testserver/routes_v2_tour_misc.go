@@ -160,6 +160,10 @@ func miscTourSteps() []TourStep {
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{} },
 		},
 		{
+			Method: http.MethodGet, Pattern: "/openapi", Internal: true, Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{} },
+		},
+		{
 			Method: http.MethodGet, Pattern: "/search-results", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"q": {"toured issue"}}),
 		},

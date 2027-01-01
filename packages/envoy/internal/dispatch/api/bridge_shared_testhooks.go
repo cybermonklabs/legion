@@ -144,7 +144,26 @@ func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failur
 
 var ReadClassRefusalsForTest = readClassRefusals
 
-var RegisterForTest = register
+// RegisterForTest is register. The relay of a server with no Deps.Notices, whose hub wakes it in a
+// process, is woken by an events.LogWaker of its own while it runs.
+func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *ServerForTest {
+	served := register(mux, lifetime, deps)
+	if deps.Notices != nil {
+		return served
+	}
+	relay := served.EventRelay
+	relay.WakesForTest(func(ctx context.Context) {
+		pool, err := deps.Store.Pool.EventWakes()
+		if err != nil {
+			slog.Error("dispatch: open the pool that wakes a test server's event stream relay", "error", err)
+			return
+		}
+		waker := events.NewLogWaker(pool)
+		waker.Readers = relay.Wake
+		waker.Run(ctx)
+	})
+	return served
+}
 
 var RegisterWithForTest = registerWith
 
@@ -454,6 +473,10 @@ func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestK
 
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
 
+var ServerReplayThroughForTest = func(s *server, arg0 apicontext.Context, arg1 int64, arg2 int64, arg3 time.Time, arg4 bool, arg5 int) ([]int64, int64, bool, error) {
+	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, arg0, arg1, arg2, arg3, arg4, arg5)
+}
+
 var ServerRequestReaderForTest = (*server).RequestReader
 
 var ServerRequestViewerForTest = (*server).RequestViewer
@@ -476,11 +499,15 @@ func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteI
 
 func ServerRouteIndexV2ForTest(v *server) []core.RouteIndexV2Entry { return v.RouteIndexV2 }
 
+func ServerMountedRoutesForTest(v *server) int {
+	return len(v.RouteIndex) + len(v.RouteIndexV2) + len(requestkit.ServedInternally(v.routes()))
+}
+
 var ServerRouteRowsForTest = (*server).routeRows
 
 var ServerRoutesForTest = (*server).routes
 
-var ServerRunKeywordSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
+var ServerRunKeywordSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound time.Duration) (searchkit.SearchPageForTest, error) {
 	return searchkit.Of(s.Server).RunKeywordSearch(ctx, parameters, bound)
 }
 
@@ -507,6 +534,8 @@ var ServerSettleRelayIntentForTest = func(s *server, arg0 apicontext.Context, ar
 var ServerSettleRequestKeyForTest = func(s *server, ctx apicontext.Context, r *apihttp.Request, claim apicore.RequestKeyClaim, answer *apicore.KeyedAnswer, settlement apicore.KeySettlement) {
 	apirequestkit.Of(s.Server).SettleRequestKey(ctx, r, claim, answer, settlement)
 }
+
+var ServerSinceHorizonForTest = (*server).SinceHorizon
 
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 

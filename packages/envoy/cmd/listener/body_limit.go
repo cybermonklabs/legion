@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/refusal"
 )
 
 const apiBodyLimit = 4 << 20
@@ -45,9 +46,9 @@ func decodeRegistrationBody(w http.ResponseWriter, r *http.Request, refusals *re
 	case 0:
 		return true
 	case http.StatusRequestEntityTooLarge:
-		refusals.writeError(w, r, refusedBodyTooLarge, status, message)
+		refusals.writeError(w, r, refusal.BodyTooLarge, status, message)
 	default:
-		refusals.writeError(w, r, refusedInvalidJSON, status, message)
+		refusals.writeError(w, r, refusal.InvalidJSON, status, message)
 	}
 	return false
 }

@@ -133,8 +133,6 @@ var ServerShapeComponentsReasonsForTest = func(s *server, arg0 *http.Request, ar
 	(&apiissues.Server{Server: s.Server}).ShapeComponentsReasons(arg0, arg1)
 }
 
-var ServerSinceHorizonForTest = (*server).SinceHorizon
-
 var ServerWriteIssueForTest = func(s *server, ctx context.Context, call core.IssueWriteCall) (issuekit.IssueWriteResult, error) {
 	return issuekit.Of(s.Server).WriteIssue(ctx, call)
 }

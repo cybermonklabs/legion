@@ -122,7 +122,7 @@ func (r *retroOutboxRig) claimOf(issue record.Issue, role claim.Role, state supe
 func (r *retroOutboxRig) claimOfSession(issue record.Issue, role claim.Role, state supervise.ClaimState, session string) (*supervise.Machine, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue.Key, role)
-	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: role,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: role,
 		Generation: 1, State: state, Session: session, SessionFile: sessionFileOf(session)})
 	if err != nil {
 		r.t.Fatalf("record the %s %s of %s: %v", state, role, issue.Key, err)
@@ -667,9 +667,9 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {
 		t.Fatalf("the lifecycle after the retro's start = %+v, want epoch 2 open under the workflow", lc)
 	}
-	if got := machine.Claim(); got.State == supervise.StateQueued || got.TreeEpoch != 2 || got.LastStartRow != startRow {
-		t.Fatalf("the implementer after the retro's start = %s in epoch %d with last start %d, want relaunched by row %d in epoch 2",
-			got.State, got.TreeEpoch, got.LastStartRow, startRow)
+	if got := machine.Claim(); got.State == supervise.StateQueued || got.OperatorTree || got.LastStartRow != startRow {
+		t.Fatalf("the implementer after the retro's start = %s (in the operator's tree %t) with last start %d, want relaunched by row %d in the workflow's tree",
+			got.State, got.OperatorTree, got.LastStartRow, startRow)
 	}
 	if got := r.provisioned.Load(); got != 1 {
 		t.Fatalf("the retro's start provisioned %d workspaces, want the one the linger removed, again", got)
@@ -686,9 +686,9 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("the implementer after the retro's end = %s, want retired", got)
 	}
-	if got := architect.Claim(); got.State == supervise.StateQueued || got.TreeEpoch != 2 || got.Pending == nil || !got.Pending.RetroWake() {
-		t.Fatalf("the architect after the finding's wake = %s in epoch %d holding %+v, want it relaunched in epoch 2 holding the wake's task",
-			got.State, got.TreeEpoch, got.Pending)
+	if got := architect.Claim(); got.State == supervise.StateQueued || got.OperatorTree || got.Pending == nil || !got.Pending.RetroWake() {
+		t.Fatalf("the architect after the finding's wake = %s (in the operator's tree %t) holding %+v, want it relaunched in the workflow's tree holding the wake's task",
+			got.State, got.OperatorTree, got.Pending)
 	}
 	relaunchedInSession(t, r.rt, architectToken, retroArchitectSession)
 	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {
