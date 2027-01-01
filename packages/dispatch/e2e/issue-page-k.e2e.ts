@@ -230,6 +230,10 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
       "Enter on Retry once the plan's blocks are read does not draw the timeline"
     ).toHaveAttribute("aria-pressed", "true");
     await expect(line, "the line saying the plan could not be loaded stays").toHaveCount(0);
+    await expect(
+      planBody(page).locator("[data-timeline-task]").first(),
+      "Enter on Retry once the plan's blocks are read does not put the focus on the timeline's first row"
+    ).toBeFocused();
   } finally {
     await page.unroute(BLOCKS_READ, refuse);
   }
@@ -258,7 +262,10 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       issuePage(page).getByRole("group", { exact: true, name: PRESET_NAMES.plan }),
       'the switch is not a group named "Plan"'
     ).toHaveCount(1);
-    await expectIssuePageDrawn(page);
+    await expect(
+      planBody(page).locator("section[data-timeline]"),
+      "the Plan view draws no timeline"
+    ).toBeVisible();
 
     const column = page.getByTestId("issue-column");
     const box = await boxOf(planBody(page), "the view's box at 1440 px");

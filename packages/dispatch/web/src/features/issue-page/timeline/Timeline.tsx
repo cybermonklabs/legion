@@ -82,7 +82,9 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
       onRetry={() => void read.refetch()}
       retrying={read.isFetching}
     />
-  ) : null;
+  ) : (
+    <div aria-busy="true" aria-label={TIMELINE_WORDS.tasks} role="tree" tabIndex={-1} />
+  );
 }
 
 const ZOOM_PARTS = [
@@ -333,14 +335,21 @@ function TimelineChart({
   const [focused, setFocused] = useState<string | undefined>(undefined);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [reveal, setReveal] = useState<string | undefined>(undefined);
+  const folds = useMemo(() => foldRuns(tasks), [tasks]);
+  const landFold =
+    land === undefined
+      ? undefined
+      : folds.find((row) => "tasks" in row && row.tasks.some((task) => task.key === land))?.key;
+  useLayoutEffect(() => {
+    if (landFold === undefined) return;
+    setOpened((held) => (held.has(landFold) ? held : new Set(held).add(landFold)));
+  }, [landFold]);
   const rows = useMemo(
     () =>
-      foldRuns(tasks).flatMap((row): readonly (TimelineTask | Fold)[] =>
-        "tasks" in row && (opened.has(row.key) || row.tasks.some((task) => task.key === land))
-          ? row.tasks
-          : [row]
+      folds.flatMap((row): readonly (TimelineTask | Fold)[] =>
+        "tasks" in row && (opened.has(row.key) || row.key === landFold) ? row.tasks : [row]
       ),
-    [land, opened, tasks]
+    [folds, landFold, opened]
   );
   const stop = [land, focused].find((key) => rows.some((row) => row.key === key)) ?? rows[0]?.key;
   const open = (key: string) => {

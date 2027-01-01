@@ -8,7 +8,7 @@ import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { EMPTY_STATE_LINES, PLAN_WORDS } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { TIMELINE_WORDS } from "../web/src/features/issue-page/timeline/timeline-words";
-import { pageGanttLink } from "../web/src/theme/classes";
+import { pageGanttLink, pageGanttNow, pageTimelinePullOpen } from "../web/src/theme/classes";
 import {
   baseUrl,
   createIssue,
@@ -408,6 +408,89 @@ test("the timeline reads hours against estimates, forecasts what is still expect
     await expect(timeline(page).locator("[data-timeline-due]")).toHaveText(
       TIMELINE_WORDS.due(day(11))
     );
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds two tasks, a run with a pull request and a due date they miss, and reads the
+// timeline once under forced colours.
+test("under forced colours runs, the now line and arrows are in the system's text colour, the bars that make the issue late in its highlight, and a pull request in its link colour", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLK", name: "Timeline forced colours" });
+  const { key } = await createIssue({ project: "TLK", title: "Draw in system colours" });
+  await seedPlan(key, [
+    { id: "t1", label: "Lay the rails", minutes: 600 },
+    { id: "t2", label: "Run the trains", minutes: 600, needs: ["t1"] },
+  ]);
+  await run(key, "t1", "implement", -2, null, { pull: 43, session: "g-implementer" });
+  await pullRequest({ issue: key, number: 43, opened: -1, title: "Lay the rails" });
+  await patchIssue(key, { due_date: RUN_DAY });
+
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    await openTimeline(page, key);
+    const late = TIMELINE_WORDS.makes_late("10h");
+    await expect(row(page, "t2").getByRole("img", { name: late })).toHaveCount(1);
+    await page.emulateMedia({ forcedColors: "active" });
+    const paint = await timeline(page).evaluate(
+      (section, { late, link, now, pull }) => {
+        const system = (colour: string) => {
+          const probe = document.createElement("span");
+          probe.style.color = colour;
+          document.body.append(probe);
+          const painted = getComputedStyle(probe).color;
+          probe.remove();
+          return painted;
+        };
+        const background = (selector: string) => {
+          const shape = section.querySelector(selector);
+          return shape === null ? null : getComputedStyle(shape).backgroundColor;
+        };
+        const arrow = section.querySelector(`svg path.${link}`);
+        return {
+          arrow: arrow === null ? null : getComputedStyle(arrow).stroke,
+          canvas: system("Canvas"),
+          canvasText: system("CanvasText"),
+          forced: matchMedia("(forced-colors: active)").matches,
+          highlight: system("Highlight"),
+          late: background(`[data-timeline-task="t2"] [role=img][aria-label="${late}"]`),
+          linkText: system("LinkText"),
+          now: background(`[data-timeline-task="t1"] [data-timeline-track] i.${now}`),
+          pull: background(`[data-timeline-task="t1"] i.${pull}`),
+          run: background('[data-timeline-task="t1"] [data-timeline-run]'),
+        };
+      },
+      {
+        late,
+        link: pageGanttLink,
+        now: pageGanttNow.split(" ")[0] ?? "",
+        pull: pageTimelinePullOpen.split(" ")[0] ?? "",
+      }
+    );
+    expect(paint.forced, "the page does not read forced colours").toBe(true);
+    expect(
+      [paint.canvasText, paint.highlight, paint.linkText],
+      "a system colour the timeline draws with is the colour of the page under it"
+    ).not.toContain(paint.canvas);
+    expect(
+      {
+        arrow: paint.arrow,
+        late: paint.late,
+        now: paint.now,
+        pull: paint.pull,
+        run: paint.run,
+      },
+      "under forced colours a run, the now line or an arrow is not in the system's text colour, the bar that makes the issue late is not in its highlight, or a pull request is not in its link colour"
+    ).toEqual({
+      arrow: paint.canvasText,
+      late: paint.highlight,
+      now: paint.canvasText,
+      pull: paint.linkText,
+      run: paint.canvasText,
+    });
+    await page.emulateMedia({ forcedColors: "none" });
   } finally {
     await context.close();
   }

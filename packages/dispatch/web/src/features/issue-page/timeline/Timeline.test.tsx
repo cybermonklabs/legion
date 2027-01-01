@@ -59,15 +59,8 @@ function IssueScope(): ReactNode {
   return null;
 }
 
-function renderTimeline(
-  read: IssueTimeline | undefined,
-  props: Omit<TimelineProps, "issueKey"> = {},
-  client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  })
-): RenderResult {
-  if (read !== undefined) client.setQueryData(issueTimelineQuery(TIMELINE_KEY).queryKey, read);
-  return render(
+function timelineTree(props: Omit<TimelineProps, "issueKey">, client: QueryClient): ReactNode {
+  return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <KeymapProvider>
@@ -77,6 +70,17 @@ function renderTimeline(
       </QueryClientProvider>
     </MemoryRouter>
   );
+}
+
+function renderTimeline(
+  read: IssueTimeline | undefined,
+  props: Omit<TimelineProps, "issueKey"> = {},
+  client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  })
+): RenderResult {
+  if (read !== undefined) client.setQueryData(issueTimelineQuery(TIMELINE_KEY).queryKey, read);
+  return render(timelineTree(props, client));
 }
 
 function day(at: number): string {
@@ -536,7 +540,9 @@ test("a row the caller lands on is handed to it, and a row that is not drawn is 
   const read = timelineRead([timelineTask("t1"), timelineTask("t2")]);
   const view = renderTimeline(read, { land: "t2", onLand: landed });
   try {
-    expect(landed.mock.calls).toEqual([[rowOf(view, "t2"), "t2"]]);
+    expect(landed.mock.calls.map(([row, key]) => [row === rowOf(view, "t2"), key])).toEqual([
+      [true, "t2"],
+    ]);
   } finally {
     view.unmount();
   }
@@ -547,6 +553,45 @@ test("a row the caller lands on is handed to it, and a row that is not drawn is 
     expect(landed).not.toHaveBeenCalled();
   } finally {
     hidden.unmount();
+  }
+});
+
+test("a row the caller lands on inside a fold opens the fold, which stays open once the landing is over", () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const keys = ["a", "b", "c", "d", "e", "f"];
+  const read = timelineRead(keys.map((key) => timelineTask(key, { estimate_minutes: null })));
+  const landed = mock((row: HTMLElement, _key: string) => row.focus());
+  const view = renderTimeline(read, { land: "c", onLand: landed }, client);
+  try {
+    expect(
+      landed.mock.calls.map(([row, key]) => [row.getAttribute("data-timeline-task"), key])
+    ).toEqual([["c", "c"]]);
+    view.rerender(timelineTree({ onLand: landed }, client));
+    expect(
+      [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+        row.getAttribute("data-timeline-task")
+      )
+    ).toEqual(keys);
+    expect(focusedRow()).toBe("c");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("while its read runs the timeline draws an empty busy tree that can hold the focus", () => {
+  const read = spyOn(api, "getIssueTimeline").mockReturnValue(new Promise<never>(() => {}));
+  const view = renderTimeline(undefined);
+  try {
+    const tree = view.container.querySelector<HTMLElement>('[role="tree"]');
+    expect(tree?.getAttribute("aria-busy")).toBe("true");
+    expect(tree?.getAttribute("aria-label")).toBe(TIMELINE_WORDS.tasks);
+    act(() => tree?.focus());
+    expect(document.activeElement).toBe(tree);
+  } finally {
+    view.unmount();
+    read.mockRestore();
   }
 });
 
@@ -1646,12 +1691,16 @@ function withHeadWidth<T>(width: number, run: () => T): T {
 }
 
 test("Now always shows, and the due label stands at its own flag on a side clear of Now, a line higher when neither side has room", () => {
-  const spotOf = (dueDate: string, width: number) =>
+  const spotOf = (dueDate: string, width: number, long = false) =>
     withHeadWidth(width, () => {
       const view = renderTimeline(
-        timelineRead([timelineTask("a", { runs: [timelineRun("implement", -40, -39)] })], {
-          due_date: dueDate,
-        })
+        timelineRead(
+          [
+            timelineTask("a", { runs: [timelineRun("implement", -40, -39)] }),
+            ...(long ? [timelineTask("b", { estimate_minutes: 100 * 60 })] : []),
+          ],
+          { due_date: dueDate }
+        )
       );
       try {
         const label = view.container.querySelector("[data-timeline-due]");
@@ -1667,7 +1716,11 @@ test("Now always shows, and the due label stands at its own flag on a side clear
     });
   const near = new Date(TIMELINE_NOW + 2 * HOUR).toLocaleDateString("en-CA");
   const far = new Date(TIMELINE_NOW + 50 * HOUR).toLocaleDateString("en-CA");
+  const yesterday = new Date(TIMELINE_NOW - 24 * HOUR).toLocaleDateString("en-CA");
   expect(spotOf(far, 1000)).toEqual({ head: false, left: true, now: "Now", raised: false });
+  expect(spotOf(yesterday, 1000)).toMatchObject({ left: true, raised: false });
+  expect(spotOf(yesterday, 1000, true)).toMatchObject({ left: false, raised: false });
+  expect(spotOf(yesterday, 600, true)).toMatchObject({ left: true, raised: false });
   expect(spotOf(near, 1000)).toMatchObject({ head: true, now: "Now", raised: true });
   expect(spotOf(near, 390)).toMatchObject({ now: "Now", raised: true });
 });
@@ -1820,7 +1873,7 @@ test("without page keys Tab does not enter the rows and j moves only while focus
     await user.keyboard("j");
     expect(focusedRow()).toBeNull();
     await user.tab();
-    expect(focusedRow()).not.toBe("a");
+    expect(focusedRow()).toBeNull();
   } finally {
     view.unmount();
   }

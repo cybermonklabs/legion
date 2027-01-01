@@ -19,6 +19,7 @@ import {
   mostAtOnce,
   needArrows,
   openNeeds,
+  outputColumns,
   outputTimes,
   pullRequestMarks,
   runLanes,
@@ -29,6 +30,7 @@ import {
   taskTimes,
   timeWindow,
   undatedTasks,
+  waitsFor,
 } from "./timeline-arithmetic";
 import {
   hoursFromNow,
@@ -317,6 +319,54 @@ test("a task the limit held up leads the late chain back to the task whose end f
     ["w", { from: at(2), to: at(5) }],
   ]);
   expect([...lateChain(tasks, planned, at(3), NOW)]).toEqual(["w", "x"]);
+});
+
+test("the late chain stops at a task that starts now and at a task under way that waits for a place, and takes in no task whose end is that start", () => {
+  const tasks = [
+    timelineTask("over", { runs: [timelineRun("implement", -3, null)] }),
+    timelineTask("last"),
+  ];
+  const planned = new Map([
+    ["over", { from: at(0), to: at(0) }],
+    ["last", { from: at(0), to: at(5) }],
+  ]);
+  expect([...lateChain(tasks, planned, at(2), NOW)]).toEqual(["last"]);
+  const quiet = [
+    timelineTask("t", { runs: [timelineRun("implement", -1, null)] }),
+    timelineTask("q", { runs: [timelineRun("implement", -3, -2)] }),
+  ];
+  const held = new Map([
+    ["t", { from: at(0), to: at(3) }],
+    ["q", { from: at(3), to: at(5) }],
+  ]);
+  expect([...lateChain(quiet, held, at(4), NOW)]).toEqual(["q"]);
+});
+
+test("a task that has not started waits for the need that ends last, a need with no bar ending after every other, and counts the rest", () => {
+  const tasks = [
+    timelineTask("p"),
+    timelineTask("q"),
+    timelineTask("u", { estimate_minutes: null }),
+    timelineTask("done", { done_at: hoursFromNow(-1) }),
+    timelineTask("v", { needs: ["p", "q"] }),
+    timelineTask("w", { needs: ["q", "u", "p"] }),
+    timelineTask("x", { done_at: hoursFromNow(-1), needs: ["p"] }),
+    timelineTask("y", { needs: ["p"], runs: [timelineRun("implement", -1, null)] }),
+    timelineTask("z", { needs: ["z", "p", "done", "gone", "p"] }),
+    timelineTask("after", { needs: ["u"] }),
+  ];
+  const planned = new Map([
+    ["p", { from: at(0), to: at(2) }],
+    ["q", { from: at(0), to: at(4) }],
+    ["v", { from: at(4), to: at(5) }],
+    ["z", { from: at(2), to: at(3) }],
+  ]);
+  expect(Object.fromEntries(waitsFor(tasks, planned))).toEqual({
+    after: { more: 0, need: "u" },
+    v: { more: 1, need: "q" },
+    w: { more: 2, need: "u" },
+    z: { more: 0, need: "p" },
+  });
 });
 
 test("runs that overlap share the row's height in lanes, and runs that only touch keep the whole height", () => {
@@ -695,4 +745,34 @@ test("more than five never-started tasks with no estimate in a row fold into one
     "l",
     "m",
   ]);
+});
+
+test("outputs turn into columns only when more than twenty of them would touch, each column counting what merged, opened and was written in its stretch", () => {
+  const room = 1000;
+  const touching = (count: number) =>
+    Array.from({ length: count }, (_unused, index) =>
+      timelineDocument(`d${index}.md`, -10 + index * 0.01)
+    );
+  expect(outputColumns(touching(20), at(-20), at(0), room)).toBeUndefined();
+  const columns = outputColumns(
+    [
+      ...touching(21),
+      pullRequest(1, {
+        merged_at: hoursFromNow(-10),
+        opened_at: hoursFromNow(-12),
+        state: "merged",
+      }),
+    ],
+    at(-20),
+    at(0),
+    room
+  );
+  expect(columns?.reduce((sum, column) => sum + column.documents, 0)).toBe(21);
+  expect(columns?.reduce((sum, column) => sum + column.merged, 0)).toBe(1);
+  expect(columns?.reduce((sum, column) => sum + column.opened, 0)).toBe(1);
+  const spread = Array.from({ length: 30 }, (_unused, index) =>
+    timelineDocument(`s${index}.md`, -19 + index * 0.6)
+  );
+  expect(outputColumns(spread, at(-20), at(0), room)).toBeUndefined();
+  expect(outputColumns(touching(30), at(-20), at(0), 0)).toBeUndefined();
 });
