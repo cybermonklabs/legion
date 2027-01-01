@@ -246,3 +246,31 @@ func TestCarryAcrossDoclessWholeBlocks(t *testing.T) {
 		"pkg/model/model_tasks.go": "package model\n\nvar (\n\tB = 2\n)\n\n// The task codes.\nvar (\n\tE = 5\n\tF = 6\n)\n",
 	})
 }
+
+func TestCarryGivesEachPartTheBuildConstraintOfTheBranch(t *testing.T) {
+	t.Parallel()
+	const (
+		ask   = "// Ask is one ask.\ntype Ask struct {\n\tTitle string\n}\n"
+		task  = "// Task is one task.\ntype Task struct {\n\tName string\n}\n"
+		added = "// Room is one room.\ntype Room struct {\n\tName string\n}\n"
+		src   = "//go:build !plan9\n\npackage model\n\n" + ask + "\n" + task
+	)
+	dir := testrepo.Init(t, map[string]string{modelFile: src})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	testrepo.Commit(t, dir, map[string]string{modelFile: src + "\n" + added}, nil, "main adds a declaration")
+	commitMove(t, dir, "model_asks.go Ask\nmodel_tasks.go Task\nmodel_rooms.go Room\n")
+
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, dir, map[string]string{
+		modelFile: strings.Replace(src, "//go:build !plan9\n", "//go:build !plan9 && !js\n", 1),
+	}, nil, "the branch changes the build constraint")
+
+	testrepo.Contains(t, "the carry's report", carryClean(t, dir), "legion-carry: MERGED WHOLE [clean]: map "+moveID+": "+modelFile+": base lines 1-13\n")
+	const header = "//go:build !plan9 && !js\n\npackage model\n\n"
+	carried(t, dir, map[string]string{
+		modelFile:                  header + "//carry:part model_asks.go\n\n//carry:part model_tasks.go\n\n//carry:part model_rooms.go\n",
+		"pkg/model/model_asks.go":  header + ask,
+		"pkg/model/model_tasks.go": header + task,
+		"pkg/model/model_rooms.go": header + added,
+	})
+}

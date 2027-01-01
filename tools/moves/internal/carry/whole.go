@@ -107,20 +107,11 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 		return nil, fmt.Sprintf("the target holds %s as a %s, not a file", files[i].Path, files[i].Type), nil
 	}
 	slices.SortFunc(files, func(a, b gitx.Entry) int { return strings.Compare(a.Path, b.Path) })
-	oids := []string{upstream[skeleton].OID, baseJoined.OID, branchJoined.OID}
-	for _, e := range files {
-		oids = append(oids, e.OID)
-	}
-	blobs, err := r.Blobs(ctx, oids)
+	blobs, err := r.Blobs(ctx, []string{baseJoined.OID, branchJoined.OID})
 	if err != nil {
 		return nil, "", err
 	}
-	records := make([]transform.Record, 0, len(files)+1)
-	for _, e := range files {
-		records = append(records, transform.Record{Path: e.Path, Content: blobs[e.OID]})
-	}
-	records = append(records, transform.Record{Path: shared, Content: blobs[upstream[skeleton].OID]})
-	content, starts, err := transform.Join(ctx, r, m.Manifest, records)
+	content, starts, err := joinEntries(ctx, r, m, upstream[skeleton], files)
 	var failed *transform.JoinFailure
 	if errors.As(err, &failed) {
 		return nil, "the target does not join: " + oneLine(failed.Reason), nil
@@ -140,8 +131,14 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 	branch := wholeFile{Joined: branchJoined, content: blobs[branchJoined.OID]}
 
 	lo, hi, decided, err := boundaryRun(ctx, r, base, target, branch)
-	if err != nil || !decided {
+	if err != nil {
 		return nil, "", err
+	}
+	if !decided {
+		if joins, err := mergedPartsJoin(ctx, r, m, merged); err != nil || joins {
+			return nil, "", err
+		}
+		lo, hi = 1, transform.LineCount(base.content)
 	}
 	if reason, err := splitsBack(ctx, r, m, target, upstream[skeleton], files); err != nil || reason != "" {
 		return nil, reason, err
@@ -151,6 +148,45 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 		return nil, reason, err
 	}
 	return &wholeMerge{result: result, lo: lo, hi: hi, conflict: conflict}, "", nil
+}
+
+func joinEntries(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, skeleton gitx.Entry, files []gitx.Entry) ([]byte, []transform.EntryStart, error) {
+	oids := []string{skeleton.OID}
+	for _, e := range files {
+		oids = append(oids, e.OID)
+	}
+	blobs, err := r.Blobs(ctx, oids)
+	if err != nil {
+		return nil, nil, err
+	}
+	records := make([]transform.Record, 0, len(files)+1)
+	for _, e := range files {
+		records = append(records, transform.Record{Path: e.Path, Content: blobs[e.OID]})
+	}
+	records = append(records, transform.Record{Path: skeleton.Path, Content: blobs[skeleton.OID]})
+	return transform.Join(ctx, r, m.Manifest, records)
+}
+
+func mergedPartsJoin(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, merged gitx.MergeResult) (bool, error) {
+	conflicted, err := manifest.Select(ctx, r, m.Destinations, merged.Conflicted)
+	if err != nil || len(conflicted) > 0 || slices.Contains(merged.Conflicted, m.Sources[0]) {
+		return true, err
+	}
+	held, err := r.LsTree(ctx, merged.Tree)
+	if err != nil {
+		return false, err
+	}
+	skeleton, files, err := transform.MapEntries(ctx, r, held, m.Manifest)
+	if err != nil || skeleton < 0 || slices.ContainsFunc(append(files, held[skeleton]), func(e gitx.Entry) bool { return e.Type != "blob" }) {
+		return true, err
+	}
+	slices.SortFunc(files, func(a, b gitx.Entry) int { return strings.Compare(a.Path, b.Path) })
+	_, _, err = joinEntries(ctx, r, m, held[skeleton], files)
+	var failed *transform.JoinFailure
+	if errors.As(err, &failed) {
+		return false, nil
+	}
+	return true, err
 }
 
 func writesInto(ctx context.Context, r *gitx.Repo, later manifest.Loaded, destinations, paths []string) (bool, error) {
