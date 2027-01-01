@@ -97,8 +97,9 @@ type AskThreadPage struct {
 	Remaining int            `json:"remaining"`
 }
 
-// ListOfIssue lists the asks on an issue, or a page of them by their threads, on /api/v1.
-func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request) {
+// ListOfIssue lists the asks on an issue, or a page of them by their threads, on /api/v1. held
+// refuses an issue that the caller may not see.
+func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request, held asking.Held) {
 	if err := apiform.RefuseThreadPageAtCut(r); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -143,6 +144,7 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Answer(w, http.StatusOK, answer)
 		return
 	}
+	shape.held = held
 	list := asks.OfIssue(key, state, nil)
 	if len(document) == 1 {
 		list, err = h.Asks.Reads.AboutDocument(r.Context(), key, document[0], state, len(open) == 1)
@@ -171,13 +173,14 @@ func ListState(r *http.Request) (string, error) {
 
 type rowShape struct {
 	who            model.Actor
+	held           asking.Held
 	threads, trees bool
 }
 
 func (h *Routes) rows(ctx context.Context, list asks.Case, shape rowShape) ([]displaymodel.IssueAskRow, error) {
 	at := asof.ElementsOf("")
 	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: shape.who}, list, asking.Showing{
-		Threads: shape.threads, Answers: true, Trees: shape.trees,
+		Held: shape.held, Threads: shape.threads, Answers: true, Trees: shape.trees,
 		AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" },
 	})
 	if err != nil {
@@ -228,7 +231,7 @@ func (h *Routes) ListOfOwner(w http.ResponseWriter, r *http.Request, owner Owner
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := h.rows(r.Context(), asks.OfOwner(owner.IssueKey, owner.ArtifactID, state, nil), rowShape{who: caller.Actor, trees: texttrees.Wanted(r)})
+	rows, err := h.rows(r.Context(), asks.OfOwner(owner.IssueKey, owner.ArtifactID, state, nil), rowShape{who: caller.Actor, held: owner.Held, trees: texttrees.Wanted(r)})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

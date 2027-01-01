@@ -14,14 +14,14 @@ import (
 )
 
 // Held queues the refusal of the issue or the document that a request names, where it is not there or
-// its caller may not see it.
-type Held func(b *store.ReadBatch) error
+// its caller may not see it. seen is given what the caller may see by the same snapshot.
+type Held func(b *store.ReadBatch, seen func(model.Viewer)) error
 
 // Check refuses what held refuses, in a round trip of its own, for a request that has another rule to
 // check before it reads the asks.
 func (a *Asks) Check(ctx context.Context, held Held) error {
 	alone := &store.ReadBatch{}
-	if err := held(alone); err != nil {
+	if err := held(alone, func(model.Viewer) {}); err != nil {
 		return err
 	}
 	return a.Reads.Send(ctx, alone)
@@ -83,8 +83,9 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 	if first == nil {
 		first = &store.ReadBatch{}
 	}
+	var seen *model.Viewer
 	if show.Held != nil {
-		if err := show.Held(first); err != nil {
+		if err := show.Held(first, func(viewer model.Viewer) { seen = &viewer }); err != nil {
 			return Shown{}, err
 		}
 	}
@@ -106,6 +107,9 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 	})
 	if err != nil {
 		return Shown{}, err
+	}
+	if shown.Viewer == nil {
+		shown.Viewer = seen
 	}
 	if shown.Viewer != nil {
 		access.KeepReader(ctx, *shown.Viewer)

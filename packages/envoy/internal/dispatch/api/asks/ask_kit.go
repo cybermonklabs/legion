@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -240,8 +242,20 @@ func (s *Server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, poi
 
 func (s *Server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	owner := s.askIssue(r)
-	owner.Held = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
+	owner.Held = func(b *pgx.Batch, seen func(model.Viewer)) error {
+		key := r.PathValue("key")
+		if access.HidesIssue(r.Context(), key) {
+			return core.IssueNotFoundV2(key)
+		}
+		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathIssueForAPI, r, core.IssueNotFoundV2(key), seen)
+	}
 	s.AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+}
+
+func (s *Server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
+	s.AskRoutes().ListOfIssue(w, r, func(b *pgx.Batch, seen func(model.Viewer)) error {
+		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathIssueForAPI, r, nil, seen)
+	})
 }
 
 func (s *Server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {

@@ -479,8 +479,6 @@ type IssueCloseRecordForTest = IssueCloseRecord
 
 type IssueDesignGateForTest = IssueDesignGate
 
-const IssueHeldQueryForTest = IssueHeldQuery
-
 var IssueOwnerForTest = IssueOwner
 
 var JsonBodyLimitForTest = jsonBodyLimit
@@ -979,6 +977,10 @@ const SideQuestionWaitForTest = SideQuestionWait
 const SightFilteredForTest = SightFilteredForAPI
 
 var SightIssueStatementForTest = sightIssueStatement
+
+var SightIssueNowStatementForTest = sightIssueNowStatement
+
+var SightArtifactNowStatementForTest = sightArtifactNowStatement
 
 const SightOpenOnlyForTest = SightOpenOnlyForAPI
 

@@ -129,6 +129,51 @@ func TestAnAgentsDeliveryRankHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testi
 	apitest.AssertRankRouteRefusal(t, lost, http.StatusNotFound, "PROJECT_NOT_FOUND")
 }
 
+// A list of an issue's or of a document's questions holds it to the grants of the snapshot that the
+// list reads: a reader who loses the project between the sight gate's read of what it sees and that
+// snapshot gets no question, and the refusal that the gate gives to their next request.
+func TestAListOfQuestionsHoldsItsOwnerToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, list := range []string{"/api/v1/issues/", "/api/v2/issues/", "/api/v1/artifacts/", "/api/v2/artifacts/"} {
+		t.Run(list, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			owner := rig.Issue(t, apitest.PrivateTestProject, "Asked for beside the revoke", nil)
+			if strings.HasSuffix(list, "/artifacts/") {
+				written := rig.AsPerson(t, http.MethodPost, "/api/v1/projects/"+apitest.PrivateTestProject+"/artifacts",
+					map[string]any{"name": "design.md", "content": "# Design\n"})
+				apitest.RequireTaken(t, "a document of "+apitest.PrivateTestProject, written, http.StatusCreated)
+				owner = apitest.DecodeBody[struct {
+					Artifact model.Artifact `json:"artifact"`
+				}](t, written).Artifact.ID
+			}
+			path := list + owner + "/asks"
+			hook.Act = func() {
+				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+				const question = "Which vault is asked about after the revoke?"
+				apitest.RequireTaken(t, "a question after the revoke", rig.AsPerson(t, http.MethodPost, path, map[string]any{"question": question}), http.StatusCreated)
+			}
+			read := func() *httptest.ResponseRecorder {
+				return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+			}
+			hook.Armed.Store(true)
+			answer := read()
+			if !hook.Ran.Load() {
+				t.Fatalf("%s read nothing of what its caller sees, so the grants did not change: %d %s", path, answer.Code, answer.Body)
+			}
+			if next := read(); next.Code != http.StatusNotFound || answer.Code != next.Code || answer.Body.String() != next.Body.String() {
+				t.Errorf("%s as %s, who lost %s before its snapshot: %d %s, want what the next read answers, 404: %d %s",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, answer.Code, answer.Body, next.Code, next.Body)
+			}
+			if control := rig.AsPerson(t, http.MethodGet, path, nil); control.Code != http.StatusOK || !strings.Contains(control.Body.String(), "Which vault") {
+				t.Fatalf("control: %s as %s, who reads %s: %d %s, want the question", path, apitest.BrokerTestPerson, apitest.PrivateTestProject, control.Code, control.Body)
+			}
+		})
+	}
+}
+
 // A read of a project's controller holds the project to the grants of the snapshot it reads the
 // binding in: the reader loses the project between the sight gate's read of what it sees and that
 // snapshot, and the binding written after is not answered; the project answers as one that does
