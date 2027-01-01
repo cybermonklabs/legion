@@ -396,7 +396,7 @@ controls stay in reach.
 **Details** opens the issue's other properties, each a name and a value with the control that
 changes it. It stays open or closed as you left it, on every issue, in this browser:
 
-- **Advances**: the priorities the issue serves.
+- **Advances**: the priorities the issue serves. A limited member sees none.
 - **Opened by**: who opened the issue.
 - **Message route**: where new asks, comments and messages on the issue go, with a line under it
   that says what the route is for.

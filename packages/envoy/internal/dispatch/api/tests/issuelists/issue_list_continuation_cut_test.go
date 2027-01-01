@@ -24,7 +24,7 @@ import (
 // TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut holds the stored key
 // statement of a continued first page with pinned=true and with route_status, which a list without
 // continuation=true reads by walking the parent chains, to that list and to the Go oracle, over
-// cutChains and for its two restricted readers. In each list the test first requires what tells the
+// cutChains and for its two readers who miss a project. In each list the test first requires what tells the
 // two readings apart: for advances=, an issue the reader may read that the reader who sees every
 // project reads otherwise, and for priority=, an issue whose priority comes from an issue above it
 // that the reader may not read. The pins and the routes each leave out issues that the filter keeps,
