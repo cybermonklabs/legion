@@ -40,7 +40,6 @@ go_library(
         "capability_check.go",
         "capability_command_call.go",
         "capability_judge.go",
-        "capability_judges_comments.go",
         "capability_judges_issues.go",
         "capability_judges_messages.go",
         "capability_steps.go",
