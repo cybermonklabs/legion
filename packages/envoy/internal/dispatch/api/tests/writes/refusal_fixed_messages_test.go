@@ -102,7 +102,7 @@ func brokerAnswerOf(call access.BrokerCallForTest, code apicode.Code) (status in
 		return http.StatusNotFound, apicode.NotFound.Name(), true
 	}
 	if slices.ContainsFunc(call.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == code }) {
-		return code.Status(), code.Name(), true
+		return code.Status(), access.BrokerNameForTest(code), true
 	}
 	for _, account := range access.BrokerAccountRefusalsForTest {
 		if account.Refusal.Code == code {
@@ -260,19 +260,20 @@ type brokerRelayRequest struct {
 var brokerRelayRequests = []brokerRelayRequest{
 	{"GET /api/v1/credential-grants", "/api/v1/credential-grants?approver=me", nil, access.BrokerGrantsCallForTest},
 	{"POST /api/v1/credential-grants/{id}/revoke", "/api/v1/credential-grants/" + brokerFixedGrant + "/revoke", nil, access.BrokerRevokeGrantCallForTest},
-	{"GET /api/v1/credential-requests", "/api/v1/credential-requests?approver=me", nil, access.BrokerPendingCallForTest},
+	{"GET /api/v1/credential-requests", "/api/v1/credential-requests?approver=me", nil, access.BrokerWholePendingCallForTest},
 	{"POST /api/v1/credential-requests/machine-lookup", "/api/v1/credential-requests/machine-lookup", map[string]any{"code": brokerFixedMachineCode}, access.BrokerLookupCallForTest},
 	{"POST /api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/" + brokerFixedRecord + "/approve", nil, access.BrokerDecisionCallForTest},
 	{"POST /api/v1/credential-requests/{id}/deny", "/api/v1/credential-requests/" + brokerFixedRecord + "/deny", nil, access.BrokerDecisionCallForTest},
 	{"POST /api/v1/credential-requests/{id}/dismiss", "/api/v1/credential-requests/" + brokerFixedRecord + "/dismiss", nil, access.BrokerDismissalCallForTest},
 	{"GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, access.BrokerGrantsCallForTest},
 	{"DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/" + brokerFixedGrant, nil, access.BrokerRevokeGrantCallForTest},
-	{"GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerPendingCallForTest},
+	{"GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerWholePendingCallForTest},
 	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "approved"}, access.BrokerDecisionCallForTest},
 	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "dismissed"}, access.BrokerDismissalCallForTest},
 	{"POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": brokerFixedMachineCode}, access.BrokerLookupCallForTest},
 	{"GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
 	{"DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/" + brokerFixedLogin, nil, access.BrokerRevokeMachineLoginCallForTest},
+	{"GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests", nil, access.BrokerPendingCallForTest},
 	{"GET /api/v2/me/signins", "/api/v2/me/signins", nil, access.BrokerSignInsCallForTest},
 	{"DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/" + brokerFixedSignIn, nil, access.BrokerRevokeSignInCallForTest},
 }
@@ -310,6 +311,7 @@ var brokerFixedWords = map[apicode.Code]string{
 	apicode.MemberKindUncheckable:     "whether Dispatch calls alice a restricted member cannot be read: the broker could not ask Dispatch",
 	apicode.NoSuchCode:                "no pending machine login has this code",
 	apicode.NotApprover:               "only the grant's approver or the person its session acts for may revoke it",
+	apicode.PageTokenInvalid:          "after is not the next_after of a page this broker answered",
 	apicode.PersonRequired:            "person is required",
 	apicode.ProjectAccessUnavailable:  "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers",
 	apicode.RecordIDInput:             "record ids are lowercase-hex sha256 hashes",

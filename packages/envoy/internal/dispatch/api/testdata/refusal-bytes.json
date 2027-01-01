@@ -1721,6 +1721,16 @@
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_such_code\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"no pending machine login has this code\",\"code\":\"NO_SUCH_CODE\",\"error\":\"no pending machine login has this code\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
   },
+  "v2/broker-fixed/PAGE_TOKEN_INVALID": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#page_token_invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"page_token names no page of this list: follow next as the page before it answered it, or read the list again from its first page\",\"code\":\"PAGE_TOKEN_INVALID\",\"error\":\"page_token names no page of this list: follow next as the page before it answered it, or read the list again from its first page\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
   "v2/broker-fixed/PERSON_REQUIRED": {
     "status": 400,
     "content_type": "application/problem+json",

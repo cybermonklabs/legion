@@ -149,6 +149,10 @@ var (
 	}
 )
 
+// brokerWholePendingCall is brokerPendingCall of a caller that asks for the whole list, so the broker has no
+// page of theirs to refuse.
+var brokerWholePendingCall = brokerPendingCall.Without(apicode.PageTokenInvalid)
+
 var brokerCalls = []BrokerCall{
 	brokerGrantsCall, brokerRevokeGrantCall, brokerPendingCall, brokerPendingCountCall, brokerDecisionCall, brokerDismissalCall,
 	BrokerLookupCall, brokerMachineLoginsCall, brokerRevokeMachineLoginCall, brokerSignInsCall, brokerRevokeSignInCall,
@@ -241,7 +245,7 @@ func (s *Server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 		return
 	}
 	answer, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID))
-	WriteBrokerPage(s.Server, w, r, answer, err, brokerPendingCall, func(list cipherwire.PendingResponse) []cipherwire.PendingEntry { return list.Pending })
+	WriteBrokerPage(s.Server, w, r, answer, err, brokerWholePendingCall, func(list cipherwire.PendingResponse) []cipherwire.PendingEntry { return list.Pending })
 }
 
 func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Request) {

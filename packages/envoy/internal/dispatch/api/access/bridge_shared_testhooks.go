@@ -30,6 +30,8 @@ var BrokerPendingCallForTest = brokerPendingCall
 
 var BrokerPendingCountCallForTest = brokerPendingCountCall
 
+var BrokerWholePendingCallForTest = brokerWholePendingCall
+
 var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
 
 var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall

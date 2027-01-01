@@ -4,13 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/cipherwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	pendingCall := brokerPendingCall.Without(apicode.PageTokenInvalid)
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/credential-requests", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
@@ -23,8 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: routing.KindCollection, Key: "{id}",
 		Query:       BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PendingEntry]{}, Refusals: BrokerRefusalAnswers(pendingCall)},
-		Refusals:    core.ListRefusals(BrokerRefusals(nil, pendingCall)...),
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PendingEntry]{}, Refusals: BrokerRefusalAnswers(brokerWholePendingCall)},
+		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerWholePendingCall)...),
 		RefusalForm: routing.RefusalProblem,
 	}
 })
