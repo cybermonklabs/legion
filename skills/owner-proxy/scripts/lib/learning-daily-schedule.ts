@@ -24,9 +24,9 @@ import {
 } from "./learning-daily-history-read.ts";
 import { dailyPublications } from "./learning-daily-publication.ts";
 import {
-  afterLearningSendMargin,
   type LearningSendAttempt,
   learningSendWriter,
+  outsideLearningSendWindows,
 } from "./learning-daily-write-recovery.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import { type Ledger, stopIsCurrent } from "./ledger.ts";
@@ -117,7 +117,7 @@ export function possibleDailyAsk(candidates: readonly DailyAskCandidate[]) {
             const writer = learningSendWriter(attempts, native.author);
             if (writer === "own") return true;
             if (writer === "independent") return false;
-            return !afterLearningSendMargin(attempts, native.created_at);
+            return !outsideLearningSendWindows(attempts, native.created_at);
           });
         },
         () => true

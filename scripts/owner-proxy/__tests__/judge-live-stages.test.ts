@@ -1678,6 +1678,15 @@ parentPort.postMessage(JSON.stringify(outcome) + "\\n");
       },
     },
     {
+      name: "the latest hand-back is unreadable and the card was created an hour after the send",
+      createdAt: "2026-01-01T23:58:40.000Z",
+      record: {
+        author: { kind: "user", id: "maintainer@example.test", proven: true },
+        sentAt: "2026-01-01T22:58:40.000Z",
+        unreadableHandBack: true,
+      },
+    },
+    {
       name: "an unreadable writer on an earlier request stays held",
       createdAt: "2026-01-01T23:59:40.000Z",
       record: { hold: "uncertain" },

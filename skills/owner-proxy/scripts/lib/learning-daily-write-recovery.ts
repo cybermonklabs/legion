@@ -73,6 +73,21 @@ export function afterLearningSendMargin(
   });
 }
 
+export function outsideLearningSendWindows(
+  attempts: readonly LearningSendAttempt[],
+  createdAt: unknown
+) {
+  const created = requestMicros(createdAt);
+  if (created === undefined || !attempts.length) return false;
+  return attempts.every(({ at }) => {
+    const sent = requestMicros(at);
+    return (
+      sent !== undefined &&
+      (created < sent - learningSendMarginMicros || created > sent + learningSendMarginMicros)
+    );
+  });
+}
+
 export async function recordDailyWriteAttempt(
   write: LearningDispatchCreate,
   attempts: readonly ProxyEntry[],

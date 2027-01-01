@@ -130,19 +130,18 @@ export async function unresolvedDailyApprovalOwnership(
     if (ask.kind !== "approval" || ask.issue_key !== null || ask.artifact_id !== pending.artifact)
       return "uncertain";
 
+    const unverifiedOwnership = afterLearningSendMargin(pending.attempts, ask.created_at)
+      ? "independent"
+      : "uncertain";
     const opening = projectedApprovalRequest(envelope, ask.created_at);
-    if (!opening) {
-      const originalWriter = learningSendWriter(pending.attempts, ask.author);
-      return originalWriter !== "own" &&
-        originalWriter !== "uncertain" &&
-        afterLearningSendMargin(pending.attempts, ask.created_at, failure)
-        ? "independent"
-        : "uncertain";
-    }
+    if (!opening) return unverifiedOwnership;
 
     const page = await getDailyFact(
       `/api/v1/artifacts/${pending.artifact}/events?after=${opening.request_seq - 1}&order=asc&limit=1`
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof WakeDeadlineExceeded) throw error;
+      return null;
+    });
     const event = Array.isArray(page) && page.length === 1 ? asObject(page[0]) : null;
     const payload = asObject(event?.payload);
     if (
@@ -157,7 +156,7 @@ export async function unresolvedDailyApprovalOwnership(
       payload.issue_key !== null ||
       !sameRequestArrival(event.created_at, opening.arrived)
     )
-      return "uncertain";
+      return unverifiedOwnership;
     return (
       learningSendWriter(pending.attempts, event.actor) ??
       (afterLearningSendMargin(pending.attempts, event.created_at, failure)

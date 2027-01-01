@@ -463,6 +463,7 @@ test.each([eventHead(root), eventPage(root, 2)])(
     const failureAt = `${day}T00:12:00.000001Z`;
     const betweenAt = `${day}T00:12:00.000002Z`;
     const lastSendAt = `${day}T00:12:00.000003Z`;
+    const hourLaterAt = `${day}T01:12:00.000003Z`;
     const withinMargin = `${day}T00:27:40.000003Z`;
     const laterAt = `${day}T00:27:40.000004Z`;
     const possible = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000001`;
@@ -483,6 +484,13 @@ test.each([eventHead(root), eventPage(root, 2)])(
         unreadable: true,
         held: true,
       },
+      {
+        at: hourLaterAt,
+        createdAt: hourLaterAt,
+        actor: requester,
+        unreadable: true,
+        held: false,
+      },
       { at: withinMargin, held: true },
       { at: laterAt, held: false },
       { at: betweenAt, actor: requester, held: false },
@@ -492,7 +500,7 @@ test.each([eventHead(root), eventPage(root, 2)])(
       ref: `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-${String(13 + index).padStart(12, "0")}`,
     }));
     const askReads: string[] = [];
-    const nativeAsks = new Map([
+    const nativeAsks = new Map<string, { created_at: string; author?: Record<string, unknown> }>([
       [possible, { created_at: at }],
       [between, { created_at: betweenAt }],
       [later, { created_at: laterAt }],
@@ -515,10 +523,12 @@ test.each([eventHead(root), eventPage(root, 2)])(
         otherSession,
         { created_at: at, author: { kind: "session", id: "different-writer", proven: true } },
       ],
-      ...handBacks.map(({ ref }) => [ref, { created_at: at, author: requester }] as const),
+      ...handBacks.map(
+        ({ ref, createdAt }) => [ref, { created_at: createdAt ?? at, author: requester }] as const
+      ),
     ]);
     const openingEvents = new Map(
-      [lateOwn, sameSpecHuman, otherSession, ...handBacks.map(({ ref }) => ref)].map(
+      [lateOwn, sameSpecHuman, delegated, otherSession, ...handBacks.map(({ ref }) => ref)].map(
         (ref, index) => {
           const point = nativeAsks.get(ref);
           const handBack = handBacks.find((entry) => entry.ref === ref);

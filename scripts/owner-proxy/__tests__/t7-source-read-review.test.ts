@@ -198,6 +198,18 @@ test("uses every question send window when Dispatch cannot prove the writer", as
         author: unknown,
         text: "Restore the verified backup before deleting any copy.",
       },
+      {
+        id: "e038dc4c-87f4-44bd-b3f7-da5664347fee",
+        createdAt: "2026-12-29T23:10:00.000000Z",
+        author: unknown,
+        text: "Keep one copy of the previous month's backup.",
+      },
+      {
+        id: "3f67353b-6979-4d04-ae60-c41ae9b06bf4",
+        createdAt: "2026-12-29T23:54:20.000000Z",
+        author: unknown,
+        text: "Select the backup at the oldest possible send time.",
+      },
     ];
     const events = candidates.map(({ id, createdAt, author, text }, index) => {
       const ownerAnswer = answer(text, `b${index + 2}`);
@@ -239,10 +251,11 @@ test("uses every question send window when Dispatch cannot prove the writer", as
       judgeHolds: judge.held,
       ownerWords: (await fixture.read()).modelInputs?.flat().sort(),
     }).toEqual({
-      wakeHolds: [true, false, false],
-      judgeHolds: [true, false, false],
+      wakeHolds: [true, false, false, false, true],
+      judgeHolds: [true, false, false, false, true],
       ownerWords: [
         "Keep a verified replica before switching traffic.",
+        "Keep one copy of the previous month's backup.",
         "Restore the verified backup before deleting any copy.",
       ],
     });
