@@ -743,6 +743,7 @@ func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.PreconditionMalformed, Code: apicode.InvalidPrecondition},
 		FileStoreDownRefusal,
 		{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8},
+		{Condition: apicode.UploadPastSizeBound, Code: apicode.CapExceededTooLarge},
 	}, more...)
 }
 

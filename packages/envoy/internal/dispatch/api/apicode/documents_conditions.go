@@ -91,6 +91,9 @@ var (
 	// UploadInputRefused is an upload naming primary, giving content beside a file, giving no
 	// content under an existing document's name, or putting a document into a conversation.
 	UploadInputRefused = Condition{"upload input refused"}
+	// UploadPastSizeBound is an upload whose file, or whose form fields, are larger than an upload
+	// may be.
+	UploadPastSizeBound = Condition{"upload past its size bound"}
 	// UploadKindMismatch is an upload under the name of an artifact of another kind.
 	UploadKindMismatch = Condition{"upload of another kind than its artifact"}
 	// RoleDocumentName is a file, or a document with no content, under the name of an issue's

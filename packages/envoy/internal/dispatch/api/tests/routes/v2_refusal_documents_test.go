@@ -125,7 +125,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 	t.Parallel()
 	documents := map[string]map[string]any{}
-	for _, path := range []string{api.OpenAPIV2DocumentPath, api.OpenAPITestHooksDocumentPath} {
+	for _, path := range []string{api.OpenAPIV2DocumentPath, api.OpenAPIInternalDocumentPath, api.OpenAPITestHooksDocumentPath} {
 		var document map[string]any
 		if err := json.Unmarshal(testserver.CommittedOpenAPIAt(t, path), &document); err != nil {
 			t.Fatalf("read the committed %s: %v", path, err)

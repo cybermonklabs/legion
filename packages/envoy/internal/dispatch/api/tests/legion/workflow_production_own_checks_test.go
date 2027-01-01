@@ -96,6 +96,23 @@ func TestAGeneratedProductionTaskIsReadyOnlyForConfiguredPostMergeWork(t *testin
 	}
 }
 
+func TestATakeOfAProductionTaskNamesItsUnloadableVerification(t *testing.T) {
+	t.Parallel()
+	f := deliverProductionInput(t, "")
+	verification := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", ownCheckAfterMerge).Artifact.ID
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("a", 40))
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	stored := productionTaskOf(t, f)
+	testserver.AwaitSettled(t, f.Database, verification)
+	testserver.MakeDocumentUnloadable(t, testserver.RepairFixture{Handler: f.Handler, Database: f.Database, Documents: f.Docs}, verification)
+
+	take := f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(stored.Key)+"/take", f.Daemon,
+		apitest.TakeTaskBody(f.Team, uuid.NewString(), stored.ReadinessRevision))
+	if code, _ := testserver.RefusalOf(t, take); take.Code != http.StatusConflict || code != "DOCUMENT_UNLOADABLE" {
+		t.Fatalf("take a production task of an unloadable verification document: status=%d body=%s, want 409 DOCUMENT_UNLOADABLE", take.Code, take.Body)
+	}
+}
+
 // TestATakenProductionTaskWhoseCheckWasRemovedHoldsNoClose takes the generated production task
 // while the Verification lists an after-merge check, then removes that check in each way the checks
 // verified close counts can change: a new live text, a newly approved version, and the project's
