@@ -1463,9 +1463,12 @@ The row runs until Claude Code's notice of its end, in the session's record or i
 or, for a call that is not in the background, until the call's result in the subagent's record.
 Its agent id comes from the `agentId:` line of the launch result or from its meta file, and its
 own record then gives the row its running state and its cursor. A notice that the session reads
-before the subagent's record names the call still ends the row once that record names the call, and
-the row stays listed until Claude Code delivers that notice. Words in a prompt that only quote a
-notice end nothing.
+before the subagent's record names the call still ends the row once that record names the call.
+The plugin sorts the row's records and the session's turns by their timestamps, so the row is the
+same in whatever order the plugin reads the two records. As for a subagent of the session, the row
+stays listed until Claude Code delivers that notice, and leaves when a later turn starts. A
+SendMessage call in the subagent that resumes the row lists it again. Words in a prompt that only
+quote a notice end nothing.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display

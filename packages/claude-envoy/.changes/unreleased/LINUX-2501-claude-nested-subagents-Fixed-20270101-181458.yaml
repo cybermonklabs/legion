@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   In the live view of a Claude Code session, a subagent that another subagent starts shows in the
   pinned list of subagents and in its running count, with a link to its own transcript, until its
-  end. Before, only the session's own subagents showed, so the session could look idle while they
-  worked.
+  end, and again when the subagent that started it resumes it with SendMessage. The list does not
+  depend on the order in which the plugin reads the session's record and the subagent's. Before,
+  only the session's own subagents showed, so the session could look idle while they worked.
 time: 2027-01-01T18:14:58Z
 custom:
   Issue: LINUX-2501
