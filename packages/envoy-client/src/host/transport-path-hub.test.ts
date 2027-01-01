@@ -45,7 +45,7 @@ function listedToken(
   return { ...given, token: { ...given.token, listDiffers, authority } };
 }
 
-describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user", () => {
+describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback user", () => {
   const directory = useNatsServerDirectory();
   let cluster: NatsCluster;
 
