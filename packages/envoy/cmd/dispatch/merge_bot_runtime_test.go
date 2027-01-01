@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -465,8 +464,7 @@ type runtimeLanded struct {
 
 func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(h.t.Context(), time.Minute)
-	defer cancel()
+	ctx, giveUp := h.t.Context(), time.Now().Add(time.Minute)
 	var landed []runtimeLanded
 	var complete bool
 	var status string
@@ -489,7 +487,7 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 		}
 		complete = err == nil && ended && len(landed) == len(staging.Members)
 		status = fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
-		return readWith(status, h.process.Output), complete || ctx.Err() != nil
+		return readWith(status, h.process.Output), complete || !time.Now().Before(giveUp)
 	})
 	if !complete {
 		h.t.Logf("the landing of %s did not end landed within a minute: %s", staging.ID, status)
