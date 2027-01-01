@@ -14,13 +14,7 @@ export function DrawerDock({ onDock }: { onDock: (dock: HTMLElement | null) => v
     [onDock]
   );
   useDockTop(box);
-  return (
-    <div
-      className="hidden shrink-0 self-stretch min-[1280px]:block"
-      ref={hold}
-      {...{ [DETAILS_DOCK_ATTRIBUTE]: "" }}
-    />
-  );
+  return <div className="shrink-0 self-stretch" ref={hold} {...{ [DETAILS_DOCK_ATTRIBUTE]: "" }} />;
 }
 
 function useDockTop(box: { readonly current: HTMLElement | null }): void {
