@@ -432,6 +432,10 @@ func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) 
 	if err != nil {
 		return err
 	}
+	if event.Event.Type == wireevents.GitHubRepositoryInvalidatedEvent && !names.viewer.Open {
+		event.Event.Payload = wireevents.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{}, EveryRepository: true}
+		changed = true
+	}
 	if changed {
 		if event.Encoded, err = core.EncodeLiveEvent(event.Event); err != nil {
 			return err

@@ -387,6 +387,9 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 				if whole := append(want[login], last); !slices.Equal(got, whole) {
 					t.Errorf("%s got the events %v, want %v in the order of the log", login, got, whole)
 				}
+				if numbered, every := page.names(`"repository_ids":["1"]`), page.names(`"repository_ids":[],"every_repository":true`); numbered != (login != dave) || every != (login == dave) {
+					t.Errorf("%s got the number of the repository that GitHub took away: %t, and the signal for every repository: %t, want the number for a full member and the signal alone for a limited one", login, numbered, every)
+				}
 				if page.ends != 0 || page.names(vaultWords) != (login == bob) {
 					t.Errorf("%s's subscription ended %d times and got VAULT's words: %t, want no end and them for bob alone", login, page.ends, page.names(vaultWords))
 				}
