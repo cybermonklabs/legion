@@ -26,6 +26,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton, refusableLook } from "../../components/RefusableButton";
 import { KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
+import { useHeldPress } from "../../hooks/second-press";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -72,7 +73,6 @@ import { heldPressWords } from "../inbox/held-press-words";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
-import { useHeldPress } from "../inbox/second-press";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";

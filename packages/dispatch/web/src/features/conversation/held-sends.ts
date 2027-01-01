@@ -20,7 +20,13 @@ import {
   useState,
 } from "react";
 
-import { api, isRefusal, type WriteRequest } from "../../api/client";
+import {
+  api,
+  apiErrorMessage,
+  isRefusal,
+  NETWORK_ERROR_MESSAGE,
+  type WriteRequest,
+} from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
@@ -44,6 +50,7 @@ import {
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   defineWriteKind,
+  type IndicatorRow,
   ofKind,
   useWriteSelection,
   type Write,
@@ -53,6 +60,7 @@ import {
 import { SEND_KIND_WORDS } from "../writes/write-words";
 import type { CarriedBlock } from "./block-spans";
 import { commentListKey, type ReplyTarget } from "./composer-model";
+import { KEPT_EDIT_WORDS } from "./composer-words";
 import {
   type Address,
   type CarriedAddress,
@@ -61,6 +69,8 @@ import {
   editAttempt,
   heldSeeds,
   isSessionSend,
+  KeptEditNotHeldError,
+  KeptEditUncheckedError,
   requestFor,
   SendMovedError,
   type SentDraft,
@@ -447,6 +457,26 @@ function savesHeldEdit({ request }: ComposerSend): boolean {
   return request.edit?.ifMatch !== undefined;
 }
 
+function rowOfCheckedEdit(write: Write<ComposerSend>): IndicatorRow | undefined {
+  const { draft, request } = write.detail;
+  if (request.edit?.olderBuild !== true) return undefined;
+  const row = (line: string, retryLabel?: string): IndicatorRow => ({
+    draft: draft.draft.body,
+    line,
+    retryLabel,
+  });
+  if (write.status === "late") return row(KEPT_EDIT_WORDS.checking);
+  if (write.status !== "refused") return row(KEPT_EDIT_WORDS.checkingNow);
+  const { refusal } = write;
+  if (refusal instanceof KeptEditNotHeldError) return row(KEPT_EDIT_WORDS.notHeldInPending);
+  return row(
+    refusal instanceof KeptEditUncheckedError
+      ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
+      : KEPT_EDIT_WORDS.stopped,
+    KEPT_EDIT_WORDS.checkAgain
+  );
+}
+
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   checksOnTakeUp: ({ request }) => request.edit?.olderBuild === true,
   destination: ({ request }) =>
@@ -487,6 +517,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
       stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
     };
   },
+  rowInIndicator: rowOfCheckedEdit,
   resume: ({ draft, request }, wire) => {
     const { edit } = request;
     if (edit?.olderBuild === true) return checkKeptEdit(edit.id, draft.draft.body);

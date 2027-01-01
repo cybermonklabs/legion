@@ -79,6 +79,7 @@ import {
   useLastMarkedPlace,
 } from "../../components/SelectionBar";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { useNotedPresses } from "../../hooks/second-press";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
@@ -226,7 +227,6 @@ import {
 } from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import { ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
-import { useNotedPresses } from "./second-press";
 import {
   type InboxSection,
   inAssigneeFilter,

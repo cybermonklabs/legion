@@ -14,6 +14,7 @@ import {
   useHeldThroughAnswer,
 } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { type AskSubmitGuard, useAskSubmitGuard } from "../../hooks/second-press";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   backdrop40,
@@ -44,7 +45,6 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
 import {
   endedWithoutVerdict,

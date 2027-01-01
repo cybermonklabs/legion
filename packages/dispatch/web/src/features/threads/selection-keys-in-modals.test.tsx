@@ -3,9 +3,10 @@ import { Dialog, DialogPopup } from "@legion/design/ui";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 
-import { useQuoteTarget } from "../threads/quote-reply";
-import { KeymapProvider } from "./KeymapProvider";
-import { useKeymap } from "./keymap";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymap } from "../shell/keymap";
+import { useQuoteTarget } from "./quote-reply";
+import { SelectedWordsBar } from "./SelectedWordsBar";
 
 afterEach(cleanup);
 
@@ -89,6 +90,7 @@ for (const [where, words, runs] of [
     ran.length = 0;
     render(
       <KeymapProvider>
+        <SelectedWordsBar />
         <Quotable words="Words on the page" />
         <Dialog open>
           <DialogPopup aria-label="Rename">
