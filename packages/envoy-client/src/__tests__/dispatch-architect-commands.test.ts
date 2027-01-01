@@ -202,7 +202,9 @@ describe("the architect's commands at the Legion daemon", () => {
       expect(noDaemon.err).toContain("LEGION_DAEMON_URL is not set");
       const noKey = await run(argv, { LEGION_DAEMON_URL: url });
       expect(noKey.code).toBe(1);
-      expect(noKey.err).toContain("AGENT_SECRETS_KEY_DIR is not set");
+      expect(noKey.err).toContain(
+        "neither LEGION_PROCESS_KEY_FILE nor AGENT_SECRETS_KEY_DIR is set"
+      );
       expect(received).toEqual([]);
     });
   }
