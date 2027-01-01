@@ -87,7 +87,9 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
       return true;
     };
     const drawn = (element: Element) =>
-      element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
+      element.getClientRects().length > 0 &&
+      getComputedStyle(element).visibility === "visible" &&
+      element.closest('[hidden="until-found"]') === null;
     const nameOf = (element: Element) =>
       (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 40);
 

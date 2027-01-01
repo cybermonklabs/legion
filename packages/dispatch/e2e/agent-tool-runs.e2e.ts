@@ -288,7 +288,7 @@ test("by touch, each fold in a session, of tool calls, a reasoning, notices, a c
   try {
     const page = await context.newPage();
     for (const width of [1280, 390]) {
-      await page.setViewportSize({ height: 900, width });
+      await page.setViewportSize({ height: 2400, width });
       await page.goto(`/agents/${session.session_id}/live`);
       const view = frontLiveView(page);
       const folds = view.locator(
