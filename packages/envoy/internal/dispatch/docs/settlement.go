@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -38,7 +39,6 @@ type settledRoom struct {
 	parent     context.Context
 	limit      *settlementLimit
 	stops      int
-	steady     bool
 }
 
 type settlement struct {
@@ -170,7 +170,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 }
 
 func (st *settlement) again() *settlement {
-	st.limit.beginAgain()
+	st.limit.readsOn()
 	return &settlement{settledRoom: st.settledRoom, copyLockFirst: true}
 }
 
@@ -440,14 +440,11 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
 		positioned := false
 		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
-			if err := st.limit.changes(); err != nil {
-				return err
-			}
 			stamped, err := s.stampDocument(ctx, doc, origin, marks, func() {
 				if rendering != nil {
 					read.point.seq, positioned = rendering.seq, true
 				}
-			})
+			}, st.limit.changes)
 			st.reconciled, st.renamed, st.places = stamped.tree, stamped.renamed, stamped.places
 			return err
 		})
@@ -471,7 +468,9 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	}
 
 	state.mu.Lock()
-	st.unstored = state.unstoredAskAuthors()
+	st.unstored = state.unstoredAskAuthorsOf(func(record *inflightCredit) bool {
+		return record.seq <= st.reconciledAt.through || slices.Contains(st.credit.capture.inflight, record)
+	})
 	state.recordStampedAskBlocks(st.renamed)
 	if s.stopping.Load() || state.failed != nil {
 		s.unlockState(room, state)
@@ -490,7 +489,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		}
 		return settleDone, st.storeWithoutRepairs(ctx, settleOutcome{})
 	}
-	st.credit.askSources = state.askSources()
+	st.credit.askSources = askBlockSources{observed: maps.Clone(state.askBlocks), authors: st.unstored}
 	state.mu.Unlock()
 	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.unstored); err != nil {
 		return settleDone, st.abandon(err)
@@ -625,9 +624,6 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	if st.reconciliation.changedTree() {
 		var lost map[anchorRowKey]bool
 		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
-			if err := st.limit.changes(); err != nil {
-				return err
-			}
 			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, func(live *pmdoc.Node) (bool, error) {
 				changed, err := st.reconciliation.writeLive(live)
 				if err != nil || !changed {
@@ -635,7 +631,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 				}
 				lost, err = st.places.takeMarksWithoutPlace(live, st.placing)
 				return true, err
-			})
+			}, st.limit.changes)
 		})
 		st.keep(slot, update)
 		if err != nil {

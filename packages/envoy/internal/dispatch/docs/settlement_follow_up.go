@@ -50,6 +50,7 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 func (s *Service) settleAgain(room string, generation uint64) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
+	s.pauseOwedTryLocked(state)
 	if state.roomGeneration == generation {
 		s.scheduleSettleLocked(room, state)
 	}
@@ -68,6 +69,7 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 	} else {
 		s.log().Error("dispatch: settle document", "room", room, "error", LoggedError(err))
 	}
+	s.pauseOwedTryLocked(state)
 	if state.roomGeneration != generation {
 		return
 	}

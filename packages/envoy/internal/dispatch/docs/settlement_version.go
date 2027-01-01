@@ -70,7 +70,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	if versioning {
 		committed = st.credit.capture
 	}
-	if advanced, err := s.commitSettlement(ctx, tx, ledger, room, committed, func(err error) {
+	advanced, err := s.commitSettlement(ctx, tx, ledger, room, committed, func(err error) {
 		if err != nil {
 			return
 		}
@@ -79,7 +79,9 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 		if !st.overtakenLocked() {
 			state.settleFailures = 0
 		}
-	}); err != nil {
+	})
+	st.noteHold()
+	if err != nil {
 		return st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()

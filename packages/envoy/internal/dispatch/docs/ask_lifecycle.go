@@ -549,7 +549,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 
 // SettleDocument runs the settlement that the document owes now, one time, before a write takes
 // text out of it. What it still owes afterwards, because of a failure or an edit made meanwhile,
-// waits for the document's timer. Only a failure is an error.
+// waits for the document's timer. A failure is an error, and so is a stop at the time limit.
 func (s *Service) SettleDocument(ctx context.Context, artifactID string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined

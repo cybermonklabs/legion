@@ -74,8 +74,8 @@ type settlementLimit struct {
 
 func (s *Service) limitSettlement(parent context.Context) (context.Context, *settlementLimit) {
 	ctx, end := context.WithCancelCause(parent)
-	l := &settlementLimit{clock: s.clock, limits: s.settlementLimits, end: end}
-	l.beginAgain()
+	l := &settlementLimit{clock: s.clock, limits: s.settlementLimits, end: end, began: s.clock.Now()}
+	l.readsOn()
 	return ctx, l
 }
 
@@ -132,10 +132,10 @@ func (l *settlementLimit) armReadingLocked() {
 	l.armLocked(left, cause)
 }
 
-func (l *settlementLimit) beginAgain() {
+func (l *settlementLimit) readsOn() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.phase, l.began, l.locked = settlementReads, l.clock.Now(), time.Time{}
+	l.phase, l.locked = settlementReads, time.Time{}
 	l.armReadingLocked()
 }
 
@@ -190,6 +190,7 @@ func (st *settlement) noteHold() {
 	l := st.limit
 	l.mu.Lock()
 	locked, hold := l.locked, l.holdLocked()
+	l.locked = time.Time{}
 	l.mu.Unlock()
 	if !locked.IsZero() {
 		st.service.store.Pool.NoteHold(store.BackgroundStep{Name: "settlement", Subject: st.room, Hold: hold}, l.clock.Now().Sub(locked))
@@ -215,7 +216,30 @@ func (st *settlement) wasStopped(outcome settleOutcome) bool {
 }
 
 func (st *settlement) overtakenLocked() bool {
-	return st.state.roomGeneration != st.generation && !(st.steady && st.state.onlyEditsSinceLocked(st.generation))
+	return st.state.roomGeneration != st.generation && !(st.stops > 0 && st.state.onlyEditsSinceLocked(st.generation))
+}
+
+func (s *Service) scheduleSettleAfter(room string, prepareLocked func(state *roomState)) {
+	if s.stopping.Load() || s.quiesce.active() || s.shuttingDown(room) {
+		return
+	}
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
+	prepareLocked(state)
+	s.scheduleSettleLocked(room, state)
+}
+
+func (s *Service) settlePauseLocked(room string, state *roomState) time.Duration {
+	if state.settleNext.IsZero() || state.settling > 0 || s.settleLines.waits(room) {
+		return s.settle
+	}
+	return 0
+}
+
+func (s *Service) pauseOwedTryLocked(state *roomState) {
+	if next := s.clock.Now().Add(s.settle); !state.settleNext.IsZero() && state.settleNext.Before(next) {
+		state.settleNext = next
+	}
 }
 
 func (state *roomState) startsLocked(generation uint64) bool {
@@ -264,7 +288,6 @@ func (st *settlement) readStops(ctx context.Context) (next time.Time, err error)
 	if retryAt != nil {
 		next = *retryAt
 	}
-	st.steady = st.stops > 0
 	st.setNext(next)
 	return next, nil
 }

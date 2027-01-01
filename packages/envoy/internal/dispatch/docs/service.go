@@ -1043,16 +1043,11 @@ func settlementsUnconfirmed(cause error, owed map[string]bool, rooms []string) e
 }
 
 func (s *Service) scheduleSettle(room string) {
-	if s.stopping.Load() || s.quiesce.active() || s.shuttingDown(room) {
-		return
-	}
-	state := s.lockState(room)
-	defer s.unlockState(room, state)
-	s.scheduleSettleLocked(room, state)
+	s.scheduleSettleAfter(room, func(*roomState) {})
 }
 
 func (s *Service) scheduleSettleLocked(room string, state *roomState) {
-	s.scheduleSettleAfterLocked(room, state, s.settle)
+	s.scheduleSettleAfterLocked(room, state, s.settlePauseLocked(room, state))
 }
 
 func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay time.Duration) {
@@ -1093,7 +1088,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 		if err != nil {
 			if s.serving.Err() == nil {
 				s.log().Warn("dispatch: arm a document's settlement again, because its issue was not read", "room", room, "error", LoggedError(err))
-				s.scheduleSettle(room)
+				s.scheduleSettleAfter(room, s.pauseOwedTryLocked)
 			}
 			return
 		}
@@ -1243,9 +1238,9 @@ type stampedDocument struct {
 	places  settledPlaces
 }
 
-func (s *Service) stampDocument(ctx context.Context, doc *crdt.Doc, origin any, marks []anchoredMark, at func()) (stampedDocument, error) {
+func (s *Service) stampDocument(ctx context.Context, doc *crdt.Doc, origin any, marks []anchoredMark, at func(), changes func() error) (stampedDocument, error) {
 	return stampDocumentWith(doc, marks, at, nil, func(rewrite liveRewrite) error {
-		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
+		return s.transactWithinItemLimit(ctx, doc, rewrite, origin, changes)
 	})
 }
 

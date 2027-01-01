@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -172,13 +173,17 @@ func TestAStoppedSettlementLeavesItsDocumentOpenAndHasMoreTimeAtItsNextTry(t *te
 				}
 				waitForLandedAppends(t, l.service, l.document)
 				l.requireStopped(t, live, stops)
-				types(fmt.Sprintf("after%d", stops))
-				waitForLandedAppends(t, l.service, l.document)
-				l.fake.Advance(time.Minute - time.Second)
-				if tries != stops {
-					t.Fatalf("a try ran a second before it was due: %d, want %d", tries, stops)
+				left := time.Minute
+				for _, until := range []time.Duration{time.Minute, 1500 * time.Millisecond, 500 * time.Millisecond} {
+					l.fake.Advance(left - until)
+					left = until
+					types(fmt.Sprintf("try%dleft%s", stops, until))
+					waitForLandedAppends(t, l.service, l.document)
+					if tries != stops {
+						t.Fatalf("a try ran %s before it was due: %d, want %d", until, tries, stops)
+					}
 				}
-				l.fake.Advance(time.Second)
+				l.fake.Advance(left)
 			}
 			if after := l.version(t); tries != 4 || after != before+1 {
 				t.Fatalf("the document's latest version is %d after %d tries, want %d after 4; the row holds %+v", after, tries, before+1, l.row(t))
@@ -218,6 +223,9 @@ func TestAnotherProcessGivesTheNextTryOfADocumentMoreTime(t *testing.T) {
 	if after, row := second.version(t), second.row(t); after != before || row.stops != 1 {
 		t.Fatalf("28 s before its next try the document has version %d and the row holds %+v, want version %d and one stop", after, row, before)
 	}
+	second.fake.Set(due.Add(-500 * time.Millisecond))
+	editLiveTree(t, second.service, second.document, replaceRun("start", "start before"))
+	waitForLandedAppends(t, second.service, second.document)
 	second.fake.Set(due)
 	resumes()
 	if after, row := second.version(t), second.row(t); after != before+1 || row.owed {
@@ -412,6 +420,79 @@ func loadsAgainOnceTheDatabaseAnswers(t *testing.T, lastWrite, typing bool) {
 	l.fake.Advance(time.Minute)
 	settleCurrentGeneration(t, l.service, l.document)
 	l.requireStoredOnce(t, words...)
+}
+
+func TestALaterTryJudgesTheDocumentThatItRead(t *testing.T) {
+	t.Parallel()
+	const question = ":::ask{#whose urgency=\"med\" multiple=\"false\"}\nWhose question is this?\n:::\n"
+	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	withoutLast := func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children = tree.Children[:len(tree.Children)-1]
+		return tree
+	}
+	stoppedOnce := func(t *testing.T, connection uint64, edit func(*pmdoc.Node) *pmdoc.Node) *limitedSettlement {
+		t.Helper()
+		l := newSettledDocument(t)
+		l.service.afterSettleLock = func(string) { l.fake.Advance(6 * time.Second) }
+		editAsConnectedPeer(t, l.service, l.document, connection, alice, edit)
+		waitForLandedAppends(t, l.service, l.document)
+		l.fake.Advance(DefaultSettle)
+		l.requireStopped(t, l.service.srv.GetDoc(l.document), 1)
+		l.service.afterSettleLock = nil
+		l.settlesOnlyWhenTold()
+		return l
+	}
+	t.Run("a question stays its writer's when another person writes it anew meanwhile", func(t *testing.T) {
+		t.Parallel()
+		l := stoppedOnce(t, 1, appendBlocks(t, question))
+		l.service.afterSettleTreeRead = func(string, *pmdoc.Node) {
+			l.service.afterSettleTreeRead = nil
+			editAsConnectedPeer(t, l.service, l.document, 2, bob, withoutLast)
+			editAsConnectedPeer(t, l.service, l.document, 2, bob, appendBlocks(t, question))
+		}
+		l.fake.Advance(time.Minute)
+		if author := blockAskAuthor(t, l.service, l.document, "whose"); author != alice {
+			t.Fatalf("the question of the tree that the settlement read is %v's, want %v's, who wrote it", author, alice)
+		}
+	})
+	t.Run("a repair that finds nothing to do gives no time for a change", func(t *testing.T) {
+		t.Parallel()
+		l := stoppedOnce(t, 1, appendUnidentifiedBlocks(t, "edited"))
+		live, stamped := l.service.srv.GetDoc(l.document), false
+		l.service.afterSettleTreeRead = func(string, *pmdoc.Node) {
+			l.service.afterSettleTreeRead = nil
+			editLiveTree(t, l.service, l.document, withoutLast)
+		}
+		l.service.afterSettleStamp = func(string) {
+			stamped = true
+			l.fake.Advance(11 * time.Second)
+		}
+		l.fake.Advance(time.Minute)
+		if !stamped {
+			t.Fatal("precondition: the settlement looked for no block to name")
+		}
+		l.requireStopped(t, live, 2)
+	})
+}
+
+func TestASettlementThatWaitsForACopyKeepsTheTimeOfItsStart(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	service := &Service{clock: fake, settlementLimits: defaultSettlementLimits}
+	_, limit := service.limitSettlement(context.Background())
+	defer limit.close()
+	fake.Advance(50 * time.Second)
+	limit.hasLock()
+	fake.Advance(4 * time.Second)
+	limit.readsOn()
+	fake.Advance(5 * time.Second)
+	if err := limit.ended(); err != nil {
+		t.Fatalf("the settlement was stopped before 60 s: %v", err)
+	}
+	fake.Advance(time.Second)
+	if err := limit.ended(); !errors.Is(err, errSettlementDeadline) {
+		t.Fatalf("the settlement was ended by %v 60 s after its start, want %v", err, errSettlementDeadline)
+	}
 }
 
 func TestTheTimeOfASettlementGrowsWithItsDocument(t *testing.T) {
