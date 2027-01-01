@@ -226,7 +226,7 @@ To have priority outside the queue, a pull request must be ready and belong to n
 A place in GitHub's merge queue makes no pull request a holder.
 The window counts a queued entry as ready, so a queued entry on the default branch holds a pull request outside its stack that would conflict with it only where the entry's rank is higher, as any ready pull request does.
 A queued entry of lower or equal rank holds nobody, though the queue may land it first; GitHub then takes a conflicting pull request out of the queue for the conflict.
-A draft holds nobody, also where its queue place is confirmed, and a conflict with a queued draft of higher rank is information only, but a queued entry last read as a draft whose state is unread now may be no draft, so a pull request that it would hold by its higher rank is Not judged.
+A draft holds nobody, also where its queue place is confirmed, and a conflict with a queued draft of higher rank is information only, but a queued entry last read as a draft whose state is unread now may be no draft, so a pull request that it would hold by its higher rank is Not judged, also where its queue place is not read either.
 A pull request that shares its head with a queued entry keeps that head's `success` also where its own line says it is held: its commit lands with the queued entry, so its line adds that the shared check cannot hold it while the entry is queued.
 
 GitHub's merge queue takes a stack bottom layer first and queues a layer with the layers below it, so a queue cap must not free a layer before the layers below it.

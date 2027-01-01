@@ -706,7 +706,8 @@ func (w *window) draftUnread(i int) bool {
 }
 
 func (w *window) queueUnread(i int) bool {
-	return !w.prs[i].Draft && w.mayLandOnDefault(i) && (queuePlaceUnread(&w.prs[i]) || w.queued(i) && !w.trunkKnown[i])
+	p := &w.prs[i]
+	return (!p.Draft || slices.Contains(p.Unread, UnreadState)) && w.mayLandOnDefault(i) && (queuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
 }
 
 func (w *window) mayHold(i int) bool {
