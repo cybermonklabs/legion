@@ -376,10 +376,12 @@ type verdict struct {
 // problem judges the words after envoy as the program's own parser reads them: cobra's Find gives
 // the command, and pflag, on a copy of that command's flags, gives its positional words and its
 // first unknown flag. Then the contract's policy: a placeholder where a subcommand goes passes, a
-// retired form fails with the new forms that the program's own refusal of the same words names
-// (oldForm), an unknown first word fails only where the text shows a command (decision 78), an
-// unknown path fails with --help too, and a leaf's operands and the flags' values are not judged.
-// Of an unknown path and an unknown flag, it names the one that the text writes first.
+// group named alone passes in a code span (a mention of the group) and, in another text that shows
+// a command, fails when the program's migration table refuses its bare call, a retired form fails
+// with the new forms that the program's own refusal of the same words names (oldForm), an unknown
+// first word fails only where the text shows a command (decision 78), an unknown path fails with
+// --help too, and a leaf's operands and the flags' values are not judged. Of an unknown path and
+// an unknown flag, it names the one that the text writes first.
 func (c formCheck) problem(words []word, p place) verdict {
 	first := showsCommand(words, p)
 	if first && len(words) > 1 && words[0].text == "--" && !words[0].quoted {
@@ -440,6 +442,15 @@ func (c formCheck) problem(words []word, p place) verdict {
 	}
 	if unknown != "" {
 		return noFlag()
+	}
+	// A group named alone shows its help, and in a code span it is a mention of the group, such as
+	// the `envoy role` group. Where a text shows a command, the program runs the call, and its
+	// migration table refuses the bare call of a retired group, as envoy role with no ROLE since
+	// base 2535d44: that call is the old command with no word.
+	if first && p != codeSpan && cmd != c.root && len(loose.Args()) == 0 && c.tableRefusal(args) != nil {
+		if v, ok := retiredGroup(); ok {
+			return v
+		}
 	}
 	return verdict{}
 }
@@ -893,16 +904,15 @@ func programRefuses(args []string) (bool, string) {
 // TestTheFormCheckAgreesWithTheProgram holds the check to the program's own parser. For each text of
 // the table and of the repository that shows a command (decision 78), holds no placeholder and is
 // not a retired script or executable, the check finds it exactly when a fresh envoy refuses it
-// (programRefuses). Each exception is a row where the contract's policy differs from the program.
-// The repository's texts come from the process's one read of the repository (readRepository).
+// (programRefuses). Where the contract's policy differs from the program, the test excuses a text
+// by its shape or by its row: a code span that names a group alone, in the table and in the
+// repository alike, and each exception, a row of the table with the words after envoy of one of
+// its texts. The shape and each exception fail when they excuse no text. The repository's texts
+// come from the process's one read of the repository (readRepository).
 func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
-	const bareRole = "the contract reads a bare group name in a span as a mention; since base 2535d44 the program refuses the bare call with a usage error"
-	exceptions := map[string]string{
-		"c5-lower-case-word": "an unknown path fails with --help too (decision 70), where envoy prints the group's help",
-		"r2-A67":             bareRole,
-		"d3-N10":             bareRole,
-		"c-group-mentions":   bareRole,
-		"c-bare-role-shell":  "the check reads a bare envoy role in a shell command as the group too, a stated limit (byBareRole); since base 2535d44 the program refuses the bare call with a usage error",
+	type exception struct{ id, words, why string }
+	exceptions := []exception{
+		{"c5-lower-case-word", "session whoami --help", "an unknown path fails with --help too (decision 70), where envoy prints the group's help"},
 	}
 	type source struct {
 		id, path string
@@ -918,12 +928,23 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 		repository = append(repository, source{"", read.tracked[i], f.readings})
 	}
 	check := newFormCheck(migration)
-	used := map[string]bool{}
+	// mention is a code span that names a group alone, such as the `envoy role` group: the contract
+	// reads it as a mention of the group, where the program runs the group's bare call, and since
+	// base 2535d44 refuses a bare envoy role with a usage error.
+	mention := func(r reading, args []string) bool {
+		if r.place != codeSpan || len(args) != 1 {
+			return false
+		}
+		cmd, rest, err := check.root.Find(args)
+		return err == nil && len(rest) == 0 && cmd != check.root && cmd.HasSubCommands()
+	}
+	used := make([]bool, len(exceptions))
+	mentions := 0
 	for _, group := range []struct {
 		name    string
 		sources []source
 	}{{"table", table}, {"repository", repository}} {
-		compared, bare, left := 0, 0, 0
+		compared, bare, left, mentioned := 0, 0, 0, 0
 		for _, s := range group.sources {
 			for _, r := range s.readings {
 				args := make([]string, len(r.words))
@@ -943,21 +964,31 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 				if (found != "") == refused {
 					continue
 				}
-				if _, ok := exceptions[s.id]; ok {
-					used[s.id] = true
+				if found == "" && mention(r, args) {
+					mentioned++
 					continue
 				}
-				t.Errorf("%s %s %s:%d: envoy %s: the check finds %q, and envoy %s", group.name, s.id, s.path, r.line, strings.Join(args, " "), found, why)
+				words := strings.Join(args, " ")
+				if k := slices.IndexFunc(exceptions, func(e exception) bool { return e.id == s.id && e.words == words }); k >= 0 {
+					used[k] = true
+					continue
+				}
+				t.Errorf("%s %s %s:%d: envoy %s: the check finds %q, and envoy %s", group.name, s.id, s.path, r.line, words, found, why)
 			}
 		}
 		if compared == bare {
 			t.Errorf("UNKNOWN: the test compared no %s text that has a word after envoy (it compared %d of envoy alone and left out %d)", group.name, bare, left)
 		}
 		t.Logf("%s: compared %d texts with the program, %d of them envoy alone, and left out %d", group.name, compared, bare, left)
+		t.Logf("%s: excused %d code spans that name a group alone", group.name, mentioned)
+		mentions += mentioned
 	}
-	for id, why := range exceptions {
-		if !used[id] {
-			t.Errorf("the exception for %s (%s) excused no text; remove it", id, why)
+	if mentions == 0 {
+		t.Errorf("no code span that names a group alone differed from the program; remove the shape that excuses it")
+	}
+	for i, e := range exceptions {
+		if !used[i] {
+			t.Errorf("the exception for %s, envoy %s (%s), excused no text; remove it", e.id, e.words, e.why)
 		}
 	}
 }

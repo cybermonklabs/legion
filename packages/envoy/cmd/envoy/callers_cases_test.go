@@ -25,7 +25,7 @@ const (
 	byData     = "data that no program runs: a heredoc body, a JSON or YAML string value"
 	byFileType = "a file type outside the four places"
 	byUsage    = "a placeholder where a subcommand goes (an upper-case word, ..., or an opaque word), which passes with the words after it"
-	byBareRole = "envoy role with no word after it in a shell command, which the check reads as the group and which envoy refuses with a usage error"
+	byMention  = "a group named alone on a line of a Markdown fence, which the check reads as a code span, where a group named alone is a mention of the group, though envoy refuses a bare envoy role with a usage error"
 )
 
 type callerCase struct {
@@ -630,7 +630,8 @@ var callerCases = []callerCase{
 	pass("c-yaml-values", "deploy/a.yaml", "values: [-i, envoy, get, --output=json]\n"),
 	pass("c-json-in-string", "src/a.ts", "const data = \"[\\\"-i\\\", \\\"envoy\\\", \\\"get\\\", \\\"--output=json\\\"]\""),
 	limited(byVariable, "c-which-unknown", "scripts/a.py", "subprocess.run([shutil.which(\"envoy\"), \"unknown\", \"--flag\"])"),
-	limited(byBareRole, "c-bare-role-shell", "scripts/a.sh", "#!/bin/sh\nenvoy role\n"),
+	find("c-bare-role-shell", "scripts/a.sh", "#!/bin/sh\nenvoy role\n", 2, "envoy role is refused: envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands."),
+	limited(byMention, "c-bare-role-fence", "docs/a.md", "```sh\nenvoy role\n```\n"),
 	pass("c-python-name-current", "scripts/example.py", "ENVOY = \"envoy\"\nsubprocess.run([ENVOY, \"session\", \"list\", \"--json\"])\n"),
 }
 
