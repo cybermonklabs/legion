@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const writerDescription = `Checks the selected branch's first-parent history over --from until --until (RFC 3339), or over the UTC calendar day --day. Use a checkout fetched past the interval's end. An interval includes its start and excludes its end.
@@ -39,16 +40,31 @@ func writerCommand() subcommand {
 		if _, _, err := writerSpan(*o); err != nil {
 			return err
 		}
-		if _, ok := writerFlags(fs)["repo"]; !ok {
+		if !suppliedFlag(fs, "repo") {
 			return errors.New("writer requires --repo for a live read")
 		}
 		if err := o.writer.validate(); err != nil {
 			return err
 		}
-		if _, ok := writerFlags(fs)["main-ref"]; !ok {
+		if !suppliedFlag(fs, "main-ref") {
 			o.mainRef = "origin/" + o.writer.Branch
 		}
 		return nil
+	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		t := o.writer
+		return validateReplayArguments(fs,
+			replayArgument{"day", validReplayTime(o.day, time.DateOnly), "be YYYY-MM-DD"},
+			replayArgument{"from", validReplayTime(o.from, time.RFC3339), "be an RFC 3339 time"},
+			replayArgument{"until", validReplayTime(o.until, time.RFC3339), "be an RFC 3339 time"},
+			replayArgument{"main-ref", validReplayRef(o.mainRef), "name a git ref"},
+			replayArgument{"branch", validBranch(t.Branch) == nil, "name a GitHub branch without refs/heads/"},
+			replayArgument{"ruleset-id", t.RulesetID > 0, "be a positive GitHub ruleset ID"},
+			replayArgument{"merge-bot-app-id", t.AppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"merge-bot-check", t.Check != "" && strings.TrimSpace(t.Check) == t.Check && !strings.ContainsAny(t.Check, "\r\n"), "name the bot check"},
+			replayArgument{"bot-login", validBotLogin(t.Bot.Login) == nil, "name the GitHub bot user"},
+			replayArgument{"bot-user-id", t.Bot.ID > 0, "be a positive GitHub user ID"},
+		)
 	}
 	command.decodeReplay = decodeWriterReplay
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
@@ -63,15 +79,9 @@ func writerCommand() subcommand {
 			target := o.writer
 			r.Target = &target
 		}
-		return r.matchFlags(writerFlags(fs))
+		return r.matchFlags(fs)
 	}
 	return command
-}
-
-func writerFlags(fs *flag.FlagSet) map[string]string {
-	flags := make(map[string]string)
-	fs.Visit(func(f *flag.Flag) { flags[f.Name] = f.Value.String() })
-	return flags
 }
 
 func (t writerTarget) validate() error {
@@ -126,7 +136,7 @@ func decodeWriterReplay(raw []byte, data any) (string, error) {
 	return collection.ReadError, nil
 }
 
-func (r *writerRecord) matchFlags(flags map[string]string) error {
+func (r *writerRecord) matchFlags(fs *flag.FlagSet) error {
 	t, err := r.writerTarget()
 	if err != nil {
 		return err
@@ -136,10 +146,42 @@ func (r *writerRecord) matchFlags(flags map[string]string) error {
 		{"ruleset-id", strconv.FormatInt(t.RulesetID, 10)}, {"merge-bot-app-id", strconv.FormatInt(t.AppID, 10)},
 		{"merge-bot-check", t.Check}, {"bot-login", t.Bot.Login}, {"bot-user-id", strconv.FormatInt(t.Bot.ID, 10)},
 	} {
-		value, ok := flags[input.flag]
-		if ok && value != input.recorded && !(input.flag == "repo" && strings.EqualFold(value, input.recorded)) {
-			return fmt.Errorf("--%s=%q differs from recorded %q", input.flag, value, input.recorded)
+		if suppliedFlag(fs, input.flag) {
+			value := fs.Lookup(input.flag).Value.String()
+			if value != input.recorded && !(input.flag == "repo" && strings.EqualFold(value, input.recorded)) {
+				return fmt.Errorf("--%s=%q differs from recorded %q", input.flag, value, input.recorded)
+			}
 		}
+	}
+	return r.matchIntervalFlags(fs)
+}
+
+func (r *writerRecord) matchIntervalFlags(fs *flag.FlagSet) error {
+	haveDay := suppliedFlag(fs, "day")
+	haveFrom := suppliedFlag(fs, "from")
+	haveUntil := suppliedFlag(fs, "until")
+	if !haveDay && !haveFrom && !haveUntil {
+		return nil
+	}
+
+	from, until, err := r.interval()
+	if err != nil {
+		return fmt.Errorf("the writer's interval is unreadable: %w", err)
+	}
+	if haveDay {
+		dayValue := fs.Lookup("day").Value.String()
+		day, err := time.Parse(time.DateOnly, dayValue)
+		if err != nil || !day.Equal(from) || !day.AddDate(0, 0, 1).Equal(until) {
+			return fmt.Errorf("--day=%q differs from the recorded interval %s", dayValue, spanName(from, until))
+		}
+	}
+	if haveFrom {
+		if err := matchReplayTime("--from", fs.Lookup("from").Value.String(), from); err != nil {
+			return err
+		}
+	}
+	if haveUntil {
+		return matchReplayTime("--until", fs.Lookup("until").Value.String(), until)
 	}
 	return nil
 }

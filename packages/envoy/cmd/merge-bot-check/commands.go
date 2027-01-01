@@ -119,6 +119,18 @@ func replaySelector(recorded, supplied, flag string) (string, error) {
 	return supplied, nil
 }
 
+func replayFlagSelector(recorded *string, fs *flag.FlagSet, name string) error {
+	if !suppliedFlag(fs, name) {
+		return nil
+	}
+	supplied := fs.Lookup(name).Value.String()
+	if *recorded != "" && supplied != *recorded {
+		return fmt.Errorf("--%s %q differs from the recorded %s %q", name, supplied, strings.ReplaceAll(name, "-", " "), *recorded)
+	}
+	*recorded = supplied
+	return nil
+}
+
 func isWorkflowFilename(name string) bool {
 	return strings.TrimSpace(name) == name && !strings.ContainsAny(name, "/\\") &&
 		(strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml"))
