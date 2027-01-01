@@ -43,7 +43,7 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
 			and (payload->>'reason' like '%No path in the pod can read its workspace%'
 				or payload->>'reason' like '%The last read of its workspace%')`, project).Exec(counted("workspace_wait_notices"))
-		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'update-stalled'
+		batch.Queue(`delete from outbox where $1::text is not null and kind in ('notice', 'controller_notice') and payload->>'kind' = 'update-stalled'
 			and (payload->>'reason' like 'The bound of the update round is past. The claims of the issue record two pods.%'
 				or payload->>'reason' like 'The bound of the update round is past. The pod replacement waits for a role''s machine%')`, project).Exec(counted("two_pod_and_busy_stall_notices"))
 		batch.Queue(queueSandboxCheckCloses, project)
