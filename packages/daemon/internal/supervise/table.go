@@ -2400,12 +2400,12 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	m.clearUpdate()
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
 	m.claim.UpdateRepository = open.Repository
+	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
+	// the claim, so it asks for that walk once the round is written rather than at its next sweep.
+	m.wantPodRound()
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
-	// the claim, so it asks for that walk now rather than at its next sweep.
-	m.wantPodRound()
 	return m.sendPending(ctx)
 }
 
@@ -2539,11 +2539,8 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}
-	if err := m.persist(ctx); err != nil {
-		return err
-	}
 	m.wantPodRound()
-	return nil
+	return m.persist(ctx)
 }
 
 func foreignRoundRefusal(c Claim, answered string) error {

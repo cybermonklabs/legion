@@ -36,8 +36,6 @@ var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
 
 var BrokerSignInsCallForTest = brokerSignInsCall
 
-const DocumentProjectsByIDForTest = documentProjectsByID
-
 var ErrSocketEventLogChangedForTest = errSocketEventLogChanged
 
 var HoldListedProjectForTest = HoldListedProject
