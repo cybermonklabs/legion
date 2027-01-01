@@ -915,7 +915,7 @@ func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *te
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+issueKey:
+				case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/issues/"+issueKey:
 					var request struct {
 						Reading int64  `json:"expected_sequence"`
 						Status  string `json:"status"`
