@@ -623,8 +623,10 @@ const replayWaysBackHook = "rollback_replay_ways_back.go"
 // back that keeps its schema_version row runs once in a test: after it, the database still records its
 // migration. The memory is kept for the test, not for the database, and is never emptied: a test that
 // runs the chain on a second database the candidate migrated, or rolls such a migration forward again,
-// skips that way back there, so its previous chain runs on the candidate's schema. That can only fail a
-// test that an operator's rollback would pass: a false refusal. A project key is checked as Run checks it.
+// skips that way back there, so its previous chain runs on the candidate's schema. That can fail a test
+// that an operator's rollback would pass, a false refusal. It also leaves a failure of that way back
+// on the second database unseen; its first run in the test still shows such a failure. A project key is
+// checked as Run checks it.
 const replayWaysBackSource = `package testrollback
 
 import (
