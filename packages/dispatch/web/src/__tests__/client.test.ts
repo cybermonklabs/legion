@@ -30,6 +30,7 @@ import {
   RequestTimeoutError,
   UnreadableAnswerError,
   type UploadImplementation,
+  type UploadProgress,
   type WriteBounds,
   type WriteRequest,
 } from "../api/client";
@@ -381,13 +382,13 @@ test("a write given a deadline is held to it once its body goes silent", async (
 
 function heldUpload(): {
   answer: (response: Response) => void;
-  progress: () => void;
+  progress: (part?: UploadProgress) => void;
   upload: UploadImplementation;
   uploads: number;
 } {
   const held = {
     answer: (_response: Response) => {},
-    progress: () => {},
+    progress: (_part?: UploadProgress) => {},
     upload: ((_path, init, progress) => {
       held.uploads += 1;
       const { promise, reject, resolve } = Promise.withResolvers<Response>();
@@ -618,6 +619,270 @@ test("an upload whose progress events keep coming asks nothing", async () => {
 
     expect(await uploaded).toMatchObject({ artifact: { id: "a" } });
     expect(stub.requests).toHaveLength(0);
+  });
+});
+
+const KIB = 1024;
+const MIB = 1024 * KIB;
+
+async function handedOver(
+  bytes: number,
+  line: {
+    readonly api: Api;
+    readonly key: string;
+    readonly kibPerSecond: number;
+    readonly transport: ReturnType<typeof heldUpload>;
+  }
+) {
+  const { api, key, kibPerSecond, transport } = line;
+  const uploaded = outcome(
+    api.uploadArtifact(
+      { issue: "CORE-1" },
+      { file: new File(["x"], "big.bin"), name: "big.bin" },
+      { ...keyed(key), deadlineMs: 15_000 }
+    )
+  );
+  transport.progress({ loaded: Math.min(MIB, bytes), total: bytes });
+  for (let loaded = MIB; loaded < bytes; ) {
+    await pass(4_000);
+    loaded = Math.min(bytes, loaded + 4 * kibPerSecond * KIB);
+    transport.progress({ loaded, total: bytes });
+  }
+  const from = performance.now();
+  const ended = uploaded.then((result) => ({ ms: performance.now() - from, result }));
+  return { ended, uploaded };
+}
+
+async function pass(ms: number): Promise<void> {
+  const until = performance.now() + ms;
+  await turnsUntil(`the fake clock ${ms} ms on`, () => performance.now() >= until, {
+    each: () => jest.advanceTimersByTime(250),
+  });
+}
+
+async function expectGivenUpAfter(
+  seconds: number,
+  { ended }: { readonly ended: Promise<{ readonly ms: number; readonly result: unknown }> }
+): Promise<void> {
+  await pass(seconds * 1_000 + 1_000);
+  const given = await Promise.race([ended, settle().then(() => undefined)]);
+  expect(given?.result).toBeInstanceOf(RequestTimeoutError);
+  const { ms, result } = given as NonNullable<typeof given>;
+  expect(ms).toBeGreaterThanOrEqual(seconds * 1_000);
+  expect(ms).toBeLessThanOrEqual(seconds * 1_000 + 500);
+  expect((result as RequestTimeoutError).message).toBe(
+    `Dispatch did not answer within ${Math.round(seconds)} seconds`
+  );
+}
+
+for (const { bytes, kibPerSecond, seconds, what } of [
+  {
+    bytes: 5 * MIB,
+    kibPerSecond: 32,
+    seconds: 64,
+    what: "a file of 5 MiB at 32 KiB/s, twice the time of its last 1 MiB",
+  },
+  {
+    bytes: 5 * MIB,
+    kibPerSecond: 1_024,
+    seconds: 15,
+    what: "a file of 5 MiB at 1 MiB/s, the 15 s of every write",
+  },
+  {
+    bytes: 5 * MIB,
+    kibPerSecond: 8,
+    seconds: 240,
+    what: "a file of 5 MiB at 8 KiB/s, no more than 4 minutes",
+  },
+  {
+    bytes: 700 * KIB,
+    kibPerSecond: 32,
+    seconds: 22,
+    what: "a file of 700 KiB, which shows no speed, twice its time at 64 KiB/s",
+  },
+]) {
+  test(`once the browser has handed it over and no question is answered, an upload waits: ${what}`, async () => {
+    await onFakeClock(async () => {
+      const transport = heldUpload();
+      const api = createApiClient(heldFetch().fetch, transport.upload);
+      const line = { api, kibPerSecond, transport };
+
+      await expectGivenUpAfter(seconds, await handedOver(bytes, { ...line, key: "slow-1" }));
+
+      const landed = await handedOver(bytes, { ...line, key: "slow-2" });
+      await pass(seconds * 1_000 - 1_000);
+      transport.answer(Response.json({ artifact: { id: "a" } }, { status: 201 }));
+      expect(await landed.uploaded).toMatchObject({ artifact: { id: "a" } });
+    });
+  });
+}
+
+test("each repeat of an upload under one key waits twice as long for the last part, until the key has its answer", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const api = createApiClient(heldFetch().fetch, transport.upload);
+    const again = (key = "slow-1") =>
+      handedOver(700 * KIB, { api, key, kibPerSecond: 32, transport });
+
+    await expectGivenUpAfter(22, await again());
+    await expectGivenUpAfter(44, await again());
+    for (const { code, status } of [
+      { code: "KEY_IN_FLIGHT", status: 409 },
+      { code: "UNAUTHORIZED", status: 401 },
+    ]) {
+      const running = await again();
+      transport.answer(Response.json({ code, error: "not yet" }, { status }));
+      expect(await running.uploaded).toMatchObject({ code, status });
+    }
+    await expectGivenUpAfter(88, await again());
+    await expectGivenUpAfter(22, await again("slow-2"));
+    await expectGivenUpAfter(176, await again());
+    await expectGivenUpAfter(240, await again());
+
+    const landed = await again();
+    transport.answer(Response.json({ artifact: { id: "a" } }, { status: 201 }));
+    expect(await landed.uploaded).toMatchObject({ artifact: { id: "a" } });
+    await expectGivenUpAfter(22, await again());
+  });
+});
+
+function questionsAnswered(answer: () => Response) {
+  const questions = {
+    fetch: ((_path, init) => {
+      const { promise, reject, resolve } = Promise.withResolvers<Response>();
+      const waits = questions.from - performance.now();
+      if (Number.isFinite(waits)) setTimeout(() => resolve(answer()), Math.max(0, waits));
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      return promise;
+    }) as FetchImplementation,
+    from: Number.POSITIVE_INFINITY,
+  };
+  return questions;
+}
+
+const standsStill = () => Response.json({ length: 5 * MIB, received: MIB });
+const notReceiving = () =>
+  Response.json({ code: "KEY_NOT_RECEIVING", error: "not receiving" }, { status: 404 });
+const stored = () => Response.json({ artifact: { id: "a" } }, { status: 201 });
+
+for (const [how, answer] of [
+  ["a count that stands still", standsStill],
+  ["a refusal", notReceiving],
+] as const) {
+  test(`once the browser has handed it over, an upload has 15 s from the first question answered with ${how}`, async () => {
+    await onFakeClock(async () => {
+      const transport = heldUpload();
+      const api = createApiClient(stubFetch(answer).fetch, transport.upload);
+
+      await expectGivenUpAfter(
+        18.75,
+        await handedOver(700 * KIB, { api, key: "slow-1", kibPerSecond: 32, transport })
+      );
+    });
+  });
+}
+
+for (const { answeredAt, bytes, kibPerSecond, landsAt, what } of [
+  {
+    answeredAt: 21_000,
+    bytes: 700 * KIB,
+    kibPerSecond: 32,
+    landsAt: 23_000,
+    what: "1 s before the end of a wait of 22 s, 2 s before its own answer",
+  },
+  {
+    answeredAt: 14_900,
+    bytes: 5 * MIB,
+    kibPerSecond: 1_024,
+    landsAt: 15_200,
+    what: "0.1 s before the end of a wait of 15 s, 0.3 s before its own answer",
+  },
+  {
+    answeredAt: 29_500,
+    bytes: 5 * MIB,
+    kibPerSecond: 32,
+    landsAt: 44_000,
+    what: "in the middle of a wait of 64 s, 14.5 s before its own answer",
+  },
+]) {
+  test(`an upload lands whose first question is answered ${what}`, async () => {
+    await onFakeClock(async () => {
+      const transport = heldUpload();
+      const questions = questionsAnswered(notReceiving);
+      const api = createApiClient(questions.fetch, transport.upload);
+      const upload = await handedOver(bytes, { api, key: "slow-1", kibPerSecond, transport });
+      questions.from = performance.now() + answeredAt;
+
+      await step(landsAt);
+      transport.answer(stored());
+
+      expect(await upload.uploaded).toMatchObject({ artifact: { id: "a" } });
+    });
+  });
+}
+
+test("an upload whose count still grows more than 15 s after the first answered question lands", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    let received = 0;
+    const api = createApiClient(
+      stubFetch(() => {
+        received += 64 * KIB;
+        return Response.json({ length: 700 * KIB, received });
+      }).fetch,
+      transport.upload
+    );
+    const upload = await handedOver(700 * KIB, {
+      api,
+      key: "slow-1",
+      kibPerSecond: 32,
+      transport,
+    });
+
+    await pass(40_000);
+    transport.answer(stored());
+
+    expect(await upload.uploaded).toMatchObject({ artifact: { id: "a" } });
+  });
+});
+
+test("an upload given up after an answered question waits twice as long for the last part at its next try", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const questions = questionsAnswered(notReceiving);
+    const api = createApiClient(questions.fetch, transport.upload);
+    const line = { api, key: "slow-1", kibPerSecond: 32, transport };
+
+    const first = await handedOver(700 * KIB, line);
+    questions.from = performance.now() + 21_000;
+    await expectGivenUpAfter(36, first);
+
+    questions.from = Number.POSITIVE_INFINITY;
+    await expectGivenUpAfter(44, await handedOver(700 * KIB, line));
+  });
+});
+
+test("a second event of the whole file leaves an upload its 15 s after the first answered question", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const questions = questionsAnswered(notReceiving);
+    const api = createApiClient(questions.fetch, transport.upload);
+    const upload = await handedOver(700 * KIB, {
+      api,
+      key: "slow-1",
+      kibPerSecond: 32,
+      transport,
+    });
+    questions.from = performance.now() + 21_000;
+    await pass(22_000);
+    questions.from = Number.POSITIVE_INFINITY;
+
+    transport.progress({ loaded: 700 * KIB, total: 700 * KIB });
+    await pass(16_000);
+
+    const given = await Promise.race([upload.ended, settle().then(() => undefined)]);
+    expect(given?.result).toBeInstanceOf(RequestTimeoutError);
+    expect(given?.ms).toBeGreaterThanOrEqual(37_000);
   });
 });
 
@@ -1567,6 +1832,72 @@ test("API client reads every live grant of the reader, page by page", async () =
     ["GET", "/api/v2/credential-grants?limit=200&offset=199"],
   ]);
 });
+
+const SUBSCRIBER_READS: [string, (api: Api) => ReturnType<Api["getIssueSubscribers"]>, string][] = [
+  ["an issue", (api) => api.getIssueSubscribers("CORE-1"), "/api/v2/issues/CORE-1/subscribers"],
+  [
+    "a document",
+    (api) => api.getArtifactSubscribers("artifact-1"),
+    "/api/v2/artifacts/artifact-1/subscribers",
+  ],
+];
+
+function followers(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    last_seen: 1_000 + index,
+    session_id: `session-${String(index).padStart(3, "0")}`,
+  }));
+}
+
+test.each(SUBSCRIBER_READS)(
+  "API client lists each follower of %s once, newest first, while a heartbeat moves one between two pages",
+  async (_owner, read, path) => {
+    const sessions = followers(201);
+    const stub = stubFetch((request) => {
+      const query = new URL(request.path, "http://dispatch.test").searchParams;
+      const offset = Number(query.get("offset"));
+      const limit = Number(query.get("limit"));
+      const listed = [...sessions].sort((left, right) =>
+        query.get("sort") === "session_id"
+          ? left.session_id.localeCompare(right.session_id)
+          : right.last_seen - left.last_seen
+      );
+      const answer = { items: listed.slice(offset, offset + limit), limit, offset };
+      sessions[0] = { ...sessions[0], last_seen: 9_000 } as (typeof sessions)[number];
+      return Response.json({ ...answer, total: sessions.length });
+    });
+
+    const { rows } = await read(createApiClient(stub.fetch));
+
+    expect(rows.map(({ session_id }) => session_id)).toEqual(
+      followers(201)
+        .map(({ session_id }) => session_id)
+        .reverse()
+    );
+    expect(stub.requests.map((request) => request.path)).toEqual([
+      `${path}?limit=200&offset=0&sort=session_id`,
+      `${path}?limit=200&offset=199&sort=session_id`,
+    ]);
+  }
+);
+
+test.each(SUBSCRIBER_READS)(
+  "API client answers no followers of %s when the second page is an error",
+  async (_owner, read) => {
+    const stub = stubFetch(({ path }) => {
+      const offset = Number(new URL(path, "http://dispatch.test").searchParams.get("offset"));
+      if (offset > 0) {
+        return Response.json({ code: "ENVOY_UNAVAILABLE", error: "no listener" }, { status: 503 });
+      }
+      return Response.json({ items: followers(200), limit: 200, offset, total: 201 });
+    });
+
+    await expect(read(createApiClient(stub.fetch))).rejects.toMatchObject({
+      code: "ENVOY_UNAVAILABLE",
+      status: 503,
+    });
+  }
+);
 
 test("API client reads what the secrets broker serves from its v2 settings", async () => {
   const broker = { dispatch_sign_in: true, machine_code_page: false };

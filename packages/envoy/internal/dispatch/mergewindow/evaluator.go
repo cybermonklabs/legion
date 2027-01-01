@@ -481,6 +481,7 @@ type publication struct {
 	creates, patches []change
 	left             int
 	stopped, all     bool
+	unanswered       bool
 	capped           bool
 	due              time.Time
 	lending          []deliveryrank.StackLending
@@ -523,8 +524,13 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
 		return
 	}
-	s = GiveWayUnreadSince(s, state.watched, m.now)
-	m.unread, m.wake = s.Unread, sooner(giveWayAt(s, state.watched), s.rulesRetryAt)
+	if err := e.keepNotReadSince(ctx, lease, m.repo, s.Unread == notReadYet, &state, m.now); err != nil {
+		log.Error("dispatch: merge window: keep when the passes began to find the repository not read", "error", err)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
+		return
+	}
+	s = GiveWayUnreadSince(s, state.notReadSince, m.now)
+	m.unread, m.wake = s.Unread, sooner(giveWayAt(s, state.notReadSince), s.rulesRetryAt)
 	stored, err := storedUnreadStacks(ctx, lease, m.repo)
 	if err != nil {
 		log.Error("dispatch: merge window: read the times stacks have been unread from", "error", err)
@@ -592,7 +598,7 @@ func (m *member) markGiveWayMint(state passState) {
 	if !m.snapshot.GiveWay || m.token != "" {
 		return
 	}
-	since := state.watched.Truncate(time.Microsecond)
+	since := state.notReadSince.Truncate(time.Microsecond)
 	if m.snapshot.readAt != nil {
 		since = m.snapshot.readAt.Truncate(time.Microsecond)
 	}
@@ -711,7 +717,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), unanswered: !asked, lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
 	p.refresh = func() time.Time {
 		_, wake := e.inform(m.ctx, m.repo, fetch, e.clock().Now().Add(informTimeout), w, &m.cost, true)
 		return wake
@@ -761,6 +767,9 @@ func (e *Evaluator) end(p *publication) time.Time {
 			due = retry
 		}
 		due = sooner(due, wake)
+	}
+	if p.unanswered {
+		due = sooner(due, retry)
 	}
 	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, due, p.state.failures, p.resultsUnread, p.lending)
 }

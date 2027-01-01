@@ -4373,6 +4373,247 @@ tests:
       - {eval_time: 10m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
       - {eval_time: 15m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
 
+  - name: 'envoy_catchup_reads_failed: 5 percent'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="read",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+115x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="no_known_end",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.05
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 1200
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_reads_failed: just above 5 percent'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="read",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+113x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="no_known_end",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.05084745762711865
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - eval_time: 30s
+        alertname: envoy_catchup_reads_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the read calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 10m
+        alertname: envoy_catchup_reads_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the read calls of 5 minutes were answered unavailable, or no answer reached the session.
+
+  - name: 'envoy_catchup_reads_failed: 19 calls'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="read",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+0.9x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 19
+    alert_rule_test:
+      - {eval_time: 5m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_reads_failed: 20 calls'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="read",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 20
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - eval_time: 5m
+        alertname: envoy_catchup_reads_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the read calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 20m
+        alertname: envoy_catchup_reads_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the read calls of 5 minutes were answered unavailable, or no answer reached the session.
+
+  - name: 'envoy_catchup_reads_failed: answers that are no failure'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="read",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="refused",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="other_log",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="busy",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="not_for_you",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="other_mailbox",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="bad_request",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 610
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_reads_failed: a start at which every session asks'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="read",outcome="page",pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="unavailable",pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 15x30'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="page",pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="read",outcome="unavailable",pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 5x30'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 5x30'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 0x30'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 25
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - eval_time: 5m30s
+        alertname: envoy_catchup_reads_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the read calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 9m30s
+        alertname: envoy_catchup_reads_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the read calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - {eval_time: 10m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
+
   # A replica counts its first case at 3m, and the alert ends once that is 10 minutes old. A new replica has counted
   # one before its first scrape at 20m. Cases of another kind come all the time.
   - name: 'envoy_catchup_list_foreign: the first case of a replica, and one before the first scrape of another'
@@ -5927,6 +6168,57 @@ tests:
       - {eval_time: 1m30s, alertname: envoy_fanout_hub_refused, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_fanout_hub_refused, exp_alerts: []}
 
+  - name: 'envoy_fanout_hub_unlisted: one replica meets the new build of the mailboxes servers'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_unlisted{servers="log",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_hub_unlisted{servers="mailboxes",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_hub_unlisted{servers="mailboxes",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 1x19'
+    promql_expr_test:
+      - expr: 'max by (servers) (envoy_fanout_hub_unlisted)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{servers="log"}'
+            value: 0
+          - labels: '{servers="mailboxes"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_fanout_hub_unlisted
+        exp_alerts:
+          - exp_labels: {servers: mailboxes}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
+      - eval_time: 10m
+        alertname: envoy_fanout_hub_unlisted
+        exp_alerts:
+          - exp_labels: {servers: mailboxes}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
+
+  - name: 'envoy_fanout_hub_unlisted: every build is listed'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_unlisted{servers="log",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+    promql_expr_test:
+      - expr: 'max by (servers) (envoy_fanout_hub_unlisted)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{servers="log"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 1m30s, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+
   - name: 'envoy_fanout_slice_untaken: no process can take slice 3'
     interval: 30s
     input_series:
@@ -5986,12 +6278,12 @@ tests:
       - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="no_owner",pod="example-fanout-1",instance="10.0.0.42:8080"}'
         values: '0 0 1 1 1 2x55'
     promql_expr_test:
-      - expr: 'sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="3"}'
             value: 3
-      - expr: 'sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 2m30s
         exp_samples:
           - labels: '{partition="3"}'
@@ -6009,7 +6301,7 @@ tests:
             exp_annotations:
               owner: fanout
               summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
-      - eval_time: 15m
+      - eval_time: 14m30s
         alertname: envoy_fanout_ownership_lost
         exp_alerts:
           - exp_labels: {partition: "3"}
@@ -6024,7 +6316,7 @@ tests:
       - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="liveness_unproven",pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '0 0 1 1 1 1 2 2 2 2 3x30'
     promql_expr_test:
-      - expr: 'sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 10m
         exp_samples:
           - labels: '{partition="3"}'
@@ -6033,6 +6325,22 @@ tests:
       - {eval_time: 1m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
       - {eval_time: 5m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+
+  - name: 'envoy_fanout_ownership_lost: three losses of a process that lost claims before'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="liveness_unproven",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '7x10 8 9 10x40'
+    promql_expr_test:
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 3
+    alert_rule_test:
+      - {eval_time: 7m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
 
   # Three slices stand still from 30s on, each for another cause. Every copy stands, so none is late. Slice 4 meets a
@@ -6051,7 +6359,7 @@ tests:
       - series: 'envoy_fanout_partition_late_seconds{partition="3",pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '0x20'
     promql_expr_test:
-      - expr: 'max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"})'
+      - expr: 'max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m]))'
         eval_time: 1m30s
         exp_samples:
           - labels: '{partition="1",cause="settings"}'
@@ -6096,13 +6404,33 @@ tests:
               summary: For a minute a slice of fan-out has stood still, and the label cause says why.
       - {eval_time: 10m, alertname: envoy_fanout_late, exp_alerts: []}
 
+  # The slice stands still from 30s on, and at 1m neither its old process nor the next one reports it.
+  - name: 'envoy_fanout_stopped: a slice changes hands while it stands still'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_stopped{partition="3",cause="sign_note",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 1 stale'
+      - series: 'envoy_fanout_partition_stopped{partition="3",cause="sign_note",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '_ _ _ 1x10'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_fanout_stopped
+        exp_alerts:
+          - exp_labels: {partition: "3", cause: sign_note}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+
   - name: 'envoy_fanout_stopped: a look at the stores that gets its answer'
     interval: 30s
     input_series:
       - series: 'envoy_fanout_partition_stopped{partition="3",cause="loss_look",pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '0 1 1 0x17'
     promql_expr_test:
-      - expr: 'max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"})'
+      - expr: 'max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m]))'
         eval_time: 1m30s
         exp_samples:
           - labels: '{partition="3",cause="loss_look"}'
@@ -6601,7 +6929,7 @@ tests:
       - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-1",instance="10.0.0.42:8080"}'
         values: '1x24'
     promql_expr_test:
-      - expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit)'
+      - expr: 'max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -6635,6 +6963,21 @@ tests:
               owner: fanout
               summary: For 10 minutes fan-out has opened fewer copies at once for quiet sessions than its setting allows.
 
+  - name: 'envoy_fanout_quiet_copies_held_down: a slow rollout of another setting'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_quiet_copies_setting{pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '4x30'
+      - series: 'envoy_fanout_quiet_copies_setting{pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '1x30'
+      - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '4x30'
+      - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '1x30'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+
   # The next connection meets a server that keeps the numbers in memory, just before the 10 minutes are over.
   - name: 'envoy_fanout_quiet_copies_held_down: a limit that the next connection lifts'
     interval: 30s
@@ -6644,12 +6987,12 @@ tests:
       - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '1x19 4x4'
     promql_expr_test:
-      - expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit)'
+      - expr: 'max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit)'
         eval_time: 9m30s
         exp_samples:
           - labels: '{}'
             value: 3
-      - expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit)'
+      - expr: 'max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
