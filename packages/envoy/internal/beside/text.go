@@ -190,7 +190,7 @@ func cardText(e listenerwire.Envelope, topic string) string {
 
 	body, reply := firstOf(e.Payload, e.PayloadSummary), ""
 	if fromAgent(e) {
-		reply = "envoy send --message-file <file> " + e.SourceSession
+		reply = "envoy session send " + e.SourceSession + " --message-file <file>"
 	}
 	event := dispatchEvent{}
 	if e.Source == sourceDispatch {
