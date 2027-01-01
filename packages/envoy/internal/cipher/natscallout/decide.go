@@ -193,7 +193,6 @@ const (
 	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 	labelServiceEnded      = "service_ended"
-	labelWatchUnplaced     = "session_watch_unplaced"
 	labelPathNotHere       = "path_not_here"
 	labelNoAccount         = "no_account"
 )
@@ -308,6 +307,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.TopologyOwner()
 	case config.NATSFanout:
 		return natsgrant.FanoutOwner()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStoreOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -539,7 +540,7 @@ func guard(account string, d Decision) *Refusal {
 	if system && natsgrant.IsConnectionCut(d.Grant) {
 		return nil
 	}
-	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) && !natsgrant.IsTopology(d.Grant) {
+	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {
@@ -792,9 +793,6 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if !placed {
 		return Decision{}, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})
 	}
-	if watchUnplaced(entry.Kind, decision) {
-		return Decision{}, refuse(labelWatchUnplaced, watchUnplacedReason)
-	}
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return outsideTheHold(ctx, deps, decision)
 }
@@ -824,12 +822,6 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 	decision, _ := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return decision, nil
-}
-
-const watchUnplacedReason = "session_watch_unplaced: the session watch is admitted only where its server's layout step places it in CLIENTS"
-
-func watchUnplaced(kind config.NATSServiceKind, decision Decision) bool {
-	return kind == config.NATSSessionWatch && decision.Account != natslayout.ClientsAccount
 }
 
 func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) (decision Decision, placed bool) {

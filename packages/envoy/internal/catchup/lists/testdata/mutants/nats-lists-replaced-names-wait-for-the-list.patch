@@ -1,14 +1,15 @@
 # nats-lists-replaced-names-wait-for-the-list: the names of the replaced sessions are written again only with a list that is due, and end before one that changes often.
 # package: ./internal/catchup/lists/
-# must fail: TestTheReplacedNamesLiveAsLongAsTheList
+# must fail: TestTheReplacedNamesAreWrittenOnceADay
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -83,7 +83,7 @@
- 		}
- 		written = k.settings.Clock.Now()
+@@ -63,6 +63,9 @@
  	}
--	if !seen.Replaced {
-+	if !seen.Replaced || !due {
- 		return c.took, nil
- 	}
- 	return c.took, k.keepReplaced(ctx, store, session, written)
+ 	c := &call{store: store}
+ 	did, err := k.renewEntry(ctx, c, session, held, seen)
++	if kept = ""; replaced && did != "" {
++		kept, unkept = k.keepReplaced(ctx, store, session)
++	}
+ 	return Outcome{Did: cmp.Or(did, kept), LogTook: c.took}, errors.Join(err, unkept)
+ }
+ 
