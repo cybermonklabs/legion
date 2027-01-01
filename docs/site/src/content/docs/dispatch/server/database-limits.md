@@ -125,6 +125,7 @@ The caller is the first of these that applies:
 
 A session that the server does not accept as the one that makes the request, or that the route does not read, changes nothing: the request is charged as if it did not name that session.
 An unchanged answer or decline checks an unproved body's session before charging it.
+A write that Dispatch runs again after a conflict is charged once, for the time of all its runs, to the caller of its last run.
 
 Dispatch can answer a repeated keyed request without running it, for example with the result of its first run, with `KEY_COMMITTED` if that run's write was committed and its result was lost, or with `KEY_IN_FLIGHT` if that run has not stored its result.
 When a run of the request commits a write or stores its result, Dispatch stores with the key the session that the request names and that this run accepted, or none, in place of what the key held.
@@ -179,7 +180,6 @@ A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`, or through the registry of its advisory locks, `advisorystore`.
-The move of the delivery changes (`delivery.DrainPending`) queues its lock wait itself: it sends the lift of the default, the lock, the restore of the bound that was in force and the move together.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch

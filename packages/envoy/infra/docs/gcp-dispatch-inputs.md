@@ -117,6 +117,11 @@ Name a repository only after one asynchronous squash merge of a stack's top laye
 An empty list is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
 
+`mergeBotProfiles` is an optional map of a repository's `owner/name` to the prefix of its merge bot's secrets broker profiles, rendered in `DISPATCH_MERGE_BOT_PROFILES` as `owner/name=<prefix>` entries, in the order of the names, separated by commas.
+The bot of a named repository takes `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` in place of the `GITHUB_MERGE_BOT_*` profiles; a repository the map does not name keeps them, and every repository keeps `GITHUB_DISPATCH_CHECKS` and `GITHUB_MERGE_WINDOW_LABEL`.
+An empty map is the default: the component omits the variable.
+Each name must be one of `mergeWindowRepos`, named once without regard to case, and each prefix capital letters and digits in words joined by single underscores, from a letter, as the secrets broker's names are; the component refuses any other entry without echoing its prefix, and the map with `clusterOnly`.
+
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.
@@ -964,7 +969,7 @@ Its bounded startup check still refuses a confirmed missing notification stream 
 The hub must hold every store that these programs need before you turn the input on.
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the auth service runs in that mode.
 The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's.
-The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table, by name, and holds no delete or restore.
+The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table and the update of `ENVOY_NOTIFICATIONS`, by name, and holds no delete or restore.
 The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
 [The auth service](nats-hub.md#the-auth-service) says how to make a store that the Job does not make.
 Unset or `false` renders no `ENVOY_STREAMS_OPERATOR_MADE` variable.
@@ -1022,7 +1027,7 @@ The WARN line `listener sends a copy without the header that names the subject i
 Where that line starts a wait, add one hour: wait 76 hours for a role and 73 hours for one session.
 Have `BROKER_ENVOY_WAKE_LANE=brokerwake` on for 72 hours first, and keep it on while the check is on: the listener refuses a wake that the broker sends to a session's agent subject.
 The broker's old path logs at INFO `broker: a wake went out on its session's agent subject, through the listener`.
-A deployment must first add `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>` to the stream's subjects; consumer filters alone do not store either lane.
+A deployment must first add `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>` to the stream's subjects, as the topology Job does where `ENVOY_TOPOLOGY_ADD_LANES` names them; consumer filters alone do not store either lane.
 Keep both in the stream while the check is on.
 With the source check on, the listener keeps a kept letter and a pending handover notice owed until the stream takes the notice lane.
 A letter whose session name has no notice subject is refused without blocking the role's next message.
@@ -1671,9 +1676,6 @@ one as unset. Its rules are a copy of Dispatch's own (`meaningGraphBuildBudget`,
 Size the three build inputs by the database, not by the pod: the builds run in PostgreSQL. The
 settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
 `settings_meaning_prewarm.go` give the sizing rules.
-
-The component has no input for `DISPATCH_SEARCH_HEDGE_AFTER` and never renders it. Dispatch refuses
-to boot with that setting beside `DISPATCH_MEANING_VECTOR_ARMS=on`.
 
 Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of them, since that mode
 runs no Dispatch.

@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The opened-hit route's read of the caller's search record finds the projects of an issue key through the projects' index also under the request role. Before, that role read every project there. The route still runs on the owner's pool, so no person waits for a slow read today.
+time: 2027-01-01T15:06:45Z
+custom:
+  Issue: INFRA-8556

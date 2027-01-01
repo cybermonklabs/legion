@@ -1,11 +1,11 @@
 import { expect, jest, test } from "bun:test";
+import type { IssueSummary } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 import { tick } from "../__tests__/fake-clock";
 import { issueSummary } from "../__tests__/issue-picks";
 import { answerRequests } from "../__tests__/network";
 import { documentIssueQuery } from "./issue-query";
-import type { IssueSummary } from "./types";
 
 const allStatuses = {
   projects: ["CORE", "OTHER"],

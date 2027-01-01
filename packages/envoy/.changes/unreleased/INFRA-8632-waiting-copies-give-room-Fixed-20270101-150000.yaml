@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The replica of Envoy's read service that reads old mail no longer stops for good once copies that
+  wait for the next one of their session fill `ENVOY_CATCHUP_OLD_MAIL_GIB`. It read nothing more then,
+  and no session got a page of old mail. After 15 seconds without room it now drops such copies, those
+  of the session that came last first, until half of the setting is free. It tells these sessions when
+  to ask again, and reads on. No session gets its mail from the service yet.
+time: 2027-01-01T15:00:00Z
+custom:
+  Issue: INFRA-8632

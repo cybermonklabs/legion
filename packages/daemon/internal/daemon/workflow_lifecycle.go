@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon/intakelimit"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -64,6 +66,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	if w.taskIssues != nil {
 		w.taskIssues.configureIntake(&spec)
+		spec.HandoffIssue = func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+			return w.offerIssueWithVerification(ctx, hint, nil, complete)
+		}
+		spec.ReplayIssue = w.offerIssueWithVerification
 	}
 	spec.OwnerFaultsFile = intake.OwnerFaultsFileFromEnv()
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
@@ -87,6 +93,51 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	w.bootID = fmt.Sprintf("%d", time.Now().UnixNano())
 	return nil
+}
+
+func (w *workflowRuntime) offerIssueWithVerification(ctx context.Context, hint intake.IssueHint, guard func() error, complete func(error)) bool {
+	if (hint.Kind != "result.recorded" && hint.Kind != intake.PullRequestFinalizedEventType) || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
+		return w.taskIssues.offerIssue(ctx, hint, guard, complete)
+	}
+	return w.taskIssues.offerIssue(ctx, hint, func() error {
+		if guard != nil {
+			if err := guard(); err != nil {
+				return err
+			}
+		}
+		return w.applyVerificationEvent(pg.ForConcurrentWorker(ctx), hint)
+	}, complete)
+}
+
+func (w *workflowRuntime) applyVerificationEvent(ctx context.Context, hint intake.IssueHint) error {
+	read := func(ctx context.Context, issue string, event int64) (json.RawMessage, bool, error) {
+		raw, found, err := w.dispatch.IssueEvent(ctx, issue, event)
+		if err == nil && !found {
+			err = &intake.DispatchEventNotStoredError{Issue: issue, Event: event, Revision: hint.Revision}
+		}
+		return raw, found, err
+	}
+	fact, err := intake.ReadTaskIssueFact(ctx, read, hint)
+	if err != nil {
+		return err
+	}
+	var source string
+	switch fact := fact.(type) {
+	case intake.DispatchResultChanged:
+		if !fact.DirectVerification {
+			return nil
+		}
+		source = "direct-verification-result"
+	case intake.DispatchPullRequestFinalized:
+		source = "verification-pull-finalized"
+	default:
+		return nil
+	}
+	_, err = intake.ApplyFact(ctx, w.pool, source, intake.DispatchEventID(hint.Event), fact, w.engine)
+	if err == nil {
+		w.wakeOutbox(hint.Issue, record.OutboxKindOutstandingDeliveryCheckRead)
+	}
+	return err
 }
 
 type daemonIntakeClock struct{ now func() time.Time }
