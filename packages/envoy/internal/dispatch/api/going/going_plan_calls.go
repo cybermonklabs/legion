@@ -271,8 +271,13 @@ func goingMentionsSent(ctx context.Context, q core.Queryer, run, post string) (b
 
 const goingRowUnknownWords = "Dispatch lost the answer while it wrote this change, so the change may have been made. Check before you ask for it again."
 
-func (s *Server) goingGrantAtCommit(run string) store.BeforeCommit {
+func (s *Server) goingGrantAtCommit(run, token string) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
+		if err := goingrun.LockLease(ctx, tx, run, token); errors.Is(err, pgx.ErrNoRows) {
+			return core.Errorf(apicode.GoingPlanChanged, "the run ended before this change was stored")
+		} else if err != nil {
+			return err
+		}
 		ctx = store.WithOwnerRules(ctx, "check a command-bar run's grant at the commit of its write", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
 		grant, err := ReadGoingGrant(ctx, tx, run, true)
 		if err == nil {
@@ -292,13 +297,13 @@ func (s *Server) goingGrantAtCommit(run string) store.BeforeCommit {
 	}
 }
 
-func (s *Server) goingApprovalAtCommit(run string, plan int, login string) store.BeforeCommit {
-	grantStands := s.goingGrantAtCommit(run)
+func (s *Server) goingApprovalAtCommit(run, token string, plan int, login string) store.BeforeCommit {
+	grantStands := s.goingGrantAtCommit(run, token)
 	return func(ctx context.Context, tx pgx.Tx) error {
-		if err := s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded); err != nil {
+		if err := grantStands(ctx, tx); err != nil {
 			return err
 		}
-		return grantStands(ctx, tx)
+		return s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded)
 	}
 }
 
@@ -461,7 +466,7 @@ func (a *AgentListener) carryOutCall(
 	if guard != nil {
 		serving = store.WithBeforeCommit(ctx, guard.check)
 	}
-	answer, code, wait := Of(a.S).ServeGoingCall(serving, caller, call, goingplan.CallKey(request.Run, plan, row), Of(a.S).goingApprovalAtCommit(request.Run, plan, caller.Actor.ID))
+	answer, code, wait := Of(a.S).ServeGoingCall(serving, caller, call, goingplan.CallKey(request.Run, plan, row), Of(a.S).goingApprovalAtCommit(request.Run, request.LeaseToken, plan, caller.Actor.ID))
 	if guard != nil && guard.lost.Load() {
 		if guard.passed.Load() {
 			return a.finishUnknownCall(ctx, request, landing)

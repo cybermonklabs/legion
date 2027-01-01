@@ -219,7 +219,7 @@ func (a *AgentListener) routeFiled(ctx context.Context, request agentwire.CallRe
 	if err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	answer, code, _ := Of(a.S).sendGoingWrite(ctx, caller, goingplan.Call{Method: http.MethodPatch, Path: goingNewIssuePath + "/" + key, Body: body}, nil, Of(a.S).goingGrantAtCommit(request.Run))
+	answer, code, _ := Of(a.S).sendGoingWrite(ctx, caller, goingplan.Call{Method: http.MethodPatch, Path: goingNewIssuePath + "/" + key, Body: body}, nil, Of(a.S).goingGrantAtCommit(request.Run, request.LeaseToken))
 	passes := answer.Cut || answer.Status >= http.StatusInternalServerError || answer.Status == http.StatusTooManyRequests || goingPassingCodes[code]
 	switch {
 	case answer.Status >= 200 && answer.Status < 300:

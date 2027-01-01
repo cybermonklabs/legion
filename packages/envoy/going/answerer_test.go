@@ -1817,18 +1817,23 @@ func firstTools(requests []goingtest.ReceivedRequest) []goingtest.Tool {
 func TestTheCardOfAQuestionThatGeneralKnowledgeAloneAnswersHandsItOnWithoutAModelCall(t *testing.T) {
 	failed := errors.New("the decision model timed out")
 	for _, c := range []struct {
-		name     string
-		look     going.Look
-		noHits   bool
-		held     bool
-		heldErr  error
-		asksHeld bool
-		handsOn  bool
+		name       string
+		look       going.Look
+		noHits     bool
+		incomplete bool
+		fails      bool
+		held       bool
+		heldErr    error
+		asksHeld   bool
+		handsOn    bool
 	}{
 		{name: "general knowledge alone, and no hit says anything of it", look: going.Look{General: true}, asksHeld: true, handsOn: true},
 		{name: "general knowledge alone, and no hit", look: going.Look{General: true}, noHits: true, handsOn: true},
 		{name: "general knowledge alone, and a hit says something of it", look: going.Look{General: true}, held: true, asksHeld: true},
 		{name: "general knowledge alone, and the look at the hits fails", look: going.Look{General: true}, heldErr: failed, asksHeld: true},
+		{name: "general knowledge alone, and a degraded search with no hit", look: going.Look{General: true}, noHits: true, incomplete: true},
+		{name: "general knowledge alone, and a degraded search whose hits say nothing of it", look: going.Look{General: true}, incomplete: true},
+		{name: "general knowledge alone, and the search fails", look: going.Look{General: true}, fails: true},
 		{name: "control: general knowledge and records", look: going.Look{General: true, Records: true}},
 		{name: "control: records alone", look: going.Look{Records: true}},
 	} {
@@ -1853,6 +1858,10 @@ func TestTheCardOfAQuestionThatGeneralKnowledgeAloneAnswersHandsItOnWithoutAMode
 				if c.noHits {
 					found.Hits = nil
 				}
+				if c.fails {
+					return going.Found{}, errors.New("the search's store read failed")
+				}
+				found.Incomplete = c.incomplete
 				return found, err
 			}
 			var heldOver [][]going.Hit
@@ -1862,6 +1871,12 @@ func TestTheCardOfAQuestionThatGeneralKnowledgeAloneAnswersHandsItOnWithoutAMode
 			}
 			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
 				t.Fatalf("Run: %v", err)
+			}
+			if c.fails {
+				if code := stream.code(t); code != contracts.GoingErrorSearchFailed || strings.Contains(stream.text(), going.GeneralHandOn) {
+					t.Errorf("with a failed search the card ended with %q and said %q, want %s and no hand-on", code, stream.text(), contracts.GoingErrorSearchFailed)
+				}
+				return
 			}
 			stream.ended(t)
 			if handedOn := stream.text() == going.GeneralHandOn; handedOn != c.handsOn {

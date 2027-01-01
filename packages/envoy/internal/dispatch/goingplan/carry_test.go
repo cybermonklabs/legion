@@ -83,6 +83,22 @@ func TestCarryLeavesOutOnlyTheRowsThatNeedARecordAFailedRowDidNotMake(t *testing
 	}
 }
 
+func TestCarryLeavesOutARowThatNeedsAFailedOrSkippedRowWithoutNamingItsRecord(t *testing.T) {
+	t.Parallel()
+	failed := stoppedPlan()
+	failed.Rows[0].State = "failed"
+	failed.Rows = append(failed.Rows,
+		carriedRow(6, "approved", issueCall(http.MethodPatch, "/api/v2/issues/FERRY-6", `{"title":"After the timetable"}`, 0), `{}`),
+		carriedRow(7, "approved", issueCall(http.MethodPatch, "/api/v2/issues/FERRY-7", `{"title":"After the left out one"}`, 5), `{}`))
+	_, from, err := Carry(failed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{2, 3, 4}; !reflect.DeepEqual(from, want) {
+		t.Fatalf("the carried rows came from %v, want %v: a change that needs a failed or skipped change is not carried, also where it names no record of that change, and the changes that need neither are", from, want)
+	}
+}
+
 func TestCarryCarriesNothingWhereNoApprovedRowIsLeft(t *testing.T) {
 	t.Parallel()
 	done := stoppedPlan()

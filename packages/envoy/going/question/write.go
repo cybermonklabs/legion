@@ -397,6 +397,9 @@ func (a *answer) fallback(opening string) string {
 		}
 		fmt.Fprintf(&b, "These reads did not answer, so what Dispatch holds for them is not known: %s.", strings.Join(a.missedReads, "; "))
 	}
+	if a.partial {
+		b.WriteString(leading(b.Len()) + "The search of Dispatch did not search in full, so Dispatch can hold items that it did not find.")
+	}
 	if len(a.cites) == 0 {
 		if b.Len() == 0 {
 			return opening + "."
@@ -524,6 +527,9 @@ func (a *answer) check(text string) string {
 	}
 	if a.missed && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
 		return "it says Dispatch holds no answer, but a read did not answer, so what Dispatch holds is not known: say which part could not be read."
+	}
+	if a.partial && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
+		return "it says Dispatch holds no answer, but the search of Dispatch did not search in full, so what Dispatch holds is not known: say that the search can have missed items."
 	}
 	return ""
 }
@@ -1062,9 +1068,10 @@ func timeLinks(text string, sources []string, now time.Time, exact bool) string 
 		}
 		before, address := text[last:at[0]], timeScheme+when.UTC().Format(time.RFC3339)
 		if !exact {
-			if alone := strings.TrimSuffix(before, " on "); alone != before {
-				before, address = alone+" ", address+timeAgo
-			} else if !wordBefore.MatchString(before) {
+			core := strings.TrimRight(before, "*_")
+			if alone := strings.TrimSuffix(core, " on "); alone != core {
+				before, address = alone+" "+before[len(core):], address+timeAgo
+			} else if !wordBefore.MatchString(core) {
 				address += timeAgo
 			}
 		}

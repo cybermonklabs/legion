@@ -689,12 +689,13 @@ test("once Dispatch no longer shows the conversation's runs, the panel's title n
   }
 });
 
-test("Close leaves the page with no panel", async () => {
+test("Close leaves the page with no panel and puts the focus on the page, as Esc does", async () => {
   const shell = openShell();
   try {
     await askAtTheSide();
     await shell.user.click(screen.getByRole("button", { name: "Close the panel" }));
     expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("page"));
   } finally {
     shell.restore();
   }
@@ -1271,6 +1272,49 @@ test("growth while the view shows the end of the conversation draws no New reply
       view.dispatchEvent(new Event("scroll"));
     });
     expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("a person who scrolls back to the end of the conversation loses New reply, and the view follows the new output again", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  const scrollTo = async (view: HTMLElement, top: number) => {
+    view.scrollTop = top;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+  };
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    await scrollTo(view, 200);
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
+    await scrollTo(view, 2000);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+    shape.reach = 2600;
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(2600);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+    await scrollTo(view, 200);
+    await act(async () => {
+      resizes.grow();
+    });
+    await shell.user.click(screen.getByRole("button", { name: "New reply" }));
+    expect(view.scrollTop).toBe(800);
   } finally {
     restore();
     resizes.restore();

@@ -229,7 +229,14 @@ function PanelBody({
           label={wide ? "Dock at the side" : "Widen to the whole page"}
           onClick={() => (wide ? dockPanel() : widenPanel())}
         />
-        <IconButton icon="close" label="Close the panel" onClick={() => closePanel()} />
+        <IconButton
+          icon="close"
+          label="Close the panel"
+          onClick={() => {
+            closePanel();
+            document.getElementById(PAGE_ID)?.focus();
+          }}
+        />
       </div>
       <div className={`flex min-h-0 w-full flex-1 flex-col ${wide ? "mx-auto max-w-3xl" : ""}`}>
         {changeBar.view === undefined || runView === undefined ? (

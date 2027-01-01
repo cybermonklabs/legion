@@ -169,3 +169,52 @@ func TestNobodyGetsARunOfAnEarlierShapeWhileSomethingIsHidden(t *testing.T) {
 		execTest(t, pool, `update projects set visibility = 'public'`)
 	}
 }
+
+// mainClaims is the highest run shape that a server built from main, which may serve beside this
+// one, claims (its goingrun.Shape), and the condition of its claim on it (its lease.go).
+const (
+	mainClaims     = 2
+	mainClaimShape = `r.state in ('queued', 'working') and r.shape <= $1`
+)
+
+func TestAServerOfMainBesideThisOneLeavesARunInEachModeAloneAndThisOneWorksIt(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), seedSources(t)
+	var runs []string
+	for _, mode := range Modes {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := Create(ctx, tx, NewRun{ID: uuid.NewString(), Asker: atSignIn(sourcesAsker), Words: "Pelicans in " + mode, Level: "standard", Mode: mode},
+			Grant{Kind: "header", Login: sourcesAsker})
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		if err != nil {
+			t.Fatalf("start a run in %s: %v", mode, err)
+		}
+		runs = append(runs, run.ID)
+	}
+	rows, err := pool.Query(ctx, `select r.id::text from going_runs r where `+mainClaimShape+` order by r.id`, mainClaims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimable, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(claimable) != 0 {
+		t.Errorf("a server of main beside this one, which claims shapes up to %d, can claim %v (%v) of the runs %v in %v; want none",
+			mainClaims, claimable, err, runs, Modes)
+	}
+	var worked []string
+	for range runs {
+		if claimed, err := Claim(ctx, pool, "this-build", 0); err != nil || claimed == nil {
+			t.Fatalf("this build claims %+v, %v; want each of the runs %v", claimed, err, runs)
+		} else {
+			worked = append(worked, claimed.ID)
+		}
+	}
+	slices.Sort(worked)
+	if slices.Sort(runs); !slices.Equal(worked, runs) {
+		t.Errorf("this build claims %v, want the runs %v", worked, runs)
+	}
+}

@@ -121,9 +121,10 @@ func TestARecordsQuestionForTheWebSearchesTheWebBeforeItReadsTheRecords(t *testi
 }
 
 // TestTheHitsOfAnEarlierTurnsSubjectAloneLeaveAFollowUpGeneral: the look at the hits of a question
-// that general knowledge alone answers reads what its own search found of other issues than the
-// subject of the turns it follows on from. Hits of that subject alone leave it a general question
-// with no look, and the look at other hits is not given them.
+// that general knowledge alone answers reads what its own search found of other issues than those
+// the person's words named in the turns it follows on from. Hits of those issues alone leave it a
+// general question with no look, and the look at other hits is not given them. An issue that only an
+// earlier answer named is no such subject: its hits still go to the look.
 func TestTheHitsOfAnEarlierTurnsSubjectAloneLeaveAFollowUpGeneral(t *testing.T) {
 	const words = "what is a timetable in general"
 	earlier := []Turn{{Words: ferryTurn, Answer: ferryAnswer}}
@@ -139,6 +140,7 @@ func TestTheHitsOfAnEarlierTurnsSubjectAloneLeaveAFollowUpGeneral(t *testing.T) 
 		{name: "the earlier subject's hits alone", hits: subject, earlier: earlier},
 		{name: "the same hits with no earlier turn", hits: subject, looks: true},
 		{name: "a hit of another issue beside them", hits: ferryTurnHits, earlier: earlier, looks: true},
+		{name: "the hits of an issue that only the earlier answer named", hits: subject, earlier: []Turn{{Words: "list the open asks of the ferry project", Answer: ferryAnswer}}, looks: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			run := ferryRun("A timetable lists when each service leaves and arrives.")
@@ -153,7 +155,7 @@ func TestTheHitsOfAnEarlierTurnsSubjectAloneLeaveAFollowUpGeneral(t *testing.T) 
 				t.Errorf("a question the look leaves general read the records: %q", stepsShown(run))
 			}
 			if at := slices.IndexFunc(run.decided, func(asked []string) bool { return slices.Contains(asked, askHeld) }); at >= 0 && len(c.earlier) > 0 &&
-				strings.Contains(run.states[at], "FERRY-7") {
+				strings.Contains(c.earlier[0].Words, "FERRY-7") && strings.Contains(run.states[at], "FERRY-7") {
 				t.Errorf("the look was given the hits of the earlier turn's subject: %s", run.states[at])
 			}
 		})
