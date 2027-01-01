@@ -48,12 +48,17 @@ var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"POST /api/v2/markdown-round-trips":            {delegationRead: true},
 	"POST /api/v2/projects/{key}/delivery-rank":    {delegationRead: true},
 	"POST /api/v2/projects/{key}/related-searches": {delegationRead: true},
+
+	"POST /api/v2/agents/{session_id}/artifact-dry-runs": {delegationRead: true},
+	"POST /api/v2/artifact-dry-runs":                     {delegationRead: true},
+	"POST /api/v2/issues/{key}/artifact-dry-runs":        {delegationRead: true},
+	"POST /api/v2/projects/{key}/artifact-dry-runs":      {delegationRead: true},
 }
 
 func holdLimitedTokenGrantsV2(t *testing.T, table []core.ApiRouteForTest) {
 	t.Helper()
 	granted := map[string]limitedTokenGrant{}
-	for _, route := range table {
+	for _, route := range testserver.ServedWithRows(table) {
 		if route.Version != core.ApiV2ForTest {
 			continue
 		}

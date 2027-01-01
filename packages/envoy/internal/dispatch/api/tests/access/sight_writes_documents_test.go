@@ -125,6 +125,12 @@ func (w *sightWalk) documents(writer sightCaller) {
 				continue
 			}
 			settled(document)
+			if !first {
+				query := map[bool]string{true: "?issue=" + visible, false: "?project=" + apitest.SightSeen}[issues]
+				body := map[string]any{"name": "one-" + slug + ".md", "content": "# Note\n\nA word." + cite + "\n"}
+				ask("what a document of the visible "+what+" would store", post, v+"/artifacts", v+"/artifacts"+query+"&dry_run=true", body)
+				settled(sightMadeAt(ask("the same document at the one address of artifacts", post, v+"/artifacts", v+"/artifacts"+query, body), "artifact", "id"))
+			}
 			at := v + "/artifacts/" + document
 			if first {
 				ask("the "+what+"'s document edited by its name", post, pattern+"/artifacts/{slug}/edits", owner+"/artifacts/"+slug+"/edits", insert)

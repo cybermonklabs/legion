@@ -694,7 +694,9 @@ func TestTheJudgeTokenIsRefusedOnEveryRouteButItsReadsAndCallerIntrospection(t *
 	f := newJudgeDispatchFixture(t)
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge route walk", map[string]any{"spec": "# Walk"})
 	ask := f.answeredAsk(t, issue, "Which routes answer this token?")
-	requireServiceTokenHeldToItsRoutes(t, f, judgeFixtureService, judgeReads(issue, ask))
+	reads := judgeReads(issue, ask)
+	reads["GET /api/v2/issues/{key}/listed-artifacts"] = "/api/v2/issues/" + issue + "/listed-artifacts?slug=spec&include=text"
+	requireServiceTokenHeldToItsRoutes(t, f, judgeFixtureService, reads)
 	text := testserver.IntrospectionRoute(t, apptest.ReadOnlyTable(), "GET /api/v1/issues/{key}/artifacts/{slug}/text")
 	mux := http.NewServeMux()
 	mux.Handle(text.Method+" "+text.Pattern, api.ServerRouteHandlerForTest(f.rig.Served, text))
@@ -752,9 +754,10 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	if mounted := api.ServerMountedRoutesForTest(served); mounted == 0 || len(table) < mounted {
 		t.Fatalf("the walk holds %d rows, want every one of the %d the server mounts", len(table), mounted)
 	}
-	reads := 0
+	walked, reads := 0, 0
 	var admittedRoutes, introspection []string
-	for _, route := range table {
+	for _, route := range testserver.ServedWithRows(table) {
+		walked++
 		name := route.Method + " " + route.Pattern
 		want, path := refused, testserver.ReadOnlyProbePath(route.Pattern)
 		if target, reader := own[name]; reader {
@@ -801,7 +804,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 		}
 	}
 	t.Logf("%s: walked %d rows and both sockets: %d own reads, %d for caller introspection, %d rows refused",
-		service, len(table), reads, len(introspection), len(table)-reads-len(introspection))
+		service, walked, reads, len(introspection), walked-reads-len(introspection))
 	return admittedRoutes, expectedRefusal
 }
 
