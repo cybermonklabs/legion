@@ -12,33 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-var documentsStillSeenStatement = `
-	with document_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
-	select a.id::text from document_visibility, artifacts a
-	where a.id = any($1::uuid[]) and (` + access.SeesEveryRowClause("document_visibility.arg") + ` or ` + access.DocumentClause("a", "document_visibility.arg") + `)`
-
-// DocumentsStillSeen answers those of the documents ids that the caller of the request may see.
-func DocumentsStillSeen(ctx context.Context, q core.Queryer, ids []string) ([]string, error) {
-	defer core.AuthTimeOf(ctx).Span()()
-	credential, err := core.CredentialArgumentIn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := q.Query(asof.WithoutCut(ctx), documentsStillSeenStatement, ids, credential)
-	if err != nil {
-		return nil, fmt.Errorf("read which documents the caller sees: %w", err)
-	}
-	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which documents the caller sees: %w", err)
-	}
-	return seen, nil
-}
 
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
 	viewer, held := core.ViewerFrom(ctx)
