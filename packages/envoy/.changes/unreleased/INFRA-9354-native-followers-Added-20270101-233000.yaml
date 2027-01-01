@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  At `DISPATCH_NATIVE_FOLLOWERS=on`, the list of who follows an issue or a document also holds the
+  sessions on Envoy's native path, and a person can ask for their removal. Dispatch asks Envoy's fan-out
+  service for them, on a NATS connection of its own, and waits at most half a second. Where a part of
+  fan-out does not answer, the list answers 503. Where fan-out cannot read what one session follows,
+  `GET /api/v2/issues/{key}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers` say
+  `incomplete: true` beside their items, and the same lists under `/api/v1`, which cannot say it, answer
+  503. `last_seen` is 0 for a follower whose presence is gone. `/healthz` reports the setting as
+  `native_followers`, and `/readyz` names `fanout_replies` while NATS has not given Dispatch the answers
+  of fan-out. This release reaches a stack only once each of its brokers runs `legion-envoy` 83.1.0 or
+  later: an older one gives Dispatch neither the right to ask fan-out nor the right to its answers.
+time: 2027-01-01T23:30:00Z
+custom:
+  Issue: INFRA-9354

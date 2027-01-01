@@ -135,6 +135,16 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		state.privateCopyRefusal = func(ctx context.Context, session, project string) (string, error) {
 			return dispatchenvoy.PrivateCopyRefusal(ctx, sessions, session, project)
 		}
+		if boot.NativeFollowers && boot.Roles.Has(dispatchroles.API) {
+			fanout, err := connectFanout(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential, state.natsLogger())
+			if err != nil {
+				slog.Error("dispatch: connect Envoy's fan-out", "error", err)
+				state.exitBoot()
+			}
+			clients = append(clients, natsExitClient{"fanout", fanout.Close})
+			state.natsAccess = append(state.natsAccess, natsAccess{name: fanoutReplies, right: fanout})
+			state.nativeFollowers = fanout
+		}
 	}
 	if access := state.natsAccess; len(access) > 0 {
 		access.awaitStart(state.ctx, clk)
