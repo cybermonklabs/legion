@@ -899,6 +899,20 @@ func TestTheKeyCountJudgesARowWhoseWriterNamedNoProjectThatExists(t *testing.T) 
 	counts("a file in a project although Dispatch knew no session of its conversation", "artifacts", "", move+`'absent'`, 1)
 }
 
+func TestTheKeyCountTellsATableThatIsGoneFromOneThatItCannotRead(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	conn := keyCountConn(t, database)
+	changeRow(t, database, `drop table issue_links cascade`)
+	if _, err := testKeyCounter().Count(t.Context(), conn, "issue_links"); !errors.Is(err, ErrKeyTableGone) {
+		t.Errorf("for a table that is gone the count gives %v, want ErrKeyTableGone", err)
+	}
+	changeRow(t, database, `drop table issues cascade`)
+	if _, err := testKeyCounter().Count(t.Context(), conn, "comments"); err == nil || errors.Is(err, ErrKeyTableGone) || !strings.Contains(err.Error(), "count the keys of comments") {
+		t.Errorf("for a table whose source is gone the count gives %v, want an error that names comments, since nobody has judged its rows", err)
+	}
+}
+
 // TestTheKeyCountNamesATableThatItDoesNotKnow: a table that gets a column for a key is named until the list has it, or until
 // its class says that no policy reads a key there.
 func TestTheKeyCountNamesATableThatItDoesNotKnow(t *testing.T) {

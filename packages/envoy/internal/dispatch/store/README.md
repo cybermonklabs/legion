@@ -1068,7 +1068,8 @@ A server that writes in a request's name needs no second run, also where it coul
 
 A server that records each use and writes without a viewer, as the owner of the tables, needs one more run.
 There `dispatch_viewer_project` gives nothing, so where the session's use could not be recorded in time, an agent's answer to a definition stays without its project, and no step looks at it again.
-Run the same statement after the last such server has ended, and before `envoy-dispatch row-security on`.
+Run `key-fill begin-again` once more after the last such server has ended, and count after that run, before `envoy-dispatch row-security on`.
+Until then `key-fill count` does not exit with 0: `TestTheKeyCountKnowsWhetherARequestCarriesItsViewer` has the built server write, and compares.
 That run finds the project only where something else names it: such an answer stores no event, so if the session never uses that credential again, its answer stays without the project.
 
 While row security is off and nobody is limited, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.

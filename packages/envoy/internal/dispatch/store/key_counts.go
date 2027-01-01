@@ -246,8 +246,23 @@ type keyCountLeaf struct {
 	Blocks, Rows int64
 }
 
+// ErrKeyTableGone is a table of KeyCountTables that the database no longer has. A running server can drop a table, and its
+// class stays in the release that does so.
+var ErrKeyTableGone = errors.New("the database no longer has the table")
+
 // Count counts the wrong keys of table over conn. Each page is a statement of its own, so no snapshot is held for long.
 func (counter KeyCounter) Count(ctx context.Context, conn *pgx.Conn, table string) (KeyCount, error) {
+	count, err := counter.count(ctx, conn, table)
+	if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+		var gone bool
+		if asked := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is null`, table).Scan(&gone); asked == nil && gone {
+			return count, ErrKeyTableGone
+		}
+	}
+	return count, err
+}
+
+func (counter KeyCounter) count(ctx context.Context, conn *pgx.Conn, table string) (KeyCount, error) {
 	count := KeyCount{Table: table}
 	began := counter.Clock.Now()
 	if _, err := conn.Exec(ctx, `set jit = off; set plan_cache_mode = force_custom_plan`); err != nil {
