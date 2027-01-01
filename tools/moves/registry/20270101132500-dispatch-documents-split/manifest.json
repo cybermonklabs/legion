@@ -1,0 +1,33 @@
+{
+  "id": "20270101132500-dispatch-documents-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/core/documentkit/artifacts.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/core/documentkit/artifact_lists.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/artifact_versions.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/document_lookup.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/document_names.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/document_text.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/upload_destination.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/upload_input.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/core/documentkit/artifacts.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/core/documentkit/artifacts.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/core/documentkit/artifacts.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/core/documentkit/artifacts.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/artifact_lists.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/artifact_versions.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/document_lookup.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/document_names.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/document_text.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/upload_destination.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/upload_input.go",
+    "packages/envoy/internal/dispatch/api/core/documentkit/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "08cbee272e5cb3f289d90ed2392af5498569d633"
+}
