@@ -58,7 +58,7 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 			apicode.ShuttingDown,
 		}, slowWriteLayerCodes())...),
 		CheckLayer: true,
-		Report:     violationReport(),
+		Hooks:      routePolicyHooks(),
 	}
 }
 

@@ -18,7 +18,7 @@ var JudgeSuggestionPageInTransactionForTest = judgeSuggestionPageInTransaction
 
 var MarkRequestKeyCommittedForTest = markRequestKeyCommitted
 
-func ServerBeforeTreeStoreForTest(v *server) *func() { return &v.BeforeTreeStore }
+func ServerBeforeTreeStoreForTest(v *server) *func() { return &v.Hooks.BeforeTreeStore }
 
 var ServerCommentEventPayloadForTest = (*server).CommentEventPayload
 

@@ -1,14 +1,17 @@
-# nats-verify-live-mapping-unchecked: catchup-live-export reads only the subject an account exports, so a stream that the sessions' account maps onto one of catch-up's subjects passes.
+# nats-verify-live-mapping-unchecked: the live crossing reads only the subject a stream import takes, so a stream that an account maps or prefixes onto a live name passes.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/stream-mapped-onto-a-live-subject
+# must fail: TestTheVerifierRefuses/catchup_live_mapped_from_serving
+# must fail: TestTheVerifierRefuses/catchup_live_prefixed_from_serving
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/first-hold/another-subject-mapped-onto-a-live-name
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/another-subject-mapped-onto-a-live-name
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1055,7 +1055,7 @@
- 		}
- 	}
- 	for _, x := range j.arrivals {
--		if x.Stream != nil && x.Account == sessions && x.From != natslayout.ServingAccount && catchup(x.Subject) {
-+		if x.Stream != nil && x.Account == sessions && x.From != natslayout.ServingAccount && catchup(x.Stream.Subject) {
- 			j.refuse(RuleCatchupLiveExport, x.From, x.Subject, "%s, which holds sessions, takes it as one of catch-up's subjects, which come only from %s", sessions, natslayout.ServingAccount)
- 		}
- 	}
+@@ -1073,7 +1073,7 @@
+ 				continue
+ 			}
+ 			switch {
+-			case !natsgrant.SubjectsOverlap(i.Subject, live) && !natsgrant.SubjectsOverlap(local, live):
++			case !natsgrant.SubjectsOverlap(i.Subject, live):
+ 			case a.Name == natslayout.ClientsAccount && i.From == holder && i.Subject == live && local == live:
+ 				crossings++
+ 			default:

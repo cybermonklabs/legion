@@ -437,9 +437,7 @@ func (s *server) prepareKeyedBody(
 	}
 	r = r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, prepared))
 	if prepared.inFlight {
-		if s.RepeatFoundInFlight != nil {
-			s.RepeatFoundInFlight()
-		}
+		s.Hooks.RunAfterRepeatFoundInFlight()
 		if expectsContinue(r) && route.ReplayBeforeClaim == nil {
 			return r, prepared, true
 		}
@@ -1342,13 +1340,7 @@ func markRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, c
 		var wrote, marked bool
 		if err := tx.QueryRow(ctx, `
 			with wrote as (
-				select txid_current_if_assigned() is not null and exists (
-					select 1 from pg_locks l join pg_class c on c.oid = l.relation
-					where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
-					  and c.relkind in ('r', 'p') and c.oid not in (
-					      'request_keys'::regclass, 'request_key_steps'::regclass,
-					      'request_invocations'::regclass, 'request_invocation_steps'::regclass)
-				) as yes
+				select txid_current_if_assigned() is not null as yes
 			), marked as (
 				update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($4, '')
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and (select yes from wrote)

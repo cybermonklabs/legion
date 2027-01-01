@@ -43,9 +43,9 @@ func (query SessionListQuery) Position() (SessionPosition, error) {
 
 // SessionPage orders the rows in place and answers the page at the position.
 func SessionPage[T any](newestFirst []T, position SessionPosition, sessionID func(T) string) Page[T] {
-	rows, query := newestFirst, position.query
+	rows := newestFirst
 	byID := func(left, right T) int { return strings.Compare(sessionID(left), sessionID(right)) }
-	switch query.Sort {
+	switch position.query.Sort {
 	case QuerySort{Field: "session_id"}:
 		slices.SortFunc(rows, byID)
 	case QuerySort{Field: "session_id", Descending: true}:
@@ -53,7 +53,12 @@ func SessionPage[T any](newestFirst []T, position SessionPosition, sessionID fun
 	case QuerySort{Field: "last_seen"}:
 		slices.Reverse(rows)
 	}
-	total := len(rows)
+	return OrderedSessionPage(rows, position, sessionID)
+}
+
+// OrderedSessionPage answers the page at the position of rows that are in its order. It drops rows in place.
+func OrderedSessionPage[T any](rows []T, position SessionPosition, sessionID func(T) string) Page[T] {
+	query, total := position.query, len(rows)
 	if query.After != nil {
 		rows = slices.DeleteFunc(rows, func(row T) bool { return sessionID(row) <= *query.After })
 	}

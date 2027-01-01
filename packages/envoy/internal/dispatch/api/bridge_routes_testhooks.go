@@ -15,6 +15,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
@@ -130,7 +131,7 @@ var ServeAtCutForTest = serveAtCut
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
-	return &v.AfterControllerAdmitted
+	return &v.Hooks.AfterControllerAdmitted
 }
 
 var ServerClaimRequestKeyForTest = (*server).claimRequestKey
@@ -177,7 +178,9 @@ var ServerRenewRequestKeyLeaseForTest = (*server).renewRequestKeyLease
 
 var ServerReportsContextEndForTest = (*server).reportsContextEnd
 
-func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
+	return &v.Hooks.RouteStatusBeforeSummaries
+}
 
 var ServerRunSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).RunSubscription(arg0, arg1, arg2)
@@ -192,6 +195,10 @@ var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 var ServerStartBoundedCheckForTest = (*server).startBoundedCheck
 
 var ServerThroughLayersForTest = (*server).throughLayers
+
+var ServerTimeGitHubSnippetWaitForTest = func(apiMoveServer *server, arg0 string) func() {
+	return (&github.Server{Server: apiMoveServer.Server}).TimeGitHubSnippetWait(arg0)
+}
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites

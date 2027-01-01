@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch's `/api/v2` serves five things that only `/api/v1` served.
+  A project's spec sources are at `/api/v2/projects/{key}/spec-sources`, with a write and a removal at `/{owner}/{repo}` below it.
+  `GET /api/v2/me` names the server's `origins`, and `GET /api/v2/users` names each person.
+  An approval of a Dispatch sign-in at `PUT /api/v2/credential-requests/{id}/state` takes the `scopes` it grants.
+  The description of `POST /api/v2/me/agent-tokens` names each scope's label in the token form, "Create issues" among them.
+  A `PATCH /api/v2/projects/{key}` that names the `default_repository` the project already has no longer reads that repository from GitHub.
+time: 2026-12-31T03:45:00Z
+custom:
+  Issue: INFRA-10470
