@@ -207,7 +207,7 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 	// the cgroup this executor itself sits in: the reaper must not make call leaves under it,
 	// and must never treat it as a group to end. Such an executor launches without leaves, which
 	// is exactly the weaker evidence it registered as fence_only.
-	cmd, launcher, err := e.startReaper(session, first, cgroupID, delegatedPath(instance, scope))
+	cmd, launcher, err := e.startReaper(session, reporter.Incarnation, first, cgroupID, delegatedPath(instance, scope))
 	if err != nil {
 		if abortErr := e.cfg.Log.AbortLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID, "the reaper did not start"); abortErr != nil {
 			e.cfg.Logf("executor: abort the unstarted reaper's right: %v", abortErr)

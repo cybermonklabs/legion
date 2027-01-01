@@ -425,6 +425,10 @@ func (l *execLog) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch i
 	return l.log.CanStopToolSession(ctx, sid, epoch)
 }
 
+func (l *execLog) IncarnationPlacement(ctx context.Context, executorID string, incarnation uuid.UUID) (sessionlog.Placement, error) {
+	return l.log.IncarnationPlacement(ctx, executorID, incarnation)
+}
+
 // The four launch-ticket calls go straight to the executor's own login. They carry no hold of
 // their own: the faults the schedules inject sit on the writes around a start (write/, started/,
 // result/, forget/), and a ticket call that the wrapper answered itself would be a fake outcome.
@@ -590,14 +594,15 @@ func reaperBinary(t *testing.T) string {
 func (m *machine) start() {
 	m.t.Helper()
 	const executorID = "sim-executor"
-	// The delegated subtree a hosted guest is given. Empty, the executor pins its own cgroup as a
-	// shared scope and EndProcesses refuses with ErrSharedCgroup, which is right for a host where
-	// that cgroup holds everything else too: a stop schedule cannot complete there.
+	// The delegated subtree a hosted guest is given. Empty, the executor names its own cgroup by
+	// the kernel's ID as a shared scope, holds no descriptor to it, and EndProcesses refuses with
+	// ErrSharedCgroup, which is right for a host where that cgroup holds everything else too: a
+	// stop schedule cannot complete there.
 	root := os.Getenv("LEGION_TEST_CGROUP_ROOT")
 	ex, err := executor.New(executor.Config{
 		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap, Reaper: reaperBinary(m.t), Token: "test",
-		CgroupRoot: root,
-		Resolve:    m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
+		CgroupRoot: root, TrustReadOnlyUnmapped: true,
+		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
 	if err != nil {

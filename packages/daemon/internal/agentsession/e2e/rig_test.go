@@ -481,7 +481,9 @@ func (r *rig) executorArgs(id, addr, records, output string) []string {
 }
 
 func (r *rig) toolArgs(records, output string) []string {
-	args := []string{"--record-dir", records, "--output-dir", output, "--toolwrap", binary(r.t, "legion-toolwrap"), "--toolreap", binary(r.t, "legion-toolreap")}
+	// These harnesses run under the test's sandbox, which may hide root; the reapers they start
+	// then trust root's read-only directories by the opt-in a production harness never gives.
+	args := []string{"--record-dir", records, "--output-dir", output, "--toolwrap", binary(r.t, "legion-toolwrap"), "--toolreap", binary(r.t, "legion-toolreap"), "--trust-read-only-unmapped"}
 	if r.toolUser != "" {
 		args = append(args, "--tool-user", r.toolUser)
 	}

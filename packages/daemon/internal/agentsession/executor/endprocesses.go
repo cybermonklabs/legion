@@ -67,13 +67,18 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	// through that authenticated socket first. Only an incarnation whose reaper cannot be
 	// reached is reported lost, and lost is a fallback case, not the normal path.
 	if gen == nil || wait.Incarnation.Incarnation.String() != e.incarnation {
-		adopted, err := e.adopt(r.Session, wait)
-		if err != nil {
+		adopted, err := e.adopt(ctx, r.Session, wait)
+		switch {
+		case errors.Is(err, ErrNoReaperToAdopt):
 			// Its reaper cannot be reached, so the evidence it would have given is unavailable.
 			// This executor may still cover the session's own instance, under the rules in
 			// sessioncgroup.go, or leave the incarnation owing.
 			e.cfg.Logf("executor: could not adopt incarnation %s for request %d: %v", wait.Incarnation.Incarnation, r.RequestSeq, err)
 			return e.coverLost(ctx, r, wait)
+		case err != nil:
+			// A reaper that answers but cannot be shown to be that incarnation's own is not a lost
+			// one: nothing of it is retired or killed, and the incarnation stays owing.
+			return out, fmt.Errorf("%w: %w", command.ErrNoEvidence, err)
 		}
 		defer adopted.close()
 		gen = adopted
@@ -106,13 +111,15 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	}
 	// The emptiness is read by the reaper under the challenge, and the reaper keeps its first
 	// answer for that drain. After a crash the same answer is replayed rather than a fresh
-	// reading of a cgroup that may have changed in between.
+	// reading of a cgroup that may have changed in between. The log's generation scope names no
+	// instance, but the reaper binds every reading to the one it holds, so the challenge it is
+	// handed names that instance, and the evidence below names it too.
 	seen, err := gen.launcher.Report(reaper.Challenge{
 		DrainID:    drain.DrainID.String(),
 		Cutoff:     drain.Cutoff,
 		Generation: drain.Generation,
 		RequestSeq: drain.RequestSeq,
-		InstanceID: drain.CgroupID,
+		InstanceID: gen.cgroupID,
 	}, gen.number, r.RequestSeq)
 	if err != nil {
 		return out, fmt.Errorf("%w: the reaper's challenged observation: %w", command.ErrNoEvidence, err)
@@ -136,11 +143,6 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	}
 	if _, err := e.cfg.Log.AppendEvidence(ctx, r.Session, reporter, ended); err != nil {
 		return out, fmt.Errorf("executor: append the evidence that %s's processes ended: %w", wait.Incarnation.Incarnation, err)
-	}
-	if gen.adopted {
-		// The adopted generation belonged to an earlier incarnation, and its evidence is now in:
-		// nothing will ask for its leaf again, so the leaf goes rather than accumulate.
-		e.removeEndedLeaf(gen.cgroupID)
 	}
 	out.Status = command.OutcomeEnded
 	return out, nil

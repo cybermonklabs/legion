@@ -119,8 +119,8 @@ func TestASymlinkedNameIsTrustedByWhereItReallyIs(t *testing.T) {
 	if err := os.Symlink(bin, safe); err != nil {
 		t.Fatal(err)
 	}
-	direct := trustedPath(program)
-	through := trustedPath(filepath.Join(safe, "prog"))
+	direct := trustedPath(program, true)
+	through := trustedPath(filepath.Join(safe, "prog"), true)
 	if direct == nil {
 		t.Fatal("a program under a world-writable directory was trusted by its own name")
 	}

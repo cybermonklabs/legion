@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"golang.org/x/sys/unix"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
@@ -67,6 +67,18 @@ func (e *Executor) coverLost(ctx context.Context, r command.EndProcesses, wait s
 	if err != nil {
 		return out, err
 	}
+	// A cgroup's kernel identity is unique only within one running kernel: another machine, or
+	// this one after a reboot, can give the same number to an unrelated cgroup. The instance is
+	// acted on only when the lost incarnation registered this very host and boot, which a host
+	// reference names and a pod reference does not.
+	own, err := e.cfg.Log.IncarnationPlacement(ctx, reporter.ExecutorID, reporter.Incarnation)
+	if err != nil {
+		return out, fmt.Errorf("executor: read where this incarnation registered: %w", err)
+	}
+	if !strings.HasPrefix(wait.HostRef, "host:") || wait.HostRef != own.HostRef {
+		e.cfg.Logf("executor: incarnation %s stays owing: it registered on %q, this incarnation on %q", out.Incarnation, wait.HostRef, own.HostRef)
+		return out, nil
+	}
 	head, err := e.cfg.Log.Head(ctx, r.Session)
 	if err != nil {
 		return out, fmt.Errorf("executor: read the session to find %s's instances: %w", out.Incarnation, err)
@@ -109,11 +121,11 @@ func recordedInstances(head sessionlog.Head, wait sessionlog.EvidenceWait) []uin
 }
 
 func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, reporter sessionlog.ExecutorCredential, wait sessionlog.EvidenceWait, instance uint64) error {
-	pinned, name, err := e.pinRecorded(instance)
+	pinned, err := e.pinRecorded(instance)
 	if err != nil {
 		return err
 	}
-	defer pinned.Close()
+	defer func() { _ = pinned.Close() }()
 
 	lost, err := event.New(event.KindProcessesLost, event.AuthorExecutor, event.ProcessesLost{
 		Incarnation: wait.Incarnation,
@@ -153,9 +165,13 @@ func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, re
 	if err := pinned.Kill(); err != nil {
 		return fmt.Errorf("kill instance %d: %w", instance, err)
 	}
-	// And the emptiness is read here, from the pinned descriptor, rather than assumed from the
-	// kill answering nil. The kill returns when the signals are sent, not when the processes are
-	// gone, and a held or stopped child is exactly the case that distinguishes the two.
+	// The kill returns when the signals are sent, not when the processes are gone, so the
+	// instance is given a bounded time to empty. The emptiness that counts is then read here,
+	// from the pinned descriptor under the challenge, rather than assumed from the kill or the
+	// wait: a held or stopped child is exactly the case that distinguishes the two.
+	if err := waitEmpty(ctx, pinned, emptyWithin); err != nil {
+		return fmt.Errorf("instance %d: %w", instance, err)
+	}
 	seen, err := pinned.Observe(reaper.Challenge{
 		DrainID:    drain.DrainID.String(),
 		Cutoff:     drain.Cutoff,
@@ -184,10 +200,35 @@ func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, re
 	if _, err := e.cfg.Log.AppendEvidence(ctx, r.Session, reporter, ended); err != nil {
 		return fmt.Errorf("submit the evidence for instance %d: %w", instance, err)
 	}
-	if err := removeLeaf(e.cfg.CgroupRoot, name, pinned); err != nil {
-		e.cfg.Logf("executor: leave the recovered instance %d in place: %v", instance, err)
-	}
 	return nil
+}
+
+// emptyWithin bounds how long a killed instance may take to empty before the incarnation is left
+// owing. SIGKILL is delivered at once, but the exit of every process in the instance is not.
+const emptyWithin = 5 * time.Second
+
+// waitEmpty polls the pinned instance's population until it reads empty, the bound passes, or the
+// request is cancelled. It establishes nothing by itself; it only keeps a slow exit from being read
+// as a survivor.
+func waitEmpty(ctx context.Context, pinned *reaper.Instance, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		empty, err := pinned.Empty()
+		if err != nil {
+			return err
+		}
+		if empty {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("still populated %s after its group kill", within)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // scopeSessionCgroup names evidence collected by this executor about a whole session instance,
@@ -198,11 +239,15 @@ const scopeSessionCgroup = "session_cgroup"
 // pinRecorded finds the cgroup whose kernel identity is the recorded instance, under this
 // executor's delegated root, and pins it. The identity is the kernel's, never the path: a path
 // that looks like a session's may name a cgroup made since, and retiring or killing that would
-// end work no stop asked about. It answers the entry's name too, for removeLeaf.
-func (e *Executor) pinRecorded(instance uint64) (*reaper.Instance, string, error) {
+// end work no stop asked about.
+//
+// A recovered instance's directory is left in place once its evidence is in. An overlapping
+// request may still be working from an older reading of the log, and a directory removed under
+// it could never be pinned again, leaving an obligation nothing can discharge.
+func (e *Executor) pinRecorded(instance uint64) (*reaper.Instance, error) {
 	entries, err := os.ReadDir(e.cfg.CgroupRoot)
 	if err != nil {
-		return nil, "", fmt.Errorf("read the delegated root: %w", err)
+		return nil, fmt.Errorf("read the delegated root: %w", err)
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -213,67 +258,9 @@ func (e *Executor) pinRecorded(instance uint64) (*reaper.Instance, string, error
 			continue
 		}
 		if pinned.KernelID == instance {
-			return pinned, entry.Name(), nil
+			return pinned, nil
 		}
 		_ = pinned.Close()
 	}
-	return nil, "", fmt.Errorf("%w: instance %d", ErrNotThisMachine, instance)
-}
-
-// removeEndedLeaf removes the leaf of an earlier incarnation's generation whose evidence is in.
-// Each generation has a leaf of its own (pinInstance), so without this every restart would leave
-// one behind for each session it served. After the evidence nothing asks for that leaf again:
-// the incarnation is replaced, its reaper is sealed, and its processes were read gone.
-func (e *Executor) removeEndedLeaf(instance uint64) {
-	if e.cfg.CgroupRoot == "" || instance == 0 {
-		return
-	}
-	pinned, name, err := e.pinRecorded(instance)
-	if err != nil {
-		e.cfg.Logf("executor: leave the ended instance %d: %v", instance, err)
-		return
-	}
-	defer func() { _ = pinned.Close() }()
-	if err := removeLeaf(e.cfg.CgroupRoot, name, pinned); err != nil {
-		e.cfg.Logf("executor: leave the ended instance %d in place: %v", instance, err)
-	}
-}
-
-// removeLeaf removes a pinned generation leaf, named name under root, and the call leaves left
-// beneath it. It can end nothing: the kernel removes a cgroup only while it holds no process and
-// no child cgroup, so a leaf still in use refuses and stays where a later recovery can find it.
-// The call leaves are reached through the pinned descriptor, and the leaf's own name is removed
-// only while it still names the pinned cgroup, so a cgroup made since at that name is not what
-// goes. A refusal is the caller's to log: what is left is an empty cgroup, not a process.
-func removeLeaf(root, name string, pinned *reaper.Instance) error {
-	calls, err := os.ReadDir(fmt.Sprintf("/proc/self/fd/%d", pinned.FD()))
-	if err != nil {
-		return fmt.Errorf("read the call leaves: %w", err)
-	}
-	for _, call := range calls {
-		if !call.IsDir() {
-			continue
-		}
-		if err := unix.Unlinkat(pinned.FD(), call.Name(), unix.AT_REMOVEDIR); err != nil {
-			return fmt.Errorf("remove the call leaf %s: %w", call.Name(), err)
-		}
-	}
-	parent, err := os.Open(root)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = parent.Close() }()
-	again, err := reaper.Pin(filepath.Join(root, name))
-	if err != nil {
-		return err
-	}
-	same := again.KernelID == pinned.KernelID
-	_ = again.Close()
-	if !same {
-		return fmt.Errorf("%s no longer names instance %d", name, pinned.KernelID)
-	}
-	if err := unix.Unlinkat(int(parent.Fd()), name, unix.AT_REMOVEDIR); err != nil {
-		return fmt.Errorf("remove %s: %w", name, err)
-	}
-	return nil
+	return nil, fmt.Errorf("%w: instance %d", ErrNotThisMachine, instance)
 }
