@@ -1535,7 +1535,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		life := *event.Lifecycle
 		switch {
 		case life.Change.Resumed || life.Change.OwnTodo:
-			earlierTodo := start == fromScanEndBeforeTodo && life.Change.Resumed && life.Issue.Parent == snapshot.Parent.Issue
+			earlierTodo := start == fromScanEndBeforeTodo && life.Change.Resumed && life.Issue.Parent != snapshot.Parent.Issue
 			if !took && !held && !earlierTodo {
 				continue
 			}
