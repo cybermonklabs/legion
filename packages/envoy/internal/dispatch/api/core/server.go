@@ -306,8 +306,7 @@ type Deps struct {
 	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
 	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
-	// (searchEmbedTimeout), a hedged search's hedge and its keyword read's deadline
-	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (DuplicateGate,
+	// (searchEmbedTimeout), and the near-copy gate and record bounds (DuplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. POST /api/v2/deploys judges a deploy's deployed_at,
 	// and stamps a deploy that names none, at Clock's now (recordDeploy), and each route that takes an
@@ -441,13 +440,9 @@ func DetachedFrom(ctx context.Context) context.Context {
 }
 
 func OnContextEnd(ctx context.Context, callback func()) func() {
-	return JoinedCallback(func(run func()) func() bool { return context.AfterFunc(ctx, run) }, callback)
-}
-
-func JoinedCallback(schedule func(run func()) (stop func() bool), callback func()) func() {
 	var running duty.Work
 	running.Begin(1)
-	stop := schedule(func() {
+	stop := context.AfterFunc(ctx, func() {
 		defer running.Done()
 		callback()
 	})
@@ -1786,7 +1781,11 @@ func (s *Server) AppendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 // stores nothing, and loses no tree by it: such an event carries a text its own write already
 // stored.
 func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
-	s.PublishUnnamed(ctx, committed...)
+	s.PublishAt(ctx, time.Time{}, committed...)
+}
+
+func (s *Server) PublishAt(ctx context.Context, at time.Time, committed ...model.Event) {
+	s.publishUnnamedAt(ctx, at, committed)
 	events.ObserveCommitted(ctx, committed...)
 }
 
@@ -1794,16 +1793,18 @@ func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
 // lists neither their ids nor whom they reach. A reply publishes so the receipt of the attempt it
 // answers, since its answer names whom the reply itself reaches.
 func (s *Server) PublishUnnamed(ctx context.Context, committed ...model.Event) {
-	for _, event := range committed {
-		s.Deps.Events.Publish(event)
-	}
+	s.publishUnnamedAt(ctx, time.Time{}, committed)
+}
+
+func (s *Server) publishUnnamedAt(ctx context.Context, at time.Time, committed []model.Event) {
+	s.Deps.Events.PublishAt(at, committed...)
 	s.StoreEventDisplayTrees(ctx, committed)
 }
 
 // PublishFirst has ledger publish the events of a write before the write gives its owner back
 // (docs.Ledger.AfterPublish).
 func (s *Server) PublishFirst(ctx context.Context, ledger *docs.Ledger, written ...*model.Event) {
-	ledger.AfterPublish(func() { s.Publish(ctx, AppendedEvents(written...)...) })
+	ledger.AfterPublish(func() { s.PublishAt(ctx, ledger.CommittedAt(), AppendedEvents(written...)...) })
 }
 
 // clock is the clock the server's timers run on and the write of a deploy and every route that judges
