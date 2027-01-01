@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -85,9 +86,32 @@ func (w *filteredWorld) takeAdded(t *testing.T) {
 	w.readRows(t)
 }
 
+type filteredMarkTiming struct {
+	calls, marks, records                                                                                int
+	open, writes, ready, clear, reader, prepare, search, detached, capture, lookup, recordHTTP, counters time.Duration
+}
+
+func openTimedFilteredMarkWorld(t *testing.T) *filteredWorld {
+	t.Helper()
+	started := time.Now()
+	world := newFilteredWorld(t)
+	world.markTiming = &filteredMarkTiming{open: time.Since(started)}
+	return world
+}
+
+func (p *filteredMarkTiming) log(t *testing.T, world string) {
+	t.Helper()
+	t.Logf("FILTERED MARKS world=%s calls=%d marks=%d records=%d open_ns=%d writes_ns=%d ready_ns=%d clear_ns=%d reader_ns=%d prepare_ns=%d search_ns=%d detached_ns=%d capture_ns=%d lookup_ns=%d record_http_ns=%d counters_ns=%d",
+		world, p.calls, p.marks, p.records, p.open, p.writes, p.ready, p.clear, p.reader, p.prepare, p.search, p.detached, p.capture, p.lookup, p.recordHTTP, p.counters)
+}
+
 func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string) string {
 	t.Helper()
+	started := time.Now()
 	reader, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login))
+	if p := w.markTiming; p != nil {
+		p.reader += time.Since(started)
+	}
 	if err != nil {
 		t.Fatalf("resolve what %s may read: %v", login, err)
 	}
@@ -96,6 +120,7 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 	if got.err != nil {
 		t.Fatalf("%s failed: %v", got.what, got.err)
 	}
+	started = time.Now()
 	var steps, counted []string
 	for _, step := range got.record.Steps {
 		if step.Name == core.SearchStepFilteredPassForTest || step.Name == core.SearchStepColdDroppedForTest {
@@ -108,6 +133,10 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 		}
 	}
 	slices.Sort(counted)
+	if p := w.markTiming; p != nil {
+		p.marks++
+		p.counters += time.Since(started)
+	}
 	return fmt.Sprintf("answer %q, record %q for %q, counters %v, steps %v",
 		got.answer.Degraded, core.Deref(got.record.Degraded), core.Deref(got.record.DegradedCause), counted, steps)
 }
@@ -121,7 +150,11 @@ type filteredMarks struct {
 
 func (w *filteredWorld) forgetSearches(t *testing.T) {
 	t.Helper()
+	started := time.Now()
 	apitest.SeedExec(t, w.database, "forget the searches of the form before", `delete from search_records`)
+	if p := w.markTiming; p != nil {
+		p.clear += time.Since(started)
+	}
 }
 
 func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks {
@@ -174,8 +207,11 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 	untouched := func(t *testing.T) []filteredMarks {
 		t.Helper()
 		untouchedOnce.Do(func() {
-			world := newFilteredWorld(t)
+			world := openTimedFilteredMarkWorld(t)
+			defer world.markTiming.log(t, "shared")
+			started := time.Now()
 			world.takeAdded(t)
+			world.markTiming.ready = time.Since(started)
 			untouchedMarks = world.marksOfEach(t, filteredAuthor)
 		})
 		if untouchedMarks == nil {
@@ -215,19 +251,31 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			subject := newFilteredWorld(t)
+			subject := openTimedFilteredMarkWorld(t)
+			defer subject.markTiming.log(t, "subject")
+			started := time.Now()
 			row.add(t, subject)
+			subject.markTiming.writes = time.Since(started)
+			started = time.Now()
 			subject.takeAdded(t)
+			subject.markTiming.ready = time.Since(started)
 			var without []filteredMarks
 			if row.twin != nil || row.login != filteredAuthor {
-				twin := newFilteredWorld(t)
+				twin := openTimedFilteredMarkWorld(t)
+				defer twin.markTiming.log(t, "twin")
 				if row.twin != nil {
+					started := time.Now()
 					row.twin(t, twin)
+					twin.markTiming.writes = time.Since(started)
 				}
+				started := time.Now()
 				twin.takeAdded(t)
+				twin.markTiming.ready = time.Since(started)
 				without = twin.marksOfEach(t, row.login)
 			} else {
+				started := time.Now()
 				without = untouched(t)
+				t.Logf("FILTERED MARKS REFERENCE wait_ns=%d", time.Since(started))
 			}
 			compared, marked, differed := 0, 0, 0
 			for _, want := range without {

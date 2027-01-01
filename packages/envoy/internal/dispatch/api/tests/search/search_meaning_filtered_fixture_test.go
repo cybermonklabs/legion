@@ -467,13 +467,14 @@ var filteredUnfiltered = filteredFilter{
 }
 
 type filteredWorld struct {
-	database *store.Store
-	handler  http.Handler
-	deps     core.Deps
-	served   *api.ServerForTest
-	registry *metrics.Registry
-	clock    *clocktest.Fake
-	rows     []filteredRow
+	database   *store.Store
+	handler    http.Handler
+	deps       core.Deps
+	served     *api.ServerForTest
+	registry   *metrics.Registry
+	clock      *clocktest.Fake
+	rows       []filteredRow
+	markTiming *filteredMarkTiming
 
 	mu       sync.Mutex
 	depth    int
@@ -705,7 +706,9 @@ func (w *filteredWorld) search(t *testing.T, of filteredSearchOf) filteredResult
 
 func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(answered <-chan filteredRan) (drive, finish func())) filteredResult {
 	t.Helper()
+	started := time.Now()
 	running := w.prepare(t, of)
+	prepared := time.Now()
 	var drive, finish func()
 	if hold != nil {
 		drive, finish = hold(running.answered)
@@ -717,6 +720,11 @@ func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(
 	ran := testwait.Receive(t, "the filtered search's answer", running.answered)
 	if finish != nil {
 		finish()
+	}
+	if p := w.markTiming; p != nil {
+		p.calls++
+		p.prepare += prepared.Sub(started)
+		p.search += time.Since(prepared)
 	}
 	return w.result(t, running, ran)
 }
@@ -756,7 +764,12 @@ func (w *filteredWorld) launch(ctx context.Context, running *filteredRunning) {
 func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filteredRan) filteredResult {
 	t.Helper()
 	got := filteredResult{filteredRan: ran, what: running.what, before: running.before}
+	started := time.Now()
 	api.ServerDetachedForTest(w.served).Wait()
+	if p := w.markTiming; p != nil {
+		p.detached += time.Since(started)
+	}
+	started = time.Now()
 	w.mu.Lock()
 	for _, event := range w.events {
 		if core.MeaningFilteredEventPathForTest(&event) == core.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
@@ -767,9 +780,19 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 	for _, result := range got.answer.Results {
 		got.named = append(got.named, w.label(result))
 	}
+	if p := w.markTiming; p != nil {
+		p.capture += time.Since(started)
+	}
 	if got.err == nil {
+		started := time.Now()
 		stored := oneSearchRecord(t, w.database, "words = $1", (*core.SearchParametersTextForTest(&running.parameters)))
+		found := time.Now()
 		got.record = searchRecordThroughAPI(t, w.handler, stored.ID)
+		if p := w.markTiming; p != nil {
+			p.records++
+			p.lookup += found.Sub(started)
+			p.recordHTTP += time.Since(found)
+		}
 	}
 	return got
 }
