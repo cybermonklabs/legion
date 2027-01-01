@@ -56,7 +56,7 @@ func TestThePreviousReleaseEditsWhileThisBuildCopiesEditions(t *testing.T) {
 		gone := created("comments", jsonBody(t, map[string]string{"body": "Words that go."}))
 		previous.call(t, http.MethodDelete, "/api/v1/comments/"+gone, "", http.StatusOK)
 		answered := created("asks", `{"question":"Shall we?","options":[{"label":"yes"},{"label":"no"}]}`)
-		previous.call(t, http.MethodPost, "/api/v1/asks/"+answered+"/answer", `{"selected":["yes"],"text":"At once."}`, http.StatusOK)
+		previous.call(t, http.MethodPost, "/api/v1/asks/"+answered+"/answer", `{"selected":["yes"],"text":"At once.","expected_edited_at":null}`, http.StatusOK)
 	}
 	follow := func(mode string) {
 		for _, table := range []string{"comment_block_state", "ask_block_state", "post_body_history", "comment_block_texts"} {

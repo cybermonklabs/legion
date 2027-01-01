@@ -257,7 +257,7 @@ func copyEditions(ctx context.Context, tx pgx.Tx, texts []editedText, counts map
 }
 
 func holdEditedTexts(ctx context.Context, tx pgx.Tx, kind ItemKind, kinds, ids []string) error {
-	if _, err := tx.Exec(ctx, `
+	if _, err := store.LockRows(ctx, tx, `
 		select from `+string(kind)+`s item where item.id in (
 			select text.id from unnest($1::text[], $2::uuid[]) as text (kind, id) where text.kind = $3)
 		order by item.id for key share`, kinds, ids, string(kind)); err != nil {
