@@ -38,7 +38,6 @@ import (
 const (
 	wordsGone     = "the words of a start no longer hold"
 	wordsOver     = "the words of a start end unsent, because its claim is over"
-	secondLookID  = "N5YR3SAM8VCW7PXKJD6EMQ4ZHB"
 	olderWords    = "Words that an older daemon stored."
 	checkFailure  = "the store does not answer"
 	guidanceWords = "Use `skill://using-dispatch` for Dispatch procedures."
@@ -247,14 +246,6 @@ func TestTheWordsOfAStartThatNoLongerHoldEndUnsent(t *testing.T) {
 			w.openRetroAfterClose(w.root, mustClaimToken(w.t, w.root.Key, claim.RoleImplementer))
 			return record.SuperviseRequest{WakeKind: pods.WakeRoleMessage, RetroWake: true, Task: retroWakeTask}
 		}, (*heldWords).runAgain},
-		{"a look that ended", checkRoot, claim.RoleImplementer, func(w *heldWords) record.SuperviseRequest {
-			putProductionCheck(w.t, w.pool, w.records, openCheck(w.root, "a1b2c3d4"))
-			return record.SuperviseRequest{CheckLook: 1, LookID: checkLookID, Task: "Production check of " + w.root.Key}
-		}, func(w *heldWords) {
-			check := readProductionCheck(w.t, w.pool, w.records, w.root.Key)
-			check.LookOpen = false
-			putProductionCheck(w.t, w.pool, w.records, check)
-		}},
 		{"the time of a wait that was declared again", implementingRoot, claim.RoleImplementer, (*heldWords).waitTimeCame, func(w *heldWords) {
 			at := time.Now().UTC()
 			w.inTx(func(ctx context.Context, tx pgx.Tx) error {
@@ -313,22 +304,19 @@ func TestTheWordsOfAStartThatNoLongerHoldEndUnsent(t *testing.T) {
 	}
 }
 
-func TestAnOlderLookNeverReachesAWorkerAfterANewerOne(t *testing.T) {
+func TestAnOlderStepNeverReachesAWorkerAfterANewerOne(t *testing.T) {
 	t.Parallel()
-	w := newHeldWords(t, []record.Issue{checkRoot()}, claim.RoleImplementer)
-	putProductionCheck(t, w.pool, w.records, openCheck(w.root, "a1b2c3d4"))
-	first := w.start(record.SuperviseRequest{CheckLook: 1, LookID: checkLookID, Task: "Look 1 of the production check of " + w.root.Key})
+	w := newHeldWords(t, []record.Issue{implementingRoot()}, claim.RoleImplementer)
+	first := w.start(w.thirdEntry())
 	w.refusedOnce(first)
-	check := readProductionCheck(t, w.pool, w.records, w.root.Key)
-	check.Looks, check.LookID, check.LookIDLook = 2, secondLookID, 2
-	putProductionCheck(t, w.pool, w.records, check)
-	second := w.queue(record.SuperviseRequest{CheckLook: 2, LookID: secondLookID, Task: "Look 2 of the production check of " + w.root.Key})
+	w.enters(4)
+	second := w.queue(record.SuperviseRequest{Phase: phase.Implementing, Entry: 4, Task: "Implement " + w.root.Key + " again."})
 	w.run(second)
-	w.keptUnsent(second, "while the message of the older look waits")
+	w.keptUnsent(second, "while the message of the older step waits")
 	w.run(first)
 	wantRowDone(t, w.pool, first)
 	w.run(second)
-	w.said("Look 2 of")
+	w.said("Implement " + w.root.Key + " again.")
 	wantRowDone(t, w.pool, second)
 }
 
