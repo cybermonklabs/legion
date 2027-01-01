@@ -84,7 +84,13 @@ const PROPOSAL_WORDS: readonly string[] = [
 
 function kindOf(kind: RowKind): RowLabelKind | undefined {
   if (kind === "post" || kind === "answer") return undefined;
-  return { glyph: KIND_GLYPHS[kind], name: TREE_WORDS.kinds[kind], plain: true, tone: "context" };
+  return {
+    glyph: KIND_GLYPHS[kind],
+    glyphUnnamed: true,
+    name: TREE_WORDS.kinds[kind],
+    plain: true,
+    tone: "context",
+  };
 }
 
 function useReader(): string | undefined {
@@ -271,7 +277,8 @@ export function TreeRowLabel({
   }
   return (
     <TreeLabel covered={answering} kind={row.kind} maySettle={maySettle}>
-      {children ?? (state === undefined ? null : <StateWord state={state} />)}
+      {children ??
+        (state === undefined ? null : <StateWord state={{ ...state, glyphUnnamed: true }} />)}
     </TreeLabel>
   );
 }

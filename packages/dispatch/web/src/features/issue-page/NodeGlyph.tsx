@@ -34,19 +34,19 @@ const STATE_PATHS: Readonly<Record<string, string>> = {
 export function NodeGlyph({
   className,
   token,
-  worded = false,
+  unnamed = false,
 }: {
   className?: string;
   token: string;
-  /** The glyph's meaning is printed beside it, so it is drawn without a name of its own. */
-  worded?: boolean;
+  /** The glyph's meaning is printed beside it, and it gets no name of its own. */
+  unnamed?: boolean | undefined;
 }): ReactNode {
   const named = token === "ask" ? "question" : token;
   return (
     <Sign
       className={className ?? "h-4 w-4 shrink-0"}
       data-glyph={token}
-      name={worded ? undefined : GLYPH_NAMES[token]}
+      name={unnamed ? undefined : GLYPH_NAMES[token]}
       sign={isSignName(named) ? named : { path: STATE_PATHS[token] ?? "M2 8 h12" }}
     />
   );
