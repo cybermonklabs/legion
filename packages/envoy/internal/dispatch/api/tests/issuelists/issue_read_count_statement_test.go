@@ -87,17 +87,20 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 		return response.Body.String()
 	}
 
+	noCount := "/api/v1/issues/" + issue + "?referenced_by_count=none"
 	for _, reader := range []model.Actor{seed.Author, seed.Reader} {
 		for _, form := range []struct {
 			name   string
 			target string
 			trees  bool
-			live   bool
+			counts bool
 		}{
-			{name: "a plain read", target: "/api/v1/issues/" + issue, live: true},
-			{name: "a plain read with trees", target: "/api/v1/issues/" + issue, trees: true, live: true},
+			{name: "a plain read", target: "/api/v1/issues/" + issue, counts: true},
+			{name: "a plain read with trees", target: "/api/v1/issues/" + issue, trees: true, counts: true},
 			{name: "a read at a past time", target: testserver.WithAsOf(t, "/api/v1/issues/"+issue, cut)},
 			{name: "a read at a past time with trees", target: testserver.WithAsOf(t, "/api/v1/issues/"+issue, cut), trees: true},
+			{name: "a read at a past time with no count", target: testserver.WithAsOf(t, noCount, cut)},
+			{name: "a read at a past time with no count and trees", target: testserver.WithAsOf(t, noCount, cut), trees: true},
 		} {
 			oracle := read(reader, form.target, form.trees, atMain)
 			if got := read(reader, form.target, form.trees, nil); got != oracle {
@@ -105,20 +108,21 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 			}
 			control := read(reader, form.target, form.trees, twice)
 			switch {
-			case form.live && control == oracle:
+			case form.counts && control == oracle:
 				t.Errorf("%s as %s answered main's answer at 16d6d3e2 with counts doubled, so the comparison cannot tell a wrong count:\n%s",
 					form.name, reader.ID, control)
-			case !form.live && control != oracle:
-				t.Errorf("%s as %s answered otherwise with counts doubled, though a read at a past time sends no count:\n%s\nwhere main's statement at 16d6d3e2 answered\n%s",
+			case !form.counts && control != oracle:
+				t.Errorf("%s as %s answered otherwise with counts doubled, though this form sends no count:\n%s\nwhere main's statement at 16d6d3e2 answered\n%s",
 					form.name, reader.ID, control, oracle)
 			}
 		}
 	}
 }
 
-// A read at a past time sends no count, so the test reads each such form once and checks that no
-// count statement ran; each live read that asks for the count runs one, which shows that the check
-// can see it.
+// A read at a past time sends no count, so the test reads each such form once, before the live reads
+// of the same form, and checks that no count statement ran; each live read that asks for the count
+// runs one, which shows that the check can see it. TestIssueReadAnswerUnchangedInEveryForm compares
+// repeated answers of the past forms.
 // If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
@@ -256,48 +260,43 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 	cut := asof.CutAt(now)
 	before := refstest.Main1c54deaeStatement(t)
 	twice := doubleCounts(before)
-	var counted atomic.Bool
+	var statements atomic.Int64
 	noticed := func(statement, toKind string, excludeKinds []string, one bool) string {
-		counted.Store(true)
+		statements.Add(1)
 		return before(statement, toKind, excludeKinds, one)
 	}
 	for _, issue := range issues {
 		for _, who := range viewers {
 			for _, noCount := range []bool{false, true} {
-				for _, past := range []bool{false, true} {
-					for _, trees := range []bool{false, true} {
-						target := "/api/v1/issues/" + issue.key
-						if noCount {
-							target += "?referenced_by_count=none"
-						}
-						if past {
-							target = testserver.WithAsOf(t, target, cut)
-						}
-						counted.Store(false)
-						oracle := read(who, target, trees, noticed)
-						if past {
-							if counted.Load() {
-								t.Errorf("GET %s as %s (trees %v): a read at a past time sent a count, so its answer can change with the count's statement", target, who.name, trees)
+				for _, trees := range []bool{false, true} {
+					target := "/api/v1/issues/" + issue.key
+					if noCount {
+						target += "?referenced_by_count=none"
+					}
+					pastTarget := testserver.WithAsOf(t, target, cut)
+					sent := statements.Load()
+					past := read(who, pastTarget, trees, noticed)
+					if statements.Load() != sent {
+						t.Errorf("GET %s as %s (trees %v): a read at a past time sent a count, so its answer can change with the count's statement", pastTarget, who.name, trees)
+					}
+					oracle := read(who, target, trees, noticed)
+					if !noCount && statements.Load() == sent {
+						t.Errorf("GET %s as %s (trees %v): the live read sent no count through the test's statement, so the check of reads at a past time cannot see one", target, who.name, trees)
+					}
+					got := read(who, target, trees, nil)
+					if got != oracle {
+						t.Errorf("GET %s as %s (trees %v): current answer\n%s\npre-change answer\n%s", target, who.name, trees, got, oracle)
+					}
+					if noCount {
+						for _, answer := range []struct{ target, body string }{{pastTarget, past}, {target, got}} {
+							if count(answer.body) != nil {
+								t.Errorf("GET %s as %s: no-count answer has a count: %s", answer.target, who.name, answer.body)
 							}
-							if noCount && count(oracle) != nil {
-								t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, oracle)
-							}
-							continue
 						}
-						if !noCount && !counted.Load() {
-							t.Errorf("GET %s as %s (trees %v): the live read sent no count through the test's statement, so the check of reads at a past time cannot see one", target, who.name, trees)
-						}
-						got := read(who, target, trees, nil)
-						if got != oracle {
-							t.Errorf("GET %s as %s (trees %v): current answer\n%s\npre-change answer\n%s", target, who.name, trees, got, oracle)
-						}
-						if noCount && count(got) != nil {
-							t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, got)
-						}
-						control := read(who, target, trees, twice)
-						if issue.seeded && control == oracle {
-							t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
-						}
+					}
+					control := read(who, target, trees, twice)
+					if issue.seeded && control == oracle {
+						t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
 					}
 				}
 			}

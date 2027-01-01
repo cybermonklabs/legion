@@ -305,7 +305,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	database := storetest.Open(t)
 	sent := &storetest.SentStatements{}
 	single := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
-	seedStarted := time.Now()
 	ctx := context.Background()
 	if _, err := single.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("disable autovacuum on artifact_versions: %v", err)
@@ -349,7 +348,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	if _, err := single.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
-	t.Logf("seeded and analyzed the six issue shapes in %s", time.Since(seedStarted))
 
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store:         single,
@@ -694,6 +692,15 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?%s", c.issue.deepestID, c.version, q.Encode())
 	}
 
+	// The counters of artifact_versions need one connection: PostgreSQL can flush the counters of
+	// another connection late, into a later measurement. So every row counts its statements on that
+	// connection, and each row's read of the large issue is read again on a store of normal size
+	// after the last measurement, where late counters change nothing.
+	type pooledRead struct {
+		row, path  string
+		statements int
+	}
+	var pooledReads []pooledRead
 	for _, row := range rows {
 		row := row
 		t.Run(row.name, func(t *testing.T) {
@@ -725,6 +732,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 					row.checkResponse(t, issue, header, body)
 				}
 			}
+			pooledReads = append(pooledReads, pooledRead{row: row.name, path: row.path(byName["large"]), statements: baselineCount})
 		})
 	}
 
@@ -747,6 +755,26 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("statements on a store of normal size", func(t *testing.T) {
+		sentPooled := &storetest.SentStatements{}
+		pooled, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+			Store:         storetest.SentStore(t, database, sentPooled),
+			DocumentClock: clocktest.Held(),
+		})
+		if warm := apitest.DispatchRequest(t, pooled, http.MethodGet, "/api/v1/issues/"+byName["small"].key, nil, "alice"); warm.Code != http.StatusOK {
+			t.Fatalf("warm-up read on the store of normal size: status=%d body=%s", warm.Code, warm.Body.String())
+		}
+		for _, read := range pooledReads {
+			mark := sentPooled.StatementCount()
+			if response := apitest.DispatchRequest(t, pooled, http.MethodGet, read.path, nil, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s", read.path, response.Code, response.Body.String())
+			}
+			if got := countIssueReadStatements(t, sentPooled, mark); got != read.statements {
+				t.Errorf("%s on large: %d statements on a store of normal size, %d on one connection", read.row, got, read.statements)
+			}
+		}
+	})
 }
 
 func TestTheBootReadReadsNoMoreDocumentsOfALargerIssue(t *testing.T) {
