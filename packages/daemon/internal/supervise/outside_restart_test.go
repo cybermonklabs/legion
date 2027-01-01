@@ -401,11 +401,8 @@ func (o outsideOrder) walk(t *testing.T) {
 	o.wantRecord(h, read, "the relaunch")
 
 	h.relaunched()
-	if o.death {
-		h.wantBudgets(Budgets{Deaths: o.deaths()})
-	} else {
-		h.wantNothingCharged("the relaunch's ready")
-	}
+	// Ready keeps what the relaunch charged, the row's deaths and its launch failure, within the hour.
+	o.wantCharged(h, "the relaunch's ready", raised)
 	want("the relaunch's ready", notHeld(h, task), turnEnd.see(h))
 	o.wantTold(h, sent, task)
 }

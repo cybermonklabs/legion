@@ -173,8 +173,9 @@ func TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp(t 
 			h.reach(StateReady)
 			endedAt := 0
 			for i, d := range tc.deaths {
-				if got := h.claim(); i > 0 && got.State != StateLaunching {
-					t.Fatalf("after death %d the claim is %s with failure %q and budgets %+v, want it relaunched or failed", i, got.State, got.Failure, got.Budgets)
+				if got := h.claim(); i > 0 && (got.State != StateLaunching || got.Locator == nil) {
+					t.Fatalf("after death %d the claim is %s over %+v with failure %q and budgets %+v, want it relaunched or failed; a launching claim "+
+						"with no process waits out the hour of its launch failures", i, got.State, got.Locator, got.Failure, got.Budgets)
 				}
 				if i > 0 && d.ready {
 					h.relaunched()
