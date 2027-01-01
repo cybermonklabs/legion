@@ -66,9 +66,7 @@
   },
   "required": [
     "issue_status",
-    "your_open_asks",
-    "decision_blocks",
-    "decision_blocks_added"
+    "your_open_asks"
   ],
   "type": "object"
 }

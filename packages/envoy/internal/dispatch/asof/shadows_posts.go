@@ -371,7 +371,7 @@ func messagesShadow(cut string) string {
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
 // (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply), read
 // by the comment's id through events_comment_receipts, or by the creating event of the reply that
-// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery.go). The
+// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery_reply.go). The
 // receipt of a mention kept for a role with no holder names no session, and the reply that answers
 // it writes its author's on the row with no receipt, so from the reply on, the session is the
 // row's where the receipt names none. The columns its send wrote with that state (envelope_id,

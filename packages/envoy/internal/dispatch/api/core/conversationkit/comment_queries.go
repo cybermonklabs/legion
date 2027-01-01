@@ -31,13 +31,11 @@ import (
 
 type CommentListBasis struct {
 	core.CommentListStamp `dispatch:"private"`
-	LastSeq               int64     `json:"-" dispatch:"private"`
-	CreatedAt             time.Time `json:"-" dispatch:"private"`
-	OwnerHeld             bool      `json:"-" dispatch:"private"`
-	Sight                 string    `json:"-" dispatch:"private"`
-	// generation is the comment lists' generation (CommentListCache.Forget) before the read of
-	// the basis, the read's first: a list built from a basis read before Forget is not kept.
-	generation uint64
+	Begun                 core.ListReadBegun `json:"-" dispatch:"private"`
+	LastSeq               int64              `json:"-" dispatch:"private"`
+	CreatedAt             time.Time          `json:"-" dispatch:"private"`
+	OwnerHeld             bool               `json:"-" dispatch:"private"`
+	Sight                 string             `json:"-" dispatch:"private"`
 }
 
 func (b CommentListBasis) Keeps() bool {
@@ -72,7 +70,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner core.Owner) (Co
 	default:
 		return CommentListBasis{}, core.Errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	basis := CommentListBasis{generation: s.CommentLists.GenerationNow()}
+	basis := CommentListBasis{Begun: s.Hooks.BeginListRead()}
 	var createdAt *time.Time
 	if err := s.Deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.Watermark, &basis.RaisedBy, &basis.Epoch, &basis.Storage,
 		&basis.LastSeq, &createdAt, &basis.OwnerHeld); err != nil {

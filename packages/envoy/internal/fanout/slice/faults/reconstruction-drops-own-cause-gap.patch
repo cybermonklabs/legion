@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -436,7 +436,7 @@
+@@ -447,7 +447,7 @@
  		if c.isNewer(s.row.List, list) {
  			state.ApplyList(&s.row, c.accepted(list))
  		}
