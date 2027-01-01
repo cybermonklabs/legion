@@ -1,4 +1,5 @@
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AskResult } from "../../../../shared/ask";
 import type { Receipt, Selection } from "../../../../shared/contract";
@@ -589,16 +590,27 @@ test("a busy server offers to send the question again", async () => {
 });
 
 // Fails if a 503 busy answer while the drawer checks a running question stops the question: the
-// status stays busy longer than the shared retries last, and the drawer must keep checking.
+// status stays busy longer than the shared retries last, and the drawer must keep checking. The
+// shared retries wait at least a second before each try, so the row moves Bun's fake clock rather
+// than wait for the wall clock.
 test("a busy status read keeps checking the question", async () => {
   replaceFetch(({ path }, index) => {
     if (path === apiRoutes.ask) return json({ id: firstJob, status: "planning", elapsedMs: 0 });
     return index <= 4 ? busy() : json({ id: firstJob, status: "complete", elapsedMs: 300, answer });
   });
-  const page = renderDrawer({ selection });
-  ask("How many issues are in scope?");
-  await page.findByText("3 issues are in the selection.", undefined, { timeout: 4_500 });
-  expect(page.queryByRole("alert")).toBeNull();
+  jest.useFakeTimers();
+  try {
+    const page = renderDrawer({ selection });
+    ask("How many issues are in scope?");
+    await turnsUntil(
+      "the answer after four busy status reads",
+      () => page.queryByText("3 issues are in the selection.") !== null,
+      { each: () => jest.advanceTimersByTime(250) }
+    );
+    expect(page.queryByRole("alert")).toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 // Fails if a transcript read that the service answers busy once shows an error instead of being
