@@ -596,12 +596,13 @@ type ReparentRead struct {
 func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }
 
 type DispatchAskOpened struct {
-	Key           string
-	Ask           string
-	Kind          string
-	Artifact      string
-	AuthorSession string
-	Mark          record.EventMark
+	Key               string
+	Ask               string
+	Kind              string
+	Artifact          string
+	AuthorSession     string
+	Mark              record.EventMark
+	WithdrawnAnswerAt *time.Time
 }
 
 func (f DispatchAskOpened) namedIssue() (string, bool) { return f.Key, true }

@@ -2762,7 +2762,16 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
+	if first.Topic != "" {
+		topic = first.Topic
+	}
+	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
+		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
+	}
 	if payload.NamesKept() {
+		if before, accepted := r.sentBefore(ctx, row); accepted {
+			return r.noticeAnswered(ctx, row, payload, tree, architect, before.published, nil)
+		}
 		withdrawn, err := r.replaceCatchUpAfterTakeBack(ctx, row, payload, first)
 		if err != nil {
 			return err
@@ -2771,12 +2780,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			r.log.Info("outbox catch-up finished without resending an answer that was taken back", "row", row.ID, "issue", row.Issue)
 			return nil
 		}
-	}
-	if first.Topic != "" {
-		topic = first.Topic
-	}
-	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
-		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
 	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
 	if published == nil && payload.OwnerStep != nil {

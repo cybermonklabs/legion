@@ -700,7 +700,11 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			}
 			session = ask.Author.ID
 		}
-		return DispatchAskOpened{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), AuthorSession: session, Mark: event.mark()}, nil
+		opened := DispatchAskOpened{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), AuthorSession: session, Mark: event.mark()}
+		if ask.WithdrawnAnswer != nil && !ask.WithdrawnAnswer.At.IsZero() {
+			opened.WithdrawnAnswerAt = &ask.WithdrawnAnswer.At
+		}
+		return opened, nil
 	case "ask.answered", "ask.resolved":
 		ask, err := decodeAskPayload(event, unread)
 		if err != nil {
@@ -1045,6 +1049,9 @@ type askPayload struct {
 		Reason        string `json:"reason"`
 		DispatchWords string `json:"dispatch_words"`
 	} `json:"resolution"`
+	WithdrawnAnswer *struct {
+		At time.Time `json:"at"`
+	} `json:"withdrawn_answer"`
 	kind string
 }
 

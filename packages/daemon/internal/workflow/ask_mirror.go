@@ -129,7 +129,7 @@ func (e *Engine) answersWait(ctx context.Context, tx pgx.Tx, root record.Issue, 
 }
 
 func (e *Engine) dispatchAskOpened(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskOpened) (intake.Result, error) {
-	if err := e.forgetUndoneDecision(ctx, tx, fact.Key, fact.Ask, fact.Mark); err != nil {
+	if err := e.forgetUndoneDecision(ctx, tx, fact.Key, fact.Ask, fact.Mark, fact.WithdrawnAnswerAt); err != nil {
 		return intake.Result{}, err
 	}
 	root, err := e.recordedRoot(ctx, tx, fact.Key)
@@ -152,7 +152,7 @@ func (e *Engine) dispatchAskOpened(ctx context.Context, tx pgx.Tx, fact intake.D
 
 func (e *Engine) dispatchAskRestored(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskRestored) (intake.Result, error) {
 	if fact.Open {
-		if err := e.forgetUndoneDecision(ctx, tx, fact.Key, fact.Ask, fact.Mark); err != nil {
+		if err := e.forgetUndoneDecision(ctx, tx, fact.Key, fact.Ask, fact.Mark, nil); err != nil {
 			return intake.Result{}, err
 		}
 	}

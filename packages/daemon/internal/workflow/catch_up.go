@@ -55,25 +55,31 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if fact.Paced {
 		hold = e.cfg.HoldCatchUp
 	}
-	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
+	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold, false); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 }
 
 func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
-	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
+	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil, false)
+}
+
+func QueueKeptCatchUpBeside(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, now time.Time) error {
+	return queueCatchUp(ctx, tx, store, steps, issue, launch, "", now, nil, true)
 }
 
 func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
-	relaunch string, now time.Time, hold func(id int64, issue string)) error {
+	relaunch string, now time.Time, hold func(id int64, issue string), keepQueued bool) error {
 	tree, reason, err := TreeCatchUp(ctx, tx, records, steps, issue)
 	if err != nil {
 		return err
 	}
 	catchUp := record.CatchUp{Generation: issue.Generation, Launch: launch, Relaunch: relaunch, CatchUpTree: tree}
-	if _, err := records.DropCatchUps(ctx, tx, issue.Key); err != nil {
-		return err
+	if !keepQueued {
+		if _, err := records.DropCatchUps(ctx, tx, issue.Key); err != nil {
+			return err
+		}
 	}
 	var kept *record.KeptDecisions
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -82,6 +88,9 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 			return err
 		}
 		catchUp.Decided, catchUp.Kept = decided, kept
+	}
+	if keepQueued && kept == nil {
+		return nil
 	}
 	notice := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: CatchUpReason(relaunch, reason), CatchUp: &catchUp}
 	if hold == nil {

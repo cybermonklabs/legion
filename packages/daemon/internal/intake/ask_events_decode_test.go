@@ -264,7 +264,9 @@ func TestATakenBackAnswersOpeningIsTheAsksOpeningByItsAuthor(t *testing.T) {
 	decoded := decodeEvent(t, "ask.opened", map[string]any{"kind": "user", "id": "alice"}, map[string]any{"id": "ask-q", "kind": "question",
 		"author":           map[string]any{"kind": "session", "id": "session-architect"},
 		"withdrawn_answer": map[string]any{"user": "alice", "at": "2027-01-01T16:00:00Z", "selected": []string{"East"}, "text": "East first."}})
-	want := DispatchAskOpened{Key: "LEGION-7", Ask: "ask-q", Kind: "question", AuthorSession: "session-architect", Mark: askEventMark}
+	answerAt := time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)
+	want := DispatchAskOpened{Key: "LEGION-7", Ask: "ask-q", Kind: "question", AuthorSession: "session-architect",
+		Mark: askEventMark, WithdrawnAnswerAt: &answerAt}
 	if !reflect.DeepEqual(decoded.Fact, want) || len(decoded.Unread) != 0 {
 		t.Fatalf("a taken-back answer's opening decoded to %#v, unread %q; want %#v", decoded.Fact, decoded.Unread, want)
 	}

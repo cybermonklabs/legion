@@ -356,6 +356,9 @@ func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.Out
 		if err != nil || told {
 			return err
 		}
+		if err := record.LockCatchUps(ctx, tx, row.Issue); err != nil {
+			return err
+		}
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -366,7 +369,23 @@ func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.Out
 		if err != nil || issue == nil {
 			return err
 		}
-		return workflow.QueueCatchUp(ctx, tx, r.records, r.gatedSteps, *issue, queued.CatchUp.Launch, queued.CatchUp.Relaunch, r.now().UTC())
+		successor, queuedLater, err := record.LaterCatchUpLaunch(ctx, tx, row.Issue, row.ID)
+		if err != nil {
+			return err
+		}
+		launches, err := r.records.ArchitectLaunches(ctx, tx, r.project, []string{row.Issue})
+		if err != nil {
+			return err
+		}
+		launch := max(queued.CatchUp.Launch, successor, launches[row.Issue])
+		if queuedLater {
+			return workflow.QueueKeptCatchUpBeside(ctx, tx, r.records, r.gatedSteps, *issue, launch, r.now().UTC())
+		}
+		relaunch := queued.CatchUp.Relaunch
+		if issue.Generation != queued.CatchUp.Generation || launch != queued.CatchUp.Launch {
+			relaunch = ""
+		}
+		return workflow.QueueCatchUp(ctx, tx, r.records, r.gatedSteps, *issue, launch, relaunch, r.now().UTC())
 	})
 	return true, err
 }
