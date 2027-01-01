@@ -194,14 +194,14 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
-	rows, err := mergeBotStagingRows(ctx, q, stagings, left, viewer, repo)
+	rows, err := mergeBotStagingRows(ctx, q, reads, stagings, left, viewer, repo)
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
 	return mergeBotStagingsV2{Stagings: rows}, nil
 }
 
-func mergeBotStagingRows(ctx context.Context, q store.Queryer, stagings []mergebot.Staging, left []mergebot.StagingLeftTold, viewer model.Viewer, repo string) ([]mergeBotStagingV2, error) {
+func mergeBotStagingRows(ctx context.Context, q store.Queryer, reads core.MergeBotStagingReads, stagings []mergebot.Staging, left []mergebot.StagingLeftTold, viewer model.Viewer, repo string) ([]mergeBotStagingV2, error) {
 	byStaging := make(map[uuid.UUID][]mergebot.StagingLeftTold)
 	numbers := make([]int, 0, len(left))
 	for _, l := range left {
@@ -253,7 +253,7 @@ func mergeBotStagingRows(ctx context.Context, q store.Queryer, stagings []mergeb
 			if staging.Tester == mergebot.TesterBuild {
 				events, err := reads.BuildEvents(ctx, repo, staging.ID, push.N)
 				if err != nil {
-					return mergeBotStagingsV2{}, err
+					return nil, err
 				}
 				build := mergeBotBuildRunOf(events, nil)
 				p.Build = &build
@@ -263,14 +263,14 @@ func mergeBotStagingRows(ctx context.Context, q store.Queryer, stagings []mergeb
 		if staging.Tester == mergebot.TesterBuild {
 			intents, err := reads.MainBuildIntents(ctx, repo, staging.ID)
 			if err != nil {
-				return mergeBotStagingsV2{}, err
+				return nil, err
 			}
 			row.MainRuns = make([]mergeBotMainRunV2, len(intents))
 			for j := range intents {
 				intent := &intents[j]
 				events, err := reads.BuildEvents(ctx, repo, staging.ID, intent.Push)
 				if err != nil {
-					return mergeBotStagingsV2{}, err
+					return nil, err
 				}
 				row.MainRuns[j] = mergeBotMainRunV2{
 					Commit: intent.MainCommit, IntendedAt: intent.At.UTC(), Build: mergeBotBuildRunOf(events, intent),

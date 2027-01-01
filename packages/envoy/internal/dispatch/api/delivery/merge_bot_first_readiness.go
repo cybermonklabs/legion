@@ -168,7 +168,7 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if answer.ActiveStagings, err = mergeBotStagingRows(ctx, pool, stagings, nil, viewer, repo); err != nil {
+		if answer.ActiveStagings, err = mergeBotStagingRows(ctx, pool, s.Deps.MergeBot, stagings, nil, viewer, repo); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
