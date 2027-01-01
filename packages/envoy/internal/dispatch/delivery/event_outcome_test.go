@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -21,6 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func (f fate) String() string {
+	return [...]string{handBack: "hand back", keep: "keep", giveUp: "give up"}[f]
+}
 
 func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 	t.Parallel()
@@ -34,10 +39,8 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a payload that cannot be read", partEnvelope, errMalformedPayload, giveUp, giveUp},
 		{"a merge group event with no dedupe key", partMergeGroup, errMalformedPayload, giveUp, giveUp},
 		{"an authority event that names no delivery", partAuthority, errMalformedPayload, giveUp, giveUp},
-		{"a settlement whose CI record is gone", partChecks, errMergedHeadCILost, giveUp, giveUp},
-		{"a merge whose CI record is lost", partPullRequest, errMergedHeadCILost, giveUp, giveUp},
-		{"a value that PostgreSQL cannot store", partPush, refusal("22021"), giveUp, giveUp},
-		{"a value of a head row that PostgreSQL cannot store", partPullRequest, refusal("22P05"), giveUp, giveUp},
+		{"a value that PostgreSQL cannot store", partPush, refusal(pgerrcode.CharacterNotInRepertoire), giveUp, giveUp},
+		{"a value of a head row that PostgreSQL cannot store", partPullRequest, refusal(pgerrcode.UntranslatableCharacter), giveUp, giveUp},
 		{"a repository without the App", partPullRequest, githubapp.ErrNoInstallation, giveUp, giveUp},
 
 		{"an authority event that was not stored", partAuthority, context.DeadlineExceeded, handBack, handBack},
@@ -53,12 +56,12 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"an event that names too little for the merge window", partMergeWindow, errWindowMalformed, keep, keep},
 
 		{"a head row that was not stored", partPullRequest, context.DeadlineExceeded, handBack, keep},
-		{"a row that another writer's row refuses", partChecks, refusal("23505"), handBack, keep},
+		{"a row that another writer's row refuses", partChecks, refusal(pgerrcode.UniqueViolation), handBack, keep},
 		{"a push that no importer took", partPush, errors.New("refused"), handBack, keep},
 		{"a window write that did not commit", partMergeWindow, errWindowNotRecorded, handBack, keep},
 		{"a settlement whose older completion times were not read", partMergeWindow, fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowLegacyUnread), handBack, handBack},
 		{"a merge group event that was not recorded", partMergeGroup, context.DeadlineExceeded, handBack, giveUp},
-		{"a merge group event that another writer's row refuses", partMergeGroup, refusal("23505"), handBack, giveUp},
+		{"a merge group event that another writer's row refuses", partMergeGroup, refusal(pgerrcode.UniqueViolation), handBack, giveUp},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -96,7 +99,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 }
 
 var (
-	writesOwedMark      = regexp.MustCompile(`check_states_owe_pull_request`)
+	writesOwedMark      = regexp.MustCompile(`check_states_owe_ci_pull_request`)
 	writesPushedBranch  = regexp.MustCompile(`insert into pushed_branches_test`)
 	writesMergeGroup    = regexp.MustCompile(`insert into merge_group_cancel_events`)
 	writesMergeGroupRun = regexp.MustCompile(`insert into merge_group_cancel_runs`)
@@ -143,8 +146,7 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 	failing := &failingCalls{}
 	pool := storetest.Traced(t, database, failing, nil)
 	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
-	in.windowRepos, in.cancels, in.pushes = []string{deliveryRepo}, cancelTestEntries, branchPushes{pool}
-	in.mergedHeadRecords = noHeadRecord{}
+	in.windowRepos, in.cancels, in.pushes = []string{deliveryRepo}, cancelTestEntries, branchPushes{}
 
 	workflowRun := func(path string) func(*testing.T, *contracts.Envelope) {
 		return func(t *testing.T, envelope *contracts.Envelope) {
@@ -153,7 +155,7 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 		}
 	}
 	const (
-		opened, push, settlement  = "pull request opened", "push that deletes a branch", "settlement of a merged pull request"
+		opened, push, settlement  = "pull request opened", "push that deletes a branch", "settlement of an open pull request"
 		mergeGroup, mergeGroupRun = "merge group", "workflow run of a merge group"
 	)
 	for i, row := range []struct {
@@ -165,8 +167,7 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 		{"a push whose lost closes were not marked", push, nil, writesLostClose, []string{"push: hand back"}},
 		{"a push that no importer took", push, nil, writesPushedBranch, []string{"push: hand back"}},
 		{"a push that failed in both", push, nil, eitherOf(writesLostClose, writesPushedBranch), []string{"push: hand back", "push: hand back"}},
-		{"a settlement that marked no issue", settlement, nil, writesOwedMark, []string{"checks: hand back", "checks: give up"}},
-		{"a settlement whose CI record is gone", settlement, nil, nil, []string{"checks: give up"}},
+		{"a settlement that marked no issue", settlement, nil, writesOwedMark, []string{"checks: hand back"}},
 		{"a merge group event", mergeGroup, nil, writesMergeGroup, []string{"merge_group: hand back"}},
 		{"a merge group event with no dedupe key", mergeGroup, func(_ *testing.T, envelope *contracts.Envelope) { envelope.DedupeKey = "" }, nil, []string{"merge_group: give up"}},
 		{"a workflow run of a merge group", mergeGroupRun, nil, writesMergeGroupRun, []string{"merge_group: hand back"}},

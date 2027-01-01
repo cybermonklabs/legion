@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A question's thread in the Inbox is marked read only when its newest reply, or its newer answer, has been on screen, not when only the top of the card has been. A question with neither a reply nor an answer is still marked read once the question has been on screen.
+time: 2026-12-31T09:00:05Z
+custom:
+  Issue: INFRA-6758

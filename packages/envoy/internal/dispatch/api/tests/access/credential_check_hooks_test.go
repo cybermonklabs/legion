@@ -26,6 +26,7 @@ type refusedSocketRig struct {
 	person *apitest.EndableIdentity
 	fake   *clocktest.Fake
 	pings  *clocktest.Fake
+	closes *clocktest.Fake
 	writer *pickHold
 	events *testserver.FakeLiveKind
 }
@@ -34,10 +35,11 @@ func newRefusedSocketRig(t *testing.T, listen func(net.Listener) net.Listener) *
 	t.Helper()
 	rig := &refusedSocketRig{
 		person: &apitest.EndableIdentity{}, fake: clocktest.New(time.Now()), pings: clocktest.New(time.Now()),
+		closes: clocktest.New(time.Now()),
 		writer: newPickHold(t), events: testserver.NewFakeLiveKind(1, 0),
 	}
 	rig.LiveSocketRig = testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
-		Identity: rig.person, Clock: rig.fake, LiveSocketClock: clocktest.Held(), LiveSocketPingClock: rig.pings,
+		Identity: rig.person, Clock: rig.fake, LiveSocketClock: rig.closes, LiveSocketPingClock: rig.pings,
 		LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: rig.events.Kind(true)},
 	}, listen)
 	(*api.ServerLiveWriterBeforePickForTest(rig.Served)) = rig.writer.beforePick
@@ -140,6 +142,44 @@ func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 			t.Fatalf("the socket whose context ended with a taken stream frame waiting closed with %d after %d more frames, want 1008 after none", code, messages)
 		}
 	})
+}
+
+// A page that stops reading holds the writer inside one write, where it picks no ended context. Only the close of the
+// connection frees that write before its own deadline.
+func TestARefusedLiveSocketClosesASecondLaterThoughItsPageStoppedReading(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		hold func(t *testing.T, rig *refusedSocketRig, socket *core.LiveSocketForTest, held func())
+	}{
+		{"the writer is held in a frame", func(t *testing.T, rig *refusedSocketRig, socket *core.LiveSocketForTest, held func()) {
+			socket.Send(core.LiveRefusalForTest("hub", apicode.InvalidFrame, "a frame on the hub's queue"))
+			rig.writer.Release()
+			held()
+			rig.Refuse(t, socket)
+		}},
+		{"the writer is held in the close frame", func(t *testing.T, rig *refusedSocketRig, socket *core.LiveSocketForTest, held func()) {
+			rig.Refuse(t, socket)
+			rig.writer.Release()
+			held()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			writes := &testserver.HeldWrites{}
+			rig := newRefusedSocketRig(t, writes.Listen)
+			client, socket, _ := rig.openHeld(t)
+			writes.Hold(t)
+			row.hold(t, rig, socket, func() {
+				apitest.WaitUntil(t, row.name, func() bool { return writes.Waiting.Load() > 0 })
+			})
+			end := rig.closes.Now().Add(core.LiveSocketCloseWaitForTest)
+			rig.closes.AwaitArmedAt(t, "the close of the refused socket's connection", end)
+			rig.closes.Set(end)
+			testwait.Receive(t, "the page's connection to end while the write is still held", client.Ended)
+			rig.Sockets(t, 0)
+		})
+	}
 }
 
 func TestTheLiveSocketTakesNoSubscribeOnceItsCredentialIsRefused(t *testing.T) {

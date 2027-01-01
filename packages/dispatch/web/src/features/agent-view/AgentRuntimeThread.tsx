@@ -54,7 +54,7 @@ import {
 } from "./dispatch-marks";
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
-import { queuedLineEnd, sendStatusMarks } from "./send-status";
+import { sendStatusMarks, sendStatusTimes } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
 import { shellCommandContent } from "./shell-output-part";
@@ -276,9 +276,9 @@ function mergeTranscript(
           watched: slot !== undefined,
         })
       : {};
-    const queuedEnd = shown ? queuedLineEnd(source, sessionId) : undefined;
-    if (queuedEnd !== undefined && queuedEnd > now)
-      staleAt = Math.min(staleAt ?? queuedEnd, queuedEnd);
+    for (const at of shown ? sendStatusTimes(source, sessionId) : []) {
+      if (at > now) staleAt = Math.min(staleAt ?? at, at);
+    }
     const sourceMarks = withdrawn
       ? { ...marks, withdrawnBody: source.body }
       : { ...marks, ...status };

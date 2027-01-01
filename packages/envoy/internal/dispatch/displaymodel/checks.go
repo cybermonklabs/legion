@@ -58,7 +58,14 @@ type CheckPassStands struct {
 // proof. The role a request names is never stored.
 // A result Dispatch derives from a CI check run holds "ci" (the
 // producer, never a role a session held). A row recorded by an earlier release holds the role its
-// request named.
+// request named. RequestID is the request the attempt answered, as the recording request named
+// it (`step/<Legion step record id>` or `delivery/<delivery id>`), and AttemptID the attempt
+// Dispatch numbered it under that request and check when it recorded it
+// (`<request id>/<check issue>/<check block id>/<n>`); each is absent where the request named
+// none. Ran is false for an attempt that did not run, whose verdict is fail, and absent where
+// the request did not say. CommitRepoID is GitHub's id of the check's repository, as GitHub answered
+// for its name when an after_merge or default_branch result was written in it (CommitRepo empty or
+// naming it), and 0 where the write did not learn it.
 type CheckResult struct {
 	ID              string                      `json:"id"`
 	IssueKey        string                      `json:"issue_key"`
@@ -85,8 +92,12 @@ type CheckResult struct {
 	CreatedAt       time.Time                   `json:"created_at"`
 	RecordedAt      time.Time                   `json:"-"`
 	EventSeq        *int64                      `json:"event_seq,omitempty"`
+	RequestID       string                      `json:"request_id,omitempty"`
+	AttemptID       string                      `json:"attempt_id,omitempty"`
+	Ran             *bool                       `json:"ran,omitempty"`
 	NotCounted      string                      `json:"not_counted,omitempty"`
 	CommitRepo      *string                     `json:"-"`
+	CommitRepoID    int64                       `json:"-"`
 	CheckSubject    string                      `json:"-"`
 	CheckProgram    string                      `json:"-"`
 	ObservedTree    DisplayTree                 `json:"observed_tree,omitempty"`

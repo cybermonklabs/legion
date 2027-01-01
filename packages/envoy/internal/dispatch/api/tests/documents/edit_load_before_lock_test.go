@@ -11,14 +11,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -69,7 +73,10 @@ func TestAnAgentsEditKeepsAPagesWriteBetweenItsLoadAndItsLock(t *testing.T) {
 				return markdown, err == nil && strings.Contains(markdown, "page line")
 			})
 			if between.deleted {
-				markDeletedAndRestored(t, handler, database, artifactID, 1)
+				anotherProcess, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+					Store: storetest.Reopened(t, database, func(*pgxpool.Config) {}), Settle: time.Hour, TestHooks: true, DocumentTestHooks: true,
+				})
+				markDeletedAndRestored(t, anotherProcess, database, artifactID, 1)
 			} else {
 				page.CloseAndWait(t)
 				if err := documents.Evict(context.Background(), artifactID); err != nil {
@@ -100,7 +107,7 @@ func TestAnAgentsEditKeepsAPagesWriteBetweenItsLoadAndItsLock(t *testing.T) {
 			if !strings.Contains(text, "after") || strings.Contains(text, "before") || !strings.Contains(text, "page line") {
 				t.Fatalf("the document reads %q, want the agent's edit and the page's line", text)
 			}
-			if answer := apitest.DecodeBody[core.EditArtifactResponse](t, response); answer.Token != token {
+			if answer := apitest.DecodeBody[apidocuments.EditArtifactResponse](t, response); answer.Token != token {
 				t.Fatalf("the agent's edit answered the token %s, want the stored document's %s: it edited the document it loaded before the page's write", answer.Token, token)
 			}
 		})
@@ -141,7 +148,7 @@ func TestAnEmptyUnconditionalEditSkipsThePreloadAndKeepsItsToken(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("the empty edit conditional=%t answered %d %s", conditional, response.Code, response.Body.String())
 		}
-		if got := apitest.DecodeBody[core.EditArtifactResponse](t, response).Token; got != token {
+		if got := apitest.DecodeBody[apidocuments.EditArtifactResponse](t, response).Token; got != token {
 			t.Fatalf("the empty edit conditional=%t answered token %s, want %s", conditional, got, token)
 		}
 		want := int64(0)

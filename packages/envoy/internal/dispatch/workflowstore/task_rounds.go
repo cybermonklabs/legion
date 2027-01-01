@@ -11,10 +11,11 @@ import (
 
 // TaskFailureTargets names the attested input attempts that a failing report
 // failed, or the attempt itself when it attests none. It refuses a named task
-// that is not an attested input, or one named twice. A generated merger fails
-// only the work it merges, named by slug or task key or not at all.
+// that is not an attested input, or one named twice. A generated or converted
+// merger fails only the work it merges (MergedWork), named by slug or task key
+// or not at all.
 func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]string, bool) {
-	if source := w.MergerSource(a); source != nil {
+	if source := w.MergedWork(a); source != nil {
 		return []string{source.ID}, len(named) == 0 || len(named) == 1 && (named[0] == source.Task || named[0] == source.TaskKey)
 	}
 	targets := make([]string, 0, len(a.Inputs))
@@ -53,18 +54,98 @@ func taskIDOverlap(a, b []string) bool {
 	return slices.ContainsFunc(a, func(id string) bool { return slices.Contains(b, id) })
 }
 
+// TestingResult is what a testing task's decision read: the commit whose checks decide it and, at a
+// failure, each applicable check, other than CI, that did not pass there. Other tasks give none.
+// Failed holds the attested inputs whose own pull requests hold a failed check. Traced is false when
+// a pull request that holds a failed check, or one whose checks could still fail, is the own pull
+// request of no attested input.
+type TestingResult struct {
+	Head      string
+	NotPassed []string
+	Failed    []string
+	Traced    bool
+}
+
+// TestingFailureTargets names the attested inputs a failed test fails: those its report names, or
+// else those whose own pull requests hold the failed checks. A failure the checks cannot trace, in
+// a report that names no task, fails the test's one target; with several attested inputs nothing
+// shows which of them failed, so it fails none and is not valid.
+func TestingFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string, tested TestingResult) ([]string, bool) {
+	if len(named) != 0 {
+		return TaskFailureTargets(w, a, named)
+	}
+	if !tested.Traced {
+		targets, single := TaskFailureTargets(w, a, nil)
+		if !single {
+			return nil, false
+		}
+		return targets, true
+	}
+	if len(tested.Failed) != 0 {
+		return tested.Failed, true
+	}
+	targets, _ := TaskFailureTargets(w, a, nil)
+	return targets, true
+}
+
+// UntracedTestFailure is a current tester report whose failure returns no task: Checks failed at
+// Head, no attested input owns the failure, and the report names no failed task.
+type UntracedTestFailure struct {
+	Attempt *TaskAttempt
+	Head    string
+	Checks  []string
+}
+
+// UntracedTestFailures lists the current reports of tests that attest several tasks whose checks
+// failed where no attested input owns the failure, in a report that names no failed task. Such a
+// report returns no task: the task stays in testing until its checks change or a later report
+// names the tasks it failed.
+func (w *TaskWorkflow) UntracedTestFailures() []UntracedTestFailure {
+	if !w.Open {
+		return nil
+	}
+	var failures []UntracedTestFailure
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		latest := a.LatestLaunch()
+		if !a.Current || a.Report == nil || len(a.Report.FailedTasks) != 0 || !PlanTask(a.Definition).Testing() ||
+			latest == nil || latest.Placement == nil || latest.Retired || uint64(latest.Number) != a.Report.Launch ||
+			w.HeldRetro(a) || w.testingDecisionFinal(a) || !w.testingInputsMatchPlan(a) {
+			continue
+		}
+		if _, single := TaskFailureTargets(w, a, nil); single {
+			continue
+		}
+		decision, _, tested := w.TestingDecision(a, latest.Placement, testedHead(a, latest.Placement))
+		if decision == report.TaskFail && !tested.Traced {
+			failures = append(failures, UntracedTestFailure{Attempt: a, Head: tested.Head, Checks: tested.NotPassed})
+		}
+	}
+	return failures
+}
+
+// reportFailureTargets names the attested inputs that a's failed report fails, as its decision chose them.
+func (w *TaskWorkflow) reportFailureTargets(a *TaskAttempt) ([]string, bool) {
+	launch := a.LatestLaunch()
+	if !PlanTask(a.Definition).Testing() || launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
+		return TaskFailureTargets(w, a, a.Report.FailedTasks)
+	}
+	_, _, tested := w.TestingDecision(a, launch.Placement, testedHead(a, launch.Placement))
+	return TestingFailureTargets(w, a, a.Report.FailedTasks, tested)
+}
+
 // RecordTaskDecision records a report's decision and the failure round it opens.
 // It is the one recorder for a live report, a settled check and an import. A
 // failed delivered input records a defect against the receipt; when every failed
 // input was delivered, the decision stands as a pass while the attempt and its
 // inputs stay current, except for a production check.
-func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *TaskAttempt, r report.Receipt, decision report.TaskDecision, serial int64, failed []string) error {
+func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *TaskAttempt, r report.Receipt, decision report.TaskDecision, serial int64, failed []string, tested TestingResult) error {
 	var unmerged []string
 	delivered := false
 	_, production := w.ProductionSource(a)
 	if decision == report.TaskFail {
 		id := a.ID
-		if err := w.startMergerReturn(ctx, tx, a); err != nil {
+		if err := w.startMergerReturn(ctx, tx, a, failed); err != nil {
 			return err
 		}
 		// Starting the held fix may grow w.Attempts, so the attempt is read again.
@@ -102,12 +183,15 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	if !production && delivered && len(unmerged) == 0 && a.Current && w.InputsCurrent(a) {
 		decision = report.TaskPass
 	}
-	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0) where id = $1`,
-		r.ID, decision, serial); err != nil {
+	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0),
+		tested_commit = coalesce(nullif($4, ''), tested_commit), checks_not_passed = $5 where id = $1`,
+		r.ID, decision, serial, tested.Head, tested.NotPassed); err != nil {
 		return err
 	}
-	a.Report, a.Decision, a.CheckSerial = &r, decision, serial
-	w.rememberTaskDecision(a.ID, decision)
+	a.Report, a.Decision, a.CheckSerial, a.ChecksNotPassed = &r, decision, serial, tested.NotPassed
+	if tested.Head != "" {
+		a.TestedCommit = tested.Head
+	}
 	if len(unmerged) > 0 && a.Current {
 		if err := w.captureFailureRound(ctx, tx, a, r.ID, unmerged); err != nil {
 			return err

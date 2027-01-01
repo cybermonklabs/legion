@@ -10,8 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -22,7 +24,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	if s.Deps.GitHub == nil {
 		return nil
 	}
-	write.reviewComparisonSupported = s.Deps.ConflictWorker != nil
+	write.review.comparisonSupported = s.Deps.ConflictWorker != nil
 	request := write.request
 	input := core.V2Body[report.Binding](request)
 	if input.TeamRun == "" {
@@ -39,7 +41,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	ctx := core.TaskDependencyContext(request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(request.Context(), write.writer.CallerProject)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -47,7 +49,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	var comparison *report.ReviewComparison
 	var reviewPlacement *report.Placement
 	var identity *workflowstore.ReviewPullIdentity
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var role, roleType, project string
 		err := tx.QueryRow(ctx, `select coalesce(task->>'role', ''), coalesce(task->>'type', ''), team_project
 			from workflow_task_attempts where issue_key = $1 and id = $2 and team_run = $3`, write.Issue, write.Run, team).
@@ -79,14 +81,24 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		if slot == nil || slot.ReadinessRevision != input.ReadinessRevision {
 			return nil
 		}
-		if err := core.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, a); err != nil {
+		if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, a); err != nil {
 			return err
 		}
-		if err := core.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, a); err != nil {
+		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, a); err != nil {
 			return err
 		}
-		opening := taskLaunchOpeningPull(workflow, a)
-		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, number, opening, write.defaultHead)
+		turn, err := workflow.LaunchTurn(ctx, tx, a, number)
+		if err != nil {
+			return err
+		}
+		opening, err := taskLaunchOpeningPull(workflow, a)
+		if err != nil {
+			return err
+		}
+		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, write.defaultHead,
+			func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
+				return workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
+			})
 		if err != nil {
 			return err
 		}
@@ -104,69 +116,92 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	if comparison != nil {
-		write.reviewComparison = comparison
-		s.proveReviewLaunch(ctx, write, reviewPlacement, identity)
+	if comparison == nil {
+		return nil
 	}
-	return nil
+	write.review.comparison = comparison
+	if identity == nil {
+		return nil
+	}
+	asked := reviewLaunchQuestion{comparison: *comparison, placement: *reviewPlacement, identity: *identity}
+	write.review, err = core.FirstAnswer(ctx, asked, func() (reviewLaunchProof, error) {
+		return s.proveReviewLaunch(ctx, asked, write.review.comparisonSupported), nil
+	})
+	write.readGitHub = write.readGitHub || write.review.readGitHub
+	return err
+}
+
+type reviewLaunchQuestion struct {
+	comparison report.ReviewComparison
+	placement  report.Placement
+	identity   workflowstore.ReviewPullIdentity
+}
+
+type reviewLaunchProof struct {
+	pull                *report.Placement
+	comparison          *report.ReviewComparison
+	comparisonPullID    int64
+	comparisonSupported bool
+	readGitHub          bool
 }
 
 // The provider and comparison must leave time for the daemon's confirmation and the binding transaction.
-func (s *Server) proveReviewLaunch(ctx context.Context, write *runReportWrite, placement *report.Placement, identity *workflowstore.ReviewPullIdentity) {
-	if identity == nil {
-		return
-	}
-	comparison := write.reviewComparison
-	compare := write.reviewComparisonSupported && comparison.Base != ""
+func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuestion, supported bool) reviewLaunchProof {
+	comparison, identity := &asked.comparison, asked.identity
+	proof := reviewLaunchProof{comparison: comparison, comparisonSupported: supported}
+	compare := supported && comparison.Base != ""
 	if !compare && !identity.CanPost {
-		return
+		return proof
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	owner, repo, err := refs.SplitGitHubRepo(comparison.Repository)
 	if err != nil {
-		return
+		return proof
 	}
 	client := s.Deps.GitHub
 	repositoryID := identity.Observed.RepositoryID
 	var token string
 	if compare {
-		write.readGitHub = true
+		proof.readGitHub = true
 		fetchToken, contentsID, err := client.RepositoryContentsAccess(ctx, owner, repo)
 		if err == nil {
 			if repositoryID > 0 && contentsID != repositoryID {
-				return
+				return proof
 			}
 			token, repositoryID = fetchToken, contentsID
 		}
 	}
 	if repositoryID <= 0 {
-		return
+		return proof
 	}
-	write.readGitHub = true
+	proof.readGitHub = true
 	currentBase, err := client.ReadReviewPullBase(ctx, owner, repo, repositoryID, identity.Observed.PullID,
 		comparison.PullRequest, comparison.Head)
 	if err != nil {
-		return
+		return proof
 	}
 	if identity.CanPost {
-		proved := *placement
+		proved := asked.placement
 		proved.RepositoryID, proved.PullID = identity.Observed.RepositoryID, identity.Observed.PullID
-		write.reviewPullProof = &proved
+		proof.pull = &proved
 	}
 	if token == "" || currentBase != comparison.Base {
-		return
+		return proof
 	}
 	comparison.RepositoryID = repositoryID
-	write.reviewComparisonPullID = identity.Observed.PullID
+	proof.comparisonPullID = identity.Observed.PullID
 	answer, err := s.Deps.ConflictWorker.ReviewComparison(ctx, conflicts.ReviewRequest{
 		ReviewSubject: conflicts.ReviewSubject{Repo: comparison.Repository, RepositoryID: repositoryID,
 			Base: comparison.Base, Head: comparison.Head, Previous: comparison.Previous},
 		FetchToken: token,
 	})
 	if err != nil {
-		write.reviewComparisonSupported = !errors.Is(err, conflicts.ErrReviewComparisonUnsupported)
-		return
+		proof.comparisonSupported = !errors.Is(err, conflicts.ErrReviewComparisonUnsupported)
+		if errors.Is(err, conflicts.ErrUnanswered) {
+			store.AttemptFrom(ctx).RecordDurable("the conflict worker may still run the comparison of the review")
+		}
+		return proof
 	}
 	if answer.Ambiguous {
 		comparison.State = report.ReviewComparisonAmbiguous
@@ -174,11 +209,12 @@ func (s *Server) proveReviewLaunch(ctx context.Context, write *runReportWrite, p
 		comparison.State = report.ReviewComparisonProved
 		comparison.MergeBase, comparison.PreviousAncestor = answer.MergeBase, answer.PreviousAncestor
 	}
+	return proof
 }
 
 func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, workflow *workflowstore.TaskWorkflow,
-	attempt *workflowstore.TaskAttempt, number int64, placement *report.Placement, opening *report.ResultPullRequest) (*report.Placement, error) {
-	if latest := attempt.LatestLaunch(); latest != nil && number <= latest.Number {
+	attempt *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn, placement *report.Placement, opening *report.ResultPullRequest) (*report.Placement, error) {
+	if latest := attempt.LatestLaunch(); latest != nil && turn.Number <= latest.Number {
 		return placement, nil
 	}
 	if !report.IsReviewTaskRole(attempt.Definition.Role, attempt.Definition.Type) {
@@ -189,7 +225,7 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 	}
 	next := *placement
 	next.RepositoryID, next.PullID = 0, 0
-	if proof := write.reviewPullProof; proof != nil {
+	if proof := write.review.pull; proof != nil {
 		identity, err := workflow.ReviewLaunchPullIdentity(ctx, write.tx, attempt, placement, opening)
 		if err != nil {
 			return nil, err
@@ -202,10 +238,10 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 			return nil, core.ErrReportStale
 		}
 	}
-	comparison := write.reviewComparison
+	comparison := write.review.comparison
 	repositoryID, pullID := next.RepositoryID, next.PullID
 	if repositoryID == 0 && comparison != nil && comparison.State != report.ReviewComparisonUnavailable {
-		repositoryID, pullID = comparison.RepositoryID, write.reviewComparisonPullID
+		repositoryID, pullID = comparison.RepositoryID, write.review.comparisonPullID
 	}
 	if repositoryID > 0 {
 		current, err := readLockedTaskPullHead(ctx, write.tx, next.Repository, next.PullRequest)
@@ -224,7 +260,7 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 	if opening != nil && !opening.MatchesIdentity(next.RepositoryID, next.PullID) {
 		return nil, core.ErrReportStale
 	}
-	if attempt.PreparedPlacement != nil && number == 1 {
+	if attempt.PreparedPlacement != nil && turn.First {
 		if (placement.RepositoryID != 0 || placement.PullID != 0) && next != *placement {
 			return nil, core.ErrReportStale
 		}

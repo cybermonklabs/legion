@@ -1,0 +1,11 @@
+[
+  {
+    "request": "GET /v1/sessions?include=unresponsive",
+    "status": 503,
+    "retry_after": "5",
+    "answer": {
+      "code": "refilling",
+      "error": "envoy: the agent list is refilling; try again in a moment"
+    }
+  }
+]

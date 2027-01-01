@@ -3,7 +3,7 @@
 # must fail: TestHubFileWithoutAccountsStaysInTheChartsConfigMap
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
-@@ -330,7 +330,7 @@
+@@ -455,7 +455,7 @@
  	}
  	configMap, container := pulumi.Map{}, pulumi.Map{}
  	if s.fileConfigMap == "" {
@@ -11,4 +11,4 @@
 +		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf + "\n")}}
  	} else {
  		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}
- 		podPatch, container["patch"] = append(podPatch, clusteredHubFileVolume(s)...), clusteredHubFileMount()
+ 		podTemplate["patch"], container["patch"] = clusteredHubFileVolume(s), clusteredHubFileMount()

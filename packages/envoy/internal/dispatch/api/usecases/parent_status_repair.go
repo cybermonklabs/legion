@@ -12,26 +12,26 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
 	parentStatusRepairRoute    = "parent-status-repair"
 	parentStatusRepairAttempts = 10
+	parentStatusRepairPause    = time.Second
 )
 
 func RunParentStatusRepairAtBoot(ctx context.Context, deps core.Deps) error {
-	_, err := RunParentStatusRepairAtBootForAPI(ctx, deps)
-	return err
-}
-
-func RunParentStatusRepairAtBootForAPI(ctx context.Context, deps core.Deps) (*core.Server, error) {
 	if !deps.ParentStatusRule.On() {
-		return nil, nil
+		return nil
 	}
 	s := &Server{Server: &core.Server{Deps: deps}}
-	return s.Server, s.repairParentStatuses(context.WithValue(ctx, core.MountKey{}, &core.Mount{Version: core.ApiV1, Name: parentStatusRepairRoute}))
+	defer s.Detached.Close()
+	return s.repairParentStatuses(context.WithValue(ctx, core.MountKey{}, &core.Mount{Version: core.ApiV1, Name: parentStatusRepairRoute}))
 }
 
 type parentStatusRepair struct {
@@ -102,21 +102,27 @@ func (s *Server) repairParentStatuses(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepair) (core.IssueWriteResult, error) {
-	for attempt := 1; ; attempt++ {
-		written, err := s.WriteIssue(ctx, repair.call(ctx))
-		refusal, refused := errors.AsType[*apicode.Refused](err)
-		if !refused || refusal.Code != apicode.WriteConflict || attempt == parentStatusRepairAttempts {
+func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepair) (issuekit.IssueWriteResult, error) {
+	for number := 1; ; number++ {
+		attemptCtx, attempt := store.WithAttempt(ctx)
+		written, err := issuekit.Of(s.Server).WriteIssue(attemptCtx, repair.call(attemptCtx))
+		if number == parentStatusRepairAttempts || !lostToAnotherWrite(attempt, err) {
 			return written, err
 		}
-		delay := s.Clock().NewTimer(time.Duration(refusal.RetryAfter) * time.Second)
-		select {
-		case <-delay.C():
-		case <-ctx.Done():
-			delay.Stop()
-			return written, ctx.Err()
+		if attempt.RefusedWith(err) {
+			s.Log().Warn("dispatch: a write met another in the database", "issue", repair.key, "attempt", number, "error", docs.LoggedFault(err))
+		}
+		if err := s.Clock().Sleep(ctx, parentStatusRepairPause); err != nil {
+			return written, err
 		}
 	}
+}
+
+func lostToAnotherWrite(attempt *store.Attempt, err error) bool {
+	if refusal, refused := errors.AsType[*apicode.Refused](err); refused {
+		return refusal.Code == apicode.WriteConflict
+	}
+	return attempt.RefusedWith(err) && len(attempt.Durable()) == 0
 }
 
 func (repair parentStatusRepair) call(ctx context.Context) core.IssueWriteCall {
@@ -129,17 +135,17 @@ func (repair parentStatusRepair) call(ctx context.Context) core.IssueWriteCall {
 		AdviceRoute: parentStatusRepairRoute,
 		Comment: &core.IssueComment{Author: core.ParentStatusRuleActor, Words: func(before model.Issue) string {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
-				before.Status, core.IssueBelowForComment(before.Project, open), core.StatusChangeRuleSentence)
+				before.Status, core.IssueBelowForComment(before.Project, open), issuekit.StatusChangeRuleSentence)
 		}},
 		Step: &core.IssueWriteCallStep{Leaves: func(ctx context.Context, q core.Queryer, before model.Issue) (bool, error) {
 			if before.ClosedAt == nil {
 				return true, nil
 			}
-			below, err := core.ReadRuleSubtrees(ctx, q, []string{before.Key})
+			below, err := issuekit.ReadRuleSubtrees(ctx, q, []string{before.Key})
 			if err != nil {
 				return false, err
 			}
-			return len(core.OpenBelow(before.Key, core.ChildrenOf(below))) == 0, nil
+			return len(issuekit.OpenBelow(before.Key, issuekit.ChildrenOf(below))) == 0, nil
 		}},
 	}
 	call.Fields.Status = &inProgress

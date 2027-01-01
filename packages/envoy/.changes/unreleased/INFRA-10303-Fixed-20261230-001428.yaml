@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When a base invalidation makes saved pull request file lists unread, merge-window recovers complete lists when its Git cache confirms the same change. Other lists use the bounded REST reader. The check names the changed files or CODEOWNERS data it could not read.
-time: 2026-12-30T00:14:28Z
-custom:
-  Issue: INFRA-10303

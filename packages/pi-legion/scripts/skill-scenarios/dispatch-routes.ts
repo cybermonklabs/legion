@@ -15,11 +15,9 @@ export const CREDENTIAL_ROUTES = [
   ["POST", "/api/v1/credential-requests/{id}/approve"],
   ["POST", "/api/v1/credential-requests/{id}/deny"],
   ["POST", "/api/v1/credential-requests/{id}/dismiss"],
-  ["POST", "/api/v1/machine-logins/{id}/revoke"],
   ["POST", "/api/v1/me/agent-tokens"],
   ["DELETE", "/api/v1/me/agent-tokens/{id}"],
   ["PATCH", "/api/v1/me/agent-tokens/{id}"],
-  ["POST", "/api/v1/signins/{id}/revoke"],
   ["DELETE", "/api/v2/credential-grants/{id}"],
   ["PUT", "/api/v2/credential-requests/{id}/state"],
   ["POST", "/api/v2/machine-login-lookups"],
@@ -28,6 +26,7 @@ export const CREDENTIAL_ROUTES = [
   ["DELETE", "/api/v2/me/agent-tokens/{id}"],
   ["PATCH", "/api/v2/me/agent-tokens/{id}"],
   ["DELETE", "/api/v2/me/signins/{id}"],
+  ["DELETE", "/api/v2/tokens/{id}"],
   ["PUT", "/api/v1/projects/{key}/controller"],
   ["PUT", "/api/v2/projects/{key}/controller"],
 ] as const;
@@ -73,11 +72,7 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/artifacts/{id}/reviews", ["reason"]],
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
-  [
-    "PATCH",
-    "/issues/{key}",
-    ["title", "components.reason", "labels", "labels_add", "fold_reason"],
-  ],
+  ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add", "fold_reason"]],
   [
     "PUT",
     "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
@@ -88,14 +83,8 @@ const BOTH_API_TEXT_FIELDS = [
     "/issues/{key}/constraints",
     ["measurement", "reference", "standard", "taken_where", "value"],
   ],
-  ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
   ["POST", "/issues/{key}/nodes/{id}/findings", ["text"]],
   ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id", "cancellations.[].reason"]],
-  [
-    "PUT",
-    "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-    ["attester_block_id", "task_block_id"],
-  ],
   ["POST", "/issues/{key}/result-carries", ["reason"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
   ["POST", "/issues/{key}/risks", ["early_warning", "heading", "prevention"]],
@@ -104,7 +93,6 @@ const BOTH_API_TEXT_FIELDS = [
   ["PUT", "/issues/{key}/steps/{id}/rating", ["rating_reason", "report"]],
   ["POST", "/me/agent-tokens", ["name"]],
   ["POST", "/me/push-subscriptions", ["device_label"]],
-  ["POST", "/priorities", ["description", "title"]],
   ["PATCH", "/priorities/{id}", ["description", "title"]],
   ["POST", "/projects", ["name"]],
 ] as const;
@@ -132,8 +120,18 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v1/results/{id}/retract", "none", ["reason"]],
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
   ["POST", "/api/v2/asks/{id}/instructed-rewrites", "none", ["instructions"]],
+  ["PUT", "/api/v2/asks/{id}/rewrite", "none", ["instructions"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
+  ["PUT", "/api/v2/issues/{key}/check-in", "none", ["prompt"]],
+  ["POST", "/api/v2/issues/{key}/lenses", "none", ["findings.[]", "verdict"]],
+  [
+    "PUT",
+    "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+    "none",
+    ["attester_block_id", "task_block_id"],
+  ],
   ["PUT", "/api/v2/issues/{key}/state", "none", ["reason"]],
+  ["POST", "/api/v2/priorities", "none", ["description", "title"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
   ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],
@@ -168,6 +166,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempts.[].report.body",
+      "attempts.[].report.notice",
       "attempts.[].report.rating_reason",
       "attempts.[].report.reason",
       "attempts.[].report.summary",
@@ -185,6 +184,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempt.report.body",
+      "attempt.report.notice",
       "attempt.report.rating_reason",
       "attempt.report.reason",
       "attempt.report.summary",
@@ -247,6 +247,10 @@ export function pathSegments(path: string): string[] {
   } catch {
     return [];
   }
+}
+
+export function atV1(path: string): string {
+  return path.replace(/^\/api\/v2\//, "/api/v1/");
 }
 
 export const priorityRoute = routes(PRIORITY_WRITE_ROUTES);

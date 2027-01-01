@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -54,7 +55,7 @@ func (s *Server) retractCheckResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, retraction)
+	routing.WriteJSON(w, http.StatusCreated, retraction)
 }
 
 func (s *Server) retractCheckResultAs(
@@ -67,29 +68,24 @@ func (s *Server) retractCheckResultAs(
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if !s.RequireCallerReads(w, r, missingResultV1(resultID), core.ProjectPathResultForAPI) {
+	if !s.RequireCallerReads(w, r, missingResultV1(resultID), routing.ProjectPathResult) {
 		return model.CheckResultRetraction{}, false
 	}
-	tx, err := s.Begin(r.Context())
+	var result retractedResult
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if result, err = ReadRetractedResult(ctx, tx, resultID); err != nil {
+			return err
+		}
+		if err := RefuseRetractionOfUncoveredCheck(ctx, tx, callerProject, result.CheckIssueKey); err != nil {
+			return err
+		}
+		return store.LockOwner(ctx, tx, store.IssueOwner(result.CheckIssueKey))
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
 	defer tx.Rollback(r.Context())
-
-	result, err := ReadRetractedResult(r.Context(), tx, resultID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
-	}
-	if err := RefuseRetractionOfUncoveredCheck(r.Context(), tx, callerProject, result.CheckIssueKey); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
-	}
-	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
-	}
 	if err := s.RefuseRetractionBy(r.Context(), tx, actor, person, result); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false

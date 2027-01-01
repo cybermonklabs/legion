@@ -5,14 +5,19 @@ A driver that dies with no chance to clean up (SIGKILL, a crashed host) leaves i
 `claude-backend-tmux.sh` (`legion-e2ecc`) runs it before it starts anything.
 
 ```sh
+. "$root/scripts/e2e/lib/rig-services.sh"  # choose_rig_backend, rig_docker
 . "$root/scripts/e2e/lib/leftovers.sh"     # sourced, never run
+choose_rig_backend
 refuse_leftovers legion-e2ecc
 ```
 
 Everything a run starts carries its driver's pid:
 each container is named `<prefix>-<role>-<pid>`, and every process of the run holds its work directory, `<TMPDIR>/<prefix>.<pid>.<random>` in whatever directory the driver's `TMPDIR` names, in its argv, its working directory (an agent) or its environment (a bridge handed the run's state directories).
 The check fails, through the caller's `fail`, naming each container and process whose driver is no longer alive and the command that removes it (`docker rm -f -v <name>`, `kill <pid>`).
-It lists containers only where `docker` is on `PATH`: a host with none, such as a Legion issue pod, has no container to leave, and its missing `docker` would otherwise fail inside the listing's process substitution, where a caller's `ERR` trap (`set -E`) prints a `FAIL` line.
+It lists containers only where the run chose Docker (`rig_backend`, set by [`choose_rig_backend`](./rig-services.md#librig-servicessh)).
+On the host route the daemon was unavailable to the probe, so the rig does not claim the container listing was read.
+A failed or incomplete listing refuses with status 2 rather than counting as empty.
+A listed container whose inspect fails also refuses unless the client exited normally with status 1, delivered all output, and reported that the container no longer exists.
 A driver counts as alive only while its pid is a live, non-zombie process that started no later than the container or process it would own, since pids are reused.
 Only processes in the caller's own pid namespace are read, since a pid means nothing across namespaces (an agent box's run is its own).
 What a live run started is left alone, so two lanes may run at once.

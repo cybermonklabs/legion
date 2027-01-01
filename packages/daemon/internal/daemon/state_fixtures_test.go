@@ -341,7 +341,7 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
 		Role: c.Role, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
-	c.TreeEpoch = admitted.TreeEpoch
+	c.OperatorTree = admitted.OperatorTree
 	return s.writeAdmitted(c)
 }
 
@@ -354,7 +354,7 @@ func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
 	}
 	admitted, err := s.st.AdmitClaim(s.ctx, stored)
 	s.must("the admission of claim "+string(c.Token), err)
-	c.TreeEpoch = admitted.TreeEpoch
+	c.OperatorTree = admitted.OperatorTree
 	return s.writeAdmitted(c)
 }
 

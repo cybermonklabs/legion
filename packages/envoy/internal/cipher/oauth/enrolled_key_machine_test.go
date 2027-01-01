@@ -29,7 +29,7 @@ func newBoxUnder(t *testing.T, holder google.GoogleEntry) boxUnderAMachine {
 	t.Helper()
 	b := boxUnderAMachine{key: newKey(t), session: "machine-session",
 		dispatch: newHoldDispatch(t, map[string]projectaccesstest.Row{project: {Visibility: "public", Listed: []string{person}}}, person, otherPerson)}
-	b.signInFixture = newSignInFixtureWith(t, b.configure, b.listed(holder))
+	b.signInFixture = newSignInFixtureWith(t, b.configure, machinesBeside(holder))
 	b.machineEnrols(t, holder, b.key, b.session)
 	return b
 }
@@ -39,16 +39,21 @@ func (b boxUnderAMachine) configure(c *oauth.Config) {
 	c.Exchange.PaneRegistrars = []identity.Account{{Kind: google.Kind, Address: adasMachine.Account}}
 }
 
-func (boxUnderAMachine) listed(holders ...google.GoogleEntry) func(*identities) {
+func machinesBeside(holders ...google.GoogleEntry) func(*identities) {
 	return listing(nil, nil, append(holders, google.GoogleEntry{Account: signInMachine, Service: signInFleet})...)
+}
+
+func (f *signInFixture) restartedWith(t *testing.T, adjust func(*oauth.Config), holders ...google.GoogleEntry) *exchangeFixture {
+	t.Helper()
+	return f.replicaWith(t, func(c *oauth.Config) {
+		c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, f.record
+		adjust(c)
+	}, machinesBeside(holders...))
 }
 
 func (b boxUnderAMachine) restarted(t *testing.T, holders ...google.GoogleEntry) *exchangeFixture {
 	t.Helper()
-	return b.replicaWith(t, func(c *oauth.Config) {
-		c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, b.record
-		b.configure(c)
-	}, b.listed(holders...))
+	return b.restartedWith(t, b.configure, holders...)
 }
 
 func (b boxUnderAMachine) requireHolder(t *testing.T) {

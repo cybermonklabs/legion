@@ -12,8 +12,8 @@ export const ENDING_CONTROLS: readonly Control[] = [
       ],
       [
         "session-calls.ts",
-        '    !(turn.state.lanes.receipt.hold === "repair" && isNews) &&\n',
-        "    !(turn.now < 0 && isNews) &&\n",
+        '    !(turn.state.lanes.receipt.hold === "repair" && hasNews(turn.state)) &&\n',
+        "    !(turn.now < 0 && hasNews(turn.state)) &&\n",
       ],
     ],
     expects: /^receipts: a place that was never sent/,
@@ -47,7 +47,7 @@ export const ENDING_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "  return { ...state, ...endReads(state), isReadOwed: true };\n",
+        "  return { ...state, ...endReads(state), doubted: new Set(), isReadOwed: true };\n",
         "  return { ...state, ...endReads(state) };\n",
       ],
     ],
@@ -68,13 +68,7 @@ export const ENDING_CONTROLS: readonly Control[] = [
   },
   {
     name: "89 the end does not wait for a sign-in that is out",
-    edits: [
-      [
-        "session-calls.ts",
-        "(isSigningIn || !hostIsDone(turn.state.row)",
-        "(!hostIsDone(turn.state.row)",
-      ],
-    ],
+    edits: [["session-calls.ts", "        isSigningIn ||\n", ""]],
     expects: /^end: the end goes out before the answer/,
     isAlone: true,
   },
@@ -100,8 +94,8 @@ export const ENDING_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-calls.ts",
-        "(isSigningIn || !hostIsDone(turn.state.row)",
-        "(isSigningIn ||\n        turn.state.follows.hostQuestion !== undefined ||\n        !hostIsDone(turn.state.row)",
+        "        isSigningIn ||\n",
+        "        isSigningIn ||\n        turn.state.follows.hostQuestion !== undefined ||\n",
       ],
     ],
     expects: /^end: the end of the list waits for something else/,
@@ -111,8 +105,8 @@ export const ENDING_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-calls.ts",
-        "      turn.now < end.sendAt &&\n      (isSigningIn",
-        "      turn.now <= end.last &&\n      (isSigningIn",
+        "      turn.now < end.sendAt &&\n      (end.awaitsRoles",
+        "      turn.now <= end.last &&\n      (end.awaitsRoles",
       ],
     ],
     expects: /^end: the end of the list waits beyond/,

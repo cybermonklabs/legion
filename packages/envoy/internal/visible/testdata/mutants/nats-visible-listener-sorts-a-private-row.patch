@@ -3,12 +3,12 @@
 # must fail: TestAPrivateRowIsJudgedByItsFirstProject
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -21,7 +21,7 @@
- 	facts := session.ExpiryAccessFacts{Projects: slices.Compact(slices.Sorted(slices.Values(named))), Asks: &session.ExpiryAsks{}}
+@@ -27,7 +27,7 @@
+ 	facts := session.ExpiryAccessFacts{Projects: slices.Compact(slices.Sorted(slices.Values(named))), Login: copied.Login, Asks: &session.ExpiryAsks{}}
  	if name != nil {
  		others := slices.DeleteFunc(facts.Projects, func(project string) bool { return project == name.Project })
 -		facts.PrivateRecord, facts.Projects = true, append([]string{name.Project}, others...)
 +		facts.PrivateRecord, facts.Projects = true, slices.Sorted(slices.Values(append(others, name.Project)))
- 		facts.EdgeRules = []session.ExpiryAccessRule{{Project: name.Project}}
+ 		facts.EdgeRules = append([]session.ExpiryAccessRule{{Project: name.Project}}, edgeLoginRules(copied.Login)...)
  	} else {
  		event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
