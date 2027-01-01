@@ -141,6 +141,11 @@ func OpenTestBucket(t testing.TB, client *Client, config natsgo.KeyValueConfig) 
 	return bustest.OpenTestBucket(t, client, config)
 }
 
+func AgeRegistration(t testing.TB, js natsgo.JetStreamContext, session string, age time.Duration) {
+	t.Helper()
+	bustest.AgeRegistration(t, js, session, age)
+}
+
 func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {
 	t.Helper()
 	bustest.RemoveBucket(t, js, name)

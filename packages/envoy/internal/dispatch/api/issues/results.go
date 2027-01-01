@@ -640,11 +640,17 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
 		return
 	}
+	exclude := query["exclude"]
+	if len(exclude) > 0 && (len(exclude) != 1 || exclude[0] != "results" || len(standing) != 0 || len(check) != 0) {
+		core.WriteError(w, r, apicode.InvalidQuery, "give exclude=results once without results or check")
+		return
+	}
 	view := core.ResultsView{
-		Standing:      len(standing) == 1,
-		NoComparisons: len(comparisons) == 1,
-		Check:         query.Get("check"),
-		QueueWriters:  true,
+		Standing:       len(standing) == 1,
+		NoComparisons:  len(comparisons) == 1,
+		Check:          query.Get("check"),
+		ExcludeResults: len(exclude) == 1,
+		QueueWriters:   true,
 	}
 	if at != core.NoCommitNamed && !commitid.Valid(at) {
 		core.WriteError(w, r, apicode.InvalidQuery,

@@ -177,7 +177,8 @@ var warnedKeys = map[string]string{
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"github_graphql_share":       "the daemon reads no pull request's merge state from GitHub, so no GraphQL query of it is paced; remove github_graphql_share from legion.yaml",
 	"blocker_merge_ends_wait":    "the daemon reads no blocker's pull requests from GitHub, so a blocked_by link waits for its blocker to be done; remove blocker_merge_ends_wait from legion.yaml",
-	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
+	"production_check_hours":     "a production check has no bound and no last look, so no look is held to any hours; remove production_check_hours from legion.yaml (SAMI-1)",
+	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md.",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
 	"private_name_rules_file":    "the leak guard runs no private-name rules, so the daemon reads no file this key names and hands none to a launch; remove private_name_rules_file from legion.yaml",
 
@@ -241,7 +242,6 @@ type fileConfig struct {
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
 	Linger                      *time.Duration
-	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	GoalCheckInterval           *time.Duration
 	StalledTreeNotice           *time.Duration

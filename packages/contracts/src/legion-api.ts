@@ -1225,6 +1225,14 @@ const legionPaused = /* @__PURE__ */ lazySchema("legionPaused", () =>
   })
 );
 
+const legionKeptVolumes = /* @__PURE__ */ lazySchema("legionKeptVolumes", () =>
+  z.object({
+    claims: z.number().int().nonnegative(),
+    limit: z.number().int().nonnegative().optional(),
+    refusals: z.number().int().nonnegative(),
+  })
+);
+
 export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateResponse", () =>
   z.object({
     daemon: daemonInfo.optional(),
@@ -1247,6 +1255,7 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
     lowestPluginContract: z.number().int().positive().optional(),
     intakeGiveUps: legionIntakeGiveUps.optional(),
     projectRelease: LegionProjectReleaseResponse.optional(),
+    keptVolumes: legionKeptVolumes.optional(),
   })
 );
 

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -148,7 +149,7 @@ func (r *holdRig) delivery(consumer string) *heldDelivery {
 
 func (r *holdRig) acknowledge(d *heldDelivery) bool {
 	metadata, _ := d.Metadata()
-	return acknowledged(d, metadata, r.run, false)
+	return acknowledged(d, metadata, r.run, r.run.position(metadata, false))
 }
 
 // hold fails unless the acknowledgement path held the message: it reported no acknowledgement and
@@ -554,7 +555,8 @@ func TestAHoldWakeLineKeepsAWakeUnacknowledgedOnTheServerUntilTheLineGoes(t *tes
 
 func requireBrokerHoldRefused(t *testing.T, row natsgrant.DaemonConsumer) {
 	t.Helper()
-	js, stream := ownWakeStream(t)
+	js := testnats.JetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{row.Filter}})
 	ctx := testwait.Context(t)
 	reader, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable: row.Name, FilterSubject: row.Filter, AckPolicy: jetstream.AckExplicitPolicy, AckWait: holdAckWait,
@@ -590,7 +592,7 @@ func requireBrokerHoldRefused(t *testing.T, row natsgrant.DaemonConsumer) {
 			t.Fatalf("%s received sequence %d on delivery %d, want sequence %d on delivery 1",
 				row.Name, metadata.Sequence.Stream, metadata.NumDelivered, published.Sequence)
 		}
-		if !acknowledged(message, metadata, run, false) {
+		if !acknowledged(message, metadata, run, run.position(metadata, false)) {
 			t.Fatalf("%s did not acknowledge the message at once", row.Name)
 		}
 		assertAcknowledgedThrough(t, stream, row.Name, published)

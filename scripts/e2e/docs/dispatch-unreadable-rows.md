@@ -101,7 +101,7 @@ Each `go test` gives an empty `-skip`, so a `-skip` in the caller's `GOFLAGS` le
 The script builds the checkout's `envoy-dispatch` without a tag to answer the pairs, and with `-tags testhooks` for the read check alone.
 `DISPATCH_BIN` and `DISPATCH_HOOKED_BIN` supply those two builds instead; the script stops where only one of them is set.
 Each `go test` builds the `dev-oidc-issuer` of the tree it runs in.
-The script reads the merge base of the checkout's `HEAD` with `main` from `origin`, fetches it from `origin` only if the checkout lacks it ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), and builds it without a tag as the base, in a directory of its own, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
+The script reads the merge base of the checkout's `HEAD` with `main` from `origin`, fetches it from `origin` only if the checkout lacks it (`lib/merge-base.sh`), and builds it without a tag as the base, in a directory of its own, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
 It needs Go, Python 3, libpq, Git and tar.
 
 It never runs on push or on a pull request and is not a required check.

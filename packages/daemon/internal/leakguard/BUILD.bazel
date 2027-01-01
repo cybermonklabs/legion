@@ -224,7 +224,6 @@ go_test_part(
     shared = True,
     tags = [
         "cpu:4",
-        "requires-ptrace",
         "x86_64",
     ],
     tools = [
