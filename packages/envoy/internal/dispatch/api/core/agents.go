@@ -44,40 +44,28 @@ const SessionHeldText = "held_messages: {count, reason}, the number of messages 
 // AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
 // with why there is none. Its callers leave out the sessions that the caller of r may not see.
 func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
-	roster, err := s.AskedRoster(r.Context())
+	if s.Deps.Envoy == nil {
+		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return RouteRoster{}, false
+	}
+
+	roster, err := s.sendRouteRoster(r.Context()).whole(r.Context(), s, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return RouteRoster{}, false
 	}
+	if !roster.Answered && s.Lifetime.Err() != nil {
+		roster = s.ListRouteRoster(r.Context())
+	}
 	if !roster.Answered {
-		s.WriteUnansweredRoster(w, r, roster)
+		if roster.Reason == model.RouteReasonRefilling {
+			WriteEnvoyRefilling(w, r, roster.RetryAfter)
+			return RouteRoster{}, false
+		}
+		s.WriteEnvoyError(w, r, roster.Err)
 		return RouteRoster{}, false
 	}
 	return roster, true
-}
-
-// AskedRoster returns the listener's answer with every session, whoever asks. A roster that is not
-// Answered lists none, and its Reason or Err says why, except where no listener is configured.
-func (s *Server) AskedRoster(ctx context.Context) (RouteRoster, error) {
-	if s.Deps.Envoy == nil {
-		return RouteRoster{}, nil
-	}
-	roster, err := s.sendRouteRoster(ctx).whole(ctx, s, true)
-	if err == nil && !roster.Answered && s.Lifetime.Err() != nil {
-		roster = s.ListRouteRoster(ctx)
-	}
-	return roster, err
-}
-
-func (s *Server) WriteUnansweredRoster(w http.ResponseWriter, r *http.Request, roster RouteRoster) {
-	switch {
-	case s.Deps.Envoy == nil:
-		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-	case roster.Reason == model.RouteReasonRefilling:
-		WriteEnvoyRefilling(w, r, roster.RetryAfter)
-	default:
-		s.WriteEnvoyError(w, r, roster.Err)
-	}
 }
 
 const AgentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
@@ -114,7 +102,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 		timed = AuthTimeOf(ctx)
 	}
 	stop := timed.Span()
-	waited := s.ReadPodBindings(ctx, w, &result)
+	waited := s.readPodBindings(ctx, w, &result)
 	stop()
 	if waited {
 		if ctx, err = s.CallerAfterWait(ctx); err == nil {
@@ -125,12 +113,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 	return ctx, result, s.addOwnPodSessions(ctx, podCanAdd, result)
 }
 
-// ReadPodBindings brings the pod bindings into visibility, where it does not hold them yet, and says whether that took a
-// wait. An answer from the server's memory is none.
-func (s *Server) ReadPodBindings(ctx context.Context, w http.ResponseWriter, visibility *RosterVisibility) (waited bool) {
-	if visibility.bindingsRead {
-		return false
-	}
+func (s *Server) readPodBindings(ctx context.Context, w http.ResponseWriter, visibility *RosterVisibility) (waited bool) {
 	visibility.bindingsRead = true
 	if stored, ok := s.Deps.PodView.StoredBindings(); ok {
 		visibility.Bindings = stored
@@ -258,29 +241,25 @@ type AgentStatesQuery struct {
 }
 
 func CheckAgentStatesQuery(query AgentStatesQuery) error {
-	if len(query.ID)+len(query.Role) == 0 {
+	switch named := len(query.ID) + len(query.Role); {
+	case named == 0:
 		return Errorf(apicode.InvalidQuery,
 			"id or role is required: name each session a page draws in an id parameter of its own and each role in a "+
 				"role parameter of its own, 1 to %d values in all", contracts.KnownSessionsMax)
-	}
-	return CheckNamedAgents("id", query.ID, query.Role, apicode.InvalidQuery, apicode.InvalidQuery)
-}
-
-func CheckNamedAgents(idKey string, ids, roles []string, invalid, pastBound apicode.Code) error {
-	if named := len(ids) + len(roles); named > contracts.KnownSessionsMax {
-		return Errorf(pastBound,
-			"%s and role name at most %d values in all (%d named)", idKey, contracts.KnownSessionsMax, named)
+	case named > contracts.KnownSessionsMax:
+		return Errorf(apicode.InvalidQuery,
+			"id and role name at most %d values in all (%d named)", contracts.KnownSessionsMax, named)
 	}
 	for _, parameter := range []struct {
 		key    string
 		values []string
-	}{{idKey, ids}, {"role", roles}} {
+	}{{"id", query.ID}, {"role", query.Role}} {
 		for _, value := range parameter.values {
 			switch {
 			case value == "":
-				return Errorf(invalid, "%s holds an empty value", parameter.key)
+				return Errorf(apicode.InvalidQuery, "%s holds an empty value", parameter.key)
 			case len(value) > KnownSessionIDMax:
-				return Errorf(pastBound,
+				return Errorf(apicode.InvalidQuery,
 					"%s names a value of %d bytes, and no reference in text names one longer than %d",
 					parameter.key, len(value), KnownSessionIDMax)
 			}

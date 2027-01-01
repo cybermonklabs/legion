@@ -2,11 +2,8 @@ package access
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -75,37 +72,15 @@ const knownSessionsStatement = `
 	from unnest($1::text[]) with ordinality as asked (id, position)
 	left join listed on listed.id = asked.id
 	where listed.id is not null
-	   or ` + sessionRecorded + `
-	order by asked.position`
-
-const sessionRecorded = `exists (select 1 from events e
+	   or exists (select 1 from events e
 	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
 	   or exists (select 1 from messages m
 	              where m.in_reply_to is null and m.target = 'session:' || asked.id)
 	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
 	   or exists (select 1 from comment_deliveries c where c.session_id = asked.id)
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
-	   or exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.session_id = asked.id)`
-
-const recordedSessionsStatement = `
-	select asked.id from unnest($1::text[]) as asked (id)
-	where ` + sessionRecorded + `
-	order by asked.id collate "C"`
-
-func (s *Server) recordedSessions(ctx context.Context, ids []string) ([]string, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, recordedSessionsStatement, ids)
-	if err != nil {
-		return nil, fmt.Errorf("query which sessions left a record: %w", err)
-	}
-	recorded, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which sessions left a record: %w", err)
-	}
-	return recorded, nil
-}
+	   or exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.session_id = asked.id)
+	order by asked.position`
 
 func (s *Server) KnownSessionsOf(ctx context.Context, asked []string) ([]KnownSession, error) {
 	switch {
