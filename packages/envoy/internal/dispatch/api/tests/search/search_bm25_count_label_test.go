@@ -25,7 +25,7 @@ func withoutCountLabel(t *testing.T, count, label string) string {
 	return strings.Replace(count, label, "", 1)
 }
 
-func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest, meaning bool,
+func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, meaning bool,
 	read searchkit.SearchBM25ReadForTest, unlabel bool) apitest.StatementAnswer {
 	t.Helper()
 	scope := searchkit.SearchParametersProjectScopeForTest(parameters)
@@ -79,7 +79,7 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeyword
 			{"meaning, every project", "orrery", "", nil, true},
 		} {
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
-				parameters := onLists(t, database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchkit.SearchDefaultLimitForTest,
+				parameters := onLists(t, database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchkit.SearchDefaultLimit,
 					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing}), oneList)
 				text, path := testserver.Bm25ReadOf(t, database, parameters)
 				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
@@ -111,7 +111,7 @@ func TestTheCappedCountComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T
 	}
 	for _, form := range countForms(t) {
 		t.Run(form.name, func(t *testing.T) {
-			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
+			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimit,
 				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing, Lists: oneList})
 			text, path := testserver.Bm25ReadOf(t, database, parameters)
 			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, text, parameters), path, parameters)

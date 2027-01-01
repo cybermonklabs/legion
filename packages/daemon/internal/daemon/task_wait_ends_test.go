@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -274,15 +276,17 @@ func TestAWaitOnTheTaskOfAnotherIssueEndsAsWell(t *testing.T) {
 	})
 }
 
-func TestTheAgentHearsOnceThatTheTimeOfItsWaitCameWhileTheDaemonWasDown(t *testing.T) {
+func TestAWaitThatExpiresWhileTheDaemonIsDownIsReconciledForItsCurrentHolder(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		before  int
 		refuses int
+		exits   bool
 	}{
 		"the daemon knew the wait":            {before: 1},
 		"the wait came while it was down":     {},
 		"Dispatch does not take the end once": {before: 1, refuses: 1},
+		"the holder exits after the deadline": {before: 1, exits: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -292,12 +296,38 @@ func TestTheAgentHearsOnceThatTheTimeOfItsWaitCameWhileTheDaemonWasDown(t *testi
 			if len(r.sent) != 0 {
 				t.Fatalf("the agent got %d messages before the time of its wait, want none", len(r.sent))
 			}
-			r.restarts()
-			r.rests()
+			starts := r.starts()
 			r.now = r.now.Add(2 * time.Hour)
+			if c.exits {
+				r.clock.advance(2 * time.Hour)
+				r.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+				if err := r.m.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+					Locator: *r.second.ProcessLocator, Kind: runtime.Gone, At: r.clock.Now(),
+				}}); err != nil {
+					t.Fatalf("observe process exit after the deadline: %v", err)
+				}
+				if ended := r.persisted().ProcessEndedAt(); !ended.After(r.snapshot.People.Waits[0].TaskWait.WakeAt) {
+					t.Fatalf("process end = %v, want it after the wait's deadline", ended)
+				}
+			}
+			r.restarts()
+			if !c.exits {
+				r.rests()
+			}
 			r.board.refuses = c.refuses
 			r.passes(12)
+			if c.exits {
+				if got := r.latest(); got.Launch != 3 || r.starts() != starts+1 || len(r.sent) != 0 ||
+					!slices.Equal(r.board.ended, []report.WaitEndReason{report.WaitEndDeadline}) {
+					t.Fatalf("after recovery and repeated reads, launch = %d, new starts = %d, notices = %d, wait ends = %v; want launch 3 once, no notice, and a deadline end",
+						got.Launch, r.starts()-starts, len(r.sent), r.board.ended)
+				}
+				return
+			}
 			r.wantEnded("after the time", report.WaitEndDeadline)
+			if got := r.starts(); got != starts {
+				t.Fatalf("the live holder's wait expiration caused %d extra starts", got-starts)
+			}
 			if len(r.sent) != 1+c.refuses {
 				t.Fatalf("the agent was sent %d messages, want %d", len(r.sent), 1+c.refuses)
 			}
