@@ -238,6 +238,9 @@ export interface SessionMailHostSetup extends OpenRecord {
   readonly mailTimes: () => MailTimes | undefined;
   readonly takes: () => readonly DeliveryCapability[];
   readonly opening: AbortSignal;
+  readonly turnAdmission?:
+    | { readonly closed: boolean; enter(): Promise<void> | undefined }
+    | undefined;
 }
 
 export type StopEnd = "not-run" | "not-known";
@@ -259,6 +262,7 @@ export interface OpenSessionMail {
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
+  unsettled(): number;
   leave(): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   close(): Promise<void>;
@@ -285,7 +289,7 @@ interface OpenMail {
   readonly rendered: RenderInboundResult;
   readonly person: DispatchDelivery | undefined;
   readonly recipient: string;
-  readonly arrivedAt: number;
+  arrivedAt: number;
   readonly gone: AbortController;
   readonly asking: AbortController;
   readonly signal: AbortSignal;
@@ -358,6 +362,7 @@ interface Carried {
   readonly row: string | undefined;
   readonly off: AbortController;
   isPutOff: boolean;
+  held: "never" | "now" | "before";
   takeBack: () => Promise<boolean>;
 }
 
@@ -1437,6 +1442,15 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return isOwnWord ? render(sessionId) : rendered;
   };
 
+  const untilOpen = (carried: Carried, signal: AbortSignal): Promise<void> | undefined => {
+    const opens = setup.turnAdmission?.enter();
+    if (opens === undefined) return undefined;
+    carried.held = "now";
+    return bound(opens, signal).then(() => {
+      carried.held = "before";
+    });
+  };
+
   const message = async (
     mail: Mail,
     before: Promise<void>,
@@ -1474,6 +1488,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     open.add(entry);
     carried.takeBack = () => leave(entry);
     try {
+      const opens = untilOpen(carried, entry.signal);
+      if (opens !== undefined) {
+        await opens;
+        entry.arrivedAt = now();
+      }
       const word = await prepare(entry);
       if (word !== undefined) return word;
       await bound(before, entry.signal);
@@ -1653,6 +1672,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     admit: () => void,
     carried: Carried
   ): Promise<NewsWord> => {
+    const ends = AbortSignal.any([closing.signal, leaving.signal, carried.off.signal]);
+    const opens = untilOpen(carried, ends);
+    if (opens !== undefined) await opens;
     if (given.kind === "unreadable") {
       await bound(before, carried.off.signal);
       await checked;
@@ -1834,6 +1856,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     outage.refused(side, statusWords(notice));
   };
 
+  let silentSince: number | undefined;
+  const tellSilence = (): void => {
+    const since = silentSince;
+    const isClosed = setup.turnAdmission?.closed === true;
+    const isHeld = [...inHand].some(({ held }) => isClosed || held !== "never");
+    if (since === undefined || isHeld) return;
+    silentSince = undefined;
+    outage.silent("mail", since);
+  };
+
   const carry = async (given: RoleGiven | SessionGiven): Promise<void> => {
     mailFlows();
     const before = lane;
@@ -1844,6 +1876,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       row,
       off,
       isPutOff: false,
+      held: "never",
       takeBack: async () => {
         off.abort(new Error(EARLIER_FIRST));
         return true;
@@ -1874,6 +1907,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     }
     inHand.delete(carried);
     reply();
+    tellSilence();
   };
 
   let hasLeft = false;
@@ -1908,11 +1942,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         case "presence-silent":
           return outage.silent("presence", notice.since);
         case "mail-silent":
-          return outage.silent("mail", notice.since);
+          silentSince = notice.since;
+          return tellSilence();
         case "presence-answers":
           mailFlows();
           return outage.answers("presence");
         case "mail-answers":
+          silentSince = undefined;
           mailFlows();
           return outage.answers("mail");
         case "receipts-silent":
@@ -2086,6 +2122,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     releaseRole: roles.release,
     tellGrant: roles.tellGrant,
     claimUnderWay: roles.claimUnderWay,
+    unsettled: () => [...inHand].filter(({ held }) => held !== "now").length,
     async leave() {
       hasLeft = true;
       leaving.abort(new DOMException(CLOSED, "AbortError"));
@@ -2143,6 +2180,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         });
     },
     async close() {
+      silentSince = undefined;
       outage.libraryStopped();
       closing.abort(new DOMException(CLOSED, "AbortError"));
       await Promise.allSettled([...queued].map((placed) => placed.takeBack()));

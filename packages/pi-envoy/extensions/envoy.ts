@@ -436,8 +436,6 @@ import {
 import {
   AdmissionGate,
   type AdmissionStatus,
-  admissionSocketPath,
-  nativeLeftOut,
   serveAdmissionSocket,
 } from "../src/admission-socket";
 import {
@@ -1400,7 +1398,6 @@ async function dispatchConfigForSession(session: BrokerSessionName): Promise<Act
       cwd: process.cwd(),
       session,
       namesPath: true,
-      nativeLeftOut: nativeLeftOut(),
     })
   ).dispatch;
   const config = activeDispatchSettings(resolution);
@@ -1437,7 +1434,6 @@ export default async function envoyExtension(
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
-    nativeLeftOut: nativeLeftOut(),
     relayAlone: relayAlone({
       tell(text) {
         if (!vars.shuttingDown) later.unwritten.sendNotice(envoyNoticeText({ notice: text }));
@@ -3935,6 +3931,7 @@ interface NativeMail extends SubagentMailOwner {
   readonly unnamedStops: Set<string>;
   readonly session: NativeSession;
   readonly registry: NativeRegistry;
+  isAttached: boolean;
 }
 
 const LIST_HAS_GAPS =
@@ -9480,6 +9477,7 @@ function installSessionWays(
       sessionID,
       records,
       session,
+      isAttached: false,
       earlier: { cards: [] },
       unnamedStops: new Set(),
       directMail: new Map(),
@@ -9573,6 +9571,15 @@ function installSessionWays(
       },
       harness: harnessFor(sessionID, records),
       removals: nativeRemovals(sessionID),
+      turnAdmission: {
+        get closed() {
+          return scope.admission.closed;
+        },
+        enter() {
+          vars.lastInputAt = process.hrtime.bigint();
+          return scope.admission.closed ? scope.admission.wait() : undefined;
+        },
+      },
       told: toldIn(sessionID),
       clock: systemClock,
       clockOffset: () => serverClock.offset(),
@@ -9600,6 +9607,12 @@ function installSessionWays(
       presence: (takes) => presenceOf(sessionID, takes),
       opened(session) {
         const mail = nativeMailOf({ sessionID, records }, session);
+        void session.ready.then(
+          () => {
+            mail.isAttached = true;
+          },
+          () => undefined
+        );
         vars.nativeMail = mail;
         vars.nativeSessions.add(sessionID);
         drainingFollows.clear();
@@ -12678,7 +12691,7 @@ type PendingWorkContext = SessionContext & { readonly pendingWork?: () => HostPe
 /**
  * Serves turn admission at `AGENT_ADMISSION_SOCKET` from the top-level session. A subagent
  * session's instance reports its own work to it instead: Envoy starts a subagent's turns only
- * through the top-level relay, so closing that relay's intake holds them too.
+ * through the mail of the top-level session, so holding that mail holds them too.
  */
 function installAdmissionSocket(
   scope: EnvoyExtensionSetup &
@@ -12690,7 +12703,7 @@ function installAdmissionSocket(
   later: EnvoyExtensionLater
 ): void {
   const { pi, logger, admission, heldSessions, unwritten, askCheckBusy } = scope;
-  const path = admissionSocketPath();
+  const path = process.env.AGENT_ADMISSION_SOCKET ?? "";
   if (path === "") {
     later.admission = { started: async () => undefined, switched: () => {}, stopped: () => {} };
     return;
@@ -12708,6 +12721,13 @@ function installAdmissionSocket(
   let leave: (() => void) | undefined;
 
   const mailboxAttached = (): boolean => {
+    const native = nativeOf(vars);
+    if (native !== undefined)
+      return (
+        native.isAttached &&
+        native.session.hasRights() &&
+        vars.way?.transport.status().kind === "connected"
+      );
     const { relay: owner, connection } = vars;
     return (
       owner !== undefined &&
@@ -12726,6 +12746,7 @@ function installAdmissionSocket(
   const envoyBusy = (): boolean =>
     heldSessions.size > 0 ||
     (vars.relay?.delivery.unsettled() ?? 0) > 0 ||
+    (nativeOf(vars)?.session.unsettled() ?? 0) > 0 ||
     unwritten.waiting() > 0 ||
     askCheckBusy() ||
     admission.waiting > 0;
