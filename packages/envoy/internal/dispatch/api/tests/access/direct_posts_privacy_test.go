@@ -93,7 +93,7 @@ func (f *directPostSight) plant(t *testing.T) {
 	for session, person := range map[string]string{
 		directHiddenAgent: apitest.BrokerTestPerson, directHiddenPeer: apitest.BrokerTestPerson, directSeenAgent: apitest.SightOutsider,
 	} {
-		if err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, person); err != nil {
+		if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, person, access.ProofHeld); err != nil {
 			t.Fatalf("tie %s to %s: %v", session, person, err)
 		}
 	}
@@ -820,7 +820,7 @@ func (f *directPostSight) placeHiddenWriter(t *testing.T) {
 	t.Helper()
 	apitest.SeedExec(t, f.Rig.Database, "place the named agent", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		directHiddenWriter, apitest.SightHidden)
-	if err := access.TieSession(t.Context(), f.Rig.Database.Pool, directHiddenWriter, apitest.SightControl); err != nil {
+	if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, directHiddenWriter, apitest.SightControl, access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to %s: %v", directHiddenWriter, apitest.SightControl, err)
 	}
 }

@@ -33,7 +33,7 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for, " +
 	"and, while a project is private, a message with no issue is left out where the caller may not read it. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
-	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
+	"a session that now acts for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
 	"as one Dispatch holds nothing for; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 

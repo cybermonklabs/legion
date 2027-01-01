@@ -3,8 +3,9 @@ package apicode
 var (
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
-	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, or a pinned
-	// result request whose check cannot yet be stamped with its current words.
+	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, a document write
+	// whose new pointer needs a target or type an owed index may provide, or a pinned result request
+	// whose check cannot yet be stamped with its current words.
 	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 )
 

@@ -22,6 +22,14 @@ func (r RoleHolderReply) Allows(route string) bool {
 	return r.named && r.route == route
 }
 
+// Route is the only route that Allows takes, and empty where it takes none.
+func (r RoleHolderReply) Route() string {
+	if !r.named {
+		return ""
+	}
+	return r.route
+}
+
 func (s *Server) CallerPrincipal(r *http.Request) (string, error) {
 	actor, resolved, err := s.BrokerCredentialActor(r)
 	if err != nil {

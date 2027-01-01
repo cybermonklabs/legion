@@ -57,7 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Refusals: core.DocumentContentRefusals(core.PlanDocumentWriteRefusals(
 			core.UndeclaredKeyRefusal, CorrectionOfDirectRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, core.AnchorDocumentMissingRefusal, conversationkit.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
-			core.EditLostRefusal,
+			core.EditLostRefusal, core.PointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},

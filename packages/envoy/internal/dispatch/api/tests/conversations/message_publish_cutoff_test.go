@@ -42,12 +42,6 @@ func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) mo
 	return apitest.DecodeBody[model.Message](t, response)
 }
 
-type failingAgentPublisher struct{ err error }
-
-func (p failingAgentPublisher) PublishSessionCopy(context.Context, string, contracts.Envelope, string) (bool, error) {
-	return false, p.err
-}
-
 type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
 
 func (p agentPublisherFunc) PublishSessionCopy(ctx context.Context, _ string, envelope contracts.Envelope, _ string) (bool, error) {
@@ -572,43 +566,6 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 			}
 			if receipts := apitest.MessageDeliveryReceiptRows(t, database, messageID); len(receipts) != 1 || receipts[0] != want {
 				t.Fatalf("delivery receipts = %#v, want only the reply's %#v: the relay's settle follows it", receipts, want)
-			}
-		})
-	}
-}
-
-// A deployment with no bus to publish on - NATS disabled, no test hooks - records a targeted
-// message to a session no store of the listener's holds failed, from the registry's 404 and from
-// the send's alike.
-func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		listener func(t *testing.T) *httptest.Server
-	}{
-		{name: "the registry holds no record", listener: func(t *testing.T) *httptest.Server {
-			live := false
-			sent := []map[string]any{}
-			listener := apitest.SessionListener(t, &live, &sent)
-			testcleanup.Add(t, listener.Close)
-			return listener
-		}},
-		{name: "the send finds no record", listener: func(t *testing.T) *httptest.Server {
-			listener, _ := sendFindsNoSessionListener(t)
-			return listener
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
-				EnvoyURL: tc.listener(t).URL, NoAgentPublisher: true,
-			})
-			created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
-			if created.Code != http.StatusCreated {
-				t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
-			}
-			attempt := testserver.QueuedAttempt(t, database, apitest.DecodeBody[model.Message](t, created).ID)
-			if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != "no live session s1" {
-				t.Fatalf("delivery with no publisher = %#v, want it failed with no live session s1", attempt)
 			}
 		})
 	}

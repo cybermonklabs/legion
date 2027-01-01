@@ -486,6 +486,7 @@ var agentCommentRootsCTE = `
 		union
 		select d.comment_id from comment_deliveries d join comments c on c.id = d.comment_id
 		where c.reply_to is null and d.session_id = $3::text
+		  and ` + access.DeliveryClause("d.target", "d.session_id", "$4") + `
 	),
 	roots as (
 		select c.id,

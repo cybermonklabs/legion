@@ -313,7 +313,7 @@ func templateLocking(end time.Time, bounded bool) pgmigrate.Locking {
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
 // directory laid out as the embedded one (MigrateSet), on production's lock
 // discipline, and then runs each of templateSteps on it, in order (runTemplateSteps): a build of
-// OpenAtSendRequestKeyColumn's template and of the question revision templates, over the sets of
+// OpenAtSendRequestKeyColumn's template and of the question revision template, over the sets of
 // their database histories. It closes its pool before it returns, so the database is left with no
 // connection.
 func migrateWith(databaseURL string, set fs.FS) error {
@@ -569,8 +569,8 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
 // searchItemsStatistics turns autovacuum off for search_items in each template storetest builds
-// (Open's, which OpenFilled and OpenBuilt copy, OpenAtSendRequestKeyColumn's and the two question
-// revision templates), and so in each clone of them, for the reason embeddingsStatistics turns it
+// (Open's, which OpenFilled and OpenBuilt copy, OpenAtSendRequestKeyColumn's and the question
+// revision template), and so in each clone of them, for the reason embeddingsStatistics turns it
 // off for embeddings: the table's statistics are then only the template's and any analyze the
 // test runs itself. A template whose OpenFrom migrate does not call migrateWith,
 // Built{From: Template1} and Empty keep autovacuum on.
@@ -596,7 +596,7 @@ const readRoleColumnsVersion = "20261224052013"
 
 // templateSteps are the statements storetest runs, each in turn and in this order, on each
 // template it builds, after the migrations: Open's template (migrateTemplate), and
-// OpenAtSendRequestKeyColumn's template and the two question revision templates (migrateWith).
+// OpenAtSendRequestKeyColumn's template and the question revision template (migrateWith).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
 var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
