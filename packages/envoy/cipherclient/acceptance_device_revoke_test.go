@@ -77,7 +77,7 @@ func TestRevokedDeviceLoginDropsARefusedKeptCredential(t *testing.T) {
 				run := runCommand(t, executable, env.with("TEST_REVOKED_DEVICE_ORIGIN", o.server.URL), "-test.run=^TestRevokedDeviceCacheChild$")
 				run.checkSecrets(t, map[string]string{"revoked credential": original, "device refresh token": login.refreshToken}, nil)
 				if run.code != 0 {
-					t.Errorf("the process reading the disk cache did not return a refusal (exit %d)", run.code)
+					t.Errorf("the process reading the disk cache did not return the final ended-login refusal (exit %d)", run.code)
 				}
 			}
 			if seen := o.taken(); len(seen) != 1 || seen[0].authorization != "DPoP "+original {
@@ -190,8 +190,8 @@ func TestRevokedDeviceCacheChild(t *testing.T) {
 func requireRevokedDeviceRequest(t *testing.T, transport http.RoundTripper, target string) {
 	t.Helper()
 	status, err := deviceRevocationRequest(t, transport, target)
-	if err == nil && status != http.StatusUnauthorized {
-		t.Errorf("the revoked-device request returned HTTP %d, want a refusal", status)
+	if ended, final := errors.Is(err, cipherclient.ErrDeviceLoginEnded), cipherclient.IsFinalRefusal(err); !ended || !final {
+		t.Errorf("the revoked-device request returned HTTP %d with ended login %t and final refusal %t, want both", status, ended, final)
 	}
 }
 
