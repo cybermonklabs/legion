@@ -1,0 +1,17 @@
+# nats-mailrules-own-merge-states-are-left-out-for-a-limited-member: a limited member, to whom no merge state ever comes, hears nothing about its own lane.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheOwnMergeStatesInAList
+# must fail: TestRefusedTopics/own_merge_state_of_a_limited_member
+# must fail: TestRefusedTopics/own_merge_states_of_a_limited_member
+# must fail: TestRefusedTopics/own_merge_states_without_a_word_on_the_member
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -55,7 +55,7 @@
+ 	parts := strings.Split(topic, ".")
+ 	ownMergeState := f.Session != "" && subset(topic, native.GithubMergeStatePrefix+f.Session+".>")
+ 	follow := native.FollowRefusal(f.Session, topic)
+-	if ownMergeState && f.Member == "full" || !ownMergeState && follow.Kind == native.Direct {
++	if ownMergeState || follow.Kind == native.Direct {
+ 		out.Omit = true
+ 		return out
+ 	}
