@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
@@ -10,7 +11,6 @@ import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
 import { FormActions, formHelp } from "./IssueFieldForms";
-import { PageButton } from "./PageButton";
 import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
@@ -84,13 +84,16 @@ export function BlockedByControl({
           blockers.map((key) => <IssueLine issueKey={key} key={key} title={titleOf(key)} />)
         )}
         {isClosed || editing ? null : (
-          <PageButton
-            aria-label={blockedByControlName(issue.key, blockers.length)}
-            onClick={open}
-            ref={control}
-          >
-            {blockers.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
-          </PageButton>
+          <PaletteScope name="page">
+            <TextButton
+              aria-label={blockedByControlName(issue.key, blockers.length)}
+              onClick={open}
+              ref={control}
+              {...pageChrome}
+            >
+              {blockers.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
+            </TextButton>
+          </PaletteScope>
         )}
       </div>
       {editing ? (

@@ -10,10 +10,11 @@ import { useMargin } from "../../margin/margin-context";
 import { useKeymap } from "../../shell/keymap";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "../details-rows";
 import type { IssueField } from "../IssueFieldForms";
-import { IssueMarginCards, IssueMarginPanel } from "../IssueMargin";
+import { IssueMarginCards } from "../IssueMargin";
 import { DETAILS_ATTRIBUTE, useFillMarginSlot } from "../margin-slot";
 import { NoTooltips } from "../NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
+import { IssuePropertyGroups } from "../sidebar/IssuePropertyGroups";
 import type { SlotProps } from "../slot-props";
 import { usableControl } from "../usable-control";
 import { useIssueHeaderWrites } from "../useIssueHeaderWrites";
@@ -75,7 +76,7 @@ const DetailsContents = memo(function DetailsContents({
     <>
       {createPortal(
         <NoTooltips>
-          <IssueMarginPanel
+          <IssuePropertyGroups
             documentArtifact={primarySpec(issue)}
             drawerBox={drawerBox}
             editingField={editingField}

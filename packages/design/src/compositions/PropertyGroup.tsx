@@ -17,11 +17,15 @@ export interface PropertyGroupProps {
 export interface PropertyProps {
   readonly label: string;
   readonly children: ReactNode;
+  readonly labelShown?: boolean;
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
 }
 
 const ROW =
   "grid min-h-9 min-w-0 grid-cols-1 content-center items-baseline gap-2 py-1 md:min-h-7 any-pointer-coarse:min-h-11 @2xs/property-group:grid-cols-[9rem_minmax(0,1fr)]";
+
+const LONE_ROW =
+  "flex min-h-9 min-w-0 flex-col justify-center py-1 md:min-h-7 any-pointer-coarse:min-h-11";
 
 export function PropertyGroup({ children, fold, id, marks, title }: PropertyGroupProps) {
   const heading = useId();
@@ -34,7 +38,7 @@ export function PropertyGroup({ children, fold, id, marks, title }: PropertyGrou
       id={id}
     >
       <h2
-        className="flex min-h-9 min-w-0 items-center text-xs font-semibold text-text-muted md:min-h-7"
+        className="flex min-h-9 min-w-0 items-center text-xs font-semibold text-text md:min-h-7"
         id={heading}
       >
         {fold === undefined ? (
@@ -56,10 +60,12 @@ export function PropertyGroup({ children, fold, id, marks, title }: PropertyGrou
   );
 }
 
-export function Property({ children, label, marks }: PropertyProps) {
+export function Property({ children, label, labelShown = true, marks }: PropertyProps) {
   return (
-    <div {...marks} className={ROW}>
-      <dt className="min-w-0 text-xs wrap-break-word text-text-muted">{label}</dt>
+    <div {...marks} className={labelShown ? ROW : LONE_ROW}>
+      <dt className={labelShown ? "min-w-0 text-xs wrap-break-word text-text-muted" : "sr-only"}>
+        {label}
+      </dt>
       <dd className="min-w-0 text-sm wrap-anywhere text-text">{children}</dd>
     </div>
   );
