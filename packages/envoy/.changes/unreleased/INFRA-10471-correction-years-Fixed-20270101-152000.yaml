@@ -4,9 +4,8 @@ body: |-
   `9999-12-31T23:59:59-01:00,1`, is now refused as every other wrong position is. This holds for
   `GET /api/v2/comments/{id}/corrections`, `GET /api/v2/messages/{id}/corrections`,
   `GET /api/v2/me/threads?state=dismissed` and `GET /api/v2/search-records`, with
-  `400 POSITION_INVALID`, and for `GET /api/v1/search-records`, with `400 INVALID_QUERY`. Before,
-  they read it as a position. The dismissed threads also take a position in the year 0, at both
-  addresses. Before, it gave a 500.
+  `400 POSITION_INVALID`. Before, they read it as a position. The dismissed threads also take a
+  position in the year 0, at both addresses. Before, it gave a 500.
 time: 2027-01-01T15:20:00Z
 custom:
   Issue: INFRA-10471

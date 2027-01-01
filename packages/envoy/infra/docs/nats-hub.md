@@ -659,6 +659,12 @@ With `--set native` it makes none of them, and with `--stores` only where `--set
 The grant holds no other create on that stream, and the Job never writes the stream's configuration.
 On a hub that has no such stream yet, run the Job again once the stream stands.
 
+With `--set native` or `--set one` the Job also makes `ENVOY_MAILBOXES`, the stream of the sessions' mail, and its reader `catchup-old-mail`.
+Before that run, each auth service that answers the hub's sign-ins runs a release that declares the stream, since the Job's rights come from the auth service that answers it.
+An older one that answers refuses the Job, and the run fails with the refused call in its error.
+At [login level](#the-login-level) 8 or higher, no auth service that offers only lower levels can answer.
+With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
+
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
 publish to every `_INBOX.` subject and subscribe to every session's relay subject
@@ -1019,7 +1025,8 @@ list. A sign-in at the hub stores it, and the same list always gets in again. A 
 that brings another list is refused with `path_another_list` in
 `broker_nats_callout_decisions_total`, and the connection that runs goes on. The other list gets in
 once the last login with the first one is over, at most 12 minutes after that login began, with the
-token that the program holds.
+token that the program holds. It can be up to 1.4 seconds later where the login's database was slow to
+store the first list.
 
 Where the cut is on (`BROKER_NATS_SERVER_NAMES`), it gets in sooner when no connection of the session is
 left, so an agent that is started again with another list is back within 20 seconds. The refused sign-in

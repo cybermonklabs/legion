@@ -1481,5 +1481,3 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 var (
 	GraphMovedRefusal = apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict}
 )
-
-const ResultHeldSQL = `select exists (select 1 from check_results where id = $1)`
