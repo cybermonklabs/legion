@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -93,24 +96,27 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, scoped, err := s.CallerProject(r)
+	covers, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if scoped && project != "" {
-		private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if project != "" {
+		// What is about a hidden project isn't there for its own asker, so a project that nobody made is refused too, or a
+		// caller who asked about both could tell which of them exists. The list of a token limited to one project counts while
+		// its person sees that project. A private project's daemon alone goes by its list whoever its person is.
 		viewer, err := s.ViewerAt(r.Context(), caller)
+		unseen := viewer.AnyPrivate && !viewer.Reads(project)
+		if err == nil && covers.Tied() {
+			var private, found bool
+			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
+			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
+		}
+		if err == nil && unseen {
+			err = core.ErrProjectNotFound()
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) {
-			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}
 	}
@@ -143,7 +149,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	})
 	answer := request
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
-	s.StoreDisplayTrees(r.Context(), request.ID, core.WalkedTexts(answer.texts)...)
+	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), request.ID, graphkit.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
@@ -220,7 +226,7 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			return nil
 		},
 		OnUsage: func(used agentloop.Usage) {
-			record = core.WithUsage(record, used)
+			record = conversationkit.WithUsage(record, used)
 		},
 	}, emit)
 	if !terminal && answering.Err() != nil {
@@ -237,13 +243,12 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 
 func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
 	return func(ctx context.Context, q string) (going.Found, error) {
-		ctx = core.WithRequestViewer(ctx, caller)
-		viewer, err := s.RequestViewer(ctx)
+		ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(ctx, caller), s.Deps.Store.Pool)
 		if err != nil {
 			return going.Found{}, err
 		}
-		parameters := core.SearchParameters{Text: q, Project: project, Limit: core.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
-		found, err := s.RunSearch(ctx, origin, parameters)
+		parameters := searchkit.SearchParameters{Text: q, Project: project, Limit: searchkit.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
+		found, err := searchkit.Of(s.Server).RunSearch(ctx, origin, parameters)
 		if err != nil {
 			return going.Found{}, err
 		}

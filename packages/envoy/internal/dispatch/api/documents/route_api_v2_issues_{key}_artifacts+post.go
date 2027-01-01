@@ -3,6 +3,7 @@ package documents
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
@@ -11,8 +12,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Description: "Upload an issue document or file. " + core.ArtifactUploadText + " " + core.ArtifactUploadPreconditionText +
-			" " + artifactUploadRoleText + " " + core.ArtifactUploadAnswerText + " " + core.ArtifactUploadRefusals("") + " " + core.DocumentLiveRefusalText +
+		Description: "Upload an issue document or file. " + ArtifactUploadText + " " + ArtifactUploadPreconditionText +
+			" " + artifactUploadRoleText + " " + ArtifactUploadAnswerText + " " + ArtifactUploadRefusals("") + " " + DocumentLiveRefusalText +
 			" The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one " +
 			"that does not exist, both decided before the body is stored to disk or parsed; the body is still read and " +
 			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. " +
@@ -20,17 +21,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"owner lock, is answered 404 NOT_FOUND.",
 		Handler:  (&Server{Server: s}).uploadIssueArtifactV2,
 		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: core.JsonArtifactUpload{}},
+		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: documentkit.JsonArtifactUpload{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: core.ArtifactUploadV2{}, Advice: displaymodel.WriteAdvice{},
-			OtherAdvice: []any{core.DocumentWriteAdvice{}}, Refusals: core.UploadPreconditionRefusalAnswers(),
+			Status: http.StatusCreated, Response: ArtifactUploadV2{}, Advice: displaymodel.WriteAdvice{},
+			OtherAdvice: []any{DocumentWriteAdvice{}}, Refusals: documentkit.UploadPreconditionRefusalAnswers(),
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		WritesContent:      true,
-		Replay:             core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
+		Replay:             core.ReplayKeptOrRecovered(s, Of(s).ReplayUpload(Of(s).ReplayedUploadV2)),
 		RefusesClosedOwner: true,
-		Refusals: core.DocumentUploadRefusals(core.PlanDocumentWriteRefusals(core.IssueMissingRefusal, core.DocumentPreconditionRefusal, roleDocumentNameRefusal,
-			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.AnsweredAskKeptRefusal, core.OwnerBusyRefusal,
+		Refusals: DocumentUploadRefusals(core.PlanDocumentWriteRefusals(documentkit.IssueMissingRefusal, documentkit.DocumentPreconditionRefusal, roleDocumentNameRefusal,
+			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.AnsweredAskKeptRefusal, core.OwnerBusyRefusal,
 			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}, core.RetiredDecisionsWrittenRefusal,
 			apicode.Refusal{Condition: apicode.UploadedIssueMissing, Code: apicode.NotFound}, core.IssueClosedRefusal)...),
 		RefusalForm: core.RefusalProblem,

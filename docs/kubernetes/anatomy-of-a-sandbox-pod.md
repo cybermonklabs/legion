@@ -300,13 +300,13 @@ The account joins the owners later launches are told in their addressing.
 An issue pod that lacks the account's projected directory keeps running until replaced; the controller's pod picks up its new directory at its next launch.
 An uninstall opens no round and replaces no pod:
 the next bundle built from a read of the installations holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
-A daemon that mints with its own App key reads them again at most five minutes after its last read, so that bundle comes within about six minutes of the uninstall.
+The daemon reads them again at most five minutes after its last read, whether it mints with its own App key or through `token_command`, so that bundle comes within about six minutes of the uninstall.
 The one exception is the account that holds the role's own issue repository:
 that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for that role succeeds and the refresh keeps writing the role's Secret, that directory holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner;
 from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
-The controller's default owner is refused once `ControllerCredential` reads the installations without it: at once on `token_command`, and within about six minutes with an App key, when the kept list ends.
+The controller's default owner is refused once `ControllerCredential` reads the installations without it: within about six minutes, when the kept list ends.
 A daemon that takes its tokens from the secrets broker through `token_command` is bounded by the broker, which releases a token only for the accounts the profile its command names lists, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing there.
 The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token, both kept current by the gh refresher's minute, projected into `workspace-init` alone.
 
@@ -477,7 +477,7 @@ In an issue pod no role's namespace shows it, nor in the controller's pod where 
 In the controller's single-role form the controller's agent can read it, which gives the agent no identity that the endpoint does not already serve it.
 A pod whose `session_database` names a `writer_audience` carries another projected token, `session-writer-token`, for that audience.
 No role's namespace shows it, and the launcher's session proxy exchanges it at Google's Security Token Service to impersonate the session database's service account ([What `cloudsql-iam` puts in a pod](what-cloudsql-iam-puts-in-a-pod.md#what-cloudsql-iam-puts-in-a-pod)).
-Dispatch can verify a projected token minted for its own audience (`DISPATCH_OIDC_AUDIENCE` in `packages/envoy/cmd/dispatch/settings_auth.go`, checked by `serviceTokenActor` in `packages/envoy/internal/dispatch/api/core/server.go`), and the runtime projects none.
+Dispatch can verify a projected token minted for its own audience (`DISPATCH_OIDC_AUDIENCE` in `packages/envoy/cmd/dispatch/settings_auth.go`, checked by `ServiceTokenActor` in `packages/envoy/internal/dispatch/api/core/server.go`), and the runtime projects none.
 The operator's own pod volumes are outside this statement: the operator controls them.
 An operator-launched controller can differ:
 `legion controller start` points `DISPATCH_TOKEN_FILE` at the controller file's own `dispatch_token_file` (`controllerEnvironment`, `packages/daemon/internal/app/admincmd/controller.go`), so it presents the token that file holds, which need not be the daemon's; under `dispatch_token_broker: true` in its place, the session is handed no bearer at all and trades this machine's identity at the broker for a DPoP-bound token of its own, and the start drops an inherited `DISPATCH_TOKEN` and `DISPATCH_TOKEN_FILE`, which it would otherwise present instead.
@@ -880,7 +880,7 @@ done
 
 A roll forward puts the marks back at its boot without needing any manual step.
 Where templates kept their counters across a rollback and roll forward (so every record starts at `1` again, below those kept counters), the boot queues a write for each such Sandbox whose run raises the record's counter past the template's so the mark follows the record again.
-To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql` in its place among [the ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), with every daemon of the database stopped.
+To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql`, with every daemon of the database stopped.
 
 ## Provision step times
 

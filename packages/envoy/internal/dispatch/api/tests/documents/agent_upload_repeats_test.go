@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -253,7 +255,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 			}
 			digest := testserver.RequestDigestOf(t, digestRequest, pattern)
 			var seed *httptest.ResponseRecorder
-			var landed core.ArtifactUploadResponseForTest
+			var landed documents.ArtifactUploadResponseForTest
 			var savedHeaders, savedResponse []byte
 			if test.seed {
 				seedPath := target
@@ -264,7 +266,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 				if seed.Code != http.StatusCreated || apitest.Replayed(seed) || seed.Header().Get(contracts.IdempotencyKeyHeader) != key {
 					t.Fatalf("the same owner's browser seed: status=%d headers=%v body=%s, want a new keyed 201", seed.Code, seed.Header(), seed.Body.String())
 				}
-				landed = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, seed)
+				landed = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, seed)
 				if landed.Artifact.ID == "" || core.DerefForTest(landed.Artifact.SessionID) != sessionA || landed.Artifact.CreatedBy.Kind != "user" ||
 					landed.Artifact.CreatedBy.ID != apitest.BrokerTestPerson || landed.Version.Number != 1 {
 					t.Fatalf("the browser seed = %+v, want its user's version 1 in session A", landed)
@@ -433,7 +435,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 				if retry.Code != http.StatusCreated || retry.Header().Get(contracts.IdempotencyReplayedHeader) != "" || retry.Header().Get(contracts.IdempotencyKeyHeader) != key {
 					t.Fatalf("the next retry after the release: status=%d headers=%v body=%s, want a new keyed 201", retry.Code, retry.Header(), retry.Body.String())
 				}
-				made := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, retry)
+				made := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, retry)
 				if made.Artifact.ID == "" || core.DerefForTest(made.Artifact.SessionID) != sessionA || made.Artifact.CreatedBy.Kind != "session" ||
 					made.Artifact.CreatedBy.ID != sessionA || made.Version.Number != 1 {
 					t.Fatalf("the next retry wrote %+v, want session A's version 1", made)
@@ -441,7 +443,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 				if !made.Artifact.CreatedBy.Proven {
 					t.Fatalf("the next upload's author = %+v, want the proved session %s", made.Artifact.CreatedBy, sessionA)
 				}
-				read := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+made.Artifact.ID+"/versions/1", nil)
+				read := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+made.Artifact.ID+"/versions/1", nil)
 				if read.Code != http.StatusOK || !bytes.Equal(read.Body.Bytes(), content) {
 					t.Errorf("read the next retry's file: status=%d bytes=%d, want all %d uploaded bytes", read.Code, read.Body.Len(), len(content))
 				}
@@ -464,7 +466,7 @@ func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = apitest.AgentSession
 	rig.Broker.Says(token, answer)
-	target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	target := "/api/v2/agents/" + apitest.AgentSession + "/artifacts"
 	content := apitest.PngBytes(strings.Repeat("x", (1<<20)+1))
 	body, contentType, err := apitest.MultipartUpload(map[string]string{
 		"name": "invalid-key.png", "actor": `{"kind":"session","id":"` + apitest.AgentSession + `"}`,
@@ -1126,8 +1128,8 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if int64(large.Len()) <= api.KeyedBodyInMemoryForTest || int64(large.Len()) > core.KeyedBodyMaxForTest {
-			t.Fatalf("spool fixture has %d bytes, want a body between %d and %d", large.Len(), api.KeyedBodyInMemoryForTest, core.KeyedBodyMaxForTest)
+		if int64(large.Len()) <= requestkit.KeyedBodyInMemoryForTest || int64(large.Len()) > core.KeyedBodyMaxForTest {
+			t.Fatalf("spool fixture has %d bytes, want a body between %d and %d", large.Len(), requestkit.KeyedBodyInMemoryForTest, core.KeyedBodyMaxForTest)
 		}
 		const key = "agent-parser-spool-5xx-releases"
 		beforeArtifacts := apitest.CountRows(t, rig.Database, `select count(*) from artifacts where session_id = $1`, apitest.AgentSession)

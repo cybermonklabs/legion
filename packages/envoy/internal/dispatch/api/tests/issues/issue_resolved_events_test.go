@@ -458,7 +458,7 @@ func (s secondWrite) String() string {
 
 // TestTwoPriorityWritesOnOneTreeEndWithRightEvents (E6): a middle M, at its own P2, under a root
 // R at P1, with a child Mc (none). A person's clear of M's own priority is held once it has read M
-// under M's owner lock (server.afterIssueLoad), and a person's write of R's priority to 0 is sent
+// under M's owner lock (server.AfterIssueLoadForAPI), and a person's write of R's priority to 0 is sent
 // beside it: it must not answer until the clear is released, since every write of a priority or a
 // parent takes one lock (the plan's decision 9). The wait for it ends on the first of its answer,
 // which fails the row, or a lock of the test's own database it waits on, which releases the clear;
@@ -535,8 +535,8 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 		{Key: m, Resolved: new(0), From: r},
 		{Key: mc, Resolved: new(0), From: r},
 	} {
-		read := apitest.ReadResolved(t, handler, want.Key)
-		names.RequireResolvedAs(t, "GET /api/v1/issues/{key} after both writes", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
+		read := apitest.ReadIssue(t, handler, want.Key, "alice")
+		names.RequireResolvedAs(t, "GET /api/v2/issues/{key} after both writes", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 		event := newest[want.Key]
 		if apitest.PriorityName(event.Payload.ResolvedPriority) != apitest.PriorityName(read.ResolvedPriority) || core.DerefForTest(event.Payload.PriorityFrom) != core.DerefForTest(read.PriorityFrom) {
 			t.Errorf("%s's newest event, its %s, says resolved_priority %s from %s, and its read answers %s from %s: a reader that follows its events holds a priority the tree no longer gives it",

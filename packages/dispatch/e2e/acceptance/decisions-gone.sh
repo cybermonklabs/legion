@@ -57,8 +57,7 @@ readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-
 
 citing_path() {
   case "$1" in
-    packages/envoy/cmd/listener/api.go | packages/envoy/internal/dispatch/api/authorities_v2.go | \
-      packages/daemon/internal/pause/pause.go | packages/pi-shared/src/phase-reminder.ts | \
+    packages/envoy/cmd/listener/api.go | packages/daemon/internal/pause/pause.go | packages/pi-shared/src/phase-reminder.ts | \
       packages/pi-shared/src/session-activity.ts | packages/dispatch/README.md | \
       packages/dispatch/e2e/issue-page-n-header.e2e.ts) return 0 ;;
   esac
@@ -251,12 +250,13 @@ step_admission() {
   fi
   case "$path" in
     packages/dispatch/web/src/features/issue/issue-tab-list.ts)
-      [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'the Decisions tab' ;;
+      [[ "$text" != *"{ label: ${dq}Decisions${dq}, value: ${quoted_word} }"* ]] || printf 'the Decisions view' ;;
     packages/dispatch/web/src/components/Tabs.test.tsx)
       [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'test material: the Decisions tab' ;;
     packages/dispatch/web/src/features/issue/IssuePage.tsx)
       [[ "$text" != *"activeTab === ${quoted_word}"* && "$text" != *"activeTab !== ${quoted_word}"* &&
-        "$text" != *"label: ${dq}Decisions tab${dq}, tab: ${quoted_word} }"* ]] || printf 'the Decisions tab' ;;
+        "$text" != *"label: ${dq}Decisions view${dq}, tab: ${quoted_word} }"* &&
+        "$text" != *"treeView(${quoted_word})"* ]] || printf 'the Decisions view' ;;
     packages/dispatch/web/src/features/issue-page/page-words.ts)
       if [[ "$bare" == "${quoted_word}," && "$declaration" == PRESET_ORDER ]]; then
         printf 'the Decisions tab of the filter row (PRESET_ORDER)'
@@ -633,7 +633,7 @@ for named in \
   pass words "the description of $route calls the view no reading of the decisions document"
 done
 [[ -r "$root/$page_path" ]] || fail words "read $page_path" "it cannot be read"
-grep -q '\*\*Decisions\*\*' "$root/$page_path" || fail words "read $page_path" "it describes no Decisions tab"
+grep -q '\*\*Decisions\*\*' "$root/$page_path" || fail words "read $page_path" "it describes no Decisions view"
 while IFS= read -r sentence; do
   ! reads_the_document "$sentence" ||
     fail words "$page_path calls the view no reading of the decisions document" "$sentence"

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 
 	"sync"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"reflect"
 )
 
 func isDispatchJudge(actor model.Actor) bool {
@@ -47,38 +47,28 @@ func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool
 	return admission.Slug == "" || path.PathValue("slug") == admission.Slug
 }
 
-func judgeRefusal() *apicode.Refused {
+func JudgeRefusal() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
-}
-
-// HoldJudgeToQueries refuses a request of the Dispatch judge whose query is none of admission's
-// Queries, or is one that decode refuses. decode is the route's own /api/v2 decoder, so the query
-// is judged as the handler reads it.
-func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http.Request) (*http.Request, error), next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !JudgeCalls(r.Context()) {
-			next(w, r)
-			return
-		}
-		timed := AuthTimeOf(r.Context())
-		timed.Start()
-		decoded, err := decode(r)
-		admitted := err == nil && slices.Contains(admission.Queries, V2QueryValues(decoded).Encode())
-		timed.Stop()
-		if !admitted {
-			noteLimitedCaller(r)
-			s.WriteHandlerError(w, r, judgeRefusal())
-			return
-		}
-		next(w, r)
-	}
 }
 
 type BrokerSocketKeptKey struct{}
 
 type BrokerSocketKept struct {
-	mu    sync.Mutex
-	until time.Time
+	mu       sync.Mutex
+	until    time.Time
+	admitted model.Actor
+}
+
+func (k *BrokerSocketKept) Admit(actor model.Actor, until time.Time) {
+	k.mu.Lock()
+	k.admitted, k.until = actor, until
+	k.mu.Unlock()
+}
+
+func (k *BrokerSocketKept) Admitted() model.Actor {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.admitted
 }
 
 func (k *BrokerSocketKept) Get() time.Time {
@@ -145,11 +135,11 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
 
+	actor := BrokerSessionActor(caller)
 	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
-		kept.Set(keptUntil)
+		kept.Admit(actor, keptUntil)
 	}
 
-	actor := BrokerSessionActor(caller)
 	writer := caller.Person
 	switch {
 	case caller.ResultsOnly:
@@ -225,7 +215,8 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
-			Projects:      caller.Projects,
+			Projects:      append([]string(nil), caller.Projects...),
+			LostProjects:  lostEveryProject(caller),
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,
@@ -392,4 +383,21 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "sqlstate " + refused.Code
 	}
 	return "failed"
+}
+
+func RequireSameBrokerActor(caller ciphertoken.Caller, admitted model.Actor) error {
+	if !reflect.DeepEqual(BrokerSessionActor(caller), admitted) {
+		return Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	}
+	return nil
+}
+
+func (s *Server) CallerResolvesAgain(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return s.CallerStillResolves(r)
+	}
+	defer AuthTimeOf(r.Context()).Span()()
+	return s.AskCredential(r, func() error {
+		return s.BrokerCallerStands(r.Context(), r.Context(), s.Deps.Store.Pool, r)
+	})
 }

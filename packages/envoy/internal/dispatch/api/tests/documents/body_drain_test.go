@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -249,7 +250,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 		if early.key != "" {
 			header.Set(contracts.IdempotencyKeyHeader, early.key)
 		}
-		target := "/api/v1/issues/" + early.issue + "/artifacts"
+		target := "/api/v2/issues/" + early.issue + "/artifacts"
 		assertAnswer := func(t *testing.T, status int, answer []byte) {
 			t.Helper()
 			var refusal struct {
@@ -311,7 +312,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		return with
 	}
 	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
-	toClosed := "/api/v1/issues/" + closed.Key + "/artifacts"
+	toClosed := "/api/v2/issues/" + closed.Key + "/artifacts"
 	message := "/api/v1/issues/" + open.Key + "/messages"
 	otherLogin := map[string]string{"Content-Type": "application/json", contracts.DispatchLoginHeader: "bob"}
 	jsonBody := map[string]string{"Content-Type": "application/json"}
@@ -335,7 +336,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		},
 		{
 			name: "an upload to a closed issue past the upload limit", target: toClosed, header: multipartBody,
-			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED", wantRead: core.KeyedBodyMaxForTest + 1,
+			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", wantRead: core.KeyedBodyMaxForTest + 1,
 		},
 		{
 			name: "an upload to a closed issue inside the upload limit", target: toClosed, header: multipartBody,
@@ -386,8 +387,12 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 						t.Fatalf("the 413 carries the replaced answer's %s: %q", name, value)
 					}
 				}
-				if !strings.Contains(response.Header().Get("Content-Type"), "application/json") {
-					t.Fatalf("the 413's Content-Type = %q, want JSON", response.Header().Get("Content-Type"))
+				contentType := "application/json"
+				if strings.HasPrefix(early.target, "/api/v2/") {
+					contentType = "application/problem+json"
+				}
+				if !strings.Contains(response.Header().Get("Content-Type"), contentType) {
+					t.Fatalf("the 413's Content-Type = %q, want %s", response.Header().Get("Content-Type"), contentType)
 				}
 			}
 		})
@@ -532,7 +537,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 // INFRA-258. A drain is bounded in time as well as in bytes: a body that stops arriving is waited
 // for at most bodyDrainLimit, and then the answer goes out as it stood, with the connection closed
 // after it, rather than the request held open for as long as its client cares to. Both drains: the
-// one every early answer waits behind (drainBeforeAnswer), here an upload to a closed issue and a
+// one every early answer waits behind (DrainBeforeAnswer), here an upload to a closed issue and a
 // message pressed by another login, and the keyed layer's reading of a repeat found in flight.
 //
 // The drain's deadline stays on the connection once a drain ends short of the body's end, whether
@@ -558,7 +563,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	drainDeadline := start.Add(api.BodyDrainLimitForTest)
+	drainDeadline := start.Add(requestkit.BodyDrainLimitForTest)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), BodyDrainClock: clocktest.New(start)})
 	server := httptest.NewUnstartedServer(handler)
 	listener := &deadlineListener{Listener: server.Listener}
@@ -567,8 +572,8 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
-	toClosed := "/api/v1/issues/" + closed.Key + "/artifacts"
+	toOpen := "/api/v2/issues/" + open.Key + "/artifacts"
+	toClosed := "/api/v2/issues/" + closed.Key + "/artifacts"
 	message := "/api/v1/issues/" + open.Key + "/messages"
 	apitest.HoldKeyInFlight(t, database, "alice", "held", toOpen, "digest")
 	apitest.HoldKeyInFlight(t, database, "alice", "held-message", message, "digest")
@@ -644,7 +649,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 // INFRA-258. A client that asks to be told to continue before it
 // sends its body (Expect: 100-continue) and is refused early gets the refusal with none of its body
 // sent and no 100 Continue ahead of it, and the connection closes after it. Nothing of Dispatch
-// reads such a body: the drain leaves it (drainBeforeAnswer), and the keyed layer answers a repeat
+// reads such a body: the drain leaves it (DrainBeforeAnswer), and the keyed layer answers a repeat
 // found in flight at once rather than reading it to judge its digest. A read would have net/http
 // send 100 Continue and wait for the whole body before the refusal went out.
 func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
@@ -654,13 +659,13 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
+	toOpen := "/api/v2/issues/" + open.Key + "/artifacts"
 	apitest.HoldKeyInFlight(t, database, "alice", "held", toOpen, "digest")
 	for _, early := range []struct {
 		name, target, key, contentType, login, code string
 	}{
 		{
-			name: "an upload to a closed issue", target: "/api/v1/issues/" + closed.Key + "/artifacts",
+			name: "an upload to a closed issue", target: "/api/v2/issues/" + closed.Key + "/artifacts",
 			contentType: "multipart/form-data; boundary=x", code: "ISSUE_CLOSED",
 		},
 		{

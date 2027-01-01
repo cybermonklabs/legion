@@ -9,7 +9,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -18,7 +19,7 @@ import (
 
 const (
 	fileTextFreshGap   = 250 * time.Millisecond
-	fileTextBacklogGap = core.SearchItemsWorkerGap
+	fileTextBacklogGap = searchkit.SearchItemsWorkerGap
 
 	fileTextBacklogItemWait = 2 * time.Minute
 
@@ -28,8 +29,8 @@ const (
 
 // FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
 // listener hub before the hub runs (cmd/dispatch's configureWakes): Fresh and Backlog each on
-// events.EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
-// Membership on processes.MembershipChannel.
+// events.SearchQueueChannel, which events.LogWaker signals while the queue row of a version that owes
+// its text stands, and Membership on processes.MembershipChannel.
 type FileTextWakes struct {
 	Fresh, Backlog <-chan struct{}
 	// kept for one release: file-search-roll-repair
@@ -108,7 +109,7 @@ func (e *fileTextExtractor) lanesSince(ctx context.Context) (time.Time, error) {
 }
 
 func (e *fileTextExtractor) loop(lane string, wake <-chan struct{}, gap time.Duration, pass func(context.Context) (time.Time, error)) duty.WokenLoop {
-	retry := duty.Backoff{First: core.SearchItemsWorkerRetry, Max: core.SearchItemsWorkerRetryMax}
+	retry := duty.Backoff{First: searchkit.SearchItemsWorkerRetry, Max: searchkit.SearchItemsWorkerRetryMax}
 	return duty.WokenLoop{Wake: wake, MinGap: gap, Clock: e.clock, Pass: func(ctx context.Context) time.Time {
 		next, err := pass(ctx)
 		if err == nil || ctx.Err() != nil {

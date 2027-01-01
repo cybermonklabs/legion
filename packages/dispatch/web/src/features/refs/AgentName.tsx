@@ -97,7 +97,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
   if (!isSessionActor(actor)) {
     const text = actor.kind === "user" ? actorActText(actor.id, actor.act) : actor.id;
     const name = page === null ? text : markedPersonName(actor, props.author === true, text, page);
-    const named = props.kind === "control" ? props.control(name) : name;
+    const named = props.kind === "control" ? props.children(name) : name;
     return props.className === undefined ? named : <span className={props.className}>{named}</span>;
   }
   return (

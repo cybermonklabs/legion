@@ -9,14 +9,14 @@ type fenceStepKey struct{}
 // ReadSnapshot, which is read-only and takes none, ahead of the request-write steps and the commit
 // mark (WithBeforeRequestWriteCommit, WithBeforeCommit), so a transaction the fence refuses marks no
 // key committed. The API puts the step of a Legion daemon's write here (legion.TransactionStep);
-// WithBeforeRequestWriteCommit, WithoutRequestWriteCommit, WithBeforeCommit and WithoutBeforeCommit
-// leave it as it is. A second call replaces the step of the first.
+// WithBeforeRequestWriteCommit, WithBeforeCommit and WithoutBeforeCommit leave it as it is. A second
+// call replaces the step of the first.
 func WithFenceStep(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, fenceStepKey{}, step)
 }
 
 // FenceStepOf is the Legion fence's step ctx carries (WithFenceStep), nil where it carries none: a
-// write of a request's that runs later on a context of its own (api's retryRecord) takes the step
+// write of a request's that runs later on a context of its own (api's RetryRecord) takes the step
 // over with it, so it checks the fence before it commits as the request's own transactions do.
 func FenceStepOf(ctx context.Context) BeforeCommit {
 	step, _ := ctx.Value(fenceStepKey{}).(BeforeCommit)

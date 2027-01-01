@@ -488,7 +488,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			CreatedAt         dispatch.IssueCreationTime `json:"created_at"`
 			Status            string                     `json:"status"`
 			Title             string                     `json:"title"`
-			Parent            *string                    `json:"parent"`
+			Parent            json.RawMessage            `json:"parent"`
+			Ancestors         json.RawMessage            `json:"ancestors"`
 			Rank              string                     `json:"rank"`
 			RankRevision      *int64                     `json:"rank_revision"`
 			Priority          json.RawMessage            `json:"priority"`
@@ -504,6 +505,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Close             issueCloseDisposition      `json:"close"`
 			CancelledCloseSeq int64                      `json:"cancelled_close_seq"`
 			StatusRole        string                     `json:"status_role"`
+			StatusRights      *bool                      `json:"status_rights"`
+			LegionLabelChange string                     `json:"legion_label_change"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -518,13 +521,21 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 				return nil, fmt.Errorf("decode Dispatch issue payload resolved_repo: %w", err)
 			}
 		}
-		parent := ""
+		var parentKey *string
 		if issue.Parent != nil {
-			if !claim.IsIssueKey(*issue.Parent) {
+			if err := json.Unmarshal(issue.Parent, &parentKey); err != nil {
+				return nil, fmt.Errorf("decode Dispatch issue payload parent: %w", err)
+			}
+		}
+		parent := ""
+		if parentKey != nil {
+			if !claim.IsIssueKey(*parentKey) {
 				return nil, fmt.Errorf("Dispatch issue event payload has an invalid parent key")
 			}
-			parent = *issue.Parent
+			parent = *parentKey
 		}
+		parentKnown := parent != "" || issue.Parent != nil && slices.Contains(issue.Changed, "parent")
+		ancestors, ancestorsKnown := issueEventAncestors(issue.Ancestors, unread)
 		actorSession := ""
 		daemonActor := event.daemonActor()
 		if event.Actor.Kind == "session" && !daemonActor {
@@ -563,14 +574,15 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if requester != "" {
 			moveSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, ParentKnown: parentKnown,
+			Ancestors: ancestors, AncestorsKnown: ancestorsKnown, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, Requester: requester, StatusRole: statusRole, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			StatusChanged: moved, StatusMoveSeq: moveSeq, VerifiedCloseAt: verifiedCloseAt, CancelledCloseSeq: cancelled,
 			FoldedCloseSeq: event.foldedCloseSeq(issue.Status, issue.Close), LabelSetter: labelSetter, ControllerStatusMove: controllerMove,
-			ManagingParentPark: managingPark}, nil
+			ManagingParentPark: managingPark, ExplicitStop: explicitStop(event.Type, issue.Changed, issue.Status, issue.StatusRights, issue.LegionLabelChange)}, nil
 	}
 	switch event.Type {
 	case StopReachedEventType:
@@ -946,6 +958,26 @@ func issueEventResolved(raw json.RawMessage, from *string, unread *[]string) rec
 		*unread = append(*unread, fmt.Sprintf("priority_from %q is no issue key", key))
 	}
 	return resolved
+}
+
+func issueEventAncestors(raw json.RawMessage, unread *[]string) ([]string, bool) {
+	if raw == nil || string(raw) == "null" {
+		return nil, false
+	}
+	var keys []*string
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		*unread = append(*unread, fmt.Sprintf("ancestors %s is no list of issue keys: %v", raw, err))
+		return nil, false
+	}
+	ancestors := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if key == nil || !claim.IsIssueKey(*key) {
+			*unread = append(*unread, fmt.Sprintf("ancestors %s holds an entry that is no issue key", raw))
+			return nil, false
+		}
+		ancestors = append(ancestors, *key)
+	}
+	return ancestors, true
 }
 
 func resolvedOnly(changed []string) bool {

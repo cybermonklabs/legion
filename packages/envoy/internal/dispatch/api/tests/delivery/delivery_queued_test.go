@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -661,11 +662,11 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	direct := testserver.DirectServer(deps)
 	ctx := context.Background()
 
-	liveness, err := api.ServerFetchHolderLivenessForTest(direct, ctx, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}})
+	liveness, err := api.ServerFetchHolderLivenessForTest(direct, ctx, deps.Store.Pool, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}}, model.Viewer{})
 	if err != nil {
 		t.Fatalf("read the holder's liveness: %v", err)
 	}
-	if !core.HolderLivenessFetchedForTest(&liveness) || core.HolderLivenessHolderForTest(&liveness) != nil {
+	if !issuekit.HolderLivenessFetchedForTest(&liveness) || issuekit.HolderLivenessHolderForTest(&liveness) != nil {
 		t.Fatalf("liveness of a stopped holder = %#v, want fetched with no holder", liveness)
 	}
 
