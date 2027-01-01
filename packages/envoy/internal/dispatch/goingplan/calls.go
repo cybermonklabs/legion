@@ -372,12 +372,24 @@ func resolveCallCreates(row Row, created map[int]string) (Row, error) {
 }
 
 func rewriteCallRefs(row Row, to func(int) (string, error)) (Row, error) {
-	call, err := parseCall(row.Arguments)
+	arguments, err := RewriteRefs(row.Arguments, row.Needs, to)
 	if err != nil {
 		return Row{}, err
 	}
+	row.Arguments = arguments
+	return row, nil
+}
+
+// RewriteRefs returns arguments, a call of the dispatch tool, with each reference to an earlier
+// change of its plan replaced by what to gives for that change's number: a "$n" segment of its
+// path, and a body value "$n", alone or in a list, whose n is in needs. Any other "$n" is text.
+func RewriteRefs(arguments json.RawMessage, needs []int, to func(int) (string, error)) (json.RawMessage, error) {
+	call, err := parseCall(arguments)
+	if err != nil {
+		return nil, err
+	}
 	resolve := func(value any) (any, error) {
-		if index, bound := valueRef(value, row.Needs); bound {
+		if index, bound := valueRef(value, needs); bound {
 			return to(index)
 		}
 		return value, nil
@@ -386,7 +398,7 @@ func rewriteCallRefs(row Row, to func(int) (string, error)) (Row, error) {
 	for at, segment := range segments {
 		if index, symbolic := issueRef(segment); symbolic {
 			if segments[at], err = to(index); err != nil {
-				return Row{}, err
+				return nil, err
 			}
 		}
 	}
@@ -395,17 +407,16 @@ func rewriteCallRefs(row Row, to func(int) (string, error)) (Row, error) {
 		if list, isList := value.([]any); isList {
 			for at, item := range list {
 				if list[at], err = resolve(item); err != nil {
-					return Row{}, err
+					return nil, err
 				}
 			}
 			continue
 		}
 		if call.Body[name], err = resolve(value); err != nil {
-			return Row{}, err
+			return nil, err
 		}
 	}
-	row.Arguments, err = call.Raw()
-	return row, err
+	return call.Raw()
 }
 
 func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
