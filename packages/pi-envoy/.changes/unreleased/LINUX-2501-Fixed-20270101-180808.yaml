@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
-  After Oh My Pi or the plugin starts again, after a resume to a session and after a move back in its
-  tree, Dispatch's live agent view again lists the session's subagents and draws its task calls with
-  their subagents and transcript links. A subagent that still runs reads running. A subagent whose run
-  stopped with no record of its end reads incomplete.
+  After Oh My Pi or the plugin starts again, and after a resume to a session, Dispatch's live agent
+  view again lists the session's subagents and draws its task calls with their subagents and
+  transcript links. A move in the session's tree leaves the list as it is, and the task calls that the
+  move shows draw their subagents. A subagent that still runs reads running. A subagent that does not
+  run, with no record of its end, reads incomplete.
 time: 2027-01-01T18:08:08Z
 custom:
     Issue: LINUX-2501

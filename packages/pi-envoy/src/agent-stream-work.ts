@@ -87,7 +87,6 @@ type TimedEnd = RecordedEnd & { readonly at?: unknown; readonly took?: unknown }
 interface ChildRecord {
   readonly at: number;
   readonly turn: boolean;
-  readonly since?: number;
   readonly activation: boolean;
   readonly starts: readonly Frame[];
   readonly ends: readonly TimedEnd[];
@@ -158,7 +157,6 @@ function childRecord(raw: unknown, last: unknown): ChildRecord | undefined {
   return {
     at: stamp(raw) ?? Date.now(),
     turn,
-    ...(turn && { since: stamp(last) }),
     activation,
     starts: task?.starts ?? [],
     ends: task?.ends ?? [],
@@ -246,7 +244,6 @@ export class SessionSubagents {
   readonly #rows = new Map<string, AgentStreamSubagent>();
   readonly #endedIn = new Map<string, number>();
   readonly #accepted = new Set<string>();
-  readonly #heard = new Map<string, AgentStreamSubagent>();
   #turn = 0;
   #turnRunning = false;
   #timer: Timer | undefined;
@@ -277,8 +274,6 @@ export class SessionSubagents {
       frame.status === "started"
         ? this.#start(frame, now)
         : this.#end(id, recordedEnd(frame)?.state, now, frame.description);
-    if (frame.status === "started") this.#heard.delete(id);
-    else if (row !== undefined) this.#heard.set(id, row);
     if (row !== undefined) this.#publish();
   }
 
@@ -288,34 +283,24 @@ export class SessionSubagents {
     for (const agent of agents) {
       if (folder !== undefined && agent.sessionFile?.startsWith(folder)) host.set(agent.id, agent);
     }
-    const prior = new Map(this.#rows);
-    const heard = new Map(this.#heard);
-    const alive = (id: string) =>
-      host.has(id) ? host.get(id)?.status === "running" : prior.get(id)?.state === "running";
-    const turn = this.#turn;
+    const file = (id: unknown) => (folder === undefined ? undefined : `${folder}${text(id)}.jsonl`);
     const turnRunning = this.#turnRunning;
     const children = new Map<string, AgentStreamSubagent>();
-    let since = Number.NEGATIVE_INFINITY;
     const noted = (row: AgentStreamSubagent | undefined) => {
       if (row !== undefined) children.set(row.id, row);
     };
     const settle = (at: number) => {
       for (const { id, state } of this.list()) {
-        if (state === "running" && !alive(id)) noted(this.#end(id, "incomplete", at));
+        if (state === "running" && host.get(id)?.status !== "running") {
+          noted(this.#end(id, "incomplete", at));
+        }
       }
     };
-    this.#rows.clear();
-    this.#endedIn.clear();
-    this.#turn = 0;
-    this.#turnRunning = false;
     for (const record of records) {
       if (record.activation) settle(record.at);
-      if (record.turn) {
-        this.turnStarted();
-        since = record.since ?? Number.NEGATIVE_INFINITY;
-      }
+      if (record.turn) this.turnStarted();
       for (const start of record.starts) {
-        const sessionFile = folder === undefined ? undefined : `${folder}${text(start.id)}.jsonl`;
+        const sessionFile = file(start.id);
         noted(this.#start({ ...start, sessionFile }, record.at - (finite(start.took) ?? 0)));
       }
       const jobs =
@@ -325,19 +310,12 @@ export class SessionSubagents {
       for (const { id, state, at, took } of [...record.ends, ...(jobs ?? [])]) {
         const row = this.#rows.get(id);
         const started = row?.state === "running" ? row.startedAt : undefined;
-        const ran = started === undefined ? undefined : started + (finite(took) ?? Number.NaN);
+        if (started === undefined) continue;
+        const began = (finite(at) ?? Number.NaN) - (finite(took) ?? Number.NaN);
+        if (began > started) this.#start({ id, sessionFile: file(id) }, began);
+        const ran = started + (finite(took) ?? Number.NaN);
         noted(this.#end(id, state, Math.min(finite(at) ?? finite(ran) ?? record.at, record.at)));
       }
-    }
-    for (const [id, known] of prior) {
-      if (known.state === "running" || this.#rows.get(id)?.state === "running") {
-        this.#rows.set(id, known);
-      }
-    }
-    for (const [id, seen] of heard) {
-      this.#heard.set(id, seen);
-      if (prior.get(id)?.state === "running" || !children.has(id)) continue;
-      if (this.#rows.has(id) || (seen.endedAt ?? since) > since) this.#rows.set(id, seen);
     }
     for (const { id, sessionFile, status, createdAt } of host.values()) {
       if (status !== "running" || this.#rows.get(id)?.state === "running") continue;
@@ -346,11 +324,15 @@ export class SessionSubagents {
     settle(Date.now());
     this.#endedIn.clear();
     for (const row of this.#rows.values()) {
-      if (agentStreamSubagentEnded(row)) this.#endedIn.set(row.id, turn);
+      if (agentStreamSubagentEnded(row)) this.#endedIn.set(row.id, this.#turn);
     }
-    this.#turn = turn;
     this.#turnRunning = turnRunning;
     return [...children.values()];
+  }
+
+  drawn(records: readonly ChildRecord[], agents: readonly HostAgent[]): AgentStreamSubagent[] {
+    const replay = new SessionSubagents({ ...this.#deps, publish: () => undefined });
+    return replay.restore(records, agents).filter(({ id }) => !this.#accepted.has(id));
   }
 
   #folder(): string | undefined {
@@ -435,7 +417,6 @@ export class SessionSubagents {
       if (turn >= this.#turn) continue;
       this.#rows.delete(id);
       this.#endedIn.delete(id);
-      this.#heard.delete(id);
     }
   }
 
@@ -449,7 +430,6 @@ export class SessionSubagents {
     this.#rows.clear();
     this.#endedIn.clear();
     this.#accepted.clear();
-    this.#heard.clear();
     this.#deps.cleared?.();
   }
 
@@ -531,9 +511,13 @@ export class SessionWork {
     this.#show(plan);
     const children = fork
       ? undefined
-      : this.#attempt("read", () =>
-          this.#subagents.restore(childRecords(entries()).records, this.#deps.agents?.() ?? [])
-        );
+      : this.#attempt("read", () => {
+          const records = childRecords(entries()).records;
+          const agents = this.#deps.agents?.() ?? [];
+          return moved
+            ? this.#subagents.restore(records, agents)
+            : this.#subagents.drawn(records, agents);
+        });
     this.publish(children);
   }
 

@@ -633,27 +633,32 @@ describe("subagents read again from the session's records", () => {
     }
   });
 
-  test("a move back along the tree to where children ended lists them again, and a move past a later turn lists none", async () => {
-    const { entries, file } = recorded("omp-subagents");
-    const later = [...entries, after(entries.at(-1), "later-person", person)];
-    let branch: readonly unknown[] = later;
-    const session = "ses_moved_back";
-    const { context, fixture } = await started("moved-back", session, file, () => branch);
+  test("a move within the session keeps the list as it is, and draws the children of a task call the list did not hold", async () => {
+    const { entries, file, folder, upTo } = recorded("omp-subagents");
+    let branch: readonly unknown[] = upTo("a8df3019");
+    const session = "ses_moved";
+    const { context, fixture } = await started("moved", session, file, () => branch);
     try {
-      const { replay } = await watched(session);
+      await watched(session);
       expect(states(session)).toEqual([]);
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        sessionFile: `${folder}/Scout.jsonl`,
+        status: "started",
+      });
+      branch = entries;
+      await fixture.handlers.get("session_tree")?.({}, context);
+      expect(states(session)).toEqual(["Scout:running"]);
+      const { replay } = await watched(session);
       expect(callChildren(replay.frames)?.map(({ id, state }) => `${id}:${state}`)).toEqual([
         "ChronicPerch:completed",
         "DefiniteSparrow:completed",
       ]);
-      branch = entries;
+
+      testAgentRoster().push(hostChild(folder, "Scout", "idle"));
+      branch = upTo("a8df3019");
       await fixture.handlers.get("session_tree")?.({}, context);
-      expect(states(session)).toEqual(["ChronicPerch:completed", "DefiniteSparrow:completed"]);
-      await fixture.handlers.get("agent_start")?.({}, context);
-      expect(states(session)).toEqual([]);
-      branch = later;
-      await fixture.handlers.get("session_tree")?.({}, context);
-      expect(states(session)).toEqual([]);
+      expect(states(session)).toEqual(["Scout:running"]);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
@@ -803,29 +808,6 @@ describe("subagents read again from the session's records", () => {
         "DefiniteSparrow:incomplete",
         "Wren:failed",
       ]);
-    } finally {
-      await fixture.handlers.get("session_shutdown")?.({}, context);
-    }
-  });
-
-  test("a child this process heard start stays running across a move within the session, and reads incomplete once the host says its process is gone", async () => {
-    const { entries, file, folder } = recorded("omp-subagents");
-    const session = "ses_heard_then_gone";
-    const { context, fixture } = await started(session, session, file, () => entries);
-    try {
-      await watched(session);
-      fixture.pi.events.emit("task:subagent:lifecycle", {
-        id: "Scout",
-        sessionFile: `${folder}/Scout.jsonl`,
-        status: "started",
-      });
-      await fixture.handlers.get("session_tree")?.({}, context);
-      const before = ["ChronicPerch:completed", "DefiniteSparrow:completed"];
-      expect(states(session)).toEqual([...before, "Scout:running"]);
-
-      testAgentRoster().push(hostChild(folder, "Scout", "idle"));
-      await fixture.handlers.get("session_tree")?.({}, context);
-      expect(states(session)).toEqual([...before, "Scout:incomplete"]);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

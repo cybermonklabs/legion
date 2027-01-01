@@ -531,8 +531,19 @@ describe("a session's subagents in each order its records reach the plugin", () 
     ...at(ms),
     details,
   });
-  const spawned = (ms: number) =>
-    result(ms, "task", { progress: [{ id: "Scout", status: "pending" }] });
+  const spawned = (ms: number, ...ids: string[]) =>
+    result(ms, "task", {
+      progress: (ids.length > 0 ? ids : ["Scout"]).map((id) => ({ id, status: "pending" })),
+    });
+  const called = (ms: number) => ({
+    type: "message",
+    ...at(ms),
+    message: {
+      role: "assistant",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "call-task", name: "task", arguments: {} }],
+    },
+  });
   const ended = {
     jobId: "Scout",
     agentId: "Scout",
@@ -544,7 +555,8 @@ describe("a session's subagents in each order its records reach the plugin", () 
     result(ms, "task", { results: [{ id: "Scout", exitCode, durationMs: 10 }] });
   const wrote = (ms: number) => result(ms, "write", {});
   const activation = { type: "custom", customType: "session_activation", ...at(100_000) };
-  type Step = readonly [number, "turn" | "idle" | "started" | "completed" | "failed"];
+  type Step = readonly [number, "turn" | "idle" | "started" | "completed" | "failed", string?];
+  type Host = string | Readonly<Record<string, readonly [string, number]>>;
   const runs = [
     ["completed", "failed"],
     ["failed", "completed"],
@@ -632,10 +644,16 @@ describe("a session's subagents in each order its records reach the plugin", () 
     readonly name: string;
     readonly branch: readonly unknown[];
     readonly live: readonly Step[];
-    readonly host: string;
+    readonly host: Host;
     readonly shown: string[];
     readonly cold?: string[];
     readonly restart?: string[];
+    readonly next?: {
+      readonly at: number;
+      readonly input: unknown;
+      readonly live: string[];
+      readonly cold?: string[];
+    };
   }[] = [
     {
       name: "a notice taken while the run works, after a sync call's child ended",
@@ -768,6 +786,153 @@ describe("a session's subagents in each order its records reach the plugin", () 
       shown: ["Scout:running:0:"],
       restart: ["Scout:incomplete:0:100000"],
     },
+    {
+      name: "a child whose end the plugin heard while the session was idle, before its job's end woke the session",
+      branch: [person(0), spawned(0), answer(5)],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [5, "idle"],
+        [10, "completed"],
+      ],
+      host: "idle",
+      shown: ["Scout:completed:0:10"],
+      cold: ["Scout:incomplete:0:100000"],
+      next: {
+        at: 40,
+        input: input(40, "async-result", { jobs: [ended] }),
+        live: ["Scout:completed:0:10"],
+        cold: [],
+      },
+    },
+    {
+      name: "a child that ended while its task call still runs, beside one that runs",
+      branch: [person(0), called(1)],
+      live: [
+        [0, "turn"],
+        [2, "started"],
+        [3, "started", "Peer"],
+        [10, "failed"],
+      ],
+      host: { Scout: ["idle", 2], Peer: ["running", 3] },
+      shown: ["Scout:failed:2:10", "Peer:running:3:"],
+      cold: ["Peer:running:3:"],
+      restart: [],
+    },
+    {
+      name: "a person's message taken while the run works, after the child ended",
+      branch: [person(0), synced(10, 1), person(30), answer(45)],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [10, "failed"],
+        [45, "idle"],
+      ],
+      host: "idle",
+      shown: ["Scout:failed:0:10"],
+      cold: [],
+    },
+    {
+      name: "a plugin's input taken after the run's last reply, after the child ended",
+      branch: [person(0), synced(10), answer(25), input(30, "envoy-message"), answer(40)],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [10, "completed"],
+        [40, "idle"],
+      ],
+      host: "idle",
+      shown: ["Scout:completed:0:10"],
+      cold: [],
+    },
+    {
+      name: "a retry with no new input after the child ended",
+      branch: [person(0), synced(10, 1), answer(25)],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [10, "failed"],
+        [25, "idle"],
+        [40, "turn"],
+        [50, "idle"],
+      ],
+      host: "idle",
+      shown: [],
+      cold: ["Scout:failed:0:10"],
+    },
+    {
+      name: "a child that ran again before the records held its first end, whose later run a wait reported",
+      branch: [
+        person(0),
+        spawned(0),
+        answer(5),
+        person(20),
+        result(60, "wait", {
+          jobs: [{ ...ended, status: "failed", durationMs: 15, settledAtMs: t + 45 }],
+        }),
+        answer(65),
+      ],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [5, "idle"],
+        [10, "completed"],
+        [20, "turn"],
+        [30, "started"],
+        [45, "failed"],
+        [65, "idle"],
+      ],
+      host: "idle",
+      shown: ["Scout:failed:30:45"],
+    },
+    {
+      name: "a wait with no times that reports again an end read before, while another child runs",
+      branch: [
+        person(0),
+        spawned(2, "Scout", "Peer"),
+        input(35, "async-result", { jobs: [{ ...ended, status: "failed", durationMs: 17 }] }),
+        result(100, "wait", { jobs: [{ id: "Scout", type: "task", status: "failed" }] }),
+        answer(105),
+      ],
+      live: [
+        [0, "turn"],
+        [2, "started"],
+        [2, "started", "Peer"],
+        [19, "failed"],
+        [105, "idle"],
+      ],
+      host: { Scout: ["idle", 2], Peer: ["running", 2] },
+      shown: ["Scout:failed:2:19", "Peer:running:2:"],
+      restart: ["Scout:failed:2:19", "Peer:incomplete:2:100000"],
+    },
+    {
+      name: "a child that ran again after a sync call's success and failed, which a wait reported while another child runs",
+      branch: [
+        person(0),
+        synced(19),
+        answer(25),
+        spawned(45, "Peer"),
+        result(90, "wait", {
+          jobs: [{ ...ended, status: "failed", durationMs: 20, settledAtMs: t + 70 }],
+        }),
+        answer(95),
+      ],
+      live: [
+        [0, "turn"],
+        [9, "started"],
+        [19, "completed"],
+        [25, "idle"],
+        [40, "turn"],
+        [45, "started", "Peer"],
+        [50, "started"],
+        [70, "failed"],
+        [95, "idle"],
+      ],
+      host: { Scout: ["idle", 50], Peer: ["running", 45] },
+      shown: ["Peer:running:45:", "Scout:failed:50:70"],
+      cold: ["Scout:completed:9:19", "Peer:running:45:"],
+      restart: ["Scout:completed:9:19", "Peer:incomplete:45:100000"],
+    },
     ...twice,
   ];
   const listed = (subagents: readonly AgentStreamSubagent[] | undefined) =>
@@ -775,19 +940,15 @@ describe("a session's subagents in each order its records reach the plugin", () 
       ({ endedAt, id, startedAt, state }) =>
         `${id}:${state}:${(startedAt ?? Number.NaN) - t}:${endedAt === undefined ? "" : endedAt - t}`
     );
-  const opened = (host: string | undefined) => {
+  const opened = (host: Host | undefined) => {
     const published: AgentStreamSubagent[][] = [];
-    const agents =
-      host === undefined
-        ? []
-        : [
-            {
-              id: "Scout",
-              sessionFile: `${PARENT.slice(0, -6)}/Scout.jsonl`,
-              status: host,
-              createdAt: t,
-            },
-          ];
+    const roster = typeof host === "string" ? { Scout: [host, 0] as const } : (host ?? {});
+    const agents = Object.entries(roster).map(([id, [status, ms]]) => ({
+      id,
+      sessionFile: `${PARENT.slice(0, -6)}/${id}.jsonl`,
+      status,
+      createdAt: t + ms,
+    }));
     const session = new SessionWork({
       publish: (_plan, subagents) => published.push([...subagents]),
       sessionFile: () => PARENT,
@@ -799,18 +960,17 @@ describe("a session's subagents in each order its records reach the plugin", () 
     return { published, session };
   };
 
-  test("match the live list after a move within the session, a move away and back, a reload and a restart, save what only the live process knew", () => {
+  test("keep the live list at a move within the session, or away and back, and match it after a reload and a restart, save what only the live process knew, also at the next turn", () => {
     try {
-      const lists = cases.map(({ branch, host, live, name }) => {
+      const lists = cases.map(({ branch, host, live, name, next }) => {
         setSystemTime(new Date(t));
         const watched = opened(undefined);
         watched.session.restore(() => [], true);
-        for (const [ms, step] of live) {
+        for (const [ms, step, id = "Scout"] of live) {
           setSystemTime(new Date(t + ms));
           if (step === "turn") watched.session.turnStarted(() => branch);
           else if (step === "idle") watched.session.turnEnded();
-          else
-            watched.session.lifecycle(lifecycle("Scout", step, { parentToolCallId: "call-task" }));
+          else watched.session.lifecycle(lifecycle(id, step, { parentToolCallId: "call-task" }));
         }
         const seen = listed(watched.published.at(-1));
         setSystemTime(new Date(t + 100_000));
@@ -823,7 +983,7 @@ describe("a session's subagents in each order its records reach the plugin", () 
         reloaded.session.restore(() => branch, true);
         const restarted = opened(undefined);
         restarted.session.restore(() => [...branch, activation], true);
-        return {
+        const lists = {
           name,
           live: seen,
           tree: moved,
@@ -831,15 +991,27 @@ describe("a session's subagents in each order its records reach the plugin", () 
           reload: listed(reloaded.published.at(-1)),
           restart: listed(restarted.published.at(-1)),
         };
+        if (next === undefined) return lists;
+        setSystemTime(new Date(t + next.at));
+        for (const { session } of [watched, reloaded, restarted]) {
+          session.turnStarted(() => [...branch, next.input]);
+        }
+        return {
+          ...lists,
+          next: [watched, reloaded, restarted].map(({ published }) => listed(published.at(-1))),
+        };
       });
       expect(lists).toEqual(
-        cases.map(({ cold, name, restart, shown }) => ({
+        cases.map(({ cold, name, next, restart, shown }) => ({
           name,
           live: shown,
           tree: shown,
           back: shown,
           reload: cold ?? shown,
           restart: restart ?? cold ?? shown,
+          ...(next !== undefined && {
+            next: [next.live, next.cold ?? next.live, next.cold ?? next.live],
+          }),
         }))
       );
     } finally {
@@ -847,16 +1019,62 @@ describe("a session's subagents in each order its records reach the plugin", () 
     }
   });
 
-  test("a child read as incomplete because the host said its run was gone takes its recorded end at the next move", () => {
+  test("after a reload while the session is idle, a child that ends before the next turn stays through that turn, as live", () => {
     try {
-      setSystemTime(new Date(t + 20));
-      const { published, session } = opened("idle");
-      session.restore(() => [person(0), spawned(0)], true);
-      expect(listed(published.at(-1))).toEqual(["Scout:incomplete:0:20"]);
-      setSystemTime(new Date(t + 40));
-      const job = input(30, "async-result", { jobs: [ended] });
-      session.restore(() => [person(0), spawned(0), job], false);
-      expect(listed(published.at(-1))).toEqual(["Scout:completed:0:10"]);
+      const branch = [person(0), spawned(0), answer(20)];
+      const reloaded = opened({ Scout: ["running", 0] });
+      setSystemTime(new Date(t + 100_000));
+      reloaded.session.restore(() => branch, true);
+      const lists = [listed(reloaded.published.at(-1))];
+      setSystemTime(new Date(t + 110_000));
+      reloaded.session.lifecycle(lifecycle("Scout", "completed"));
+      lists.push(listed(reloaded.published.at(-1)));
+      for (const ms of [120_000, 130_000]) {
+        setSystemTime(new Date(t + ms));
+        reloaded.session.turnStarted(() => [...branch, person(ms)]);
+        lists.push(listed(reloaded.published.at(-1)));
+      }
+      expect(lists).toEqual([
+        ["Scout:running:0:"],
+        ["Scout:completed:0:110000"],
+        ["Scout:completed:0:110000"],
+        [],
+      ]);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a move draws the lines of the children the list does not hold, and none for one it holds", () => {
+    try {
+      const calls: { subagents?: string[]; children?: string[] }[] = [];
+      const session = new SessionWork({
+        publish: (_plan, subagents, children) =>
+          calls.push({ subagents: listed(subagents), children: listed(children) }),
+        sessionFile: () => PARENT,
+        failed: (_action, error) => {
+          throw error;
+        },
+        agents: () => [],
+      });
+      setSystemTime(new Date(t));
+      session.restore(() => [], true);
+      session.turnStarted(() => []);
+      setSystemTime(new Date(t + 8));
+      session.lifecycle(lifecycle("Scout", "started", { parentToolCallId: "call-task" }));
+      setSystemTime(new Date(t + 100_000));
+      session.restore(
+        () => [
+          person(0),
+          result(5, "task", { results: [{ id: "Elder", exitCode: 0, durationMs: 5 }] }),
+          spawned(8),
+        ],
+        false
+      );
+      expect(calls.at(-1)).toEqual({
+        subagents: ["Scout:running:8:"],
+        children: ["Elder:completed:0:5"],
+      });
     } finally {
       setSystemTime();
     }
