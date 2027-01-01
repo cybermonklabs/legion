@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
@@ -146,6 +146,53 @@ test.skipIf(skip)(
     );
     expect(performance.now() - pressed).toBeGreaterThan(AGENT_STREAM_INTERRUPT_ANSWER_MS);
     expect(answer).toEqual(stopped);
+  }
+);
+
+test.skipIf(skip)(
+  "a real host Stop is answered while Oh My Pi still prepares the turn of a card that waited",
+  async () => {
+    const directory = extensionDirectory();
+    const hold = join(directory, "hold");
+    const holder = join(directory, "hold-start.ts");
+    await writeFile(
+      holder,
+      `import { existsSync } from "node:fs";
+
+export default function holdStart(pi) {
+  pi.on("before_agent_start", async () => {
+    while (existsSync(${JSON.stringify(hold)})) await Bun.sleep(20);
+  });
+}
+`
+    );
+    cleanup.push(() => rm(hold, { force: true }));
+    const session = await startSession({ extensions: [holder] });
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    await writeFile(hold, "");
+    const card = `Read this card after the Stop: ${randomUUID()}`;
+    await session.card(card);
+    const behind = `Withdraw the Send behind the card: ${randomUUID()}`;
+    const behindID = await session.send(behind);
+    await session.observe("the Send behind the card in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(behind))
+    );
+
+    expect(await session.interrupt(turnId, AGENT_STREAM_INTERRUPT_ANSWER_MS)).toEqual({
+      ...stopped,
+      withdrawn: [behindID],
+    });
+    expect(modelCalls(session)).toHaveLength(1);
+    await session.observe("the stopped turn's frame", () => session.frames[2]);
+    expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false]);
+
+    await rm(hold);
+    const started = await session.nextModel("the turn of the card");
+    expect(JSON.stringify(ownMessages(started.request.body))).toContain(card);
+    started.reply([{ type: "text", text: "Read the card." }]);
+    await session.waitForIdle();
   }
 );
 
