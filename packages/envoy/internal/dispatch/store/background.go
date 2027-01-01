@@ -22,7 +22,7 @@ import (
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
 	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices",
-	"issue-ask-repair", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
+	"graph-store-copy", "issue-ask-repair", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
 	"stored-attribution", "tester-wait-notices",
 }
 

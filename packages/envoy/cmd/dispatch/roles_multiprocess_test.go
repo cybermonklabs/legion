@@ -2424,6 +2424,9 @@ var workerAloneWork = []workerAloneRow{
 		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
 		where a.slug = 'version-pass' and v.number = 1 and v.markdown is null and f.text_form = 2
 			and artifact_version_text(v.artifact_id, v.number) = 'The older version.')`)},
+	{job: jobGraphCopy, seed: (*workerAloneRig).seedGraphCopy, check: workerAloneSQL(`select exists (
+		select from table_copies where copy = 'graph_stores' and proved_at is not null)
+		and exists (select from graph_nodes where kind = 'priority' and id = 'of-before-the-copy')`)},
 	{job: jobHNSWFreeze, check: (*workerAloneRig).checkHNSWFreeze, unitTests: []string{
 		"TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
 		"TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
@@ -2571,7 +2574,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
-		"DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
+		"DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL", "DISPATCH_TEST_TABLE_COPY_INTERVAL",
 	} {
 		env[name] = "2s"
 	}
@@ -3065,6 +3068,14 @@ func (r *workerAloneRig) checkCompaction() {
 func (r *workerAloneRig) seedVersionPass() {
 	id := r.seedDocument("version-pass", "The older version.")
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
+}
+
+func (r *workerAloneRig) seedGraphCopy() {
+	r.exec(`do $$ begin
+		set local session_replication_role = replica;
+		insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('priority', 'of-before-the-copy', 'priority', 'project', 'live', '{"title": "Of before the copy"}', now(), ` + workerAloneActor + `, 0);
+	end $$`)
 }
 
 func (r *workerAloneRig) seedEditNotice() {

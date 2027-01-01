@@ -755,6 +755,12 @@ The four share one module, which pins their dependency versions, and one image; 
   `envoy-dispatch graph-copies --delete` brings the older blocks to that state too.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
+- `graph_nodes` and `graph_tuples` also hold each priority, step, plan and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+  Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
+  Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
+  So no code writes a row of these kinds into the graph itself before that release: the comparison would find it, and give no proof.
+  A copied fact's number is its old one with a distance added, so a number that is stored elsewhere still leads to it.
+
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
   It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
   A role recipient stays a role until delivery resolves its holder.

@@ -73,6 +73,7 @@ const (
 	jobCompactionSweep
 	jobDisplayTreeFill
 	jobVersionPass
+	jobGraphCopy
 	jobHNSWFreeze
 	jobEditNotices
 	jobBlockIndexReconciliation
@@ -174,6 +175,7 @@ var jobs = [...]struct {
 	jobCompactionSweep:                {"compaction sweep", workerRole, []string{"document compaction"}, []string{"document-compaction"}},
 	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
 	jobVersionPass:                    {"version pass", workerRole, nil, nil},
+	jobGraphCopy:                      {"graph copy", workerRole, nil, nil},
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
 	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease}},
