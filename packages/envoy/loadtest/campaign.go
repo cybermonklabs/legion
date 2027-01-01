@@ -2450,6 +2450,10 @@ func (c *campaign) late(j *campaignJob, cause string, recallWait bool, why strin
 
 const campaignLifeMargin = time.Hour
 
+// campaignReplayLists is cluster.sh's REPLAY_LISTS_SECONDS: the most that each replay takes to make its
+// lists from the copy, before its load and so its warm-up begin.
+const campaignReplayLists = time.Hour
+
 const (
 	campaignHubReplicas   = 3
 	campaignHubWatchShare = 0.8
@@ -3411,7 +3415,7 @@ func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
 			continue
 		}
 		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
-			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready, the %s to stop the check and confirm its sessions ended and the %s private collection, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
+			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready, the %s to stop the check and confirm its sessions ended and the %s private collection, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, lists, warm-up, window and later steps)",
 				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), c.recallCollection(), campaignRecallStart, need, life, s.Name, c.st.Config.runLife(s), campaignLifeMargin)
 		}
 	}
@@ -3723,13 +3727,13 @@ func (c *campaign) laterSteps(shape tableShape, r campaignPlannedRun) time.Durat
 		d += cfg.headroomTime()
 	}
 	if c.splitsMemory(r) {
-		d += c.memorySplitTime()
+		d += campaignReplayLists + c.memorySplitTime()
 	}
 	return d + cfg.restartTime(len(c.prewarmPlan(shape, r).items))
 }
 
 func (cfg campaignConfig) headroomTime() time.Duration {
-	return time.Duration(len(cfg.Headroom)) * time.Duration(cfg.Warmup+cfg.HeadroomDuration)
+	return time.Duration(len(cfg.Headroom)) * (campaignReplayLists + time.Duration(cfg.Warmup+cfg.HeadroomDuration))
 }
 
 func (cfg campaignConfig) restartTime(steps int) time.Duration {
@@ -3737,7 +3741,7 @@ func (cfg campaignConfig) restartTime(steps int) time.Duration {
 		return 0
 	}
 	step := time.Duration(cfg.Warmup + cfg.PrewarmDuration)
-	return max(time.Hour, step) + time.Duration(steps-1)*step
+	return time.Duration(steps)*campaignReplayLists + max(time.Hour, step) + time.Duration(steps-1)*step
 }
 
 // refuseShortLife refuses a run's life that ends before a shape's first run has taken its planned steps.
@@ -3745,7 +3749,7 @@ func (c *campaign) refuseShortLife() error {
 	for _, s := range c.table.Shapes {
 		life := c.st.Config.runLife(s)
 		if left := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); left <= 0 {
-			return fmt.Errorf("the run life %s (-run-life, or the table's run_life) is too short for %s's first run: its clone, warm-up, window and later steps take %s as planned, and %s stays free at an instance's end",
+			return fmt.Errorf("the run life %s (-run-life, or the table's run_life) is too short for %s's first run: its clone, lists, warm-up, window and later steps take %s as planned, and %s stays free at an instance's end",
 				life, s.Name, life-campaignLifeMargin-left, campaignLifeMargin)
 		}
 	}
@@ -3754,7 +3758,7 @@ func (c *campaign) refuseShortLife() error {
 
 func (c *campaign) checkLife(shape tableShape, r campaignPlannedRun) time.Duration {
 	cfg := c.st.Config
-	life := cfg.runLife(shape) - campaignLifeMargin - time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) - c.laterSteps(shape, r)
+	life := cfg.runLife(shape) - campaignLifeMargin - campaignReplayLists - time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) - c.laterSteps(shape, r)
 	life -= max(0, campaignMaxWarmup-time.Duration(cfg.Warmup))
 	return life
 }
@@ -7202,7 +7206,7 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 	var copies, names []string
 	seventh := ""
 	args := []string{"campaign-plan", "-dump-snapshot", stampUTC(snapshot), "-copy-ready", stampUTC(ready),
-		"-clone", time.Duration(cfg.Clone).String(), "-warmup", time.Duration(cfg.Warmup).String(), "-window", time.Duration(cfg.Window).String()}
+		"-clone", time.Duration(cfg.Clone).String(), "-lists", campaignReplayLists.String(), "-warmup", time.Duration(cfg.Warmup).String(), "-window", time.Duration(cfg.Window).String()}
 	planned := map[string]bool{}
 	for _, r := range runs {
 		names = append(names, r.Shape+":"+string(r.Kind))

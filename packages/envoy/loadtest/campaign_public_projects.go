@@ -46,7 +46,7 @@ func (c *campaign) copyChecked(cp *campaignCopy) time.Time {
 // the copy's projects at its start, and one that a reading's end stops costs the whole run.
 func (c *campaign) lastWindowEnd(shape tableShape, r campaignPlannedRun, args []string) time.Time {
 	cfg := c.st.Config
-	planned := time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) + c.laterSteps(shape, r)
+	planned := campaignReplayLists + time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) + c.laterSteps(shape, r)
 	if slices.Contains(args, "--pause-after-measured") {
 		planned += c.readyMax() + campaignRecallStart + c.recallBound()
 	}

@@ -106,8 +106,8 @@ in_order "guard=$(kline '-proxy-address 127.0.0.1:5432')" "serves=$(kline 'scale
 proxied='proxy postgres://LOGIN@127.0.0.1:5432/postgres?sslmode=disable'
 [ "$(cat "$fake/round-trips" 2>/dev/null)" = "$proxied
 $proxied" ] || fail "the round trip was not read twice through the proxy, as Dispatch's connections go: $(cat "$fake/round-trips" 2>/dev/null)"
-in_order "graphs=$(kline '-out /work/steps/shape/graphs-warm.json')" "before=$(kline 'loadgen server-round-trip')" "neighbour=$(kline 'neighbour-drive -dsn-file')" \
-  "replay=$(kline 'run -source mix -allow-foreign -name shape ')" "judged=$(kline '/work/loadgen judge-input ')" \
+in_order "graphs=$(kline '-out /work/steps/shape/graphs-warm.json')" "before=$(kline 'loadgen server-round-trip')" \
+  "replay=$(kline 'run -source mix -allow-foreign -name shape ')" "neighbour=$(kline 'neighbour-drive -dsn-file')" "judged=$(kline '/work/loadgen judge-input ')" \
   "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" \
   "before-shipped=$(awk '/job-files -step/ && /round-trip-before.json/ { print NR; exit }' "$fake/kubectl.log")" "after=$(kline 'loadgen server-round-trip' last)" \
   "after-shipped=$(awk '/job-files -step/ && /round-trip-after.json/ { print NR; exit }' "$fake/kubectl.log")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"

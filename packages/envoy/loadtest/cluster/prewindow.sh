@@ -399,7 +399,7 @@ prewindow_rooms_start() {
   trap 'drive_at_exit; prewindow_probe_abort; [ -z "$PREWINDOW_EXIT" ] || { eval "set -- $PREWINDOW_EXIT"; eval "$3"; }' EXIT
   mkdir -p -- "$dir" && prewindow_rooms_lists "$name" "$m" "$dir" || return 1
   warmup=$(duration_seconds "$DRIVE_BESIDE_WARMUP")
-  duration=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS + DRIVE_BESIDE_EXTRA_SECONDS))
+  duration=$((REPLAY_LISTS_SECONDS + $(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS + DRIVE_BESIDE_EXTRA_SECONDS))
   drive_create "$dir" $((warmup + duration + DRIVE_DEADLINE_SLACK_SECONDS)) || return 1
   drive_put "$LOADGEN" /work/loadgen && drive_exec chmod 755 /work/loadgen &&
     drive_put "$dir/docs.txt" /work/phase-rooms-docs.txt && drive_put "$dir/fallback.txt" /work/phase-rooms-fallback.txt || return 1
@@ -472,7 +472,6 @@ replay_prewindow() {
     merges=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json" -github-fake "http://${P}github-fake.$NS.svc:9022")
   [ -z "${OPT[webhook-rates]:-}" ] || phase_parts=(-step-parts webhooks)
   note "replay-mix $name: step 3: replaying the mix's writes for $t, each $m times (loadgen run -source mix -phase-copies $m)"
-  stub_legion_publishing "$name" "phase&copies=$m&for=$t"
   prewindow_probe_start run "$RUNNER_POD" runner /work/phase-run.sock
   runner_start -C "$JOB_SECRETS" "phase-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name-phase" -out "$step/phase" -events 0 -requests 0 \
@@ -480,6 +479,11 @@ replay_prewindow() {
     "${REPLAY_PHASE_SESSION_FLAGS[@]}" "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     -duration "$t" -warmup 0s -grace 20s -rng-seed 1 -phase-copies "$m" -build-commit "$(state .dispatch_commit)" -phase-probe /work/phase-run.sock \
     ${phase_parts[@]+"${phase_parts[@]}"} ${merges[@]+"${merges[@]}"} "${ENDPOINTS[@]}"
+  replay_lists_wait "$name" "$dir" "$name/phase" "phase-$name" || {
+    rc=$(runner_wait "phase-$name" 0 "$dir") || rc="no exit status"
+    die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with $rc before its load began (see $dir/phase-$name.log)"
+  }
+  stub_legion_publishing "$name" "phase&copies=$m&for=$t"
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     prewindow_probe_start webhooks "$RUNNER_POD" runner /work/phase-webhooks.sock
     replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$mix" "$hour" "$t" -phase-copies "$m" -phase-probe /work/phase-webhooks.sock

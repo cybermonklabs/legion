@@ -865,7 +865,7 @@ after_hour_run() {
   ((ISOLATED_RC == 0)) || lost="the stub embedder or the Legion daemons' stand-in, which the servers' background work calls, did not start (exit $ISOLATED_RC, above)"
   endpoints "$job"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen after-hour -step "$step" -pg-file "$JOB_SECRETS/pg-url" \
-    -ready "$step/$AFTER_HOUR_READY_FILE" -bound "${AFTER_HOUR_BOUND_S}s" -ready-max "$((MIGRATE_DEADLINE_SECONDS + READY_SECONDS + AFTER_HOUR_SLACK_SECONDS))s" \
+    -ready "$step/$AFTER_HOUR_READY_FILE" -bound "${AFTER_HOUR_BOUND_S}s" -ready-max "$((MIGRATE_WARM_SECONDS + MIGRATE_DEADLINE_SECONDS + READY_SECONDS + AFTER_HOUR_SLACK_SECONDS))s" \
     -out "$step/$AFTER_HOUR_FILE"
   if [ -z "$lost" ] && ! after_hour_counted "$job"; then
     lost="loadgen after-hour counted neither queue before the restart (its log is /work/logs/$job.log in the runner)"

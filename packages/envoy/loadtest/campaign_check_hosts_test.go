@@ -442,10 +442,10 @@ func TestCampaignReservesRecallLifeOnlyForThePinnedHost(t *testing.T) {
 	for _, test := range []struct {
 		life, host, sharedLife string
 		taken                  bool
-	}{{"9h30m", "", "11h", false}, {"9h30m", "seed-shared", "11h", true},
-		{"9h1m", "seed-shared", "11h", true}, {"9h", "seed-shared", "11h", false},
-		{"10h", "seed-shared", "10h58m", true}, {"10h", "seed-shared", "10h57m", false}, {"10h", "seed-shared", "11h", true},
-		{"13h58m", "", "11h", true}, {"13h57m", "", "11h", false}} {
+	}{{"14h30m", "", "14h", false}, {"14h30m", "seed-shared", "14h", true},
+		{"14h1m", "seed-shared", "14h", true}, {"14h", "seed-shared", "14h", false},
+		{"15h", "seed-shared", "13h58m", true}, {"15h", "seed-shared", "13h57m", false}, {"15h", "seed-shared", "14h", true},
+		{"18h58m", "", "14h", true}, {"18h57m", "", "14h", false}} {
 		t.Run(test.life+"/"+test.host+"/"+test.sharedLife, func(t *testing.T) {
 			t.Parallel()
 			tc := newTestCampaign(t, nil)
@@ -470,7 +470,7 @@ func TestCampaignReservesRecallLifeOnlyForThePinnedHost(t *testing.T) {
 			err := tc.run(tc.start...)
 			taken := errors.Is(err, errFakeCampaignCrash)
 			refused := "ep-32-cache"
-			if test.sharedLife == "10h57m" {
+			if test.sharedLife == "13h57m" {
 				refused = "seed-shared"
 			}
 			if taken != test.taken || (!test.taken && (err == nil || !strings.Contains(err.Error(), refused))) {

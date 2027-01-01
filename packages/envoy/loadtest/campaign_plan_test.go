@@ -136,6 +136,22 @@ func TestCampaignPlanPutsItemTwoBetweenTheMeasuredHourAndStepThree(t *testing.T)
 	}
 }
 
+func TestCampaignPlanCountsTheListsBeforeTheWarmUp(t *testing.T) {
+	t.Parallel()
+	args := []string{"-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,ctl:control=1h"}
+	without, with := runCampaignPlanOn(t, args...), runCampaignPlanOn(t, append(args, "-lists", "1h")...)
+	if with.ListsS != 3600 {
+		t.Errorf("lists_s = %v, want 3600", with.ListsS)
+	}
+	for _, name := range []string{"a", "ctl"} {
+		before, after := planRun(t, without, 1, name), planRun(t, with, 1, name)
+		if !after.ReplayStart.Equal(before.ReplayStart) || !after.HeadroomStart.Equal(before.HeadroomStart.Add(time.Hour)) || !after.End.Equal(before.End.Add(time.Hour)) {
+			t.Errorf("%s: with an hour of lists the replay starts at %s, the headroom at %s and the run ends at %s, want %s and both others an hour after %s and %s",
+				name, after.ReplayStart, after.HeadroomStart, after.End, before.ReplayStart, before.HeadroomStart, before.End)
+		}
+	}
+}
+
 func TestCampaignPlanAddsTheMemorySplitToItsOwnFirstRunAlone(t *testing.T) {
 	t.Parallel()
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,b=1h", "-wave", "a:second=0s", "-connection-memory-split", "a=1h")
@@ -503,6 +519,7 @@ func TestCampaignPlanRefusesInputsItCannotPlan(t *testing.T) {
 		{append(ready, "-wave", "a=-1h"), "-1h"},
 		{[]string{"-copy-ready", "2026-11-30T06:00:00Z", "-wave", "a=1h"}, "-copy-ready"},
 		{append(ready, "-wave", "a=1h", "-headroom", "-2h"), "-headroom"},
+		{append(ready, "-wave", "a=1h", "-lists", "-1m"), "-lists"},
 		{append(ready, "-wave", "a=1h", "-out", filepath.Join(t.TempDir(), "plan.txt")), "-out"},
 		{append(ready, "-wave", "a=1h", "-previous", notReport), "-previous"},
 		{append(ready, "-wave", "a=1h", "-recall-time", "1h"), "-recall-copy"},

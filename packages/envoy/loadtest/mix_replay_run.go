@@ -154,6 +154,13 @@ func newMixStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 
 func (st *step) prepareMix(ctx context.Context) error {
 	s := st.cfg.mixReplay
+	if !s.seeded() {
+		if err := warmForLists(ctx, st.cfg.ep.pg, func(done warmed) {
+			st.lg.Printf("read %s into memory before the lists: %d rows, each %d times, in %.1f s", done.Read, done.Rows, warmListPasses, done.Took.Seconds())
+		}); err != nil {
+			return fmt.Errorf("mix pools: %w", err)
+		}
+	}
 	pools, err := loadMixPools(ctx, st.cfg.ep.pg, s)
 	if err != nil {
 		return err
