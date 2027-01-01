@@ -163,6 +163,10 @@ func TestTwoWritersOfOneSlotWaitForEachOther(t *testing.T) {
 					database := open(t)
 					execFixture(t, ctx, database, "empty the slots", `truncate search_upkeep_window_slots`)
 					if slot == "control" {
+						if t.Name() == "TestTwoWritersOfOneSlotWaitForEachOther/read_committed/first_commits/control" {
+							execFixture(t, t.Context(), database, "plant the newer slot writer",
+								slotControlStatement(t, "20261230073259_search_upkeep_slots_on_first_use.up.sql", "create or replace function public.search_upkeep_touch_slots("))
+						}
 						requireOldSlotWriterControl(t, database)
 					}
 					if slot == "slot with a row" {
