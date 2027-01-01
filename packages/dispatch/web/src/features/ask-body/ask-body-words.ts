@@ -36,6 +36,8 @@ export const ASK_LINE_WORDS = Object.freeze({
 
 export const ASK_APPROVAL_WORDS = Object.freeze({
   and: "and",
+  approval: "your approval",
+  approval_done: "recorded",
   approved: Object.freeze({ at_version: "Approved at version", by: "by", on: "on" } as const),
   diff_failed: "Could not load versions to compare.",
   diff_loading: "Loading versions to compare…",
