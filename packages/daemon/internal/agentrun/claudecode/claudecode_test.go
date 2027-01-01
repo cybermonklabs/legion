@@ -169,36 +169,48 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 
 // TestBusyFollowsTheListOfBackgroundTasks gives Claude Code's lists of its background tasks, each of which names all
 // that run: a task that is not ambient makes the program busy, and a start of the program forgets the last list,
-// because Claude Code sends none when it starts.
+// because Claude Code sends none when it starts. A broken list never frees the actor: one with no array of tasks
+// changes nothing, and a task that does not say plainly that it is ambient counts.
 func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
 	t.Parallel()
 	const (
 		command  = `{"task_id":"b1","task_type":"local_bash","description":"sleep 45"}`
 		subagent = `{"task_id":"a1","task_type":"local_agent","subagent_type":"general-purpose","description":"Look"}`
 		watcher  = `{"task_id":"m1","task_type":"monitor_mcp","description":"watch","ambient":true}`
+		unclear  = `{"task_id":"m2","task_type":"monitor_mcp","description":"watch","ambient":"true"}`
 	)
+	list := func(tasks ...string) string {
+		return `{"type":"system","subtype":"background_tasks_changed","tasks":[` + strings.Join(tasks, ",") + `],"uuid":"u","session_id":"` + conversation + `"}`
+	}
 	claude, settings := prepare(t)
 	if claude.Busy() {
 		t.Fatal("the program is busy before Claude Code named a task")
 	}
 	for _, step := range []struct {
-		tasks []string
-		busy  bool
+		message string
+		busy    bool
 	}{
-		{[]string{command}, true},
-		{[]string{command, subagent}, true},
-		{[]string{subagent}, true},
-		{[]string{watcher}, false},
-		{[]string{watcher, subagent}, true},
-		{nil, false},
-		{[]string{command}, true},
+		{list(command), true},
+		{list(command, subagent), true},
+		{list(subagent), true},
+		{list(watcher), false},
+		{list(watcher, subagent), true},
+		{`{"type":"system","subtype":"background_tasks_changed","uuid":"u","session_id":"` + conversation + `"}`, true},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":null,"uuid":"u","session_id":"` + conversation + `"}`, true},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":"a1","uuid":"u","session_id":"` + conversation + `"}`, true},
+		{`{"type":"user","subtype":"background_tasks_changed","tasks":[],"uuid":"u","session_id":"` + conversation + `"}`, true},
+		{list(), false},
+		{list("null"), true},
+		{list(), false},
+		{list(unclear), true},
+		{list(), false},
+		{list(command), true},
 	} {
-		list := `{"type":"system","subtype":"background_tasks_changed","tasks":[` + strings.Join(step.tasks, ",") + `],"uuid":"u","session_id":"` + conversation + `"}`
-		if signal := raw(claude, list); !reflect.ValueOf(signal).IsZero() {
-			t.Errorf("the list %s says %+v of the turn, want nothing", step.tasks, signal)
+		if signal := raw(claude, step.message); !reflect.ValueOf(signal).IsZero() {
+			t.Errorf("the message %s says %+v of the turn, want nothing", step.message, signal)
 		}
 		if got := claude.Busy(); got != step.busy {
-			t.Fatalf("after the list %s the program is busy: %t, want %t", step.tasks, got, step.busy)
+			t.Fatalf("after the message %s the program is busy: %t, want %t", step.message, got, step.busy)
 		}
 	}
 	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), ""); err != nil {

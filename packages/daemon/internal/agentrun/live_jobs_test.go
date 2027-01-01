@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -21,20 +22,25 @@ import (
 
 // TestBackgroundJobsOnClaudeCode shows what turn admission says of Claude Code's background jobs, with the Claude Code
 // of .claude-code-pin behind the adapter of the image and a real model. A command and a subagent that the model sent
-// to the background count as jobs that run once the turn that started them is over, until they end, and the gate says
-// at no moment between such an end and Claude Code's own turn for it that the agent has nothing to do. Then it kills
-// the program while a command runs in the background, and writes what became of the command and what the gate says.
+// to the background count as jobs that run once the turn that started them is over, until they end, and the gate does
+// not say that the agent has nothing to do at any row of the record between such an end and the first row at which it
+// says that Claude Code's own turn for it is open. Then it kills the program while a command runs in the background,
+// and writes what became of the command and what the gate says.
 //
-// It writes each message of Claude Code about its tasks and turns, with what the gate said just before it. For that
-// record alone the adapter also passes on task_started, task_updated and task_notification, which the launcher does
-// not read. A case fails with "the model sent no task" when the model did other things than it was asked; such a run
-// says nothing about the launcher.
+// It writes each message of Claude Code about its tasks and turns, with what the gate said just before it, and each
+// change of what the gate says, as it reads it every 20 milliseconds: a moment shorter than that between two messages
+// can go unseen. For that record alone the adapter also passes on task_started, task_updated and task_notification,
+// which the launcher does not read. A case fails with "the model sent no task" when the model did other things than
+// it was asked; such a run says nothing about the launcher.
 func TestBackgroundJobsOnClaudeCode(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CLAUDE_ACP")
 	wantPinned(t, "LEGION_TEST_CLAUDE", ".claude-code-pin")
 	wantAdapterPinned(t, install)
 	said := &timeline{start: time.Now()}
 	r := liveClaude(t, install, gateway, token, cmp.Or(os.Getenv("LEGION_TEST_CLAUDE_MODEL"), "anthropic/claude-haiku-5-5"), said)
+	if !said.asked() {
+		t.Fatalf("no request of the runner asked the adapter for Claude Code's messages (emitRawSDKMessages), so the record would have no task messages")
+	}
 	stop := said.watch(r)
 	t.Cleanup(func() {
 		stop()
@@ -43,8 +49,10 @@ func TestBackgroundJobsOnClaudeCode(t *testing.T) {
 	subagent := "Call your subagent tool exactly once, whichever of Agent and Task this build gives you, with subagent_type " +
 		"general-purpose, with run_in_background set to true, and with exactly the prompt \"Call your tool Bash once, in the " +
 		"foreground, with exactly the command `sleep 45`. When it has ended, answer with the one word done.\"" + leaveIt
-	t.Run("a command", func(t *testing.T) { r.holdsTheGate(t, said, inBackground("sleep 45; echo background-command-ended")) })
-	t.Run("a subagent", func(t *testing.T) { r.holdsTheGate(t, said, subagent) })
+	t.Run("a command", func(t *testing.T) {
+		r.holdsTheGate(t, said, "local_bash", inBackground("sleep 45; echo background-command-ended"))
+	})
+	t.Run("a subagent", func(t *testing.T) { r.holdsTheGate(t, said, "local_agent", subagent) })
 	t.Run("a command when the program dies", func(t *testing.T) { r.diesWithAJob(t, said) })
 }
 
@@ -54,15 +62,15 @@ func inBackground(command string) string {
 	return "Call your tool Bash exactly once, with run_in_background set to true, and with exactly the command `" + command + "`." + leaveIt
 }
 
-// holdsTheGate asks for a job in the background, and checks what the gate says while it runs, after its end and
-// between the two.
-func (r *liveRun) holdsTheGate(t *testing.T, said *timeline, ask string) {
+// holdsTheGate asks for a job of this kind (task_type) in the background, and checks what the gate says while it
+// runs, after its end and between the two.
+func (r *liveRun) holdsTheGate(t *testing.T, said *timeline, kind, ask string) {
 	from := said.len()
 	r.liveTurn(t, ask)
 	r.quiet(t)
-	task := said.backgrounded(from)
+	task := said.backgrounded(from, kind)
 	if task == "" {
-		t.Fatalf("the model sent no task to the background, or it ended at once, so this case shows nothing:\n%s", said.since(from))
+		t.Fatalf("the model sent no %s task to the background, or it ended at once, so this case shows nothing:\n%s", kind, said.since(from))
 	}
 	gate := r.daemon.orders()
 	if got := gate.AdmissionStatus(); got.TurnOpen || !got.JobsRunning {
@@ -76,11 +84,13 @@ func (r *liveRun) holdsTheGate(t *testing.T, said *timeline, ask string) {
 	eventually(t, 5*time.Minute, "the background task "+task+" did not end", func() bool { return said.ended(task) >= 0 })
 	end := said.ended(task)
 	eventually(t, 3*time.Minute, "Claude Code started no turn of its own after the end of "+task, func() bool { return said.turnAfter(end) >= 0 })
+	eventually(t, time.Minute, "Claude Code started a turn of its own after the end of "+task+", and the gate never said that a turn was open",
+		func() bool { return said.opened(end) >= 0 })
 	r.quiet(t)
 	if got := gate.AdmissionStatus(); got != (agentrun.Admission{}) {
 		t.Errorf("the task %s and Claude Code's turn for its end are over, and the gate says %s, want nothing", task, says(got))
 	}
-	for _, gap := range said.gaps(end, said.turnAfter(end)) {
+	for _, gap := range said.gaps(end, said.opened(end)) {
 		t.Errorf("gap (a) after the end of %s: %s", task, gap)
 	}
 }
@@ -88,14 +98,19 @@ func (r *liveRun) holdsTheGate(t *testing.T, said *timeline, ask string) {
 // diesWithAJob kills the program while a command of it runs in the background, and writes whether the command outlives
 // it and what the gate says after the new start.
 func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
-	const command = "sleep 131"
+	command := []string{"sleep", "131"}
 	from := said.len()
-	r.liveTurn(t, inBackground(command+"; echo background-command-outlived"))
+	r.liveTurn(t, inBackground(strings.Join(command, " ")+"; echo background-command-outlived"))
 	r.quiet(t)
-	task := said.backgrounded(from)
+	task := said.backgrounded(from, "local_bash")
 	if task == "" {
-		t.Fatalf("the model sent no task to the background, or it ended at once, so this case shows nothing:\n%s", said.since(from))
+		t.Fatalf("the model sent no local_bash task to the background, or it ended at once, so this case shows nothing:\n%s", said.since(from))
 	}
+	t.Cleanup(func() {
+		for _, pid := range processesOf(command) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
 	if got := r.daemon.orders().AdmissionStatus(); !got.JobsRunning {
 		t.Fatalf("the background task %s runs, and the gate says %s", task, says(got))
 	}
@@ -103,14 +118,9 @@ func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
 	died := said.len()
 	r.dies(t)
 	after := processesOf(command)
-	t.Cleanup(func() {
-		for _, pid := range after {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
 	r.quiet(t)
 	got := r.daemon.orders().AdmissionStatus()
-	t.Logf("FINDING (c): before the death of the program, %d processes ran `%s` (%v); after its new start %d did (%v), and the gate says %s",
+	t.Logf("FINDING (c): before the death of the program, %d processes of this user ran %q (%v); after its new start %d did (%v), and the gate says %s",
 		len(before), command, before, len(after), after, says(got))
 	if len(after) > 0 && !got.JobsRunning {
 		t.Logf("FINDING (c): the command outlives the death of Claude Code, and the new Claude Code does not count it")
@@ -118,16 +128,24 @@ func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
 	t.Logf("(c) the messages after the death:\n%s", said.since(died))
 }
 
-// processesOf gives the processes whose command line holds this text.
-func processesOf(text string) (pids []int) {
+// processesOf gives the processes of this user whose arguments are exactly these.
+func processesOf(argv []string) (pids []int) {
 	entries, _ := os.ReadDir("/proc")
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid == os.Getpid() {
 			continue
 		}
-		line, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
-		if err == nil && strings.Contains(strings.ReplaceAll(string(line), "\x00", " "), text) {
+		dir := filepath.Join("/proc", entry.Name())
+		info, err := os.Stat(dir)
+		if err != nil {
+			continue
+		}
+		if owner, ok := info.Sys().(*syscall.Stat_t); !ok || int(owner.Uid) != os.Getuid() {
+			continue
+		}
+		line, err := os.ReadFile(filepath.Join(dir, "cmdline"))
+		if err == nil && slices.Equal(strings.Split(strings.TrimSuffix(string(line), "\x00"), "\x00"), argv) {
 			pids = append(pids, pid)
 		}
 	}
@@ -142,6 +160,12 @@ type timeline struct {
 	mu    sync.Mutex
 	start time.Time
 	rows  []moment
+	// polled is what the gate said at the last read of watch.
+	polled     agentrun.Admission
+	polledOnce bool
+	// rewrites counts the requests of the runner that rewrite changed. It is apart from mu: poll reads the gate
+	// while it holds mu, and the runner can write a request while it holds its own lock, which the gate takes.
+	rewrites atomic.Int32
 }
 
 type moment struct {
@@ -168,20 +192,36 @@ type sdkMessage struct {
 		Backgrounded *bool  `json:"is_backgrounded"`
 		Status       string `json:"status"`
 	} `json:"patch"`
-	Tasks []struct {
-		Task    string `json:"task_id"`
-		Kind    string `json:"task_type"`
-		Ambient bool   `json:"ambient"`
-	} `json:"tasks"`
+	Tasks []sdkTask `json:"tasks"`
+}
+
+type sdkTask struct {
+	Task    string `json:"task_id"`
+	Kind    string `json:"task_type"`
+	Ambient bool   `json:"ambient"`
 }
 
 // recordOnly are the kinds of Claude Code's messages that the adapter passes on for the record alone.
-const recordOnly = `{"type":"system","subtype":"task_started"},{"type":"system","subtype":"task_updated"},{"type":"system","subtype":"task_notification"},`
+const recordOnly = `{"type":"system","subtype":"task_started"},{"type":"system","subtype":"task_updated"},{"type":"system","subtype":"task_notification"}`
 
-// rewrite adds recordOnly to the kinds of messages that the runner asks the adapter for.
+// rewrite adds recordOnly to the kinds of messages that the runner asks the adapter for. The runner writes its
+// requests with encoding/json, which puts no space in them; asked says whether a request had the list.
 func (l *timeline) rewrite(line []byte) []byte {
-	return bytes.Replace(line, []byte(`"emitRawSDKMessages":[`), []byte(`"emitRawSDKMessages":[`+recordOnly), 1)
+	const list = `"emitRawSDKMessages":[`
+	at := bytes.Index(line, []byte(list))
+	if at < 0 {
+		return line
+	}
+	at += len(list)
+	added := recordOnly + ","
+	if bytes.HasPrefix(line[at:], []byte("]")) {
+		added = recordOnly
+	}
+	l.rewrites.Add(1)
+	return slices.Concat(line[:at], []byte(added), line[at:])
 }
+
+func (l *timeline) asked() bool { return l.rewrites.Load() > 0 }
 
 func status(orders agentrun.Orders) (agentrun.Admission, bool) {
 	if orders == nil {
@@ -225,18 +265,13 @@ func (l *timeline) watch(r *liveRun) (stop func()) {
 	done, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(stopped)
-		var last agentrun.Admission
-		seen := false
 		for {
 			select {
 			case <-done:
 				return
 			case <-time.After(20 * time.Millisecond):
 			}
-			if got, known := status(r.daemon.orders()); known && (!seen || got != last) {
-				l.add(moment{what: "the gate says " + says(got), gate: true, before: got, known: true})
-				last, seen = got, true
-			}
+			l.poll(r.daemon.orders())
 		}
 	}()
 	return func() {
@@ -245,29 +280,47 @@ func (l *timeline) watch(r *liveRun) (stop func()) {
 	}
 }
 
+// poll reads the gate and adds a row if it says something new. It reads the gate while it holds the record, so that
+// the row has its place among the messages.
+func (l *timeline) poll(orders agentrun.Orders) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	got, known := status(orders)
+	if !known || l.polledOnce && got == l.polled {
+		return
+	}
+	l.polled, l.polledOnce = got, true
+	now := time.Now()
+	l.rows = append(l.rows, moment{at: now, last: now, times: 1, what: "the gate says " + says(got), gate: true, before: got, known: true})
+}
+
 func (l *timeline) len() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.rows)
 }
 
-// backgrounded gives a task that is not ambient, went to the background after the row from and has not ended.
-func (l *timeline) backgrounded(from int) string {
+// backgrounded gives a task of this kind (task_type) that is not ambient, went to the background after the row from,
+// and has not ended.
+func (l *timeline) backgrounded(from int, kind string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var sent, over []string
+	kinds := map[string]string{}
+	var sent []string
 	for _, row := range l.rows[from:] {
 		switch m := row.sdk; {
 		case m == nil:
-		case m.Subtype == "task_started" && m.Backgrounded != nil && *m.Backgrounded && !m.Ambient,
-			m.Subtype == "task_updated" && m.Patch.Backgrounded != nil && *m.Patch.Backgrounded:
+		case m.Subtype == "task_started":
+			kinds[m.Task] = m.Kind
+			if m.Backgrounded != nil && *m.Backgrounded && !m.Ambient {
+				sent = append(sent, m.Task)
+			}
+		case m.Subtype == "task_updated" && m.Patch.Backgrounded != nil && *m.Patch.Backgrounded:
 			sent = append(sent, m.Task)
-		case ends(m):
-			over = append(over, m.Task)
 		}
 	}
 	for _, task := range sent {
-		if !slices.Contains(over, task) {
+		if kinds[task] == kind && l.endedLocked(task) < 0 {
 			return task
 		}
 	}
@@ -308,13 +361,28 @@ func (m *sdkMessage) text() string {
 	return strings.TrimSpace(strings.Trim(m.Type+"/"+m.Subtype, "/") + " " + m.State)
 }
 
-// ended gives the row at which the task ended, or -1.
+// ended gives the row at which the task ended, or -1: a message that ends it, or the first list of background tasks
+// without it after one that named it, as the SDK lets a task leave the list with no message of its end.
 func (l *timeline) ended(task string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.endedLocked(task)
+}
+
+func (l *timeline) endedLocked(task string) int {
+	listed := false
 	for i, row := range l.rows {
-		if row.sdk != nil && row.sdk.Task == task && ends(row.sdk) {
+		m := row.sdk
+		switch {
+		case m == nil:
+		case m.Task == task && ends(m):
 			return i
+		case m.Subtype == "background_tasks_changed":
+			named := slices.ContainsFunc(m.Tasks, func(it sdkTask) bool { return it.Task == task })
+			if listed && !named {
+				return i
+			}
+			listed = listed || named
 		}
 	}
 	return -1
@@ -335,16 +403,37 @@ func (l *timeline) turnAfter(i int) int {
 	return -1
 }
 
-// gaps gives each time after the row from, up to the row to, at which the gate said that the agent had nothing to do.
+// opened gives the first row after the row i at which the gate said that a turn was open, or -1.
+func (l *timeline) opened(i int) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if i < 0 {
+		return -1
+	}
+	for j := i + 1; j < len(l.rows); j++ {
+		if l.rows[j].known && l.rows[j].before.TurnOpen {
+			return j
+		}
+	}
+	return -1
+}
+
+// gaps gives each row after the row from, and before the row to, at which the gate said that the agent had nothing
+// to do: just before a message, or at a read of watch.
 func (l *timeline) gaps(from, to int) (gaps []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if from < 0 || to < 0 {
 		return []string{"the rows to look between are not there"}
 	}
-	for i := from + 1; i <= to; i++ {
-		if row := l.rows[i]; row.known && nothing(row.before) {
-			gaps = append(gaps, fmt.Sprintf("from %s to %s the gate said %s", l.when(l.rows[i-1].last), l.when(row.at), says(row.before)))
+	for i := from + 1; i < to; i++ {
+		row := l.rows[i]
+		switch {
+		case !row.known || !nothing(row.before):
+		case row.gate:
+			gaps = append(gaps, fmt.Sprintf("at %s the gate said %s", l.when(row.at), says(row.before)))
+		default:
+			gaps = append(gaps, fmt.Sprintf("at %s, just before %s, the gate said %s", l.when(row.at), row.what, says(row.before)))
 		}
 	}
 	return gaps

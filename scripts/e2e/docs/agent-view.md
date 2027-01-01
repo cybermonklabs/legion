@@ -14,9 +14,9 @@
   A message that the model did not read before the death gets its turn, also when a person orders a compaction first.
   Run it for both programs before a version of an adapter, of `.claude-code-pin` or of `.codex-pin` moves, and after a change of `change-acp-adapter.sh`: no program promises to keep the ID.
   It fails when the program, or the adapter of Claude Code, has another version than the image.
-  `--case background-jobs --program claude` runs `TestBackgroundJobsOnClaudeCode`: a command and a subagent that the model sends to the background count as jobs that run in the launcher's turn admission (`jobsRunning`) once the turn that started them is over, until they end, and the gate says at no moment between such an end and Claude Code's own turn for it that the agent has nothing to do.
+  `--case background-jobs --program claude` runs `TestBackgroundJobsOnClaudeCode`: a command and a subagent that the model sends to the background count as jobs that run in the launcher's turn admission (`jobsRunning`) once the turn that started them is over, until they end, and at no row of its record between such an end and the first row at which the gate says that Claude Code's own turn for it is open does the gate say that the agent has nothing to do.
   It then kills Claude Code while a command runs in the background, and writes whether the command outlives it and what the gate says after the new start.
-  It writes each message of Claude Code about its tasks and turns, with what the gate said just before it; for that record the adapter also passes on `task_started`, `task_updated` and `task_notification`.
+  Its record has each message of Claude Code about its tasks and turns, with what the gate said just before it, and each change of what the gate says as it reads it every 20 milliseconds, so a moment shorter than that between two messages can go unseen; for that record the adapter also passes on `task_started`, `task_updated` and `task_notification`.
   Run it before a version of the adapter or of `.claude-code-pin` moves: the count rests on Claude Code's `background_tasks_changed`.
 
   Each case needs `LEGION_TEST_CODEX_ACP` or `LEGION_TEST_CLAUDE_ACP`, the directory of an install of `@agentclientprotocol/codex-acp` or `@agentclientprotocol/claude-agent-acp` that `packages/daemon/docker/change-acp-adapter.sh` changed;
