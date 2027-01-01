@@ -75,8 +75,6 @@ type plugin struct {
 	time           time.Duration
 	// byUse lets a start-up variable whose first value does nothing else count only for its users (groups.Rule).
 	byUse bool
-	// asGoTest lets a process that can have started another program be kept as go test keeps it.
-	asGoTest bool
 	// makers are the tests that run first and alone, by package, and what each has to have run for its record to be whole.
 	makers map[string]maker
 	// skip matches the tests that nobody runs, as the flag of go test does.
@@ -96,8 +94,6 @@ type plugin struct {
 	// programs and binaries are of each package, for as long as this program lives or until its unit runs again.
 	programs map[string]func() (*program, error)
 	binaries map[string]func() (*binary, error)
-	// unmade says of a package why nobody knows what made the thing that its tests copy. An entry is of this run.
-	unmade map[string]string
 	// gaps are what changed behind the processes of each program that was analysed, and ended the units that ran (behind.go).
 	gaps    map[string]map[string]gap
 	ended   map[string]bool
@@ -136,7 +132,7 @@ func run() error {
 	processors := runtime.GOMAXPROCS(0)
 	p := &plugin{
 		say: &speaker{to: bufio.NewWriter(os.Stdout)}, began: time.Now(), makers: map[string]maker{},
-		programs: map[string]func() (*program, error){}, binaries: map[string]func() (*binary, error){}, unmade: map[string]string{},
+		programs: map[string]func() (*program, error){}, binaries: map[string]func() (*binary, error){},
 		gaps: map[string]map[string]gap{}, ended: map[string]bool{},
 	}
 	flag.StringVar(&p.options.tags, "tags", "", "comma-separated build tags")
@@ -146,7 +142,6 @@ func run() error {
 	flag.IntVar(&p.parallel, "parallel", 4, "how many tests of a process that call t.Parallel run at the same time")
 	flag.DurationVar(&p.time, "timeout", 10*time.Minute, "how long one process may take")
 	flag.BoolVar(&p.byUse, "start-by-use", false, "let a start-up variable whose first value does nothing else count only for a process that uses it")
-	flag.BoolVar(&p.asGoTest, "programs", false, "keep a process that can have started another program while all code of its own program is as it was, as go test does; without it such a process runs each time")
 	at := flag.Int("p", max(1, processors/4), "how many processes of tests run at the same time")
 	flag.Func("maker", "<package>=<test>[,<declaration>]: a test that makes what the others of its package copy, such as a database, and what it runs only then", func(text string) error {
 		of, rest, ok := strings.Cut(text, "=")
@@ -383,16 +378,14 @@ func (p *plugin) show(of, text string) {
 	fmt.Fprintf(os.Stderr, "--- %s\n%s\n", of, strings.TrimRight(text, "\n"))
 }
 
-// The outputs of a program's unit beside its table of keys.
+// The output of a program's unit is its table of keys, and that of a maker's what it ran.
 const (
-	outCode   = "code"
-	outBuild  = "build"
-	outStart  = "start"
-	outStarts = "every start"
-	outRan    = "ran"
+	outCode = "code"
+	outRan  = "ran"
 )
 
-// runProgram says what the program is made of. Whatever keeps its tests from being kept is in the output about the build.
+// runProgram builds the program and says what it is made of. It builds also where no test will run: only the built file shows that an edit
+// changed nothing in it.
 func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	if w.of.broken != "" {
 		return errors.New(w.of.broken + "\n" + setupFailed)
@@ -401,10 +394,11 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	delete(p.programs, w.of.Name)
 	delete(p.binaries, w.of.Name)
 	p.mu.Unlock()
-	a, err := p.program(ctx, w.of)
+	b, err := p.binary(ctx, w.of)
 	if err != nil {
 		return err
 	}
+	a := b.program
 	of := map[string][]string{}
 	p.mu.Lock()
 	for unit, other := range p.units {
@@ -419,14 +413,14 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 		}
 	})
 	r.Asked, r.Complete = a.rests, a.complete
-	at, err := p.writeTable(w.of.Name, table(a.code))
+	if b.doubt != "" {
+		r.Complete = b.doubt
+	}
+	at, err := p.writeTable(w.of.Name, table(a.code, b.digest, p.byUse))
 	if err != nil {
 		return err
 	}
-	r.Outputs = map[string]output{outCode: {"path": at}, outBuild: {"text": a.code.Build + " " + a.code.Unknown}, outStart: {"text": a.code.Start}}
-	if p.byUse {
-		r.Outputs[outStart], r.Outputs[outStarts] = output{"text": a.code.StartByUse}, output{"text": a.code.Start}
-	}
+	r.Outputs = map[string]output{outCode: {"path": at}}
 	return nil
 }
 

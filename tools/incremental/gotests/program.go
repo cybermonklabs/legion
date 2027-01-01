@@ -280,11 +280,21 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 	return rests, complete
 }
 
-// The two kinds of keys under which a program's table says something: what a declaration is made of, and which functions run for the name of
-// a test.
+// The kinds of keys under which a program's table says something: the program itself as a file, what a declaration is made of, which functions
+// run for the name of a test, what runs before the first test, and how the program is built.
 const (
-	keyCode = 1
-	keyTest = 2
+	keyFile  = 0
+	keyCode  = 1
+	keyTest  = 2
+	keyStart = 3
+	keyBuild = 4
+)
+
+// What starts is under two numbers: as the processes of tests see it, and all of it. They differ only where a start-up variable counts for its
+// users (groups.Rule).
+const (
+	startForTests = 0
+	startWhole    = 1
 )
 
 // key is a kind and a name as a number. Two names with one number have one line in the table, which says both.
@@ -299,9 +309,17 @@ func numberOf(name string) uint64 {
 	return uint64(h.Sum32())
 }
 
-// table says under each key what a process that used it rests on, one key a line.
-func table(p *groups.Program) string {
-	all := map[key][]string{}
+// table says under each key what a process that used it rests on, one key a line. file is the digest of the built program.
+func table(p *groups.Program, file string, byUse bool) string {
+	all := map[key][]string{
+		{keyFile, 0}:              {file},
+		{keyBuild, 0}:             {p.Build, p.Unknown},
+		{keyStart, startWhole}:    {p.Start},
+		{keyStart, startForTests}: {p.Start},
+	}
+	if byUse {
+		all[key{keyStart, startForTests}] = []string{p.StartByUse}
+	}
 	for id, code := range p.Code {
 		k := key{keyCode, numberOf(id)}
 		all[k] = append(all[k], id+" "+code)
@@ -336,7 +354,8 @@ func readTable(text string) (map[key]string, error) {
 	return out, nil
 }
 
-// differ gives the keys under which two tables say something else, or nil where nobody can tell.
+// differ gives the keys under which two tables say something else, or nil where nobody can tell. Where the built program is the same file, nothing
+// differs, whatever the source says: the linker leaves out what no test can reach. go test keeps its results by the same question.
 func differ(then, now side) (any, error) {
 	var tables [2]map[key]string
 	for i, one := range []side{then, now} {
@@ -355,6 +374,9 @@ func differ(then, now side) (any, error) {
 		}
 	}
 	changed := map[int][]uint64{}
+	if was, now := tables[0][key{keyFile, 0}], tables[1][key{keyFile, 0}]; was != "" && was == now {
+		return keysOf(changed), nil
+	}
 	for k, says := range tables[0] {
 		if tables[1][k] != says {
 			changed[k.kind] = append(changed[k.kind], k.number)
@@ -371,7 +393,7 @@ func differ(then, now side) (any, error) {
 // keysOf writes keys as the engine reads them: each group stands for every pair of one of its kinds and one of its names.
 func keysOf(all map[int][]uint64) [][2][]uint64 {
 	out := [][2][]uint64{}
-	for _, kind := range []int{keyCode, keyTest} {
+	for _, kind := range []int{keyFile, keyCode, keyTest, keyStart, keyBuild} {
 		if numbers := all[kind]; len(numbers) > 0 {
 			slices.Sort(numbers)
 			out = append(out, [2][]uint64{{uint64(kind)}, slices.Compact(numbers)})

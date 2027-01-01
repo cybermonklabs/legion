@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -24,13 +27,14 @@ import (
 type binary struct {
 	*program
 	file   string
+	digest string
 	tables *flags.Tables
 	// starters are the numbers of the declarations that can start another program.
 	starters map[string]bool
 	doubt    string
 }
 
-// errUnbuilt is how each process of a program ends that was not built. What the compiler said is shown once.
+// errUnbuilt is how the unit of a program ends that was not built. What the compiler said is shown before.
 var errUnbuilt = errors.New("its program was not built")
 
 // build builds the program. Its directory is the same each time, so the go command finds what it built there before.
@@ -61,12 +65,28 @@ func (p *plugin) build(ctx context.Context, of listed, a *program) (*binary, err
 		p.show("program "+of.Name, err.Error())
 		return nil, errUnbuilt
 	}
+	if b.digest, err = digestOf(b.file); err != nil {
+		return nil, err
+	}
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
 	// after this program began.
 	b.doubt = changedSince(a.source, p.began)
 	b.starters = startersOf(a, tables.Starters)
 	fmt.Fprintf(os.Stderr, "gotests: built %s in %.1f s\n", of.Name, time.Since(began).Seconds())
 	return b, nil
+}
+
+func digestOf(file string) (string, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // startersOf adds to these declarations each one that reaches one of them through variables alone. A variable can hold the function that
@@ -169,88 +189,89 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	return p.record(b, w, r, log, flagged, temp)
 }
 
-// record says what a process used that ended well.
+// record says what a process used that ended well. What it ran is in its keys. Where nobody can say all that it used, as where it can have started
+// another program, it rests on the built program as a whole, as each result of go test does.
 func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) error {
 	name := w.of.Name
-	made := "program " + name
-	start := outStart
-	if w.kind == aStart {
-		start = outStarts
-	}
-	r.Asked = []any{question{"output", made, outBuild}, question{"output", made, start}, fact{own(kindLimits, ""), p.limits()}}
+	r.Asked = []any{fact{own(kindLimits, ""), p.limits()}}
 	if w.kind == aGroup {
 		r.Asked = append(r.Asked, fact{own(kindMembers, name+" "+w.tests[0]), membersOf(w)})
 		if _, ok := p.makers[w.of.Path]; ok {
 			r.Asked = append(r.Asked, question{"output", "maker " + name, outRan})
 		}
 	}
-	incomplete := func(why string) error {
-		r.Complete = why
-		if w.kind == aMaker {
-			p.mu.Lock()
-			p.unmade[name] = why
-			p.mu.Unlock()
-		}
+	if b.doubt != "" {
+		r.Complete = b.doubt
 		return nil
 	}
-	p.mu.Lock()
-	unmade := p.unmade[name]
-	p.mu.Unlock()
-	if why := cmp.Or(b.code.Unknown, b.doubt, unmade); why != "" {
-		return incomplete(why)
+	text, err := os.ReadFile(log)
+	if err != nil {
+		r.Complete = err.Error()
+		return nil
 	}
+	asked, err := p.logged(string(text), b, temp)
+	if err != nil {
+		r.Complete = err.Error()
+		return nil
+	}
+	r.Asked = append(r.Asked, asked...)
+	record, err := p.whatRan(b, w, flagged)
+	says := "the program " + b.digest
+	if err != nil {
+		r.Used = &used{Keys: keysOf(map[int][]uint64{keyFile: {0}})}
+		fmt.Fprintf(os.Stderr, "gotests: %s is kept only while its program is the same file: %v\n", r.Unit, err)
+	} else {
+		says = saysOf(record)
+		start := uint64(startForTests)
+		if w.kind == aStart {
+			start = startWhole
+		}
+		keys := map[int][]uint64{keyStart: {start}, keyBuild: {0}}
+		for id := range record.Ran {
+			keys[keyCode] = append(keys[keyCode], numberOf(id))
+		}
+		for _, test := range w.tests {
+			keys[keyTest] = append(keys[keyTest], numberOf(test))
+		}
+		r.Used = &used{Keys: keysOf(keys)}
+		if w.kind != aStart {
+			if err := p.note(b.program, name, r.Unit, record.Ran); err != nil {
+				fmt.Fprintf(os.Stderr, "gotests: %s leaves no note of what ran: %v\n", r.Unit, err)
+			}
+		}
+	}
+	if w.kind == aMaker {
+		if r.Outputs == nil {
+			r.Outputs = map[string]output{}
+		}
+		r.Outputs[outRan] = output{"text": says}
+	}
+	return nil
+}
+
+// whatRan is the record of a process, or says why there is none that holds all that it used.
+func (p *plugin) whatRan(b *binary, w work, flagged string) (*groups.Record, error) {
 	ran, err := b.tables.Read(flagged)
 	if w.kind == aStart && errors.Is(err, flags.ErrNothing) {
 		err = nil // the program has no function of its own that runs before the first test
 	}
 	if err != nil {
-		return incomplete(err.Error())
+		return nil, err
 	}
-	// It refuses a record that lacks one of the tests, or holds what the analysis does not know.
+	// It refuses a record that lacks one of the tests, or holds what the analysis does not know, and each one where the analysis gave up.
 	record, err := b.code.Record(w.tests, ran)
 	if err != nil {
-		return incomplete(err.Error())
+		return nil, err
 	}
-	text, err := os.ReadFile(log)
-	if err != nil {
-		return incomplete(err.Error())
-	}
-	asked, err := p.logged(string(text), b, temp)
-	if err != nil {
-		return incomplete(err.Error())
-	}
-	r.Asked = append(r.Asked, asked...)
-	keys := map[int][]uint64{}
-	all := false
 	for id := range record.Ran {
-		keys[keyCode] = append(keys[keyCode], numberOf(id))
-		all = all || b.starters[id]
-	}
-	for _, test := range w.tests {
-		keys[keyTest] = append(keys[keyTest], numberOf(test))
-	}
-	switch {
-	case !all:
-		r.Used = &used{Keys: keysOf(keys)}
-	case !p.asGoTest:
-		return incomplete("code ran in it that can start another program, and nobody hears what that one uses")
-	}
-	// Where used is missing, the process counts as one that used all of the table.
-	if w.kind == aMaker {
-		if must := p.makers[w.of.Path].ran; must != "" && record.Ran[must] == "" {
-			return incomplete("it did not run " + must + ", so what the others copy was there already, and nobody knows what made it")
-		}
-		if r.Outputs == nil {
-			r.Outputs = map[string]output{}
-		}
-		r.Outputs[outRan] = output{"text": saysOf(record)}
-	}
-	if w.kind != aStart {
-		if err := p.note(b.program, name, r.Unit, record.Ran); err != nil {
-			fmt.Fprintf(os.Stderr, "gotests: %s leaves no note of what ran: %v\n", r.Unit, err)
+		if b.starters[id] {
+			return nil, fmt.Errorf("%s ran in it, which can start another program, and nobody hears what that one uses", id)
 		}
 	}
-	return nil
+	if must := p.makers[w.of.Path].ran; w.kind == aMaker && must != "" && record.Ran[must] == "" {
+		return nil, fmt.Errorf("it did not run %s, so what the others copy was there already, and nobody knows what made it", must)
+	}
+	return record, nil
 }
 
 // saysOf is a digest of all that a process ran, with what it is made of.

@@ -111,6 +111,8 @@ var ErrOne = errors.New("one")
 var ErrTwo = errors.New("two")
 
 func One() error { return ErrOne }
+
+func Never() string { return "never" }
 `,
 	"m.go": `package m
 
@@ -157,21 +159,22 @@ func TestSkips(t *testing.T) { t.Skip("not here") }
 func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 	const made = "program m"
 	all := []string{"m TestOne", "m TestTwo", "m TestReads", "m TestLists", "m TestVariable", "m TestStarts", "m TestSkips", made}
-	h := newHost(t, project, "-programs")
+	h := newHost(t, project)
 	h.expect("nothing was there", all...)
 	h.expect("no edit")
 	for _, c := range []struct {
 		name, file, old, new string
 		ran                  []string
 	}{
-		{"a comment", "m.go", "func Two", "// Two is two.\nfunc Two", []string{made}},
-		// Nobody hears what a program does that a test started, so that test rests on all of the code.
+		// Nobody hears what a program does that a test started, so that test rests on the built program, which holds line numbers.
+		{"a comment", "m.go", "func Two", "// Two is two.\nfunc Two", []string{made, "m TestStarts"}},
+		{"a function that the linker leaves out", "low/low.go", `return "never"`, `return "not once"`, []string{made}},
 		{"a function", "m.go", `return "two"`, `return "deux"`, []string{made, "m TestTwo", "m TestStarts"}},
 		{"a function that now fails", "low/low.go", "return ErrOne", "return ErrTwo", []string{made, "failed m TestOne", "m TestStarts"}},
 		{"a start-up variable", "low/low.go", `New("two")`, `New("2")`, all},
 		{"a file", "testdata/words.txt", "one", "two", []string{"m TestReads"}},
 		{"another name for a test", "m_test.go", "func TestTwo", "func TestDeux", []string{made, "m TestDeux", "m TestStarts"}},
-		{"a program that no longer compiles", "m.go", `return "two"`, `return 2`, append(failed(all[:7]), made)},
+		{"a program that no longer compiles", "m.go", `return "two"`, `return 2`, failed([]string{made})},
 	} {
 		text := project[c.file]
 		if strings.Count(text, c.old) != 1 {
@@ -195,8 +198,7 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 func TestAStartUpVariableCountsForItsUsersWhereThatIsSaid(t *testing.T) {
 	h := newHost(t, project, "-start-by-use")
 	h.run()
-	// Without -programs a test that starts one runs each time.
-	h.expect("no edit", "m TestStarts")
+	h.expect("no edit")
 	h.write("low/low.go", strings.Replace(project["low/low.go"], `New("two")`, `New("2")`, 1))
 	h.expect("a first value that no test uses", "program m", "start m", "m TestStarts")
 	h.write("low/low.go", strings.Replace(project["low/low.go"], `"errors"`, "(\n\t\"errors\"\n\t\"os\"\n)", 1)+"\nfunc init() { os.Exit(3) }\n")
@@ -244,10 +246,12 @@ func TestOther(t *testing.T) { Other() }
 	h.write("m.go", strings.ReplaceAll(files["m.go"], `"made"`, `"made anew"`))
 	h.expect("an edit of what only the maker ran", "program m", "maker m", "m TestUses", "m TestOther")
 	h.expect("no edit, once more")
-	// What is there already was made by nobody knows what, so this maker's record is not used.
+	// What is there already was made by nobody knows what, so the maker and all others rest on the program as a whole.
 	h.write("m.go", strings.ReplaceAll(files["m.go"], `"made"`, `"made once more"`))
 	h.expect("an edit while the thing is there", "program m", "maker m", "m TestUses", "m TestOther")
-	h.expect("no edit, where the maker made nothing", "maker m", "m TestUses", "m TestOther")
+	h.expect("no edit, where the maker made nothing")
+	h.write("m.go", strings.Replace(strings.ReplaceAll(files["m.go"], `"made"`, `"made once more"`), "Other() {}", `Other() { println("other") }`, 1))
+	h.expect("an edit of what one test ran, where nobody knows what made the thing", "program m", "maker m", "m TestUses", "m TestOther")
 }
 
 // A person reads which changed code a kept test can reach without having run it, and from which commit its result is.
