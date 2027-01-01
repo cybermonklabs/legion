@@ -10,12 +10,15 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/followers"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	fanoutmetrics "github.com/sjawhar/envoy/internal/fanout/metrics"
+	"github.com/sjawhar/envoy/internal/fanout/notice"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
 	"github.com/sjawhar/envoy/internal/fanout/records"
@@ -29,19 +32,29 @@ import (
 
 const againAfter = time.Second
 
+var errPrivateUnknown = errors.New("the list of private projects is not read whole, or is too old to count")
+
 // Copying is the Take of the slices that copy the log's messages into the mailboxes (internal/fanout/slice). One
 // process makes it once: its slices share one line of copies for each identity of the mailboxes.
-func Copying(settings Values) Take {
+func Copying(settings Values) Take { return newCopying(settings, clock.Real()).take }
+
+func newCopying(settings Values, wakes clock.Clock) *copying {
 	c := &copying{places: stores.NewPlaces(), writers: map[string]*copywrite.Writer{}}
 	c.log = handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Log.Read }}
 	c.mailboxes = handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Mailboxes.Read }}
 	c.records = handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Records }}
-	c.copies = copyHandle{handle: handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Mailboxes.Write }}, owned: c.owned}
+	c.copies = copyHandle{writeHandle: writeHandle{handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Mailboxes.Write }}}, owned: c.owned}
+	c.wakes = slice.Wakes{
+		Publisher:       writeHandle{handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Log.Write }}},
+		Presences:       notice.NewReader(handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Presences }}),
+		Project:         notice.NewProjects(handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Agents }}).Project,
+		PrivateProjects: c.privateProjects, Border: settings.InstructionsFrom, Clock: wakes,
+	}
 	c.visible = route.NewVisibility(c.private, records.ReaderOf)
 	if !settings.InstructionsFrom.IsZero() {
 		c.routing = append(c.routing, route.InstructionsFrom(settings.InstructionsFrom))
 	}
-	return c.take
+	return c
 }
 
 type copying struct {
@@ -50,6 +63,7 @@ type copying struct {
 	copies                  copyHandle
 	visible                 route.Visibility
 	routing                 []route.Option
+	wakes                   slice.Wakes
 
 	on     atomic.Pointer[Stores]
 	slices [native.FanoutSlices]atomic.Pointer[copier]
@@ -61,9 +75,11 @@ type copying struct {
 func (c *copying) take(ctx context.Context, taken Taken) Slice {
 	c.goOnWith(taken.Stores)
 	s := &copier{of: c, taken: taken, next: taken.Stores, ended: make(chan struct{})}
+	s.values = taken.Values.Slice(taken.Slice, look.NewStreamLeader(c.log, bus.Stream))
 	s.kept.claim = taken.Claim
 	s.ctx, s.end = context.WithCancel(ctx)
 	c.slices[taken.Slice].Store(s)
+	go s.values.Watch(s.ctx)
 	go s.run()
 	return s
 }
@@ -99,6 +115,20 @@ func (c *copying) owned(session string) error {
 
 func (c *copying) private() visible.PrivateList { return c.on.Load().private.judged() }
 
+func (c *copying) privateProjects() ([]string, error) {
+	list := c.private()
+	if list.State != visible.ListWhole {
+		return nil, errPrivateUnknown
+	}
+	return list.Projects, nil
+}
+
+func (c *copying) wakesFor(mailboxes look.Ancestry) *slice.Wakes {
+	wakes := c.wakes
+	wakes.Records = records.NewSessions(c.listsOver(c.records), mailboxes)
+	return &wakes
+}
+
 func (c *copying) listsOver(js handle) func() (*stores.Store, error) {
 	return func() (*stores.Store, error) {
 		return stores.New(js.Conn(), c.places, stores.List, new(bus.LeaderAsks))
@@ -111,12 +141,13 @@ func lookAt(store *look.StreamLeader, loss string) *look.Log {
 
 // copier is one slice while the process owns it. It takes the slice over again after each end of its run.
 type copier struct {
-	of    *copying
-	taken Taken
-	kept  kept
-	ctx   context.Context
-	end   context.CancelFunc
-	ended chan struct{}
+	of     *copying
+	taken  Taken
+	values *fanoutmetrics.Slice
+	kept   kept
+	ctx    context.Context
+	end    context.CancelFunc
+	ended  chan struct{}
 
 	mu     sync.Mutex
 	next   *Stores
@@ -170,6 +201,7 @@ func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 		Look:  func(on slice.Stores) slice.Look { return lookAt(log, on.Log.Now.Loss) },
 		Log:   c.log, Mailboxes: c.mailboxes,
 		History: history, AnyEntry: log, Entries: lists, Lists: records.Decoder{},
+		Waits: s.values.Waits, Finds: s.values.Finds,
 	})
 	if err != nil {
 		return err
@@ -181,7 +213,7 @@ func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 		OwnCopies: look.NewMailboxes(mail, mail, look.Config{Loss: start.Stores.Mailboxes.Now.Loss}),
 		Look:      lookAt(log, start.Stores.Log.Now.Loss), Lists: records.Decoder{}, Visible: c.visible, Routing: c.routing,
 		Renew:  func(ctx context.Context, _ int) (state.Owner, error) { return s.taken.Renew(ctx) },
-		Marked: p.join,
+		Marked: p.join, Wakes: c.wakesFor(start.Stores.Mailboxes.Ancestry),
 	})
 	p.pass = oldlog.New(oldlog.Config{Slice: cfg.Slice, LogID: start.Stores.Log.ID()}, oldlog.Dependencies{
 		Open: func(ctx context.Context, from uint64) (oldlog.Reader, error) {
@@ -205,6 +237,7 @@ func (s *copier) begin(runner *slice.Runner, p *passes) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.runner, s.passes = runner, p
+	s.values.Runs(runner, func() time.Duration { return p.pass.Values().Late })
 	p.begin()
 	if s.stop != nil {
 		runner.Stand(*s.stop)
@@ -215,6 +248,7 @@ func (s *copier) over() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.runner, s.passes = nil, nil
+	s.values.Runs(nil, nil)
 	s.kept.on.Store(s.next)
 }
 
@@ -229,6 +263,7 @@ func (s *copier) Move(on *Stores) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.next, s.stop = on, nil
+	s.values.Stand("")
 	if s.runner == nil {
 		s.kept.on.Store(on)
 		return
@@ -240,6 +275,7 @@ func (s *copier) Stand(stop native.FanoutStop) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stop = &stop
+	s.values.Stand(stop.Cause)
 	if s.runner != nil {
 		s.runner.Stand(stop)
 	}
@@ -271,8 +307,13 @@ func (s *copier) StorePlace(ctx context.Context) error {
 
 func (s *copier) Listed() bool {
 	runner, _ := s.present()
-	return runner != nil
+	return runner != nil && runner.Listed()
 }
 
-// Followers finds no reading, and followers then says that the answer misses this slice.
-func (s *copier) Followers(string) followers.Reading { return followers.Reading{} }
+func (s *copier) Followers(topic string) followers.Reading {
+	runner, _ := s.present()
+	if runner == nil {
+		return followers.Reading{}
+	}
+	return runner.Followers(topic)
+}
