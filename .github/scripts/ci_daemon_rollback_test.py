@@ -1713,6 +1713,26 @@ class ReplayClosureTest(unittest.TestCase):
         # Control: a .gitattributes above no closure package.
         self.assertSelectsNothing(self.base, {"packages/daemon/internal/unrelated/.gitattributes": "unrelated.go export-ignore\n"})
 
+    def test_a_gitattributes_below_a_closure_package_selects_the_template_replay(self):
+        # Reviewer19718's cases (R2-M1 of round 2): git archive applies a .gitattributes to its own directory
+        # and each one below, so one in store's testdata drops the file store's tests read, and one beside a
+        # file store embeds from another directory rewrites that file.
+        with self.subTest(case="store/testdata/.gitattributes"):
+            reasons = self.assertSelects(self.base, {STORE + "testdata/.gitattributes": "golden.txt export-ignore\n"})
+            self.assertIn(f"changes: {STORE}testdata/.gitattributes", reasons[-1])
+            archived = subprocess.run(["git", "archive", "HEAD"], cwd=self.repo.root, stdout=subprocess.PIPE, check=True).stdout
+            with tarfile.open(fileobj=io.BytesIO(archived)) as tar:
+                self.assertNotIn(STORE + "testdata/golden.txt", tar.getnames())
+        assets = STORE + "assets/"
+        outside = {assets + "assets.go": "package assets\n", assets + "schema.sql": "-- $Format:%H$\n"}
+        with self.subTest(case="store/assets/.gitattributes beside an embedded file"):
+            embedded = self.tree_edit(outside | {STORE + "embed.go": 'package store\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'})
+            self.assertIn(assets + "schema.sql", self.replay_build(embedded))
+            reasons = self.assertSelects(embedded, {assets + ".gitattributes": "schema.sql export-subst\n"})
+            self.assertIn(f"changes: {assets}.gitattributes", reasons[-1])
+        with self.subTest(case="control: the same .gitattributes when nothing embeds the file"):
+            self.assertSelectsNothing(self.tree_edit(outside), {assets + ".gitattributes": "schema.sql export-subst\n"})
+
     # Guards that only a file outside every closure package's directory reaches (Reviewer19718's L1).
 
     def test_a_file_a_closure_package_embeds_from_another_package_selects_the_template_replay(self):
