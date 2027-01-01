@@ -25,7 +25,7 @@ for t in top:
     marks = [x for x in said.get(t, []) if re.search(r'handoff|want|not |no ', x[1])] or said.get(t, [])
     hand = [x for x in marks if 'handoff' in x[1] or 'handoff' in x[0]] or marks
     print('  FAIL', t, '(%d lines)' % len(said.get(t, [])))
-    for n, l in hand[:3]: print('      ', n[:110], '|', l[:1500] if 'base' in sys.argv[1] else l[:700])
+    for n, l in hand[:(60 if 'base' in sys.argv[1] else 14)]: print('      ', n[:110], '|', l[:1500] if 'base' in sys.argv[1] else l[:700])
 if re.search(r'^panic: ', text, re.M) or (not top and not gone):
     for m in list(re.finditer(r'^(panic: [^\n]*(?:\n(?!\n|goroutine)[^\n]*){0,6}|FATAL.*|api: \d+ refusal.*|.*declared by its route.*)$', text, re.M))[:4]: print('  SAID', m.group(0)[:900].replace(chr(10), ' // '))
 P

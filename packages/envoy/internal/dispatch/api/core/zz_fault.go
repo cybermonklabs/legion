@@ -16,6 +16,10 @@ func ZZFault(s *Server, who string, row RouteRow) RouteRow {
 	if at != who {
 		return row
 	}
+	return zzFaulted(s, fault, row)
+}
+
+func zzFaulted(s *Server, fault string, row RouteRow) RouteRow {
 	switch fault {
 	case "", "base":
 	case "caller-none":
@@ -96,4 +100,21 @@ func ZZFault(s *Server, who string, row RouteRow) RouteRow {
 }
 
 // ZZOwnName reports whether the case of the write has a name of its own, which no address serves.
-func ZZOwnName() bool { return strings.HasPrefix(os.Getenv("ZZ_FAULT"), "w:") }
+func ZZOwnName() bool {
+	who, _, _ := strings.Cut(os.Getenv("ZZ_FAULT"), ":")
+	return strings.Contains(" w q W ", " "+who+" ")
+}
+
+// ZZServed is route as the server serves it, where ZZ_FAULT names it by a capital: its declaration stays right.
+func ZZServed(s *Server, route ApiRoute) ApiRoute {
+	who, fault, _ := strings.Cut(os.Getenv("ZZ_FAULT"), ":")
+	names := map[string]string{
+		"C": "GET /api/v2/issues/{key}/handoff-list", "O": "GET /api/v2/issues/{key}/handoffs",
+		"W": "POST /api/v2/issues/{key}/handoff-record", "Q": "POST /api/v2/issues/{key}/handoffs",
+	}
+	if name := names[who]; name == "" || name != route.Method+" "+route.Pattern || who == "Q" && route.Ref.Entry {
+		return route
+	}
+	route.RouteRow = zzFaulted(s, fault, route.RouteRow)
+	return route
+}
