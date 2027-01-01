@@ -6,7 +6,7 @@ export interface UseListboxOptions {
   readonly labelOf: (option: string) => string;
   readonly normalize: (words: string) => string;
   readonly onMark?: (row: string) => void;
-  readonly onPick: (row: string, event: KeyboardEvent<HTMLElement>) => void;
+  readonly onPick: (row: string) => void;
   readonly options: readonly string[];
   readonly startOn?: string | undefined;
 }
@@ -82,7 +82,7 @@ export function useListbox({
       case " ":
         if (active === undefined || (event.key === " " && !space)) return false;
         event.preventDefault();
-        if (!event.repeat) onPick(active, event);
+        if (!event.repeat) onPick(active);
         return true;
       default:
         return false;

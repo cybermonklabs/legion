@@ -22,6 +22,7 @@ import {
 } from "react";
 
 import { appKeymap } from "../features/shell/keymap";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { pageHairBorder, pagePaperBg } from "../theme/classes";
 import {
   borderDefault,
@@ -530,8 +531,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     const modified = event.altKey || event.ctrlKey || event.metaKey;
-    if (keys(event, { ends: menuKeys === true && !modified && !event.shiftKey })) return;
-    const keyed = modified ? undefined : optionOfKey(event.key);
+    const keyed = modified || inputMethodKey(event) ? undefined : optionOfKey(event.key);
     if (keyed !== undefined) {
       event.preventDefault();
       const row = document.getElementById(optionId(keyed));
@@ -540,6 +540,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       row.click();
       return;
     }
+    if (keys(event, { ends: menuKeys === true && !modified && !event.shiftKey })) return;
     if (event.key === "Tab") {
       event.preventDefault();
       if (anchorRef !== undefined) giveBack();
