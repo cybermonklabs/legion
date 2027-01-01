@@ -241,7 +241,7 @@ func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *tes
 	t.Parallel()
 	database, first := blockIndexService(t)
 	const slug = "second"
-	document := storedDocument(t, database, first, slug)
+	document := storedMarkingRuleDocument(t, database, first, slug)
 	start := blockIndexEventCursor(t, database, "")
 
 	added := moveLinkAsThePreviousRelease(t, database, first, document, slug)
@@ -307,7 +307,7 @@ func markingRuleBuild(t *testing.T, database *store.Store, commit string, rule i
 	return service
 }
 
-func storedDocument(t *testing.T, database *store.Store, service *Service, slug string) string {
+func storedMarkingRuleDocument(t *testing.T, database *store.Store, service *Service, slug string) string {
 	t.Helper()
 	ctx := context.Background()
 	facts.LetRowsDiffer(t, database.Pool)
