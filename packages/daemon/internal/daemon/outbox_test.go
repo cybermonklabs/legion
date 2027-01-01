@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -3255,7 +3256,7 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 				Kind: record.ProductionVerificationEndedNotice, Role: claim.RoleArchitect, Reason: saved,
 			}, supervise.StateWorking, "ses_live")
 			var reads int
-			runner.dispatch = dispatch.New("http://dispatch.invalid", api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			runner.dispatch = dispatch.New("http://dispatch.invalid", api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
 					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.RequestURI())
 				}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -560,7 +561,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		return
 	}
 	var successor int64
-	firstRead.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	firstRead.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/close" || req.URL.Query().Get("verification") != "all" {
 			t.Fatalf("first finalized read requested %s %s", req.Method, req.URL)
 		}
@@ -691,7 +692,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		for attempt, status := range statuses {
 			reads := 0
 			r := runner()
-			r.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			r.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
 					t.Fatalf("unexpected Dispatch request during verification publication: %s %s", req.Method, req.URL.RequestURI())
 				}
