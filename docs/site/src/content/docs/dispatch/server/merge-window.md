@@ -213,6 +213,7 @@ Earlier workers can still publish their original conclusions until they exit dur
 
 Readiness uses GitHub's `reviewDecision` at the current head: `APPROVED` passes, `REVIEW_REQUIRED` and `CHANGES_REQUESTED` do not, and an explicit null passes only where the effective rule requires no general approval.
 A required `Dispatch verification` counts only from Dispatch's own App (`DISPATCH_APP_ID`, or else the App its key authenticates as), beside any App the effective rule pins; a run from another App or a commit status of that name does not pass it.
+A required `merge-window` is no condition of readiness where it comes from Dispatch's own App, which the window posts it with, also while the merge bot is on: a run of that App is skipped, and where the rule pins the check to that App alone the check is skipped. So a held pull request's own failed `merge-window` run does not make it unready, and a peer's missing fact keeps its `merge-window:held` label for the 15 minutes below.
 GitHub answers which rules apply to the branch, so Dispatch interprets no ruleset's branch pattern itself, and a ruleset in `evaluate` or `disabled` enforcement applies no rule.
 To have priority outside the queue, a pull request must be ready and belong to no issue in Backlog.
 
