@@ -18,7 +18,7 @@ shape_long_log() {
         "pass=\(54 + (. / 3 | floor)) session=\(. % 3) scope=rerank sequential_bytes=\($read * 2) sequential_seconds=0.689308973 probe_bytes=0 probe_seconds=0.137098835 graphs_recorded=18 graphs_left=0 read_bytes=\($read) read_ms=396"))'
 }
 
-readonly long_override='copy_is_ours() { :; }'$'\n'$one_nap_to_restart
+readonly long_override='copy_is_ours() { :; }'$'\n'$one_look_to_arms
 
 shape_long_run() {
   local from=$1 sessions=$2 rebuilds=$3 code=$long_override$'\n'${4:-} step dir window prewarm=""
@@ -224,7 +224,7 @@ for a in "${start_args[@]}"; do
   case $prev in --mix) a=$load ;; --rate-multiple | --session-multiple) a=10 ;; --duration) a=15m ;; --public-projects) a=$public ;; esac
   args+=("$a") prev=$a
 done
-FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --delete-after "$da" \
+FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --delete-after "$da" \
   --share 0.1 --schedule "$replay_schedule_file" --schedule-start-minute 39 \
   --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" --merges-per-day 1450 \
   --merge-window-no-record "the test's merge window worker has no record of the day" \
