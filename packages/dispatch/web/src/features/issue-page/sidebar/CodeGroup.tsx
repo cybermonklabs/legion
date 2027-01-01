@@ -116,7 +116,7 @@ export function CodeGroup({
         label={PROPERTY_LABELS.repository}
         marks={rowMarks(PROPERTY_LABELS.repository, "repository")}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1" ref={repoValue}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" ref={repoValue}>
           <RepoControl
             disabled={isClosed}
             inRow
@@ -132,7 +132,7 @@ export function CodeGroup({
       </Property>
       <Property label={PROPERTY_LABELS.components} marks={rowMarks(PROPERTY_LABELS.components)}>
         <div
-          className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
           ref={componentPages.list}
         >
           <div className="contents" data-node-words="">

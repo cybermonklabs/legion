@@ -1,5 +1,4 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ReactElement } from "react";
 
 import { referenceTargetsQuery } from "../../../api/queries";
 import { useFailedReadLine } from "../../conversation/failed-read-line";
@@ -7,7 +6,7 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildDispatchReference } from "../../refs/routes";
 
 export interface RelationTitles {
-  readonly failedLine: ReactElement | null;
+  readonly failedLine: ReturnType<typeof useFailedReadLine>;
   readonly statusOf: (key: string) => string | undefined;
   readonly titleOf: (key: string) => string | undefined;
 }

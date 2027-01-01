@@ -156,7 +156,7 @@ export function WhereItSitsGroup({
         label={PROPERTY_LABELS.due_date}
         marks={rowMarks(PROPERTY_LABELS.due_date, "due-date")}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1" ref={dueDateValue}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" ref={dueDateValue}>
           <DueDateControl disabled={isClosed} dueDate={issue.due_date} inRow issueKey={issue.key}>
             {sayDueDateFailure}
           </DueDateControl>
