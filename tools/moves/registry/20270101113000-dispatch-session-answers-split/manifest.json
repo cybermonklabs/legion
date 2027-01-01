@@ -1,0 +1,29 @@
+{
+  "id": "20270101113000-dispatch-session-answers-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/sessionanswers/answer_attempts.go",
+    "packages/envoy/internal/dispatch/sessionanswers/answer_items.go",
+    "packages/envoy/internal/dispatch/sessionanswers/answer_queries.go",
+    "packages/envoy/internal/dispatch/sessionanswers/answer_sources.go",
+    "packages/envoy/internal/dispatch/sessionanswers/session_sight.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go",
+    "packages/envoy/internal/dispatch/sessionanswers/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go",
+    "packages/envoy/internal/dispatch/sessionanswers/answer_attempts.go",
+    "packages/envoy/internal/dispatch/sessionanswers/answer_items.go",
+    "packages/envoy/internal/dispatch/sessionanswers/answer_queries.go",
+    "packages/envoy/internal/dispatch/sessionanswers/answer_sources.go",
+    "packages/envoy/internal/dispatch/sessionanswers/session_sight.go",
+    "packages/envoy/internal/dispatch/sessionanswers/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "48786ceb093494752e39a6b76f141245afe86f46"
+}

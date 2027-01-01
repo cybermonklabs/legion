@@ -36,7 +36,7 @@ const fullRecord = `{"v":1,"mailbox_id":"m-1","log_id":"log-a.1","records_id":"r
 "must_ask":[{"seq":46,"since":1798525300002,"future":8},{"seq":61,"since":1798525300003}],
 "late":[{"seq":37,"log_seq":897,"log_id":"log-gone","given_at":1798525300004,"future":9},{"seq":43,"log_seq":71,"given_at":1798525300005}],
 "given_again":{"mailbox_id":"m-1","next":20,"to":30,"since":1798500000000,"given_at":1798525300006,"future":10},
-"last_given_again":{"request_id":"request","result":{},"future":11},
+"last_given_again":{"request_id":"request","result":{"given_at":1798525300007},"future":11},
 "unfinished":["ses_c"],"stated_records_id":"records-a",
 "others_place":{"seq":36,"log_seq":896,"log_id":"log-gone","future":12},
 "others_passed_unseen":{"seq":35,"by":"ses_b","future":13},
@@ -66,6 +66,7 @@ func present(seq, logSeq uint64) mailrules.Position {
 }
 
 func TestEachNumberOfARecordComesBack(t *testing.T) {
+	t.Parallel()
 	stored := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
@@ -78,6 +79,7 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 		Refused:      []mailrules.RefusalReservation{{Seq: 45, Notice: notice}, {Seq: 60, Notice: notice}},
 		Late:         []mailrules.LateCopy{{Position: gone(37, 897), GivenAt: 1798525300004}, {Position: present(43, 71), GivenAt: 1798525300005}},
 		GivenAgain:   &mailrules.ReplayStretch{Session: "ses_a", MailboxID: "m-1", Next: 20, To: 30, Since: 1798500000000, GivenAt: 1798525300006},
+		LastGivenAt:  1798525300007,
 		NotedLost:    []mailrules.NumberRange{{From: 41, To: 42}, {From: 50, To: 55}},
 		MustAsk:      []mailrules.CopyQuestion{{Seq: 46, Since: 1798525300002}, {Seq: 61, Since: 1798525300003}},
 		Withheld:     []mailrules.NumberRange{{From: 44, To: 44}, {From: 47, To: 49}},
@@ -115,7 +117,7 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 		"maybe_up_to": `{"mailbox_id":"m-2","seq":45,"future":14}`,
 	}), recordText(t, stored))
 
-	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99)}
+	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99), LastGivenAt: 1798525300007}
 	require.NoError(t, forms.PutNumbers(&stored, empty))
 	require.JSONEq(t, with(t, fullRecord, fields{
 		"mailbox_id": `"m-2"`, "place": `{"seq":48,"log_seq":99,"future":1}`, "gaps": ``, "passed_unseen": ``, "refused": ``, "withheld": ``, "noted_lost": ``,
@@ -162,6 +164,7 @@ func TestARefusalThatIsToldNeedsNoSecondWrite(t *testing.T) {
 }
 
 func TestANumberKeepsTheLogUnderWhichItCounts(t *testing.T) {
+	t.Parallel()
 	stored := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
@@ -179,6 +182,7 @@ func TestANumberKeepsTheLogUnderWhichItCounts(t *testing.T) {
 }
 
 func TestARecordWithoutACopyHasNoNumbers(t *testing.T) {
+	t.Parallel()
 	const body = `{"v":1,"mailbox_id":"m-1","log_id":"log-a.1","records_id":"records-a","fanout_id":"fanout-a","place":{"seq":0,"log_seq":0}}`
 	stored := record(t, body)
 	numbers, err := forms.Numbers("ses_a", stored)
@@ -219,9 +223,16 @@ func TestANameLeavesTheRecordByTheRuleOfTwoLooks(t *testing.T) {
 	says(`["ses_c","ses_d","ses_f"]`, `{"since":1798525360010,"at":[0]}`)
 	forms.PutUnfinished(&stored, []string{"ses_c"})
 	says(`["ses_c","ses_d","ses_f"]`, "")
+
+	require.True(t, forms.LeaveUnfinished(&stored, map[string]bool{"ses_f": true}, first))
+	forms.DropUnfinished(&stored, []string{"ses_z"})
+	says(`["ses_c","ses_d","ses_f"]`, `{"since":1798525300010,"at":[2]}`)
+	forms.DropUnfinished(&stored, []string{"ses_c"})
+	says(`["ses_d","ses_f"]`, "")
 }
 
 func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {
+	t.Parallel()
 	good := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", good)
 	require.NoError(t, err)
