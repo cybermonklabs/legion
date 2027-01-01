@@ -9,6 +9,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -287,20 +288,28 @@ func (s *searchPhraseScale) holdsPhrase(words []searchPhraseWord) bool {
 	})
 }
 
+// weigh shares a row's lexemes among the processors. Each phrase hangs on one lexeme, so no two of them
+// count the same phrase.
 func (s *searchPhraseScale) weigh(vector pgtype.TSVector) {
 	laid := s.lay(vector)
-	for _, lexeme := range laid {
-		for _, at := range s.byRarest[lexeme] {
-			phrase := &s.phrases[at]
-			if slices.ContainsFunc(phrase.words, func(word searchPhraseWord) bool { return !s.here[word.lexeme] }) {
-				continue
+	var wg sync.WaitGroup
+	for first := range min(runtime.GOMAXPROCS(0), len(laid)) {
+		wg.Go(func() {
+			for i := first; i < len(laid); i += runtime.GOMAXPROCS(0) {
+				for _, at := range s.byRarest[laid[i]] {
+					phrase := &s.phrases[at]
+					if slices.ContainsFunc(phrase.words, func(word searchPhraseWord) bool { return !s.here[word.lexeme] }) {
+						continue
+					}
+					phrase.all++
+					if s.holdsPhrase(phrase.words) {
+						phrase.phrase++
+					}
+				}
 			}
-			phrase.all++
-			if s.holdsPhrase(phrase.words) {
-				phrase.phrase++
-			}
-		}
+		})
 	}
+	wg.Wait()
 	s.clear(laid)
 }
 
