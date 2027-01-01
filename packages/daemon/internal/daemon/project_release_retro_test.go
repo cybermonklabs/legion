@@ -64,17 +64,22 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	parked.Phase, parked.Status, parked.LingerUntil = phase.Verifying, "backlog", nil
 	halted := looked
 	halted.Key, halted.Tree, halted.Title, halted.Rank = "LEGION-218", "LEGION-218", "a stopped closed root whose production check look is open", "S"
+	haltedOpen := halted
+	haltedOpen.Key, haltedOpen.Tree, haltedOpen.Title, haltedOpen.Rank = "LEGION-219", "LEGION-219", "a stopped root still open whose production check look is open", "R"
+	haltedOpen.Status, haltedOpen.DispatchStatus = "in_progress", "in_progress"
 	putOutboxIssue(t, pool, records, lingering)
 	seeded := map[string]bool{}
-	for _, issue := range []record.Issue{looked, parked, halted} {
+	for _, issue := range []record.Issue{looked, parked, halted, haltedOpen} {
 		putOutboxIssue(t, pool, records, issue)
 		putProductionCheck(t, pool, records, openCheck(issue, "a1b2c3d4"))
 		seeded[issue.Key] = true
 	}
-	if _, err := pool.Exec(ctx, `update issues set stopped_by = $1 where key = $1`, halted.Key); err != nil {
-		t.Fatalf("stop %s: %v", halted.Key, err)
+	for _, issue := range []record.Issue{halted, haltedOpen} {
+		if _, err := pool.Exec(ctx, `update issues set stopped_by = $1 where key = $1`, issue.Key); err != nil {
+			t.Fatalf("stop %s: %v", issue.Key, err)
+		}
 	}
-	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree, looked.Tree, parked.Tree, halted.Tree} {
+	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree, looked.Tree, parked.Tree, halted.Tree, haltedOpen.Tree} {
 		openTree(t, pool, "LEGION", tree)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -86,7 +91,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 		second bool
 		starts bool
 	}{{issue: root, starts: true}, {issue: retro, starts: true}, {issue: closed}, {issue: queued}, {issue: member}, {issue: orphan},
-		{issue: looked, starts: true}, {issue: looked, second: true}, {issue: parked}, {issue: halted}} {
+		{issue: looked, starts: true}, {issue: looked, second: true}, {issue: parked}, {issue: halted, starts: true}, {issue: haltedOpen}} {
 		issue := stopped.issue
 		token, session, what := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key, issue.Title
 		if stopped.second {
