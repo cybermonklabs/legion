@@ -208,7 +208,7 @@ test("a refusal that is the first thing heard of a question still keeps a list r
   }
 });
 
-test("a first attempt refused while the read will try again already takes the copy away and keeps a list read begun before it from showing the question", async () => {
+test("a first attempt refused while the read will try again already keeps a list read begun before it from showing the question, and the copy goes when the read gives up", async () => {
   const client = newClient();
   const ask = openAsk();
   offerAskRead(client, readOf(ask), askReadsFrom(client), "list");
@@ -217,7 +217,7 @@ test("a first attempt refused while the read will try again already takes the co
   try {
     const listing = client.fetchInfiniteQuery(issueAskThreadsQuery("CORE-1"));
     await waitFor(() => expect(held.list).toHaveBeenCalledTimes(1));
-    void client
+    const reading = client
       .fetchQuery({
         ...askThreadQuery("ask-1"),
         queryFn: () => {
@@ -226,7 +226,7 @@ test("a first attempt refused while the read will try again already takes the co
           return attempt.promise;
         },
         retry: 1,
-        retryDelay: 5_000,
+        retryDelay: 1_000,
       })
       .catch(() => undefined);
     await waitFor(() => expect(attempts).toHaveLength(1));
@@ -236,14 +236,18 @@ test("a first attempt refused while the read will try again already takes the co
     await waitFor(() =>
       expect(client.getQueryState(askThreadQuery("ask-1").queryKey)?.fetchFailureCount).toBe(1)
     );
-    expect(dataOf(client), "the copy after the first refused attempt").toBeUndefined();
     held.answer(ask);
     expect(listedIds(await listing), "the late list").toEqual([]);
-    expect(dataOf(client)).toBeUndefined();
     expect(attempts, "the read has not tried again yet").toHaveLength(1);
+    await waitFor(() => expect(attempts).toHaveLength(2), { timeout: 3_000 });
+    await act(async () => {
+      attempts[1]?.reject(new ApiError(403, { error: "refused" }));
+      await reading;
+    });
+    expect(dataOf(client), "the copy after the read gives up").toBeUndefined();
+    expect(askReadPending(client, "ask-1")).toBe(false);
   } finally {
     held.list.mockRestore();
-    await client.cancelQueries();
   }
 });
 

@@ -92,8 +92,7 @@ function copiesIn(client: QueryClient): Copies {
       isMissingOrForbidden(event.action.error)
         ? event.action.error
         : undefined;
-    const refused = refusal !== undefined;
-    if (refused) {
+    if (refusal !== undefined) {
       copies.refusals.set(id, { at: performance.now(), error: refusal });
       const lookup = client.getQueryCache().find({ exact: true, queryKey: [ASK_LOOKUP, id] });
       if (lookup !== undefined && lookup.state.data !== undefined) {
@@ -115,7 +114,7 @@ function copiesIn(client: QueryClient): Copies {
     const { action } = event;
     if (action.type === "success" && action.manual !== true) {
       land(copies, id, event.query.state.data as AskRead | undefined);
-    } else if (refused) {
+    } else if (action.type === "error" && refusal !== undefined) {
       land(copies, id, undefined);
       event.query.setState({ data: undefined, dataUpdatedAt: 0 });
     }
