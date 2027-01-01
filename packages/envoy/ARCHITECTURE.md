@@ -2058,6 +2058,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It stores the projects whose issues claim a pull request that it is about, and two flags: whether no own word of a pull request names an issue, and whether some of those words are not read yet.
   A null flag means that the row is not filled.
   The server writes a pull request's stored row with an insert that turns into an update, and PostgreSQL stamps the proposed row first, so that stamp takes the keys of the stored row (`Upserted`).
+  The facts of the merge window are left out of this: their writers lock a facts row again after they wrote it, and the stamp would hold that row for key share, so the two would end as a deadlock.
 
 - A row that names an item which is not found takes a marker as its target, and no project's key can be one.
   `*` stands on a link whose source is not found (`refs`, `priority_tuples`, `graph_tuples`), and on an event that has no issue, document or project although its type is about one: such a row can name a hidden item, so it is for a reader who sees every project.

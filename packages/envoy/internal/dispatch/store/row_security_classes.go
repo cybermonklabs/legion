@@ -245,7 +245,8 @@ type RowSecurityParent struct {
 //
 // Upserted is the primary key, and the only unique key, of a table whose stored rows the server writes with an insert
 // that turns into an update. PostgreSQL stamps the new row before it finds the stored one, so the stamp takes the keys
-// of the stored row (storedKeysSQL).
+// of the stored row (storedKeysSQL), which it holds for key share. No writer of such a table may write a row and ask for
+// it for update afterwards: it would wait for an insert that waits for it.
 //
 // JudgedTriggers names each trigger, not one of the row security, that runs before an update of the keys alone, with the
 // reason why it changes no other column. A propagation compares the rows that such a trigger saw.
@@ -1005,7 +1006,7 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_link_reads":          {Class: RowSecurityBeside, Beside: pullRequestOf("number"), KeylessReason: "an issue write stores the row, and a stamp of it and a write of the pull request's head would each wait for the other's transaction"},
 	"pull_request_reviews":             {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"pull_request_window_checks":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
-	"pull_request_window_facts":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true, MeetsInOneRow: "a pull request has one row", Upserted: []string{"repo", "number"}},
+	"pull_request_window_facts":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true, MeetsInOneRow: "a pull request has one row"},
 	"pull_request_window_files":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"refs":                             {Class: RowSecurityLink, EveryProjectReader: true, EveryProjectWhen: referenceIsLink + " and " + referenceLostSource, NobodyWhen: "not (" + referenceIsLink + ") and " + referenceLostSource, Parents: itemNamed("from_kind", "from_id"), Owner: deploymentOwned, Targets: append(itemLinked("to_kind", "to_id"), secondProjectsOf(itemNamed("from_kind", "from_id"))...), EachTarget: true, Unkeyed: true, LockOrder: 9100, GenericPlanStamp: true, PlainStamp: true, MeetsInOneRow: "whoever writes several references of a source locks their targets first, and the rest is as for block_refs"},
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},

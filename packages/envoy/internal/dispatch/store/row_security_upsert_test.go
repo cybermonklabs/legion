@@ -15,19 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func upsertedRows() map[string]struct{ insert, where, update, changed, same string } {
+func upsertedRows() map[string]struct{ insert, where, update, changed string } {
 	head := func(number int) string { return fmt.Sprintf("'%040x'", number) }
-	return map[string]struct{ insert, where, update, changed, same string }{
+	return map[string]struct{ insert, where, update, changed string }{
 		"pull_request_heads": {
 			insert: `insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source)
 				values ('acme/free', 11, ` + head(11) + `, 'work', 'open', 'VISA-1', 'title_body') on conflict (repo, number) `,
 			where: "repo = 'acme/free' and number = 11", update: "state = excluded.state",
 			changed: "issue_key = excluded.issue_key, attribution_source = excluded.attribution_source",
-		},
-		"pull_request_window_facts": {
-			insert: `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/free', 11, ` + head(12) + `) on conflict (repo, number) `,
-			where:  "repo = 'acme/free' and number = 11", update: "updated_at = clock_timestamp()",
-			same: "its keys come from the primary key alone",
 		},
 		"ci_workflow_runs": {
 			insert: `insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub)
@@ -43,7 +38,6 @@ func openUpserted(t *testing.T) *Store {
 	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
 	storePullRequest(t, database, "acme/free", 12, "VISA-1", false)
 	head := fmt.Sprintf("%040x", 11)
-	changeRow(t, database, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/free', 11, $1)`, head)
 	changeRow(t, database, `insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub)
 		values (7, 1, 'acme/free', $1, now(), now(), 1, 1, 'first', true)`, head)
 	return database
@@ -103,10 +97,6 @@ func TestAnUpsertTakesTheKeysOfTheStoredRow(t *testing.T) {
 			}
 		}
 		changeRow(t, database, `drop trigger zzz_keep_proposed on `+name)
-		if row.changed == "" {
-			t.Logf("%s: no update changes what its keys come from, since %s", name, row.same)
-			continue
-		}
 		for _, stamps := range []bool{false, true} {
 			inRolledBack(t, database, func(tx pgx.Tx) {
 				if !stamps {
@@ -138,9 +128,9 @@ func TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut(t *testing.T) {
 	t.Parallel()
 	database := openUpserted(t)
 	ctx := testwait.Context(t)
-	row := upsertedRows()["pull_request_window_facts"]
+	row := upsertedRows()["ci_workflow_runs"]
 	var function string
-	if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.pull_request_window_facts_row_security_stamp()'::regprocedure)`).Scan(&function); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.ci_workflow_runs_row_security_stamp()'::regprocedure)`).Scan(&function); err != nil {
 		t.Fatal(err)
 	}
 	unlocked := strings.Replace(function, " for key share;", ";", 1)
@@ -148,13 +138,13 @@ func TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut(t *testing.T) {
 		t.Fatal("the stamp locks no stored row")
 	}
 	for _, control := range []struct{ name, function, want string }{
-		{"with the lock", function, "{VISA}"},
-		{"control: without the lock", unlocked, "{HIDE}"},
+		{"with the lock", function, "{HIDE}"},
+		{"control: without the lock", unlocked, "{VISA}"},
 	} {
 		changeRow(t, database, control.function)
-		changeRow(t, database, `delete from pull_request_window_facts where `+row.where)
+		changeRow(t, database, `delete from ci_workflow_runs where `+row.where)
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			ownTitle(t, tx, "acme/free", 11, "HIDE-1")
+			ownTitle(t, tx, "acme/free", 12, "VISA-1")
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -170,9 +160,9 @@ func TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut(t *testing.T) {
 			return tx
 		}
 		deleting, inserting := begin(), begin()
-		ownerExec(t, deleting, `delete from pull_request_window_facts where `+row.where)
-		ownTitle(t, deleting, "acme/free", 11, "VISA-1")
-		ownerExec(t, deleting, `select public.settle_pull_request_item_claim_marks('acme/free', 11)`)
+		ownerExec(t, deleting, `delete from ci_workflow_runs where `+row.where)
+		ownTitle(t, deleting, "acme/free", 12, "HIDE-1")
+		ownerExec(t, deleting, `select public.settle_pull_request_item_claim_marks('acme/free', 12)`)
 		inserted := make(chan error, 1)
 		go func() {
 			_, err := inserting.Exec(ctx, row.insert+"do update set "+row.update)
@@ -190,7 +180,7 @@ func TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut(t *testing.T) {
 		if err := inserting.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		contentWant(t, database, `select target_project_keys::text from pull_request_window_facts where `+row.where, control.want)
+		contentWant(t, database, `select target_project_keys::text from ci_workflow_runs where `+row.where, control.want)
 	}
 }
 
@@ -229,5 +219,5 @@ func TestTwoUpsertsOfOneRowWaitForEachOtherOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	requireRowSecurityExpectedKeys(t, database, []string{"ci_workflow_runs", "pull_request_heads", "pull_request_window_facts"})
+	requireRowSecurityExpectedKeys(t, database, []string{"ci_workflow_runs", "pull_request_heads"})
 }
