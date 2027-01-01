@@ -54,6 +54,7 @@ func (p *paneRuns) TurnEnded(context.Context, claim.Token, string, shimwire.Laun
 	return nil
 }
 
+func (p *paneRuns) CallLimits() shimwire.LauncherCallLimits                { return shimwire.LauncherCallLimits{} }
 func (p *paneRuns) ReportsLate(claim.Token, []shimwire.LauncherLateReport) {}
 
 func (p *paneRuns) AgentStateTold(token claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
