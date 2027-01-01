@@ -148,6 +148,10 @@ function offersActions(view: EditorView, range: TextRanges, defines: boolean): b
   return (access === "comment" || defines) && holdsText(view, range);
 }
 
+function setHidden(element: HTMLElement, hidden: boolean): void {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+
 function sameRange(left: MarkRange | null, right: MarkRange | null): boolean {
   return left?.from === right?.from && left?.to === right?.to;
 }
@@ -302,14 +306,17 @@ class ActionBarController {
     const range = selectedText(view.state);
     const quote = this.quoteButton === undefined ? undefined : documentQuoteRange(view.dom);
     const offersMarks = range !== null && offersActions(view, range, this.defines);
-    for (const button of this.editButtons) button.hidden = !offersMarks || access !== "edit";
-    if (this.commentButton) this.commentButton.hidden = !offersMarks || access === "read";
-    if (this.suggestButton) this.suggestButton.hidden ||= severalCells(view.state);
+    for (const button of this.editButtons) {
+      const offered = offersMarks && access === "edit";
+      setHidden(button, !offered || (button === this.suggestButton && severalCells(view.state)));
+    }
+    if (this.commentButton) setHidden(this.commentButton, !offersMarks || access === "read");
     if (this.quoteButton && this.quoteShortcut) {
-      this.quoteButton.hidden = quote === undefined;
-      this.quoteShortcut.hidden = view.editable;
+      setHidden(this.quoteButton, quote === undefined);
+      setHidden(this.quoteShortcut, view.editable);
       if (view.editable) this.quoteButton.removeAttribute("aria-keyshortcuts");
-      else this.quoteButton.setAttribute("aria-keyshortcuts", "q");
+      else if (!this.quoteButton.hasAttribute("aria-keyshortcuts"))
+        this.quoteButton.setAttribute("aria-keyshortcuts", "q");
     }
     this.cellsApart.keepOnlyFor(access === "comment" ? view.state.selection : null);
     if (!sameRange(getSelectionRange(view), this.definedRange)) this.definedRange = null;

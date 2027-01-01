@@ -3,6 +3,7 @@ import { createProofSchema } from "../src/proof-schema";
 import { documentQuoteRange } from "../src/quote-selection";
 import { AnchoredBlockView, portalSlot } from "../src/typed-block-views";
 import { withDomWindow } from "./dom-window";
+import { withMarksEditor } from "./marks-editor";
 import { withDomGlobals } from "./paste";
 
 const schema = createProofSchema();
@@ -31,6 +32,49 @@ function editorHolding(...blocks: HTMLElement[]): HTMLElement {
   document.body.append(editor);
   return editor;
 }
+
+test("a change of the selection writes the bar's buttons only where what the bar offers changes", async () => {
+  await withMarksEditor(
+    "The ledger waits.",
+    ({ view }) => {
+      const bar = view.dom.parentElement?.querySelector(".dispatch-action-bar");
+      const block = view.dom.querySelector("p");
+      if (bar == null || block === null) throw new Error("the editor drew no bar or no words");
+      const observer = new window.MutationObserver(() => {});
+      observer.observe(bar, {
+        attributeFilter: ["aria-keyshortcuts", "hidden"],
+        attributes: true,
+        subtree: true,
+      });
+      const written = (select: () => void = () => {}) => {
+        withDomGlobals(["Element"], () => {
+          select();
+          document.dispatchEvent(new window.Event("selectionchange"));
+        });
+        return observer.takeRecords().map(({ attributeName }) => attributeName);
+      };
+      const offersQuote = () =>
+        [...bar.querySelectorAll("button")].some(
+          (button) => !button.hidden && button.getAttribute("aria-keyshortcuts") === "q"
+        );
+
+      written();
+      expect(offersQuote()).toBe(false);
+      expect(written()).toEqual([]);
+
+      const selectTheWords = () => {
+        const range = document.createRange();
+        range.selectNodeContents(block);
+        document.getSelection()?.addRange(range);
+      };
+      expect(written(selectTheWords)).toEqual(["hidden"]);
+      expect(offersQuote()).toBe(true);
+      expect(written()).toEqual([]);
+      observer.disconnect();
+    },
+    { access: "read", onQuoteReply: () => {} }
+  );
+});
 
 test("the words of a thread drawn under a block are no quote of the document", async () => {
   await withDomWindow(() => {

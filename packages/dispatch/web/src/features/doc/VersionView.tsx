@@ -18,6 +18,7 @@ import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { documentSourceOf } from "../refs/text-references";
 import { useKeymap } from "../shell/keymap";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
@@ -210,7 +211,7 @@ export function VersionView({
   const blockId =
     keyScope === "document" && hash.startsWith("#b-") ? decodeBlockId(hash.slice(3)) : undefined;
   useEffect(() => {
-    if (editorHandle === undefined || blockId === undefined) return;
+    if (editorHandle === undefined || blockId === undefined || theReaderCameBack()) return;
     let found = editorHandle.focusBlock(blockId);
     return refocusWhenSettled(() => {
       if (editorHandle.focusBlock(blockId, { reveal: !found })) found = true;
