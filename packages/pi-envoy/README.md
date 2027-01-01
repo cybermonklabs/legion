@@ -125,3 +125,62 @@ The prepack and `bun run build` build `extensions/envoy.ts` and `src/ask-form-qu
 same flags, their whitespace minified (`--minify-whitespace`) and no source map: every identifier,
 function name and literal stays, so a stack trace from the plugin still names each function, but
 its line and column point into the minified `dist/envoy.js` or `dist/ask-form-question.js`. The Dispatch CLI's `dist/dispatch.js` is built unminified.
+
+## Turn admission socket
+
+When `AGENT_ADMISSION_SOCKET` names a path, the top-level session listens there on a Unix socket,
+mode `0600`, in a directory only its user can enter. A killed agent can leave its socket behind:
+when nothing answers on the path and it is a socket, the session replaces it. Without the variable
+nothing listens and nothing changes.
+
+A client connects, writes one line, `status\n`, `close\n` or `open\n`, and reads one JSON line:
+
+```json
+{"turn_running":false,"background_jobs":0,"earliest_wakeup":1800000000000,"mailbox_attached":true,"input_since_close":false}
+```
+
+- `turn_running`: a turn runs in any session of the actor, a subagent is running, or Envoy holds
+  work the host does not count yet: a relay frame taken and not settled, a card or typed turn
+  waiting to be written, an ask self-check, or a turn start waiting for `open`.
+- `background_jobs`: the host's running background jobs. The top-level session counts the jobs of
+  every agent on its job manager and a subagent its own; the answer is the larger of the two
+  counts, so it is more than 0 whenever any job runs.
+- `earliest_wakeup`: the earliest timer the host manages (`ctx.setTimeout`, `ctx.setInterval`) in
+  any live session, an idle subagent included, in Unix milliseconds, or `null`.
+- `mailbox_attached`: the listener accepted the registration at the relay's current epoch, and the
+  NATS connection is up. It is false after a refusal, after a disconnect, and while a registration
+  at a new epoch waits for its answer.
+- `input_since_close`: input reached a session after the latest `close`; false before any `close`
+  and again after each new one.
+
+Every answer carries exactly these five fields. When any of them cannot be read, the answer is
+`{"error":"status_unavailable"}` instead, never an idle status: the host has no
+`ctx.pendingWork()` or no agent list, a timer deadline is not a time, reading the host throws, a
+subagent session does not answer within 1.5 s or its host cannot say, or an idle subagent never
+reported. A `close` answered that way leaves admission as it was; `open` opens either way.
+
+`close` holds every turn Envoy would start until `open`:
+
+- The relay answers no frame that arrives after the close, neither `received` nor `done` nor
+  `nak`, and hands none to the host. Frames it took before the close may still settle. This covers
+  cards, person turns, controller requests and mail for subagents, which all come through the relay.
+- Card wakes, ask self-checks and their reminders, failure notices, subagent revivals and the
+  hand-back of a withdrawn card that would start a turn wait for `open`. Inert cards and notices,
+  which start no turn, are still handed.
+- Work that began before the close may finish starting its turn, and the status reports it busy.
+
+A frame the relay holds reaches its listener's reply deadline (3 s): the listener probes, the
+relay answers the probe, and the listener sends the frame again, and again at each later deadline
+while admission stays closed. Each copy waits in the relay. At `open` the relay takes the frames
+in the order they came: a copy joins the first as a second reply address, or, once the first is
+written, is found in the session's records and settled without a second card. The host gets each
+message once; the relay keeps one small copy per resend until `open`.
+
+`input_since_close` counts these inputs:
+
+- a relay frame that is not a copy of one the relay holds already, whether it waits for `open` or
+  goes to the host (cards, person turns, answers to asks, subagent mail);
+- the host's `input` event in any session: typed input, RPC prompts and extension input;
+- the start of a turn in any session, which also covers wakes, subagent results, IRC messages and
+  subagents Oh My Pi revives on its own.
+

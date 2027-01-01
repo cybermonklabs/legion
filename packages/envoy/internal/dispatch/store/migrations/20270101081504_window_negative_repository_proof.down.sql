@@ -1,0 +1,1 @@
+drop index concurrently if exists public.pull_request_window_negative_repository_proof;
