@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,15 +53,23 @@ func (f *AnswersFixture) CatchUpAnswers(t *testing.T) {
 	began := time.Now()
 	var polls, read, written, hidden int64
 	var passWork, checkWork time.Duration
+	var nextPass time.Time
+	var deferred int
 	limit, bounded := testwait.GiveUpAt(t)
 	passedWait := false
 	defer func() {
 		t.Logf("answer-load-catch-up passed=%t bounded=%t initial_slack_ns=%d",
 			passedWait, bounded, limit.Sub(began).Nanoseconds())
+		t.Logf("answer-margin-defer skipped_polls=%d", deferred)
 		t.Logf("answer-fixture-catch-up polls=%d read=%d written=%d hidden=%d pass_ns=%d check_ns=%d total_ns=%d",
 			polls, read, written, hidden, passWork.Nanoseconds(), checkWork.Nanoseconds(), time.Since(began).Nanoseconds())
 	}()
 	testwait.Until(t, "the answers catch-up pass to pass every published person's event", func() (struct{}, bool) {
+		now := time.Now()
+		if now.Before(nextPass) && (!bounded || now.Before(limit)) {
+			deferred++
+			return struct{}{}, false
+		}
 		polls++
 		started := time.Now()
 		pass, err := f.Database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL)
@@ -72,21 +83,26 @@ func (f *AnswersFixture) CatchUpAnswers(t *testing.T) {
 			hidden++
 		}
 		started = time.Now()
-		var passed bool
+		var oldest pgtype.Timestamptz
+		var databaseNow time.Time
 		if err := f.Database.Pool.QueryRow(t.Context(), `
-			select not exists (
-				select from event_delivery e
-				where e.actor->>'kind' = 'user' and e.type in `+model.PersonWordsEventTypesSQL+`
-				  and e.published_at is not null
-				  and not exists (
-					select from event_recipients_catch_up k where (k.published_at, k.event_id) >= (e.published_at, e.id)
-				  )
-			)
-		`).Scan(&passed); err != nil {
+			select min(e.published_at), clock_timestamp()
+			from event_delivery e
+			where e.actor->>'kind' = 'user' and e.type in `+model.PersonWordsEventTypesSQL+`
+			  and e.published_at is not null
+			  and not exists (
+				select from event_recipients_catch_up k where (k.published_at, k.event_id) >= (e.published_at, e.id)
+			  )
+		`).Scan(&oldest, &databaseNow); err != nil {
 			t.Fatalf("read whether the catch-up cursor passed every published person's event: %v", err)
 		}
 		checkWork += time.Since(started)
-		return struct{}{}, passed
+		nextPass = time.Time{}
+		if oldest.Valid && oldest.InfinityModifier == pgtype.Finite {
+			eligible := oldest.Time.Add(store.RecipientsCatchUpMargin + 2*time.Microsecond)
+			nextPass = started.Add(eligible.Sub(databaseNow))
+		}
+		return struct{}{}, !oldest.Valid
 	})
 	passedWait = true
 }
