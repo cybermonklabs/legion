@@ -100,7 +100,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
-	issuekit.MarkDependencyWrite(ctx)
 	var project string
 	var writer core.IssueWriter
 	var holder core.TaskPlanHolder

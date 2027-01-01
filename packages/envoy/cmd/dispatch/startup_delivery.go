@@ -54,7 +54,7 @@ func (state *startupState) startDelivery() {
 			state.exitBoot()
 		}
 		if repair != nil {
-			reconcile.WithCIRepair(repair, boot.CIRepairPassLimit)
+			reconcile.WithCIRepair(repair)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
 		runner.startJob(jobDeliveryReconcile, func() {
@@ -69,7 +69,6 @@ func (state *startupState) startDelivery() {
 		projections := delivery.NewProjectionTimer(state.met)
 		connectIntake := state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
 		var started []stopStep
-		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		if runner.allows(jobDeliveryIntakes) {
 			stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 				Connect:      connectIntake,
@@ -86,7 +85,6 @@ func (state *startupState) startDelivery() {
 				Projections:  projections,
 				Outcomes:     outcomes,
 			}, append(testHookIntakeOptions(boot, state.holds),
-				takeDeadline,
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
 				delivery.WithMetrics(state.met),
 			)...)
@@ -105,7 +103,7 @@ func (state *startupState) startDelivery() {
 		}
 		if runner.allows(jobLegionIntake) {
 			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
-			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers, takeDeadline)
+			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers, boot.takeOptions()...)
 			if err != nil {
 				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 				cancel()
