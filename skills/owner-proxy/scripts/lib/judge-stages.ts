@@ -3,7 +3,7 @@ import { hashVerdict } from "./entry.ts";
 import { asObject } from "./json.ts";
 
 export const REVISION_PROMPT =
-  "The first verdict is fixed. Use the same JSON fields. If the argument reveals a mandatory hold or a matching always_ask entry, return that hold and quote the triggering evidence. For any other change, describe the new fact in new_fact and put an exact contiguous excerpt from the argument supporting it in new_fact_span. In a revised question answer, selected may contain the exact labels of offered options.";
+  "The first verdict is fixed. Use the same JSON fields. When revising an act, preserve its review field. If the argument reveals a mandatory hold or a matching always_ask entry, return that hold and quote the triggering evidence. For any other change, describe the new fact in new_fact and put an exact contiguous excerpt from the argument supporting it in new_fact_span. In a revised question answer, selected may contain the exact labels of offered options.";
 
 export interface Evidence {
   link: string;
@@ -134,5 +134,9 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
     throw new Error("The late verifier did not return all three boolean assessments");
 
   if (!supported || !novel || !explains_revision) return { ...recorded, verdict: before };
-  return { ...recorded, verdict: revised.verdict, new_fact: fact, new_fact_span: span };
+  const verdict =
+    revised.verdict.review || !before.review
+      ? revised.verdict
+      : { ...revised.verdict, review: before.review };
+  return { ...recorded, verdict, new_fact: fact, new_fact_span: span };
 }

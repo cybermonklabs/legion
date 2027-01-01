@@ -3,9 +3,15 @@ import { lstat, open } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { asObject, field, stringField } from "./json.ts";
-import { DispatchRevisionMoved } from "./judge-files.ts";
+import { DispatchRevisionMoved, readJudgeFacts } from "./judge-files.ts";
+import { principlesApprovalReason } from "./judge-instructions.ts";
 import { describeDispatchItem, dispatchAskTarget } from "./judge-packet.ts";
-import { resumeJudge, startJudge } from "./judge-runtime.ts";
+import {
+  type JudgeLaunchResult,
+  type JudgePrelaunch,
+  resumeJudge,
+  startJudge,
+} from "./judge-runtime.ts";
 import type { JudgeReplayGuidance, JudgeSpecReplayPin } from "./judge-spec-guidance.ts";
 import { type JudgeWork, matchesWork, readWork } from "./judge-work.ts";
 import { openLedger } from "./ledger.ts";
@@ -74,6 +80,24 @@ async function readReplayGuidance(
   }
 }
 
+const holdPrinciplesApproval: JudgePrelaunch = async (job, config) => {
+  if (job.work.kind !== "approvals") return undefined;
+  const { item } = await readJudgeFacts(job);
+  if (item.kind !== "approvals") return undefined;
+  return principlesApprovalReason(
+    config,
+    job.work,
+    item.documents.map(({ artifact_id }) => artifact_id),
+    job.replayGuidance?.guidanceAt
+  );
+};
+
+function launchResult(result: JudgeLaunchResult) {
+  return "ownerWait" in result
+    ? { entry: result.ownerWait }
+    : { session: result.session, pid: result.pid };
+}
+
 async function startStandaloneJudge(ref: string, config: ProxyConfig, ledger: string) {
   const started = new Date().toISOString();
   for (let attempt = 1; ; attempt++) {
@@ -84,7 +108,9 @@ async function startStandaloneJudge(ref: string, config: ProxyConfig, ledger: st
         config,
         undefined,
         ledger,
-        started
+        started,
+        undefined,
+        holdPrinciplesApproval
       );
     } catch (error) {
       if (!(error instanceof DispatchRevisionMoved) || attempt === 3) throw error;
@@ -126,26 +152,24 @@ export async function judgeCommand<WorkItem>(
         (latest.type === "judging" || latest.type === "verdict_before") &&
         typeof latest.judge_session === "string"
       ) {
-        const dispatch = work.kind === "questions" || work.kind === "approvals";
-        const { session, pid } = await resumeJudge(
-          latest.judge_session,
-          config,
-          dispatch ? prepare : undefined
+        return launchResult(
+          await resumeJudge(latest.judge_session, config, prepare, holdPrinciplesApproval)
         );
-        return { session, pid };
       }
     }
     const replayGuidance =
       field(raw, "reason") === "resume" ? undefined : await readReplayGuidance(work, config);
-    const { session, pid } = await startJudge(
-      work,
-      config,
-      prepare,
-      undefined,
-      undefined,
-      replayGuidance
+    return launchResult(
+      await startJudge(
+        work,
+        config,
+        prepare,
+        undefined,
+        undefined,
+        replayGuidance,
+        holdPrinciplesApproval
+      )
     );
-    return { session, pid };
   }
   if (!values.item || !values.ledger) throw new Error("Use --work-json - or --item with --ledger");
   const { project } = dispatchAskTarget(values.item);
@@ -157,6 +181,7 @@ export async function judgeCommand<WorkItem>(
   }
   const ref = values.ledger;
   const result = await startStandaloneJudge(values.item, config, ref);
+  if ("ownerWait" in result) return { entry: result.ownerWait };
   await result.completion;
   const entry = (await openLedger(ref).readDays()).findLast(
     (record) => record.judge_session === result.session

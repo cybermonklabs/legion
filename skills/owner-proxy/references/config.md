@@ -24,7 +24,7 @@ kinds:
 | `kinds` | Set each of `approvals`, `questions`, `code_owner_reviews` and `deployments` to `off`, `shadow` or `decide`. These four keys have no default. |
 | `instructions` | Optional prose for the judge to apply to the item. |
 | `specs` | Maps project keys to lists of Dispatch document references. A list may name a document from another project. The judge uses the last approved version of each listed document. |
-| `principles` | Optional mapping with exactly one nonempty `path`, `document` or `text`. The judge reads it when the project has no approved Spec document. |
+| `principles` | Optional mapping with exactly one nonempty `path`, `document` or `text`. Use a file path, a Dispatch document reference or inline prose, respectively. The judge reads it when the project has no approved Spec document. |
 | `projects.<PROJECT>` | Optional overrides for `kinds`, `instructions` and `principles`. Missing fields inherit from the owner. A GitHub item uses the project whose Dispatch `default_repo` matches its repository. |
 | `github.orgs`, `github.teams` | Organizations and `organization/team` slugs that identify the review scope. Both default to an empty list. |
 | `github.deploy_repositories` | Repository names in `organization/repository` form. To name a custom preview artifact, use an entry with `repository` and `preview_artifact`. The list defaults to empty, and the artifact name defaults to `preview`. |

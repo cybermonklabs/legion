@@ -2,7 +2,7 @@ import type { SourceDelivery, SourceReadObservation } from "../kinds/registry.ts
 import type { SourceObservation, WakeSourceCheckpoints } from "./wake-checkpoint.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import { hasSourceReadFailure, type WakeReadObservations } from "./wake-read-observations.ts";
-import { namedSourceHistory, type NamedSourceHistory } from "./wake-source-progress.ts";
+import { type NamedSourceHistory, namedSourceHistory } from "./wake-source-progress.ts";
 import { stableRevision, type WakeState } from "./wake-state.ts";
 
 export interface NamedWakeRead {

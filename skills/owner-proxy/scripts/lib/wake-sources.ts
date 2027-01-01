@@ -5,9 +5,9 @@ import {
   type SourceObservation,
   type WakeSourceCheckpoints,
 } from "./wake-checkpoint.ts";
-import type { WakeReadObservations } from "./wake-read-observations.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { configuredDispatchDecide } from "./wake-grants.ts";
+import type { WakeReadObservations } from "./wake-read-observations.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
 import { scopedRead } from "./wake-source-inputs.ts";
 import { priorSourceRead, readPopulation } from "./wake-source-progress.ts";
@@ -17,8 +17,8 @@ import {
   collectRecoveredObservations,
   type SourceHistory,
   type SourceStatus,
-  summarizeSource,
   sourceStatusHealthy,
+  summarizeSource,
 } from "./wake-source-status.ts";
 import { type Discovery, lastOf, type WakeScope, type WakeState } from "./wake-state.ts";
 

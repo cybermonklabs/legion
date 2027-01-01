@@ -4,7 +4,12 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { field, parseModelReply, stringField } from "./json.ts";
 import type { LateJudgement, ProposedRevision } from "./judge-stages.ts";
-import { type LateVerdictContext, parseLateVerdict, UnrecognizedHold } from "./judge-verdict.ts";
+import {
+  InvalidJudgement,
+  type LateVerdictContext,
+  parseLateVerdict,
+  UnrecognizedHold,
+} from "./judge-verdict.ts";
 
 export { ATTRIBUTION, FIRST_PROMPT, parseVerdict } from "./judge-verdict.ts";
 
@@ -52,8 +57,8 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...reader?.env,
-    OMP_SESSION_STORAGE: "file",
     OWNER_PROXY_JUDGE_DIRECTORY: directory,
+    OMP_SESSION_STORAGE: "file",
   };
   delete env.OMP_SESSION_SQL_DSN_FILE;
   const stderr = openSync(join(directory, "omp.stderr"), "a", 0o600);
@@ -147,9 +152,17 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
         throw new Error(stringField(frame, "error") || "Oh My Pi refused the prompt");
       }
       if (type !== "prompt_result" || field(frame, "id") !== id) continue;
-      if (field(frame, "status") !== "completed" || !answer)
+      if (field(frame, "status") !== "completed")
         throw new Error("Judgement produced no completed response");
-      return parseModelReply(answer);
+      if (!answer) throw new InvalidJudgement("Judgement produced no completed response");
+      if (verification) return parseModelReply(answer);
+      try {
+        return parseModelReply(answer);
+      } catch (error) {
+        throw new InvalidJudgement(error instanceof Error ? error.message : String(error), {
+          cause: error,
+        });
+      }
     }
   }
   return {
@@ -173,13 +186,17 @@ export async function readRevisionJudgement(
   late: LateVerdictContext
 ): Promise<LateJudgement> {
   const unreadable = "The late judgement response was unreadable or incomplete";
+  const incomplete = "The late judgement response did not complete";
   let output: unknown;
   try {
     output = await prompt();
   } catch (error) {
-    const reason =
-      error instanceof SyntaxError ? unreadable : "The late judgement response did not complete";
-    throw new Error(reason, { cause: error });
+    const malformed =
+      error instanceof SyntaxError ||
+      (error instanceof InvalidJudgement && error.cause instanceof SyntaxError);
+    if (malformed || error instanceof InvalidJudgement)
+      throw new InvalidJudgement(malformed ? unreadable : incomplete, { cause: error });
+    throw new Error(incomplete, { cause: error });
   }
   try {
     const verdict = parseLateVerdict(output, alwaysAsk, late);
@@ -194,7 +211,7 @@ export async function readRevisionJudgement(
     return { verdict, new_fact: newFact, new_fact_span: newFactSpan };
   } catch (error) {
     if (error instanceof UnrecognizedHold) throw error;
-    throw new Error(unreadable, { cause: error });
+    throw new InvalidJudgement(unreadable, { cause: error });
   }
 }
 

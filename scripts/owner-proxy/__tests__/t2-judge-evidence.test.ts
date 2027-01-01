@@ -369,7 +369,8 @@ test.each([rootArchitecture.path, workerArchitecture.path])(
   async (changedPath) => {
     const directory = await mkdtemp(join(tmpdir(), "owner-proxy-architecture-"));
     try {
-      const baseline = await (editBaseline ??= prepareArchitectureEditBaseline());
+      editBaseline ??= prepareArchitectureEditBaseline();
+      const baseline = await editBaseline;
       const { config, repo, rootHead, componentHead, judged, originalRevision } = baseline;
       const checkout = join(directory, "checkout");
       const scope = { repository: { checkout, repo, cutoff: revisedAt } };
@@ -408,6 +409,7 @@ test.each([rootArchitecture.path, workerArchitecture.path])(
             ...process.env,
             OWNER_PROXY_READER_CHECKOUT: checkout,
             OWNER_PROXY_READER_CUT: revisedAt,
+            OWNER_PROXY_READER_REVISION: newHead,
             OWNER_PROXY_READER_OWNER: owner,
             OWNER_PROXY_JUDGE_DIRECTORY: directory,
             OWNER_PROXY_READER_INSTRUCTIONS: join(directory, "instructions.json"),
