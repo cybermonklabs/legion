@@ -722,7 +722,8 @@ func TestARefusalIsWrittenOnce(t *testing.T) {
 		rig.told.tell(refused)
 		rig.exec(t, `
 			create function die() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
-			create trigger die before update of published_at on event_delivery_state for each row execute function die();
+			create trigger die before update on event_delivery_state for each row
+				when (new.published_at is distinct from old.published_at) execute function die();
 		`)
 		rig.pass(t)
 		if publishedAt(t, rig.database, event.ID) != nil || len(undeliveredComments(t, rig.database)) != 1 {
