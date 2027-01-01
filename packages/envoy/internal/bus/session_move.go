@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -49,7 +48,7 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 	start = SessionConsumerStart{
 		Name: info.Name, CreatedAt: info.Created, StartSeq: floor + 1, Gap: floor+1 < state.firstSeq, StreamID: state.id,
 		AckFloor: floor, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: info.NumAckPending > 0,
-		HandedOut: handedOutBefore(info),
+		HandedOut: handedOutBefore(info), Steps: []SessionConsumerStep{foundStep(info)},
 	}.withPrior(info)
 	s.doubtEnd(ctx, sessionID, start, state)
 	start.Unsettled = s.unsettledEnd(sessionID)
@@ -79,13 +78,8 @@ func (s *SessionConsumers) filtersOf(sessionID string, subjects []string) ([]str
 }
 
 func covers(config jetstream.ConsumerConfig, filters []string) bool {
-	var stands [][]string
-	for _, filter := range append(slices.Clone(config.FilterSubjects), config.FilterSubject) {
-		stands = append(stands, strings.Split(filter, "."))
-	}
-	return !slices.ContainsFunc(filters, func(filter string) bool {
-		return !subjectCoveredByFilters(strings.Split(filter, "."), stands)
-	})
+	follows := filterCoverage(filterSubjectsOf(config))
+	return !slices.ContainsFunc(filters, func(filter string) bool { return !follows(filter) })
 }
 
 // NoteStart writes the start that only this process holds for the session's next consumer, kept or the one
