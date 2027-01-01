@@ -811,6 +811,10 @@ func TestAStateShowsItsNameOrItsNumber(t *testing.T) {
 	if got := StateRunning.String(); got != "RUNNING" {
 		t.Errorf("StateRunning is %q, want \"RUNNING\"", got)
 	}
+	wide := int64(1)<<32 | int64(StateRunning)
+	if got, want := State(wide).String(), fmt.Sprintf("State(%d)", wide); got != want {
+		t.Errorf("State(%d), whose low 32 bits are RUNNING's, is %q, want %q", wide, got, want)
+	}
 	a, err := toActor(&ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: space, Name: "infra-32-abcdefgh"},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: space, Name: issue},
