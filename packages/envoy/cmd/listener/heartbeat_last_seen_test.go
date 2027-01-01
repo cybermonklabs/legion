@@ -290,6 +290,51 @@ func lastSeenRowLaterKept(t *testing.T) {
 	}
 }
 
+// Each heartbeat that the unchanged path writes (registerUnchanged, session.PutAt) records the
+// session's last-seen time, as a full registration's write does: after three of them the record
+// in the last-seen bucket holds the server time of the newest registration write, not the time of
+// the registration that took the full path.
+func TestUnchangedHeartbeatsRecordTheLastSeenTimeOfTheirWrite(t *testing.T) {
+	t.Parallel()
+	c := newClockedCase(t, testnats.URL(t))
+	seen, sessionRows := openLastSeenBucket(t)
+	c.a.harness.sessions.SetLastSeenBucket(seen)
+	s := newCauseSession(t, "last_seen_unchanged", "notifications.team.last-seen")
+	written := func() int64 {
+		t.Helper()
+		entry, err := sessionRows.Get(s.id)
+		if err != nil {
+			t.Fatalf("read the registration of %s: %v", s.id, err)
+		}
+		return entry.Created().UnixMilli()
+	}
+	recorded := func() int64 {
+		t.Helper()
+		entry, err := seen.Get(bus.LastSeenKey(s.id))
+		if err != nil {
+			t.Fatalf("read the last-seen record of %s: %v", s.id, err)
+		}
+		var record struct {
+			At int64 `json:"at"`
+		}
+		if err := json.Unmarshal(entry.Value(), &record); err != nil {
+			t.Fatalf("decode the last-seen record of %s: %v: %s", s.id, err, entry.Value())
+		}
+		return record.At
+	}
+	c.keep(t, s)
+	before := recorded()
+	c.heartbeats(t, s, 3, contracts.SessionHeartbeat, "three unchanged heartbeats")
+	last := written()
+	if last <= before {
+		t.Fatalf("UNKNOWN: the heartbeats' newest write at %d is not after the record %d they found, so a record that did not move reads as one that did", last, before)
+	}
+	if at := recorded(); at != last {
+		t.Fatalf("after three unchanged heartbeats the last-seen record of %s holds %d, %s behind the newest registration write at %d (the record before them held %d)",
+			s.id, at, time.Duration(last-at)*time.Millisecond, last, before)
+	}
+}
+
 func TestTheFirstRegistrationPastTheRefreshAgeWritesTheRow(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.refresh-age"

@@ -850,20 +850,23 @@ func TestALedgersTakeOverAnswersTheForwardsTheAttemptItTookOverIntended(t *testi
 	kv := openTestBucket(t)
 	intended := Forward{Digest: "\x00\xff digest of the stopped pod's forward", Holder: "ses_target", MsgID: "event-1:agent.ses_target"}
 	ours := Forward{Digest: "digest of the take-over's forward", Holder: "ses_target", MsgID: "envoy.caller.key:agent.ses_target"}
-	for name, pods := range map[string]func(clock *testClock) (stopped, taker Ledger){
-		"memory": func(clock *testClock) (Ledger, Ledger) { memory := newTestMemory(clock); return memory, memory },
-		"kv": func(clock *testClock) (Ledger, Ledger) {
-			return newTestKV(kv, "boot-a", clock), newTestKV(kv, "boot-b", clock)
+	for name, pods := range map[string]func(clock *testClock) (stopped, taker, other Ledger){
+		"memory": func(clock *testClock) (Ledger, Ledger, Ledger) {
+			memory := newTestMemory(clock)
+			return memory, memory, memory
 		},
-		"joining": func(clock *testClock) (Ledger, Ledger) {
+		"kv": func(clock *testClock) (Ledger, Ledger, Ledger) {
+			return newTestKV(kv, "boot-a", clock), newTestKV(kv, "boot-b", clock), newTestKV(kv, "boot-c", newTestClock())
+		},
+		"joining": func(clock *testClock) (Ledger, Ledger, Ledger) {
 			joining := NewJoining(testTakeoverAfter)
 			joining.Join(newTestKV(kv, "boot-a", clock))
-			return joining, newTestKV(kv, "boot-b", clock)
+			return joining, newTestKV(kv, "boot-b", clock), newTestKV(kv, "boot-c", newTestClock())
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clock := newTestClock()
-			stopped, taker := pods(clock)
+			stopped, taker, other := pods(clock)
 			key := "publish.in-doubt-" + name
 			if got := mustAttempt(t, stopped, key, "ses_target", Proceed, intended).InDoubt; len(got) != 0 {
 				t.Fatalf("a first attempt has %+v in doubt, want nothing", got)
@@ -876,16 +879,39 @@ func TestALedgersTakeOverAnswersTheForwardsTheAttemptItTookOverIntended(t *testi
 			if err := taker.Clear(over); err != nil {
 				t.Fatalf("Clear of the take-over: %v", err)
 			}
-			again := mustAttempt(t, taker, key, "ses_target", Proceed)
+			again := mustAttempt(t, other, key, "ses_target", Proceed)
 			if !slices.Equal(again.InDoubt, []Forward{intended, ours}) {
-				t.Fatalf("the attempt after a cleared take-over has %+v in doubt, want both intended forwards", again.InDoubt)
+				t.Fatalf("another boot's attempt at once after a cleared take-over has %+v in doubt, want both intended forwards", again.InDoubt)
 			}
-			if err := taker.Record(again); err != nil {
+			if err := other.Record(again); err != nil {
 				t.Fatalf("Record: %v", err)
 			}
 			clock.Advance(DeliveredAge + time.Second)
 			if got := mustAttempt(t, taker, key, "ses_target", Proceed).InDoubt; len(got) != 0 {
 				t.Fatalf("an attempt over a delivered record has %+v in doubt, want nothing", got)
+			}
+		})
+	}
+}
+
+func TestALedgersTakeOverKeepsTheLastForwardsIntended(t *testing.T) {
+	kv := openTestBucket(t)
+	for name, ledgerOn := range map[string]func(clock *testClock) Ledger{
+		"memory": func(clock *testClock) Ledger { return newTestMemory(clock) },
+		"kv":     func(clock *testClock) Ledger { return newTestKV(kv, "boot-a", clock) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			ledger := ledgerOn(clock)
+			key := "publish.many-intended-" + name
+			intended := make([]Forward, forwardsKept+2)
+			for i := range intended {
+				intended[i] = Forward{Digest: "digest " + string(rune('a'+i)), Holder: "ses_target", MsgID: "event-" + string(rune('a'+i)) + ":agent.ses_target"}
+				mustAttempt(t, ledger, key, "ses_target", Proceed, intended[i])
+				clock.Advance(testTakeoverAfter + time.Second)
+			}
+			if got, want := mustAttempt(t, ledger, key, "ses_target", Proceed).InDoubt, intended[len(intended)-forwardsKept:]; !slices.Equal(got, want) {
+				t.Fatalf("after %d take-overs the forwards in doubt are %+v, want the last %d intended: %+v", len(intended), got, forwardsKept, want)
 			}
 		})
 	}

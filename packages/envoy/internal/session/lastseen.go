@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,8 +58,8 @@ func (r *SessionRegistry) SetLastSeenBucket(kv bus.KeyValue) {
 //
 // Its read of the bucket waits no longer than ctx (bus.BoundedOn), so a caller answering a request
 // keeps its own budget: a bucket that does not answer costs that budget once, and every further
-// row of the same request reads an ended ctx and answers at once. A read ctx ended is a WARN and
-// no time, as an unreadable record is.
+// row of the same request finds ctx ended, reads nothing and answers no time at once. The read that
+// ctx's end stopped is a WARN and no time, as an unreadable record is; the rows after it log none.
 //
 // It takes only the shared lock and changes nothing: an expired entry the expiry timer has not
 // removed yet answers the lapsed session's record, which is what its removal leaves in place, so
@@ -77,6 +78,9 @@ func (r *SessionRegistry) LastSeen(ctx context.Context, sessionID string) int64 
 		return 0
 	}
 	if seen.Opened() {
+		if ctx.Err() != nil {
+			return 0
+		}
 		stored, err := readSeen(ctx, seen, sessionID)
 		if err != nil {
 			r.logger().Warn("session last-seen unavailable: its record in the last-seen bucket could not be read",
@@ -104,6 +108,8 @@ func (r *SessionRegistry) lastSeenUntilLocked(sessionID string, left time.Time) 
 	return until
 }
 
+const lastSeenRecordBudget = 2 * time.Second
+
 type seenRecord struct {
 	At int64 `json:"at"`
 }
@@ -114,7 +120,9 @@ type seenRecord struct {
 // bus.LastSeenKey only over an earlier time, at the revision of the record it read by key; when
 // the bucket refuses that revision (another write took it, or a copy behind answered the read) it
 // reads again, up to entryWriteLosses times, so a registration that stalled while a newer one
-// recorded never moves the time back. Each bucket call waits no longer than ctx (bus.BoundedOn).
+// recorded never moves the time back. Each bucket call waits no longer than ctx (bus.BoundedOn),
+// and all of them together no longer than lastSeenRecordBudget within it, so a bucket that does not
+// answer leaves the caller the rest of ctx for the reads it makes after the registration.
 // A failure logs a WARN and leaves the registration, which is written, as it is; a write that
 // ctx's end or its connection's loss abandoned may still land, at the revision it read alone. The
 // read back is by key, a direct get on the key's own subject, which the listener's grant allows; a
@@ -130,11 +138,13 @@ type seenRecord struct {
 // entry (rewriteStoredEntry: a gap mark, its clear, or a renewal) records none.
 func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessionID string, written uint64) {
 	r.mu.RLock()
-	seen := r.seen
+	seen, budget := r.seen, r.seenBudget
 	r.mu.RUnlock()
 	if !seen.Opened() {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(budget, lastSeenRecordBudget))
+	defer cancel()
 	stored, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
 	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && stored.Revision() < written {
 		stored, _, err = bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, sessionID) })

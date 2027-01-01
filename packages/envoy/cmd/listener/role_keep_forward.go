@@ -60,11 +60,33 @@ func forwardRecord(holder string, item, forward contracts.Envelope, sequence uin
 }
 
 func (f roleForward) intent() []dedupe.Forward {
+	return f.intentOf(f.forwarded(), f.msgID(contracts.LegacyAgentSubject(f.sessionID)))
+}
+
+func (f roleForward) intentOf(sent contracts.Envelope, msgID string) []dedupe.Forward {
 	if publisherNamesMessage(f.item) {
 		return nil
 	}
-	forwarded := f.forwarded()
-	return []dedupe.Forward{{Digest: forwardDigest(f.sessionID, f.item.SourceSession, forwarded.DedupeKey, forwarded), Holder: f.sessionID, MsgID: f.msgID(contracts.LegacyAgentSubject(f.sessionID))}}
+	return []dedupe.Forward{{Digest: forwardDigest(f.sessionID, f.item.SourceSession, sent.DedupeKey, sent), Holder: f.sessionID, MsgID: msgID}}
+}
+
+func keptIntent(stored bus.StoredMessage, role, holder string) []dedupe.Forward {
+	item, err := bus.ReadKeptCopy(stored, role)
+	if err != nil {
+		return nil
+	}
+	handed := roleForward{item: item, sessionID: holder}
+	forward := handed.forwarded()
+	forward.DedupeKey = keptForwardKey(stored, item, holder)
+	return handed.intentOf(forward, keptFirstMsgID(stored, handed, forward))
+}
+
+func keptFirstMsgID(stored bus.StoredMessage, handed roleForward, forward contracts.Envelope) string {
+	subject := contracts.LegacyAgentSubject(handed.sessionID)
+	if keptUnderCallersKey(stored, handed.item) {
+		return bus.KeyedMsgID(forward, subject)
+	}
+	return handed.msgID(subject)
 }
 
 func (f roleForward) storedAs(keep bus.Keep, sent contracts.Envelope, msgID string) string {
@@ -216,10 +238,7 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	kept.OriginDropped = originDropReport(cfg, originCopyDrain, kept.Origin)
 	named := publisherNamesMessage(handed.item)
 	byCallersKey := keptUnderCallersKey(stored, handed.item)
-	first := handed.msgID(subject)
-	if byCallersKey {
-		first = bus.KeyedMsgID(forward, subject)
-	}
+	first := keptFirstMsgID(stored, handed, forward)
 	sent, keep, msgID, recovered, duplicate := forward, kept, handed.storedAs(stored.Keep, forward, first), false, false
 	for {
 		if !recovered {

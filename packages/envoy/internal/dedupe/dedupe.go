@@ -44,7 +44,7 @@ const (
 	// settled yet and younger than the takeover age (its delivery may still be running), or the
 	// delivery kept it (Keep) less than AttemptedAge ago. The message is skipped and acked. An
 	// attempted record of this process that it holds no such attempt for (a clear that could not
-	// be written or kept forwards in doubt, a write whose reply was lost) is taken over, which is Proceed.
+	// be written, a write whose reply was lost) is taken over, which is Proceed.
 	InFlight
 	// Deferred: another process attempted the pair less than its takeover age ago and may still
 	// be delivering it. The durable lane retries the message once RetryIn has passed, when the
@@ -85,12 +85,13 @@ type Attempt struct {
 	pair     Key
 	key      string
 	revision uint64
+	intended []Forward
 }
 
 func (a Attempt) Clone() Attempt {
 	a.pair = Key{DedupeKey: strings.Clone(a.pair.DedupeKey), SessionID: strings.Clone(a.pair.SessionID)}
 	a.key = strings.Clone(a.key)
-	a.Forwards, a.InDoubt = cloneForwards(a.Forwards), cloneForwards(a.InDoubt)
+	a.Forwards, a.InDoubt, a.intended = cloneForwards(a.Forwards), cloneForwards(a.InDoubt), cloneForwards(a.intended)
 	return a
 }
 
@@ -109,7 +110,7 @@ func withIntended(intended []Forward, added ...Forward) []Forward {
 			intended = append(intended, forward)
 		}
 	}
-	return intended[:min(len(intended), forwardsKept)]
+	return intended[max(0, len(intended)-forwardsKept):]
 }
 
 // Ledger is the delivery ledger the listener's delivery paths ask before they forward a role-lane
