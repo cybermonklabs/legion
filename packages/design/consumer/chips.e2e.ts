@@ -219,7 +219,7 @@ for (const width of [390, 1440]) {
           const room = face.parentElement?.clientWidth ?? 0;
           const { height, width: across } = face.getBoundingClientRect();
           const { paddingLeft, paddingTop } = getComputedStyle(face);
-          const edge = getComputedStyle(face, "::before");
+          const edge = getComputedStyle(face, "::after");
           return {
             cut: words !== null && words.scrollWidth > words.clientWidth,
             edge: `${edge.borderTopWidth} ${edge.borderTopStyle}`,

@@ -55,9 +55,10 @@ const SHAPE = `${BOX} rounded-full border`;
 const ONE_LINE = "shrink-0 whitespace-nowrap";
 const WRAPPING = "min-w-0 text-left wrap-anywhere";
 const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
-const IN_LINE = `${BOX} relative rounded-xl px-2 py-1`;
+const IN_LINE =
+  "inline-grid max-w-full grid-cols-[minmax(0,1fr)] items-center rounded-xl px-2 py-1 *:col-start-1 *:row-start-1";
 const EDGE_WITHOUT_ROOM =
-  "before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] before:border before:[border-color:inherit] before:[border-style:inherit]";
+  "after:pointer-events-none after:col-start-1 after:row-start-1 after:-mx-2 after:-my-1 after:self-stretch after:rounded-[inherit] after:border after:[border-color:inherit] after:[border-style:inherit]";
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 
@@ -93,7 +94,7 @@ interface WordsProps {
 function Words({ label, title, value, wrap }: WordsProps) {
   const lines = value === undefined ? "min-w-0" : "flex min-w-0 items-center gap-1";
   return (
-    <span className={`relative ${wrap ? lines : "truncate"}`} title={title}>
+    <span className={wrap ? lines : "truncate"} title={title}>
       {wrap && value !== undefined ? <span className="shrink-0 font-normal">{label}</span> : label}
       {value === undefined ? null : (
         <>
@@ -125,7 +126,7 @@ export function ChipText({
   const look =
     size === "page"
       ? `${SHAPE} ${lookOf({ selected: undefined, size, tone, wrap })}`
-      : `${IN_LINE} ${EDGE_WITHOUT_ROOM} ${wrap ? WRAPPING : ONE_LINE} text-xs font-medium ${PAGE_STATED[tone]}`;
+      : `${IN_LINE} ${EDGE_WITHOUT_ROOM} ${wrap ? WRAPPING : `${ONE_LINE} text-center`} text-xs font-medium ${PAGE_STATED[tone]}`;
   return (
     <span {...usePaletteMark()} className={look}>
       <Words label={label} value={value} wrap={wrap} />
@@ -202,7 +203,7 @@ export function Chip({
       aria-description={press ?? props["aria-description"]}
       aria-disabled={held}
       aria-pressed={removable ? undefined : selected}
-      className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] ${SHAPE} cursor-pointer not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, smallOnPhone, tone, wrap })}`}
+      className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] ${SHAPE} *:relative cursor-pointer not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, smallOnPhone, tone, wrap })}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}
       onKeyDown={pressOnce(onKeyDown)}
