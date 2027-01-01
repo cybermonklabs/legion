@@ -5129,7 +5129,7 @@ mod tests {
         let env = [("PATH".to_owned(), "/usr/bin:/bin".into())];
         let line = format!("{{ {line}; }} >> said");
         let mut watched =
-            crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &env, &settings, false).unwrap();
+            crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &env, &settings, true).unwrap();
         watched.wait().unwrap();
         let said = std::fs::read_to_string(root.join("said")).unwrap().replace('\n', "");
         let gaps = watched.whole(&[]).gaps;
