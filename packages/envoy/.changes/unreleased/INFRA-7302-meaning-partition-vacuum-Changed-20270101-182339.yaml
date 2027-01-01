@@ -7,7 +7,8 @@ body: |-
   other and with the cost settings of an autovacuum. Until such a vacuum, a group of about 150 deleted vectors near one topic can hide that
   topic from a search by meaning. The pass freezes these partitions together with their indexes, no
   longer without them. Each vacuum writes the log line `dispatch: meaning graph vacuum`, in place of
-  `dispatch: HNSW freeze` where it freezes the partition.
+  `dispatch: HNSW freeze` where it freezes the partition. A search at a past time no longer waits for
+  the end of a running vacuum.
 time: 2027-01-01T18:23:39Z
 custom:
     Issue: INFRA-7302

@@ -7,7 +7,7 @@ import (
 )
 
 // OpenWriters reads the virtual transactions that the other clients of this database hold open now,
-// without those of an index build or a compaction step, which write no row (WritingClientBackend).
+// without those of an index build, a compaction step or a VACUUM, which write no row (WritingClientBackend).
 // A transaction whose session the activity view does not show counts as one of them. An empty
 // activity reads pg_stat_activity.
 func OpenWriters(ctx context.Context, q Queryer, activity string) ([]string, error) {
