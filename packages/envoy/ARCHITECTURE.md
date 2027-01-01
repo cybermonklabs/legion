@@ -1851,7 +1851,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
   A moved issue finds the pull requests that name each issue of the moved subtree in the item, the head and the delivery row, through one index of hashes on each table.
   A project with a new default repository marks the delivery rows of the old and the new one that have an issue and no head row: only whether their own words chose that issue depends on it.
-  The save of an issue, a link or a project waits for these searches, so each takes an index, and no function keeps a plan from the time when there were few items.
+  The save of an issue or a link waits for these searches, so each takes an index, and no function keeps a plan from the time when there were few items.
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
 
