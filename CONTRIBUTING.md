@@ -58,6 +58,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
   Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
   To rename or move one, add the new label beside the old one, then change the selector on `main`, then remove the old label.
+  A change of the first part of a split Go test between the names `<name>` and `<name>_shard_1` needs none of these steps: the selector takes either name for the same test.
+  `EXACT_TESTS` names the tests that must keep their name.
 
 - A change to `packages/envoy/internal/dispatch/statements`, which says what each kind of node and link is and holds the rules for a second one, selects the tests that give their names to those rules: `blockwire:blockwire_test`, `pmdoc:link_kinds_test`, `store:store_table_classes_test` and `toolspec:toolspec_test`, all below `packages/envoy/internal/dispatch`.
   A change to `packages/contracts/src/dispatch-tools`, where each command of `dispatch` is declared, selects `//packages/envoy-client:bun_test_dispatch`, which compares the declarations with the three commands that have none.
@@ -67,7 +69,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
   A repository rule's `.bzl` file can also name a file that only a build action reads, such as `bazel/images/merged-usr-layer.sh` in `bazel/images/debian.bzl`: such a file selects too many tests, never too few.
-  `GRAPH_GAPS` gives narrower rows for such files: the release pins in `packages/envoy/scripts/dispatch-build-pins.txt` select only the tests that read `//packages/envoy/scripts:dispatch_previous_release`, the release that they pin.
+  `GRAPH_GAPS` gives narrower rows for such files: the release pins in `packages/envoy/scripts/dispatch-build-pins.txt` select only the tests that read `//packages/envoy/scripts:dispatch_previous_release`, the older release that these tests compare with.
+  CI, `.github/scripts/train-medium.sh` and `bazel/full-suite.sh` take the newest published `legion-envoy` release whose commit is at least a day older than the tested one (`.github/actions/setup-bazel/day-old-release.sh`).
+  A CI job whose search for it fails, and any other run, take the release that the pins name.
   Each test that `DISPATCH_TEST_INPUTS` names for a tree must read that tree in the graph, each test that `GRAPH_FILE_READERS` names for a file must read that file, each test that `GRAPH_TESTS` names and each target that `GRAPH_GAPS` names must be in the graph, and a repository rule must read each file that `GRAPH_GAPS` names.
   Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
   `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` under the key of the commit's inputs of the graph and the commit, and then fails where a row does not hold.
@@ -138,7 +142,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
-  The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
+  The merge bot's GitHub tester pushes a group to `automation/merge-bot/<staging>/<n>`, where `ci` compares it with the `main` commit it is built on; the build-service prefix starts no workflow.
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.

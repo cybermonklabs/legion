@@ -202,6 +202,7 @@ type agentStateRow struct {
 	Roles        []string `json:"roles"`
 	Capabilities []string `json:"capabilities"`
 	State        string   `json:"state" enum:"live,unresponsive"`
+	FromRecord   bool     `json:"from_record,omitempty"`
 	LastSeen     *int64   `json:"last_seen"`
 }
 
@@ -256,7 +257,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		row := agentStateRow{
 			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
 			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: session.Roles,
-			Capabilities: session.Capabilities, State: session.State,
+			Capabilities: session.Capabilities, State: session.State, FromRecord: session.FromRecord,
 		}
 		if session.State != envoy.StateLive {
 			row.LastSeen = &session.LastSeen

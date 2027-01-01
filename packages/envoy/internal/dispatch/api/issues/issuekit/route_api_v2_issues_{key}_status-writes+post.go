@@ -1,6 +1,8 @@
 package issuekit
 
 import (
+	"slices"
+
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -10,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const writeIDsKey = "event_write_ids_pkey"
+var writeIDKeys = []string{"event_write_ids_pkey", "events_write_id"}
 
 func queueWriteID(ledger *docs.Ledger, writeID, key string) error {
 	return core.QueueExec(ledger, `
@@ -20,7 +22,7 @@ func queueWriteID(ledger *docs.Ledger, writeID, key string) error {
 
 func writeIDTaken(err error, writeID string) error {
 	state := store.ReadSQLState(err)
-	if state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == writeIDsKey {
+	if state.Is(pgerrcode.UniqueViolation) && slices.Contains(writeIDKeys, state.PgError().ConstraintName) {
 		return core.Errorf(apicode.WriteIDTaken, "write_id %s is carried by an event already, on this issue or another: "+
 			"Dispatch stores a UUID on at most one event, so this write wrote nothing", writeID)
 	}
