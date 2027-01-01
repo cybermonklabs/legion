@@ -504,15 +504,27 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 			return strings.Replace(reply.pattern, "{id}", reply.post(t, w.own.session), 1)
 		}, map[string]any{"attempt": 1, "body": "It can."}, reply.plant, reply.reasons)
 	}
-	accept, accepted := "POST /api/v1/messages/{id}/deliveries/{attempt}/accept", map[string]any{}
-	if version == "v2" {
-		accept, accepted = "PUT /api/v2/messages/{id}/deliveries/{attempt}/state", map[string]any{"state": "accepted"}
+	type acceptRoute struct {
+		route  string
+		target any
 	}
-	r.write(accept, own, func(t *testing.T, _ reasonReader) string {
-		id := w.posted(t, w.member, "/api/v1/agents/"+w.own.session+"/messages", map[string]any{"body": "Take this.", "delivery": "steer"}, "")
-		apitest.SeedExec(t, w.Rig.Database, "note a reason on a pending delivery", `update comment_deliveries set error = $2 where comment_id = $1::uuid`, id, reasonText)
-		return id
-	}, accepted, func(bool) []string { return []string{reasonLine(nil, w.own.session, "pending", reasonText, nil)} })
+	accepts, accepted := []acceptRoute{{"POST /api/v1/messages/{id}/deliveries/{attempt}/accept", nil}}, map[string]any{}
+	if version == "v2" {
+		accepts = []acceptRoute{
+			{"PUT /api/v2/messages/{id}/deliveries/{attempt}/state", nil},
+			{"PUT /api/v2/comments/{id}/deliveries/{attempt}/state", "session:" + w.own.session},
+		}
+		accepted["state"] = "accepted"
+	}
+	for _, accept := range accepts {
+		r.write(accept.route, own, func(t *testing.T, _ reasonReader) string {
+			id := w.posted(t, w.member, "/api/v1/agents/"+w.own.session+"/messages", map[string]any{"body": "Take this.", "delivery": "steer"}, "")
+			apitest.SeedExec(t, w.Rig.Database, "note a reason on a pending delivery", `update comment_deliveries set error = $2 where comment_id = $1::uuid`, id, reasonText)
+			return id
+		}, accepted, func(bool) []string {
+			return []string{reasonLine(accept.target, w.own.session, "pending", reasonText, nil)}
+		})
+	}
 
 	more(t, r, people, everyone)
 	r.check(t, version == "v2")

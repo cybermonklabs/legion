@@ -54,7 +54,7 @@ These tables decide who may read, as it stands now:
 - `item_person_mentions` decides which logins a limited member can see in the answer.
 
 - `graph_nodes` gives only a node's visibility (`refs.VisibleKind`, `refs.VisibleEnd`), because the store keeps no history of it.
-  For a direct message it also gives the parties and the writer, so that `access.DirectMessageClause` decides whether the caller may read it today.
+  For a direct message it also gives the parties and the writer, so that `access.DirectPostClause` decides whether the caller may read it today.
 
 These tables hold content, and a read at a cut uses only the rows that the cut allows:
 

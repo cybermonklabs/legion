@@ -167,7 +167,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       );
       const before = new Set(await sideQuestions());
 
-      await live.asPerson("POST", `/api/v1/asks/${ask.id}/rewrites`);
+      await live.asPerson("POST", `/api/v2/asks/${ask.id}/rewrites`);
 
       const question = await until("the Rewrite's side question to T", async () =>
         (await sideQuestions()).find((id) => !before.has(id))
