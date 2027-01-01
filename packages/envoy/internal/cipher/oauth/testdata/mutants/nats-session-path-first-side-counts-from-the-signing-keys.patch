@@ -14,6 +14,6 @@
  		return oauthwire.Introspection{}, err
  	}
 +	asked := p.validityNow()
- 	answer, authorizedAt, err := p.introspect(ctx, token, reader, read, asks)
+ 	answer, authorizedAt, err := p.introspect(ctx, token, reader, read)
  	if err != nil || !answer.Active {
  		return answer, err
