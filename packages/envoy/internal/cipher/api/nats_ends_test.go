@@ -10,8 +10,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 const (
@@ -28,6 +31,11 @@ func parseEndedAccount(text string) (identity.Account, bool, error) {
 func newEndsRig(t *testing.T) *holdRig {
 	t.Helper()
 	rig := newHoldRig(t)
+	enrollments, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: rig.pool}, Subjects: identities(t)}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.deps.Enroll = enrollments
 	rig.deps.NATSEnds = api.NATSEnds{Store: ends.Store{Pool: rig.pool, Schema: rig.deps.NATSHold.Store.Schema}, On: true, Account: parseEndedAccount}
 	rig.restart()
 	return rig
@@ -43,18 +51,26 @@ func (r *holdRig) requireNothingEnded(t *testing.T, when string) {
 func TestTheOperatorEndsAPodOrAnAccount(t *testing.T) {
 	t.Parallel()
 	rig := newEndsRig(t)
+	if _, err := rig.pool.Exec(t.Context(), `insert into oauth_pane_sessions (machine, session, jkt, generation, expires_at) values ($1, 'example-pane', 'example', 1, now() + interval '1 hour')`,
+		rig.deps.Enroll.Subjects.MachinePrincipal(endedMachine)); err != nil {
+		t.Fatal(err)
+	}
 	for i, row := range []struct {
 		name, field, sent, kind, record string
+		fields                          int
 	}{
-		{"a pod", "pod_uid", endedPodUID, "pod", endedPodUID},
-		{"a Google account", "account", "google:" + endedMachine, "service", endedMachine},
+		{"a pod", "pod_uid", endedPodUID, "pod", endedPodUID, 5},
+		{"a Google account", "account", "google:" + endedMachine, "service", endedMachine, 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{row.field: row.sent, "reason": "its token leaked"}).
 				require(t, "the end of "+row.name, http.StatusOK, "")
 			at, err := time.Parse(time.RFC3339Nano, got.str("ended_at"))
-			if err != nil || got.str(row.field) != row.record || got.num("cut") != int64(i+1) || len(got.fields) != 3 {
-				t.Fatalf("the end is answered %s, want %s %s, its time and the row %d", got.body, row.field, row.record, i+1)
+			if err != nil || got.str(row.field) != row.record || got.num("cut") != int64(i+1) || len(got.fields) != row.fields {
+				t.Fatalf("the end is answered %s, want %s %s, its time, the row %d and what it ended", got.body, row.field, row.record, i+1)
+			}
+			if got.num("machine_logins_ended") != 0 || got.num("enrollments_ended") != 0 || row.field == "account" && string(got.fields["panes_that_go_on"]) != `["example-pane"]` {
+				t.Errorf("the end is answered %s, want no login, no enrollment and the pane of the account", got.body)
 			}
 			if stored := rig.count(`select count(*) from nats_ended where kind = $1 and record = $2 and ended_at = $3 and reason = 'its token leaked' and ended_by = $4`,
 				row.kind, row.record, at, holdOperatorAccount); stored != 1 {
@@ -194,7 +210,7 @@ func TestAMoversEndedAccountNeedsATokenMadeSince(t *testing.T) {
 	path("since").require(t, "a token made since", http.StatusOK, "")
 }
 
-func TestAnEndThatCannotBeStoredIsNoEnd(t *testing.T) {
+func TestAnEndThatTheLoginCannotStoreLeavesNothingThere(t *testing.T) {
 	t.Parallel()
 	rig := newEndsRig(t)
 	if _, err := rig.pool.Exec(context.Background(), `alter table nats_cuts rename to away_nats_cuts`); err != nil {
