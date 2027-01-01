@@ -15,3 +15,5 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 - See [The Dispatch server](../../ARCHITECTURE.md#the-dispatch-server) for route and schema changes during rolling releases.
 
 - A deployment can run an older build than `main`, so a pull request whose behaviour needs a deployed server says so in its body.
+
+- The cleanup rules in [Clean up as you change](../../../dispatch/AGENTS.md#clean-up-as-you-change) cover this server too.
