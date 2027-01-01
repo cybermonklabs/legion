@@ -169,6 +169,66 @@ test("tree-crumbs-keys: with eight levels above the node the way back keeps one 
   }
 });
 
+async function zoomTo(page: Page, id: string, words: string): Promise<void> {
+  const row = page.getByTestId("tree-tab").locator(`[data-tree-row="comment/${id}"]`);
+  await expect(row).toBeVisible();
+  await row.focus();
+  await page.keyboard.press(".");
+  await expect(
+    page
+      .getByRole("navigation", { name: "Where this zoom stands" })
+      .locator("[data-tree-crumb-here]")
+  ).toHaveText(words);
+}
+
+// SLOW(>=2s): a chain of five posts, three widths and two zooms by key each.
+test("tree-crumbs-boundary: zoomed by key, a node with three levels above it shows all three and no ellipsis; a node with four levels above it shows the first post, an ellipsis and the two nearest levels, and the ellipsis shows the one level in between, at 1440, 800 and 390 px", async ({
+  page,
+}) => {
+  const key = (await createIssue({ project: PROJECT, title: "Three and four levels above" })).key;
+  const ids = await chain(key, LEVELS.slice(0, 5));
+  const way = page.getByRole("navigation", { name: "Where this zoom stands" });
+  const between = way.locator("[data-tree-crumbs-between]");
+  for (const size of SIZES) {
+    await test.step(`${size.width} px`, async () => {
+      await page.setViewportSize(size);
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      await zoomTo(page, ids[3] ?? "", LEVELS[3]);
+      for (const index of [0, 1, 2]) {
+        await expect(
+          level(way, index),
+          `${size.width} px, three above: level ${index + 1}`
+        ).toBeVisible();
+      }
+      await expect(between, `${size.width} px: three levels above and an ellipsis`).toHaveCount(0);
+      await expectOneLine(way, size.width);
+
+      await way.getByRole("button", { exact: true, name: "Whole tree" }).click();
+      await expect(way).toHaveCount(0);
+      await zoomTo(page, ids[4] ?? "", LEVELS[4]);
+      await expect(level(way, 0), `${size.width} px, four above: the first post`).toBeVisible();
+      await expect(between, `${size.width} px: four levels above and no ellipsis`).toBeVisible();
+      await expect(between).toHaveAccessibleName("Show the 1 level in between");
+      await expect(level(way, 1), `${size.width} px, four above: level 2 is shown`).toHaveCount(0);
+      for (const index of [2, 3]) {
+        await expect(
+          level(way, index),
+          `${size.width} px, four above: level ${index + 1}`
+        ).toBeVisible();
+      }
+      await expectOneLine(way, size.width);
+      await between.click();
+      for (const index of [0, 1, 2, 3]) {
+        await expect(
+          level(way, index),
+          `${size.width} px: level ${index + 1} after "…"`
+        ).toBeVisible();
+      }
+      await expect(between).toHaveCount(0);
+    });
+  }
+});
+
 const SHORT = ["ok", "+1", "a", "x", "Level five: a lapsed lease moves on.", "The node."] as const;
 
 // SLOW(>=2s): a chain of six posts, two widths and a page load each.

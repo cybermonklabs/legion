@@ -1170,3 +1170,101 @@ test("tree-beside-still: a reply written beside a post stands at the post's leve
   expect(await drawnRows(page), "nothing moved on the reload").toEqual(replied);
   await expect(rowOf(page, reply)).toHaveAttribute("aria-level", level);
 });
+
+async function drawnWithLines(page: Page): Promise<readonly string[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll("[data-tree-row], [data-tree-line]")].map(
+      (each) => each.getAttribute("data-tree-row") ?? "line"
+    )
+  );
+}
+
+async function storedParentOf(key: string, words: string): Promise<string> {
+  const node = (await readNodes(key)).find(
+    (each) => each.kind === "comment" && each.text === words
+  );
+  if (node === undefined) return "not stored";
+  const parent = node.parent ?? null;
+  return parent === null || parent.kind === "issue" ? "the top" : `${parent.kind}/${parent.id}`;
+}
+
+for (const key of ["Enter", "Tab"] as const) {
+  // SLOW(>=2s): one page load, a reply stored below a session's open question, and a reload.
+  test(`tree-open-question-${key.toLowerCase()}: below a session's unanswered question under the reader's post, ${key === "Enter" ? "Enter on the post writes a reply at the post's level" : "Enter and then Tab write a reply one level under the post, beside the question and not under it"}; the server stores that parent, and after a reload the row stands in the same place and the server still holds that parent`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 800 });
+    const issue = await newIssue(`A reply below an open question, by ${key}`);
+    const top = `dispatch://${issue}`;
+    const own = await comment(issue, top, "The reader's post that the session asks about.");
+    const question = await ask(issue, `${top}/comment/${own}`, "Which disk keeps the log?");
+    const after = await comment(issue, top, "An unrelated post after the reader's post.");
+    const post = `comment/${own}`;
+    const rows = [post, `ask/${question}`, `comment/${after}`];
+    await page.goto(`/issues/${issue}/conversation?conversation=tree`);
+    await expect(rowOf(page, rows[2] ?? "")).toBeVisible();
+    expect(await drawnRows(page)).toEqual(rows);
+    const questionRow = rowOf(page, rows[1] ?? "");
+    const waiting = questionRow.locator("[data-tree-open-state]");
+    await expect(waiting, "the session's question is unanswered").toHaveAttribute(
+      "data-tree-open-state",
+      "unanswered"
+    );
+    const level = Number(await rowOf(page, post).getAttribute("aria-level"));
+    await expect(questionRow, "the question stands one level under the post").toHaveAttribute(
+      "aria-level",
+      String(level + 1)
+    );
+    const want =
+      key === "Enter" ? { level, parent: "the top" } : { level: level + 1, parent: post };
+
+    await rowOf(page, post).focus();
+    await page.keyboard.press("Enter");
+    const line = page.locator("[data-tree-line]");
+    await expect(line, "Enter on the post opened no row").toHaveCount(1);
+    await expect(line, "Enter on the post opens a row at the post's level").toHaveAttribute(
+      "aria-level",
+      String(level)
+    );
+    if (key === "Tab") {
+      await page.keyboard.press("Tab");
+      await expect(line, "Tab puts the row one level under the post").toHaveAttribute(
+        "aria-level",
+        String(level + 1)
+      );
+    }
+    expect(
+      await drawnWithLines(page),
+      "the open row stands below the question and above the unrelated post"
+    ).toEqual([rows[0], rows[1], "line", rows[2]]);
+    const words = `A reply below the open question, written with ${key}.`;
+    await page.keyboard.type(words);
+    await page.keyboard.press("Escape");
+    await expect(line).toHaveCount(0);
+    await expect
+      .poll(() => storedParentOf(issue, words), { message: "the parent the server stored" })
+      .toBe(want.parent);
+    const stored = (await readNodes(issue)).find(
+      (each) => each.kind === "comment" && each.text === words
+    );
+    const reply = `comment/${stored?.id}`;
+    const stands = [rows[0], rows[1], reply, rows[2]];
+    await expect(rowOf(page, reply)).toHaveAttribute("aria-level", String(want.level));
+    expect(await drawnRows(page), "the saved row stands where it was written").toEqual(stands);
+
+    await page.reload();
+    await expect(rowOf(page, reply)).toBeVisible();
+    expect(await drawnRows(page), "nothing moved on the reload").toEqual(stands);
+    await expect(rowOf(page, reply), "the row's level after the reload").toHaveAttribute(
+      "aria-level",
+      String(want.level)
+    );
+    await expect(waiting, "the question is still unanswered").toHaveAttribute(
+      "data-tree-open-state",
+      "unanswered"
+    );
+    expect(await storedParentOf(issue, words), "the parent the server holds after the reload").toBe(
+      want.parent
+    );
+  });
+}
