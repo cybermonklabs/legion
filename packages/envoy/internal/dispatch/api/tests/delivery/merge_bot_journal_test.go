@@ -85,13 +85,13 @@ func TestMergeBotJournalAnswersOnlyTheRequestedRepositoryAndDay(t *testing.T) {
 		t.Fatalf("journal answer:\n%s\nwant:\n%s", response.Body.String(), want)
 	}
 	for _, q := range []string{"repo=ACME/Widgets&day=2026-12-07", "repo=ACME/Widgets&day=bad"} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?"+q, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?"+q, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
 	}
 	for _, tc := range []struct{ query, code string }{
 		{"repo=acme&day=2026-12-07", "INVALID_REPOSITORY"},
 		{"repo=acme/widgets&day=bad", "INVALID_QUERY"},
 	} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
 	}
 }
 
@@ -99,5 +99,5 @@ func TestMergeBotJournalIsFeatureOffWithoutRecords(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NoMergeBot: true})
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo=acme/widgets&day=2026-12-07", nil, "alice")
-	apitest.AssertRankRouteRefusal(t, response, http.StatusNotFound, "FEATURE_OFF")
+	apitest.RequireRefused(t, response, http.StatusNotFound, "FEATURE_OFF")
 }

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
-	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -35,9 +35,18 @@ func (s *Service) AnswerBy(c SessionCalls) { s.calls = c }
 // the patterns of mayFollow match. It is for before Run.
 func (s *Service) ReadOldBy(old chains.Old, mayFollow []string) {
 	s.calls = calls.New(calls.Settings{
-		Clock: s.clock, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(s.clock, slog.New(slog.DiscardHandler)), MayFollow: mayFollow, Found: s.found,
+		Clock: s.clock, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: mayFollow, Found: s.found,
 		Walker: &chains.Walker{Clock: s.clock, Old: old}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
 	})
+}
+
+// ListPrivateBy has the list of private projects asked for by c in place of the service's clock. It is for before Run, as
+// AnswerBy.
+func (s *Service) ListPrivateBy(c clock.Clock) { s.listClock = c }
+
+// PrivateList is the list of private projects by which a call goes now.
+func (s *Service) PrivateList(ctx context.Context) visible.PrivateList {
+	return s.private.List(ctx, s.standing().conns())
 }
 
 // EndsBy has left tell how long the answering connection has still to live, in place of the NATS server.

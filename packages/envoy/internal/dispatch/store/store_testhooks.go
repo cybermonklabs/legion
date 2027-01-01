@@ -213,23 +213,6 @@ func (h *storeHooks) beforeStepCommit(ctx context.Context, tx pgx.Tx) {
 // opened without it and in a Store literal.
 func (s *Store) IndexBuildBudget() time.Duration { return s.budget }
 
-type issueLastEventIDFillHooks struct {
-	afterBatch func(written int64)
-	afterEmpty func(remaining int64)
-}
-
-func (h issueLastEventIDFillHooks) afterWrite(written int64) {
-	if written > 0 && h.afterBatch != nil {
-		h.afterBatch(written)
-	}
-}
-
-func (h issueLastEventIDFillHooks) afterFullWait(remaining int64) {
-	if h.afterEmpty != nil {
-		h.afterEmpty(remaining)
-	}
-}
-
 type dbSamplerHooks struct {
 	loaded func()
 }
