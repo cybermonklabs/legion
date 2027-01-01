@@ -1,4 +1,4 @@
--- 20261231175222_outbox_first_reading.up.sql — an outbox row keeps the Dispatch reading of the issue
+-- 20270101045242_outbox_first_reading.up.sql — an outbox row keeps the Dispatch reading of the issue
 -- at which a person's handover was first attempted, so a retry can read Dispatch's events after it.
 --
 -- outbox.first_reading is the earliest sequence of the issue that an attempt of a person's handover
@@ -32,6 +32,6 @@
 --
 -- begin;
 -- alter table outbox drop column if exists first_reading;
--- delete from schema_version where version = 20261231175222;
+-- delete from schema_version where version = 20270101045242;
 -- commit;
 alter table outbox add column first_reading bigint;

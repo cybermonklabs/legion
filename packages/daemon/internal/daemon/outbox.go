@@ -1609,16 +1609,22 @@ func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow
 	if from < 1 || from >= read.LastSeq {
 		return 0, nil
 	}
-	var events []json.RawMessage
+	// The first event that shows the status settles the answer, so the read stops there and asks
+	// Dispatch for no later page of the range: a later page that Dispatch cannot answer cannot hold
+	// back a write that already landed.
+	var reached int64
 	if err := dispatch.EachEventBetween(ctx, r.dispatch, row.Issue, from, read.LastSeq, func(_ int64, event json.RawMessage) (bool, error) {
-		events = append(events, event)
-		return true, nil
+		seq, err := intake.StatusReachedBetween([]json.RawMessage{event}, from, read.LastSeq, status)
+		if err != nil {
+			return false, err
+		}
+		reached = seq
+		return reached == 0, nil
 	}); err != nil {
 		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt, up to %d: %v", row.Issue, from, read.LastSeq, err)
 	}
-	reached, err := intake.StatusReachedBetween(events, from, read.LastSeq, status)
-	if err != nil || reached == 0 {
-		return 0, err
+	if reached == 0 {
+		return 0, nil
 	}
 	return reached, r.landEarlierReadings(ctx, row, status, reached)
 }
@@ -1909,6 +1915,11 @@ func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload r
 
 func (r *outbox) personHandoverStands(ctx context.Context, row record.OutboxRow, status string, issue dispatch.Issue) (bool, error) {
 	if !issue.HandedOver {
+		// An earlier attempt that Dispatch took before the label went lands before the row finishes, so an
+		// approval read before that write cannot pass the gate before intake applies its event.
+		if _, err := r.earlierAttemptReached(ctx, row, status, issue); err != nil {
+			return false, err
+		}
 		r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
 		return false, nil
 	}
