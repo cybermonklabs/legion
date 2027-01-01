@@ -2613,12 +2613,12 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 
 // TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease prepares a previous release
 // as the replay does, below a candidate that adds a migration. The previous release's store
-// migrations differ from those this commit embeds: it holds one migration more, and another one's
-// statements differ. On the untouched and on the candidate-migrated schema, a stand-in test binary of
-// the store package prints the two variables that runReplayPackage gives it. migrationtest.LoadBase,
-// which the previous release's store tests call, reads the change base with exactly those values, with
+// migrations differ from those this commit embeds: it holds one migration more, and another one's SQL
+// text differs. On the untouched and on the candidate-migrated schema, a stand-in test binary of the
+// store package prints the two variables that runReplayPackage gives it. migrationtest.LoadBase, which
+// the previous release's store tests call, reads the change base with exactly those values, with
 // GITHUB_ACTIONS true as on the release runner, and finds each migration of the previous release, with
-// its statements, and not the candidate's.
+// its SQL text, and not the candidate's.
 func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
