@@ -232,6 +232,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		t.Fatalf("set %d of process 0's intake holds %v to lapse, want %d: a standby had taken one before process 0 exited",
 			lapsed.RowsAffected(), names, len(names))
 	}
+	time.Sleep(3 * time.Second)
 	lockers := make([]pgx.Tx, len(names))
 	for i, name := range names {
 		locker, err := database.Pool.Begin(ctx)
