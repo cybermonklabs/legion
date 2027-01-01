@@ -591,6 +591,11 @@ func drainedSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	writeSearchResultsCorpus(t, database, searchResultsEmbedder())
+	changed, err := database.Pool.Exec(t.Context(), `update artifacts set slug = 'ibex-notes-1-plant' where slug = 'ibex-notes-1'`)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("rename the fixture's oldest document for the fault: %d rows, %v", changed.RowsAffected(), err)
+	}
+	t.Log("renamed exactly one seeded oldest document")
 	fixture := readSearchResultsFixture(t, database)
 	apitest.DrainSearchItems(t, t.Context(), fixture.database)
 	return fixture
