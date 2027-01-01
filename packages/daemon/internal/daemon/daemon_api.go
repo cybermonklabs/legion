@@ -78,7 +78,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		if workflow.taskIssues == nil {
 			claimRegistered = workflow.prepareReport
 		} else {
-			wakeTaskIssue = workflow.wakeTaskIssue
+			wakeTaskIssue = func(ctx context.Context, issue string) error {
+				return workflow.wakeTaskIssue(ctx, issue, func() {})
+			}
 			taskRetryIssues, endStoppedTaskLaunch = st.TaskRetryIssues, st.EndStoppedTaskLaunch
 			reconcilesTaskIssue = workflow.taskIssues.reconciles
 		}
@@ -116,6 +118,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
+		state.childWaits = workflow.admission.SuppressImplicitChildWaits
 	}
 	var workerStream http.Handler
 	tlsEnabled := cfg.APITLSRequested()

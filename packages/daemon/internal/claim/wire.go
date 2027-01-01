@@ -88,6 +88,9 @@ type BootCaller struct {
 	BootToken string `json:"bootToken,omitempty"`
 }
 
+// RetroTaskPrefix starts the key of each retro that is a task in Dispatch.
+const RetroTaskPrefix = "generated/retro/"
+
 type TaskLaunch struct {
 	Issue   string `json:"issue"`
 	Task    string `json:"task"`
