@@ -31,6 +31,22 @@ describe("the broker's refusals as it writes them", () => {
     );
   });
 
+  const olderBroker: string[] = JSON.parse(
+    readFileSync(
+      join(import.meta.dir, "../../../envoy/internal/redact/testdata/older-broker-refusals.json"),
+      "utf8"
+    )
+  );
+  test("an older broker's refusals are read", () => {
+    expect(olderBroker.length).toBeGreaterThan(0);
+  });
+  test.each(olderBroker)("%p, from an older broker, prints whole", (description) => {
+    expect(isKnownBrokerRefusal(description, sent)).toBe(true);
+    expect(new BrokerRefusedError(400, "invalid_grant", description, "probe", sent).said).toBe(
+      description
+    );
+  });
+
   test.each(corpus.filter((text) => text.includes(sent.person) || text.includes(sent.session)))(
     "%p with a token in its slot is withheld",
     (description) => {

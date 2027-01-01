@@ -86,6 +86,7 @@ bun_test(
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
         "//packages/envoy/internal/redact:testdata/fixed-session-refusals.json",
+        "//packages/envoy/internal/redact:testdata/older-broker-refusals.json",
     ] + _WORKSPACE_DEPS,
 )
 

@@ -30,6 +30,7 @@ go_test(
     ],
     data = [
         "testdata/fixed-session-refusals.json",
+        "testdata/older-broker-refusals.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
     ],
     embed = [":redact"],
@@ -43,6 +44,9 @@ go_test(
 
 # keep
 exports_files(
-    ["testdata/fixed-session-refusals.json"],
+    [
+        "testdata/fixed-session-refusals.json",
+        "testdata/older-broker-refusals.json",
+    ],
     visibility = ["//packages/cipher-client:__pkg__"],
 )
