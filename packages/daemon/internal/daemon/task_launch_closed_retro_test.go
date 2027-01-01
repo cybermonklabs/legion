@@ -583,39 +583,56 @@ func TestARetroWhoseTurnStartsNothingLetsItsMachineGo(t *testing.T) {
 func TestAClosedIssuesRetroLeavesTheSessionOfAnotherModel(t *testing.T) {
 	t.Parallel()
 	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			p := newRetroRig(t, root)
-			p.dispatch.change(func() {
-				p.dispatch.snapshot.Attempts[0].Definition.Model = "a-provider/the-roles-model"
-				p.dispatch.refuse = func(report.Binding) error { return staleLaunch }
+		for when, begun := range map[string]bool{"": false, ", the cleanup of its tree begun before the session ends": true} {
+			t.Run(name+when, func(t *testing.T) {
+				t.Parallel()
+				p := newRetroRig(t, root)
+				p.dispatch.change(func() {
+					p.dispatch.snapshot.Attempts[0].Definition.Model = "a-provider/the-roles-model"
+					p.dispatch.refuse = func(report.Binding) error { return staleLaunch }
+				})
+				p.deliverSettled()
+				p.secondLaunchWaits()
+				worker, found, err := p.st.ReadClaim(p.ctx, p.launch().Claim)
+				if err != nil || !found {
+					t.Fatalf("read the retro's claim: found %t, %v", found, err)
+				}
+				worker.Session, worker.SessionFile, worker.Generation = "earlier-session", "/sessions/earlier-session.jsonl", 3
+				worker.SessionRun = supervise.SessionRun{Backend: runtime.BackendOmp, Role: worker.Role, WorkerModel: "a-provider/a-fallback"}
+				worker.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: worker.Token, Incarnation: "ended", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+				worker.ProcessEnded = supervise.EndedProcess{At: time.Now(), Generation: worker.Generation, Incarnation: "ended"}
+				if _, err := p.st.PutClaim(p.ctx, worker); err != nil {
+					t.Fatal(err)
+				}
+				p.restartFrom(worker)
+				p.dispatch.change(func() {
+					p.dispatch.refuse = func(report.Binding) error {
+						if begun {
+							return p.beginTreeCleanup(false)
+						}
+						return nil
+					}
+				})
+				asked := p.dispatch.asked()
+				p.closeReachesTheMachine()
+				p.takeTheVerifiedClose()
+				p.runTheClosesStops()
+				spawns, resumes, launch := len(p.rt.CallsOf("Spawn")), len(p.rt.CallsOf("Resume")), p.launch()
+				after, _, err := p.st.ReadClaim(p.ctx, launch.Claim)
+				if begun {
+					if err != nil || p.dispatch.asked() == asked || spawns != 0 || resumes != 0 || after.Session != worker.Session {
+						t.Fatalf("the cleanup of its tree began at one of %d confirmations, and the retro's claim has session %q after %d new and %d resumed processes (%v); want its session kept and no process",
+							p.dispatch.asked()-asked, after.Session, spawns, resumes, err)
+					}
+					return
+				}
+				if err != nil || spawns != 1 || resumes != 0 || after.State != supervise.StateLaunching || after.Session != "" ||
+					launch.Launch != 2 || launch.ProcessGeneration != after.Generation {
+					t.Fatalf("after the close the retro's claim is %s with session %q and its launch %+v, after %d new and %d resumed processes (%v); want launch 2 in one new session",
+						after.State, after.Session, launch, spawns, resumes, err)
+				}
 			})
-			p.deliverSettled()
-			p.secondLaunchWaits()
-			worker, found, err := p.st.ReadClaim(p.ctx, p.launch().Claim)
-			if err != nil || !found {
-				t.Fatalf("read the retro's claim: found %t, %v", found, err)
-			}
-			worker.Session, worker.SessionFile, worker.Generation = "earlier-session", "/sessions/earlier-session.jsonl", 3
-			worker.SessionRun = supervise.SessionRun{Backend: runtime.BackendOmp, Role: worker.Role, WorkerModel: "a-provider/a-fallback"}
-			worker.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: worker.Token, Incarnation: "ended", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
-			worker.ProcessEnded = supervise.EndedProcess{At: time.Now(), Generation: worker.Generation, Incarnation: "ended"}
-			if _, err := p.st.PutClaim(p.ctx, worker); err != nil {
-				t.Fatal(err)
-			}
-			p.restartFrom(worker)
-			p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
-			p.closeReachesTheMachine()
-			p.takeTheVerifiedClose()
-			p.runTheClosesStops()
-			spawns, resumes, launch := len(p.rt.CallsOf("Spawn")), len(p.rt.CallsOf("Resume")), p.launch()
-			after, _, err := p.st.ReadClaim(p.ctx, launch.Claim)
-			if err != nil || spawns != 1 || resumes != 0 || after.State != supervise.StateLaunching || after.Session != "" ||
-				launch.Launch != 2 || launch.ProcessGeneration != after.Generation {
-				t.Fatalf("after the close the retro's claim is %s with session %q and its launch %+v, after %d new and %d resumed processes (%v); want launch 2 in one new session",
-					after.State, after.Session, launch, spawns, resumes, err)
-			}
-		})
+		}
 	}
 }
 
