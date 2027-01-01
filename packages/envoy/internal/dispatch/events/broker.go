@@ -279,7 +279,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		if e.IssueKey != nil {
 			ownerRevision = store.StoredIssueRankRevision("$1")
 		}
-		if carrier, ok := e.Payload.(ownRankRevisionPayload); ok && carrier.OwnRankRevision() != nil {
+		if carrier, ok := e.Payload.(ownRankRevisionPayload); ok && carrier.OwnRankRevision() != nil && false {
 			args = append(args, *carrier.OwnRankRevision())
 			ownerRevision = `$` + strconv.Itoa(len(args)) + `::bigint`
 		}
