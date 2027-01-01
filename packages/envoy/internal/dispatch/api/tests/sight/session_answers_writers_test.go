@@ -267,15 +267,29 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 		rig.listener = newWritersListener(t, rig.session, apitest.AnswersOther)
 		envoyURL = rig.listener.url
 	}
+	started := time.Now()
+	var registration time.Duration
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
 		RecipientsAtCommit: !options.atSend,
+		Register: func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+			begin := time.Now()
+			served := api.RegisterForTest(mux, lifetime, deps)
+			registration += time.Since(begin)
+			return served
+		},
 	})
+	server := time.Since(started)
+	started = time.Now()
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
+	issueSetup := time.Since(started)
+	started = time.Now()
 	rig.AnswersFixture = &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, Title: title}
 	rig.document = issue.PrimaryArtifactID
 	rig.rebase(t)
+	t.Logf("answer-fixture-setup server_ns=%d register_ns=%d issue_ns=%d first_reads_ns=%d", server.Nanoseconds(),
+		registration.Nanoseconds(), issueSetup.Nanoseconds(), time.Since(started).Nanoseconds())
 	return rig
 }
 
@@ -679,6 +693,9 @@ func (rig *writersRig) publishEveryEvent(t *testing.T, what string) {
 
 func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher outbox.Publisher, quiet bool, done func() (string, bool)) {
 	t.Helper()
+	started := time.Now()
+	var polls int
+	var polling time.Duration
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -689,10 +706,16 @@ func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher out
 		}).Run(ctx)
 	}()
 	defer func() {
+		stopping := time.Now()
 		cancel()
 		testwait.Receive(t, "the outbox to stop once cancelled", stopped)
+		t.Logf("answer-fixture-outbox polls=%d poll_ns=%d stop_ns=%d total_ns=%d",
+			polls, polling.Nanoseconds(), time.Since(stopping).Nanoseconds(), time.Since(started).Nanoseconds())
 	}()
 	testwait.Until(t, what, func() (string, bool) {
+		polls++
+		begin := time.Now()
+		defer func() { polling += time.Since(begin) }()
 		reading, finished := done()
 		if !quiet {
 			return reading, finished
