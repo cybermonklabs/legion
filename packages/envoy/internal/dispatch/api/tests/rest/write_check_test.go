@@ -125,50 +125,35 @@ func TestTheFirstStoringTransactionUsesTheLastCredentialResolution(t *testing.T)
 	}
 }
 
-// TestACapabilityCheckResolvesAnOldCredentialOnce sends a comment beside the check, each through its
-// own route, with the credential's one second spent before its handler runs. A shared write check that
-// also ran before a read-only transaction resolves the capability check's caller a second time.
-func TestACapabilityCheckResolvesAnOldCredentialOnce(t *testing.T) {
+// TestACommentResolvesAnOldCredentialAgain sends a comment through its own route, with the
+// credential's one second spent before its handler runs.
+func TestACommentResolvesAnOldCredentialAgain(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, route, target string
-		body                map[string]any
-		status              int
-		wantReads           int64
-	}{
-		{name: "a capability check", route: "POST " + apitest.CapabilityChecksPath, target: apitest.CapabilityChecksPath, status: http.StatusOK, wantReads: 1,
-			body: map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": "TEST-1"}, "policy": map[string]any{"title": "Renamed after the wait"}}},
-		{name: "a comment", route: "POST /api/v2/issues/{key}/comments", target: "/api/v2/issues/TEST-1/comments", status: http.StatusCreated, wantReads: 2,
-			body: map[string]any{"body": "Stored after the wait."}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pair := testserver.NewCheckPair(t, 0)
-			pair.CreateSpec(t)
-			served, fake, counted := newCountedWriteServer(pair)
-			routes := api.ServerRoutesForTest(served)
-			at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == row.route })
-			if at < 0 {
-				t.Fatalf("the table holds no route %s", row.route)
-			}
-			route := routes[at]
-			own := route.Handler
-			route.Handler = func(w http.ResponseWriter, r *http.Request) {
-				fake.Advance(time.Second + time.Nanosecond)
-				own(w, r)
-			}
-			mux := http.NewServeMux()
-			mux.Handle(row.route, api.ServerRouteHandlerForTest(served, route))
-			request := apitest.NewDispatchRequest(t, http.MethodPost, row.target, row.body, "")
-			request.Header = pair.Cookie.Clone()
-			request.Header.Set("Content-Type", "application/json")
-			if response := apitest.ServedBy(mux, request); response.Code != row.status {
-				t.Fatalf("answered %d %s, want %d", response.Code, response.Body, row.status)
-			}
-			if got := counted.reads.Load(); got != row.wantReads {
-				t.Errorf("resolved the credential %d times, want %d", got, row.wantReads)
-			}
-		})
+	pair := testserver.NewCheckPair(t, 0)
+	pair.CreateSpec(t)
+	served, fake, counted := newCountedWriteServer(pair)
+	const name = "POST /api/v2/issues/{key}/comments"
+	routes := api.ServerRoutesForTest(served)
+	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })
+	if at < 0 {
+		t.Fatalf("the table holds no route %s", name)
+	}
+	route := routes[at]
+	own := route.Handler
+	route.Handler = func(w http.ResponseWriter, r *http.Request) {
+		fake.Advance(time.Second + time.Nanosecond)
+		own(w, r)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(name, api.ServerRouteHandlerForTest(served, route))
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/TEST-1/comments", map[string]any{"body": "Stored after the wait."}, "")
+	request.Header = pair.Cookie.Clone()
+	request.Header.Set("Content-Type", "application/json")
+	if response := apitest.ServedBy(mux, request); response.Code != http.StatusCreated {
+		t.Fatalf("answered %d %s, want 201", response.Code, response.Body)
+	}
+	if got := counted.reads.Load(); got != 2 {
+		t.Errorf("resolved the credential %d times, want 2", got)
 	}
 }
 

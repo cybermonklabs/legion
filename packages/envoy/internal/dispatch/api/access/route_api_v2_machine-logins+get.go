@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/machine-logins", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/machine-logins"),
+		Method: http.MethodGet, Pattern: "/machine-logins", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn,
+		Read:  core.ReadNoHistory,
 		Description: "The machine logins the caller may revoke that can still reach a secret, from the secrets " +
 			"broker, newest first: every service's login, whoever approved it, the caller's own machines' and the " +
 			"caller's own pods', unexpired, or expired with a session still running. A person's pod login is " +
@@ -24,10 +25,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"kept the caller as a full member. Needs the person " +
 			"scope. " + BrokerPageText + ". " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listMachineLoginsV2,
-		Resource: "machine-logins", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "machine-logins", Kind: routing.KindCollection, Key: "{id}",
 		Query:       BrokerListV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.LauncherCredentialResp]{}, Refusals: BrokerRefusalAnswers(brokerMachineLoginsCall)},
 		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerMachineLoginsCall)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
