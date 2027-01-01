@@ -1536,7 +1536,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		return a.readmit(ctx, tx, stored, o, false)
 	}
 	decision, err := a.orphan(ctx, tx, stored, observation.Status, handed, workflow.TodoMoveClearsStop(stored, observation), observation.ClosedRootReopened)
-	if err != nil || decision == awaitsReopenedRoot {
+	if err != nil {
 		return err
 	}
 	if decision == isOrphan && !proven {
