@@ -27,11 +27,12 @@ With [two sets of NATS servers](#two-sets-of-nats-servers), each store stands on
 | `envoy_transfers` | Reads at each call the record of the session's move, which `envoy-admin` keeps |
 
 The listener gives the log its identity.
-`envoy-infra topology apply` gives `envoy_session_records`, `envoy_fanout` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
-On a deployment with one set of NATS servers, run it with `--set one`: without that flag it leaves `envoy_session_records` and `envoy_fanout` out.
-With two sets, `--set native` on the native servers makes these two, and a run without the flag on the others makes `envoy_private_projects`.
+`envoy-infra topology apply` gives `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_private_projects` and `envoy_transfers` theirs, so run it from this release or a later one before the mail is switched on.
+On a deployment with one set of NATS servers, run it with `--set one`: without that flag it leaves `ENVOY_MAILBOXES`, `envoy_session_records` and `envoy_fanout` out.
+With two sets, `--set native` on the native servers makes these three, and a run without the flag on the others makes `envoy_private_projects` and `envoy_transfers`.
+A run makes a store that the hub lacks only where `ENVOY_COPIED_BUCKET_REPAIR` says so.
+An `ENVOY_MAILBOXES` that stands without an identity gets one only from a run with `ENVOY_TOPOLOGY_HOLD=off`.
 Run no older one on that hub afterwards: it removes the identity, and with it what a recovery wrote beside it, and the mail stays shut until a newer one has run again.
-Nothing in this release makes `ENVOY_MAILBOXES` or `envoy_transfers`, or gives one of them an identity.
 A session that never moved is served while `envoy_transfers` is missing; one that a move has led here hears `unavailable` at each sign-in until its record can be read.
 
 While a store that a call needs is missing or cannot be read, the call is `unavailable`, and a heartbeat with mail hears `unknown`. The presences are written all the same, and the replica is ready.
@@ -55,6 +56,7 @@ So keep this order on each stack:
 
 4. Before the first real agent uses the service, give the log's servers the level that closes `notifications.envoy.list.>` to every login but `catchup-store`.
    With one set of servers, the level of step 1 closes these subjects too.
+   Only then have the topology Job add the lanes of the lists, the refusals and the notices to the log, with [`ENVOY_TOPOLOGY_ADD_LANES`](../../infra/docs/nats-hub.md#the-auth-service).
 
 5. Then look once, before that agent starts, that the log holds lists of test sessions alone.
    The stream info of `ENVOY_NOTIFICATIONS` with the subjects filter `notifications.envoy.list.>` names each list, and its subject ends with the session.

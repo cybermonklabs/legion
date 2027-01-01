@@ -50,7 +50,6 @@ func rowsINFRA8494() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
-			Global:    true,
 			Writer:    "the listener's merge-state reader (internal/mergestate)",
 			WriteRule: "one record per pull request, merge.<owner>.<repo>.pr<number>.state, and per topic that names none, merge_topic.<owner>.<repo>.pr<number>.state, holding its owed reads and what each session was told; a purge of its key removes a merged pull request's record, one closed for 60 days and a topic's whose interest ended",
 			Source:    "internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none; the byte limit is Sizing's, ⌈10 × 3,508,278 B ÷ 0.5⌉ = 70,165,560 B, so 67 MiB; not backed up, since the bucket fills itself again after a loss (dispatch://INFRA-9444/comment/f14b49aa-14a4-4748-815d-8aebd34e4823)",

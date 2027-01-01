@@ -916,6 +916,7 @@ var privateStreamSubjects = []string{
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
 	native.SessionListPrefix + ">",
+	native.DeadLetterPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -988,8 +989,9 @@ func IsTaskSubagentAgentTopic(topic string) bool {
 
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
-// wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane and a list
-// (native.SessionListPrefix), a session's own included, another project's controller notice lane, and
+// wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane, a list
+// (native.SessionListPrefix) and the record of a refused message (native.DeadLetterPrefix), a
+// session's own included, another project's controller notice lane, and
 // wildcards reaching any of them (notifications.>, notifications.*.<x>, notifications.envoy.>)
 // count. It permits an exact task-subagent subject that names this session as parent, with no
 // wildcard in either form. It also permits the session's agent subject, in either form
@@ -1540,11 +1542,14 @@ const (
 	// process that does not read CopiedBucketRepairEnvVar cannot tell, so the words say when it holds.
 	RepairBucketsCreate Repair = iota + 1
 	// RepairTopologyJob is the topology Job, which applies the topology table (topology.Declared):
-	// the repair of each row but the copied buckets and sessionListenerStores.
+	// the repair of each row but the copied buckets and ENVOY_NOTIFICATIONS.
 	RepairTopologyJob
-	// RepairSessionListener is a restart of the hub's session listener, envoy-nats-listener,
-	// which runs with StreamsOperatorMadeEnvVar unset and makes every other store at its start.
+	// RepairSessionListener is a restart of the hub's session listener, envoy-nats-listener, which
+	// makes a store outside the table at its start where it runs with StreamsOperatorMadeEnvVar unset.
 	RepairSessionListener
+	// RepairRecovery is a person's decision about a lost ENVOY_NOTIFICATIONS: whatever makes the stream
+	// makes it empty, which hides what the hub lost.
+	RepairRecovery
 )
 
 func (r Repair) String() string {
@@ -1552,30 +1557,24 @@ func (r Repair) String() string {
 	case RepairBucketsCreate:
 		return "`envoy-infra buckets create` makes it on a hub that has a static user to run it, and packages/envoy/infra/docs/buckets.md#missing-buckets-and-replica-counts names the repair of any other hub"
 	case RepairTopologyJob:
-		return "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
+		return "the topology Job makes it from its table where ENVOY_COPIED_BUCKET_REPAIR says so, and a change to the Job's pod template runs the Job again"
 	case RepairSessionListener:
 		return "restart the hub's session listener (envoy-nats-listener), whose start makes it"
+	case RepairRecovery:
+		return "where the hub has lost it, follow packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub; on a new hub, the start of its session listener (envoy-nats-listener) makes it, or a run of the topology Job with ENVOY_COPIED_BUCKET_REPAIR=create where that listener makes no store"
 	default:
 		return fmt.Sprintf("Repair(%d)", int(r))
 	}
 }
 
-// sessionListenerStores are the streams of the topology table whose missing-store message names the
-// session listener's restart, not the topology Job. That listener makes all three at its start, on a
-// hub with a topology Job or without one, and `envoy-infra topology apply` withholds the row of
-// ENVOY_NOTIFICATIONS while the hub lacks the stream.
-func sessionListenerStores() []string {
-	return []string{Stream, "KV_" + LegionAgentBucket, "KV_" + DPoPProofBucket}
-}
-
 // MissingStoreRepair is the repair of stream, a stream's name (KV_<bucket> for a bucket), when the
-// hub lacks it: the step that makes it.
+// hub lacks it: the step that makes it, or for ENVOY_NOTIFICATIONS the recovery that a person decides on.
 func MissingStoreRepair(stream string) Repair {
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok && slices.Contains(CopiedBuckets(), bucket) {
 		return RepairBucketsCreate
 	}
-	if slices.Contains(sessionListenerStores(), stream) {
-		return RepairSessionListener
+	if stream == Stream {
+		return RepairRecovery
 	}
 	for _, store := range topology.Declared() {
 		if store.Name() == stream {

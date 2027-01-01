@@ -53,7 +53,7 @@ func (c *cluster) applyTable(t testing.TB) {
 	rows := slices.DeleteFunc(topology.Declared(), func(row topology.Store) bool { return row.Reserved })
 	var changes []reconcile.Change
 	testwait.UntilPolling(t, poll, "the table's Apply", func() (string, bool) {
-		made, err := reconcile.Apply(ctx, conn, rows, reconcile.Options{})
+		made, err := reconcile.Apply(ctx, conn, rows, reconcile.Options{MakeMissing: true})
 		changes = append(changes, made...)
 		switch {
 		case err == nil:

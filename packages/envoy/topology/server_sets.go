@@ -2,6 +2,7 @@ package topology
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
@@ -17,6 +18,25 @@ const (
 	// NativeServers hold the mail and the records of the sessions on the native path, and those of their roles.
 	NativeServers
 )
+
+// The sets of servers that one command or one hub is for: one of the two, or both as one.
+const (
+	TodaySet  = "today"
+	NativeSet = "native"
+	OneSet    = "one"
+)
+
+// IsSet reports whether set is one of these names.
+func IsSet(set string) bool { return slices.Contains([]string{TodaySet, NativeSet, OneSet}, set) }
+
+// SetHolds reports whether stream stands on the servers of set.
+func SetHolds(set, stream string) (bool, error) {
+	if set == OneSet {
+		return true, nil
+	}
+	servers, err := ServersOf(stream)
+	return (servers == NativeServers) == (set == NativeSet), err
+}
 
 // ServersOf says on which servers a stream stands in a deployment with two sets. It is the one place that says so.
 // A stream that it doesn't name is an error, and its caller must not assume a side.

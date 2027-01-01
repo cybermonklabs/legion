@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const registrationsRefusedMetric = "envoy_registrations_refused_total"
@@ -108,6 +112,12 @@ func (c *registrationRefusals) writeJSON(w http.ResponseWriter, r *http.Request,
 
 func (c *registrationRefusals) writeStoreError(ctx context.Context, w http.ResponseWriter, r *http.Request, cause refusal.Cause, err error, status int) {
 	c.count(r, cause)
+	if errors.Is(err, bus.ErrStoreFull) {
+		// A deployed client that reads bus.StoreFullPrefix here tells its agent that no message reaches it,
+		// while the session's consumer may stand and deliver.
+		writeRetryableStoredError(w, fmt.Sprintf("%s: %s", busUnansweredPrefix, err), listenerwire.CodeStreamFull)
+		return
+	}
 	writeStoreError(ctx, w, err, status)
 }
 

@@ -142,7 +142,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
   A store that names no `envoy_stream_id` is refused.
-  The topology Job gives `envoy_session_records`, `envoy_private_projects` and `envoy_transfers` one when it makes the store, or when it finds the store without one.
+  The topology Job gives `envoy_session_records`, `envoy_fanout`, `envoy_private_projects` and `envoy_transfers` one when it makes the store, or when it finds the store without one.
   `ENVOY_MAILBOXES` gets one when it is made; where it stands without one, it gets one only under `ENVOY_TOPOLOGY_HOLD=off`, since the default hold leaves the stream as it is.
 
 - `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
@@ -3182,7 +3182,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The next step keeps it in both cases.
   It gives one only where the stream's leader says that the store holds none, and only once that leader has led for a minute; until then it reads again.
   A member that is behind can answer with the configuration from before the identity was given or replaced, and one that has just come back can lead before it knows what the cluster decided meanwhile.
-  For `envoy_private_projects` and `envoy_session_records` (`topology.Store.CarriesStreamID`) both conditions hold for every update, also where the store holds an identity.
+  For `envoy_private_projects`, `envoy_session_records` and `envoy_fanout` (`topology.Store.CarriesStreamID`) both conditions hold for every update, also where the store holds an identity.
   A recovery and this step never run on a stack at the same time: the update sends back the whole configuration that the step read, and JetStream takes no condition with it.
   The identity is always random, never derived from the store's name or creation time.
   A recovery gives a store a new identity in place, so a derived one could bring back the one from before the loss, and a reader would hear of no loss and pass over messages.

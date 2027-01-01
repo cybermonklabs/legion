@@ -1288,19 +1288,17 @@ func TestCatchupsRecordCapturesPassTheFamilyTable(t *testing.T) {
 	}
 }
 
-// At each step the verifier refuses a catch-up storage row that writes a session's mailbox, a
-// family whose one writer is fan-out, though natslayout.Declared takes the row, whose call lies in
-// the mailbox stream's own capture. Without the row it refuses nothing of that family.
+// At each step the verifier refuses a layout whose catch-up storage account can write a session's
+// mailbox, a family whose one writer is fan-out. natslayout.Declared makes no such layout, so the test
+// adds the crossing. Without it the verifier refuses nothing of that family.
 func TestCatchupWritesNoMailboxOfFanouts(t *testing.T) {
 	const call, family = "notifications.envoy.mailbox.session.s1", "notifications.envoy.mailbox.session.>"
-	for _, step := range []natslayout.Step{firstHold, containment} {
+	for step, holder := range map[natslayout.Step]string{firstHold: natslayout.JetStreamAccount, containment: natslayout.MailboxesAccount} {
 		t.Run(string(step), func(t *testing.T) {
-			check := func(calls ...natslayout.CatchupStorageCall) []Refusal {
-				l := declared(t, step, natslayout.Inputs{CatchupStorageCalls: calls})
-				return Check(InputFor(l, kindGrants(t, l)))
-			}
-			requireNoRefusal(t, check(), RuleClassification)
-			requireRefusal(t, check(natslayout.CatchupStorageCall{Call: call, Target: "ENVOY_MAILBOXES", Response: natslayout.ResponseSingleton}), RuleClassification, family)
+			l := declared(t, step, natslayout.Inputs{})
+			requireNoRefusal(t, Check(InputFor(l, kindGrants(t, l))), RuleClassification)
+			importService(t, &l, natslayout.CatchupStoreAccount, holder, call)
+			requireRefusal(t, Check(InputFor(l, kindGrants(t, l))), RuleClassification, family)
 		})
 	}
 }

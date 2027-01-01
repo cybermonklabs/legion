@@ -57,7 +57,7 @@ func TestApplyAndOpenAgreeOnTheMergeStateBucket(t *testing.T) {
 		url := cluster.Servers[0].URL()
 		conn := testnats.Connect(t, url)
 		t.Cleanup(conn.Close)
-		if _, err := reconcile.Apply(testwait.Context(t), conn, mergeStateRow(t), reconcile.Options{}); err != nil {
+		if _, err := reconcile.Apply(testwait.Context(t), conn, mergeStateRow(t), reconcile.Options{MakeMissing: true}); err != nil {
 			t.Fatalf("apply the row of %s: %v", mergeStateStream, err)
 		}
 		cluster.AwaitStream(t, mergeStateStream, "$KV."+bus.MergeStateBucket+".topology-settled")
@@ -78,7 +78,7 @@ func TestApplyAndOpenAgreeOnTheMergeStateBucket(t *testing.T) {
 		conn := testnats.Connect(t, url)
 		t.Cleanup(conn.Close)
 		row := mergeStateRow(t)
-		changes, err := reconcile.Apply(testwait.Context(t), conn, row, reconcile.Options{})
+		changes, err := reconcile.Apply(testwait.Context(t), conn, row, reconcile.Options{MakeMissing: true})
 		if err != nil {
 			t.Fatalf("apply the row of %s over the bucket Open made: %v", mergeStateStream, err)
 		}

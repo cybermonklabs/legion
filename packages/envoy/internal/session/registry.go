@@ -1148,8 +1148,30 @@ func confirmAbsent(ctx context.Context, api bus.JetStreamAPI, kv bus.KeyValue, k
 // readIndex makes, of a key that holds a record, the request that confirmAbsent makes of one that
 // holds none.
 func readIndex(ctx context.Context, api bus.JetStreamAPI, kv bus.KeyValue, key string) error {
-	_, err := bus.ListSubjects(ctx, api, "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key)
-	return err
+	for range 4 {
+		_, err := bus.ListSubjects(ctx, api, "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key)
+		if !errors.Is(err, bus.ErrNotFromLeader) && !errors.Is(err, bus.ErrOtherAnswer) {
+			return err
+		}
+	}
+	return bus.ErrNoLeaderAnswer
+}
+
+type causeUntold struct{ err error }
+
+func (causeUntold) Error() string {
+	return "the session's record could not be read from its stream's leader"
+}
+
+func (e causeUntold) Unwrap() error { return e.err }
+
+func untold(logger *slog.Logger, sessionID string, err error) error {
+	if err == nil || errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, bus.ErrRefused) {
+		return err
+	}
+	logger.Warn("session read failed for a caller who may not see every session; its answer names no cause",
+		slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	return causeUntold{err}
 }
 
 func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, priorUpdatedAt int64, revision uint64, sent bus.Sent) (written uint64, lost bool, err error) {
@@ -1981,10 +2003,18 @@ func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID
 
 // RefreshFromLeaderFor is RefreshFromLeader for a caller who may not see every session: shown says
 // which entries he may see. The leader gets the same two requests for a session he may not see and
-// for one with no entry, so that they do not tell him which it is.
+// for one with no entry, so that they do not tell him which it is. An entry stored between the two is
+// read again and judged as any other. The error names no subject, sequence or cause: the log does. A nil
+// shown refuses none, and then the error is RefreshFromLeader's.
 func (r *SessionRegistry) RefreshFromLeaderFor(ctx context.Context, sessionID string, shown func(SessionEntry) bool) (SessionEntry, error) {
 	entry, _, err := r.refreshFromLeader(ctx, sessionID, shown)
-	return entry, err
+	if errors.Is(err, bus.ErrSubjectExists) {
+		entry, _, err = r.refreshFromLeader(ctx, sessionID, shown)
+	}
+	if shown == nil {
+		return entry, err
+	}
+	return entry, untold(r.logger(), sessionID, err)
 }
 
 func (r *SessionRegistry) refreshFromLeader(ctx context.Context, sessionID string, shown func(SessionEntry) bool) (entry SessionEntry, absent bool, err error) {

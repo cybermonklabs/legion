@@ -34,6 +34,7 @@ func TestTopologyApplySelectedStoresPreservesExistingMessagesAndSkipsOtherStores
 	js, err := conn.JetStream()
 	require.NoError(t, err)
 	seedFile := writeFile(t, t.TempDir(), "runtime.seed", seed)
+	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "create")
 	ctx := testwait.Context(t)
 	call := func(word, names string) (int, string) {
 		var stderr bytes.Buffer

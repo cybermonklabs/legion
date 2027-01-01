@@ -61,7 +61,7 @@ func TestApplyLowersTheByteLimitOfAnEmptyStreamWhoseRowAllowsIt(t *testing.T) {
 					s.make(t, made)
 				}
 				s.fill(t, "ALLOWED", row.messages)
-				options := reconcile.Options{LowerEmpty: row.lowerEmpty}
+				options := reconcile.Options{MakeMissing: true, LowerEmpty: row.lowerEmpty}
 				wantOwed := map[changeKey]reconcile.Owing{{"OTHER", "", "max_bytes"}: reconcile.OwedSmaller}
 				var wantUpdates []string
 				if row.limit == held {
@@ -104,6 +104,44 @@ func TestApplyLowersTheByteLimitOfAnEmptyStreamWhoseRowAllowsIt(t *testing.T) {
 	}
 }
 
+// A member that is behind answers that the stream is empty while the stream's leader holds a message.
+func TestApplyLowersNoLimitOnTheWordOfAnotherMemberThanTheLeader(t *testing.T) {
+	t.Parallel()
+	s := startServer(t, 64<<20)
+	row := plainRow("ALLOWED", 4<<20)
+	row.LowersWhenEmpty = true
+	made := row.Config()
+	made.MaxBytes = 8 << 20
+	s.make(t, made)
+	s.fill(t, "ALLOWED", 1)
+	behind := true
+	sent := &sentRequests{Requester: requestFunc(func(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+		reply, err := s.api.RequestWithContext(ctx, subject, data)
+		if err != nil || !behind || subject != "$JS.API.STREAM.INFO.ALLOWED" {
+			return reply, err
+		}
+		behind = false
+		return changedAnswer(t, subject, reply, func(_ *testing.T, answer map[string]any) {
+			answer["cluster"] = map[string]any{"leader": "other", "replicas": []any{map[string]any{"name": "other"}}}
+			state := answer["state"].(map[string]any)
+			state["messages"], state["bytes"] = 0, 0
+		})
+	})}
+	options := reconcile.Options{LowerEmpty: true}
+	changes, err := reconcile.Apply(testwait.Context(t), sent, []topology.Store{row}, options)
+	if !reconcile.IsMomentary(err) || len(changes) > 0 {
+		t.Fatalf("on the word of a member that is behind, apply returned %v (%v), want no change and an error that asks for another run", changes, err)
+	}
+	changes, err = reconcile.Apply(testwait.Context(t), sent, []topology.Store{row}, options)
+	if want := map[changeKey]reconcile.Owing{{"ALLOWED", "", "max_bytes"}: reconcile.OwedSmaller}; err != nil || !maps.Equal(owings(changes), want) {
+		t.Fatalf("on the leader's word, apply returned %v (%v), want %v owed", changes, err, want)
+	}
+	if updates := sent.updates(); len(updates) > 0 {
+		t.Fatalf("apply sent the updates %v, want none", updates)
+	}
+	s.requireLimit(t, "ALLOWED", made.MaxBytes)
+}
+
 // LowerEmpty is for two finite limits. A stream without a limit keeps the rule of a first one, and a row
 // without a limit leaves the stream's.
 func TestApplyLowersNoEmptyStreamWithoutTwoFiniteLimits(t *testing.T) {
@@ -127,7 +165,7 @@ func TestApplyLowersNoEmptyStreamWithoutTwoFiniteLimits(t *testing.T) {
 			made.MaxBytes = row.held
 			s.make(t, made)
 			sent := &sentRequests{Requester: s.api}
-			changes, err := reconcile.Apply(testwait.Context(t), sent, []topology.Store{store}, reconcile.Options{LowerEmpty: true})
+			changes, err := reconcile.Apply(testwait.Context(t), sent, []topology.Store{store}, reconcile.Options{MakeMissing: true, LowerEmpty: true})
 			got := findingsOf(err)
 			if len(changes) > 0 || !slices.Equal(differenceKeys(got.refused), row.refused) || len(got.rooms)+len(got.missing)+len(got.other) > 0 {
 				t.Fatalf("apply returned %v (%v), want no change and %v refused", changes, err, row.refused)
@@ -170,7 +208,7 @@ func raiseAndLowering() []reconcile.Change {
 func requireRaiseAloneRefused(t *testing.T, conn reconcile.Requester, stores []topology.Store) {
 	t.Helper()
 	sent := &sentRequests{Requester: conn}
-	_, err := reconcile.Apply(testwait.Context(t), sent, stores[:1], reconcile.Options{LowerEmpty: true})
+	_, err := reconcile.Apply(testwait.Context(t), sent, stores[:1], reconcile.Options{MakeMissing: true, LowerEmpty: true})
 	if got := findingsOf(err); !slices.Equal(got.rooms, []string{"RAISED"}) || len(got.refused)+len(got.missing)+len(got.other) > 0 {
 		t.Fatalf("an apply of the raise alone returned %v, want it refused for want of room", err)
 	}
@@ -181,7 +219,7 @@ func requireRaiseAloneRefused(t *testing.T, conn reconcile.Requester, stores []t
 
 func requireLoweredAndRaised(t *testing.T, conn reconcile.Requester, stores []topology.Store) {
 	t.Helper()
-	options := reconcile.Options{LowerEmpty: true}
+	options := reconcile.Options{MakeMissing: true, LowerEmpty: true}
 	changes, err := reconcile.Apply(testwait.Context(t), conn, stores, options)
 	if want := raiseAndLowering(); err != nil || !slices.Equal(changes, want) {
 		t.Fatalf("apply returned %v (%v), want %v", changes, err, want)
@@ -276,7 +314,7 @@ func TestApplyEndsItsWaitForTheRoomOfALoweredLimit(t *testing.T) {
 			return answers[subject], nil
 		})
 		start := time.Now()
-		changes, err := reconcile.Apply(t.Context(), conn, stores, reconcile.Options{LowerEmpty: true})
+		changes, err := reconcile.Apply(t.Context(), conn, stores, reconcile.Options{MakeMissing: true, LowerEmpty: true})
 		got := findingsOf(err)
 		if !slices.Equal(got.rooms, []string{"RAISED"}) || len(got.refused)+len(got.missing)+len(got.other) > 0 || !slices.Equal(changes, raiseAndLowering()[1:]) {
 			t.Fatalf("apply returned %v (%v), want the limit lowered and the raise refused for want of room", changes, err)
@@ -310,7 +348,7 @@ func TestApplySendsARaiseAgainAfterARunWhoseLoweringWasUnanswered(t *testing.T) 
 		}
 		return reply, err
 	})}
-	options := reconcile.Options{LowerEmpty: true, Lowered: new(bool)}
+	options := reconcile.Options{MakeMissing: true, LowerEmpty: true, Lowered: new(bool)}
 	changes, err := reconcile.Apply(testwait.Context(t), sent, stores, options)
 	if !reconcile.IsMomentary(err) || len(changes) > 0 {
 		t.Fatalf("the run whose lowering was unanswered returned %v (%v), want no change and that answer", changes, err)

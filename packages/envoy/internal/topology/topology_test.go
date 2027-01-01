@@ -1039,7 +1039,7 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 				}
 			}
 			watch := h.watchWrites(t)
-			changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{store}, reconcile.Options{})
+			changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{store}, reconcile.Options{MakeMissing: true})
 			after := h.stream(t, deployed.Name)
 			if row.outcome == made {
 				if err != nil {
@@ -1150,6 +1150,16 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "republish"}}},
+		{"a declared republish to another place", func(t *testing.T) topology.Store {
+			return withStream(rowNamed(t, measure), func(c *nats.StreamConfig) {
+				c.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
+			})
+		}, false, func(t *testing.T, h *hub) uint64 {
+			made := rowNamed(t, measure).Config()
+			made.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "elsewhere.>"}
+			h.cluster.CreateStream(t, made)
+			return 0
+		}, []changeKey{{measure, "", "republish"}}},
 		{"a mirror", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, false, func(t *testing.T, h *hub) uint64 {
 			h.measureMirror(t, 3)
 			return 3
@@ -1234,7 +1244,7 @@ func TestApplySetsWhatItMayBesideASmallerValueItLeaves(t *testing.T) {
 			made.MaxBytes, made.MaxAge = row.Config().MaxBytes/2, 2*row.Config().MaxAge
 			h.cluster.CreateStream(t, made)
 			h.cluster.AwaitStream(t, made.Name, strings.TrimSuffix(made.Subjects[0], ">")+"a")
-			changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
+			changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 			want := []changeKey{{row.Name(), "", "max_bytes"}, {row.Name(), "", "max_age"}}
 			if keys := changeKeys(changes); err != nil || !slices.Equal(keys, want) || changes[0].Owed != "" || changes[1].Owing != reconcile.OwedSmaller {
 				t.Fatalf("apply returned %v (%v), want the byte limit raised and the lower age named", changes, err)
@@ -1243,12 +1253,28 @@ func TestApplySetsWhatItMayBesideASmallerValueItLeaves(t *testing.T) {
 				t.Fatalf("after the apply the byte limit is %d and the age %s, want the row's %d and the hub's %s", after.MaxBytes, after.MaxAge, row.Config().MaxBytes, made.MaxAge)
 			}
 		}},
+		{"a stream's byte limit beside its limit of consumers", func(t *testing.T, h *hub) {
+			row := plainRow("CAPPED", 4<<20)
+			row.Stream.MaxConsumers = 100
+			made := row.Config()
+			made.MaxBytes, made.MaxConsumers = 2<<20, 200
+			h.cluster.CreateStream(t, made)
+			h.cluster.AwaitStream(t, made.Name, "test.CAPPED.a")
+			changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
+			want := []changeKey{{"CAPPED", "", "max_bytes"}, {"CAPPED", "", "max_consumers"}}
+			if keys := changeKeys(changes); err != nil || !slices.Equal(keys, want) || changes[0].Owed != "" || changes[1].Owing != reconcile.OwedSmaller {
+				t.Fatalf("apply returned %v (%v), want the byte limit raised and the lower limit of consumers named", changes, err)
+			}
+			if after := h.stream(t, "CAPPED"); after.MaxBytes != 4<<20 || after.MaxConsumers != 200 {
+				t.Fatalf("after the apply the byte limit is %d and the limit of consumers %d, want the row's %d and the hub's 200", after.MaxBytes, after.MaxConsumers, 4<<20)
+			}
+		}},
 		{"a consumer's ack wait beside its unacknowledged deliveries", func(t *testing.T, h *hub) {
 			row := eventsRow(t)
 			reader, pending := row.Consumers[0].Config, 2000
 			row.Consumers[0].Config.MaxAckPending = pending / 2
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait, c.MaxAckPending = 2*time.Minute, pending })
-			changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
+			changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 			want := []changeKey{{row.Name(), reader.Durable, "ack_wait"}, {row.Name(), reader.Durable, "max_ack_pending"}}
 			if keys := changeKeys(changes); err != nil || !slices.Equal(keys, want) || changes[0].Owed != "" || changes[1].Owing != reconcile.OwedSmaller {
 				t.Fatalf("apply returned %v (%v), want the ack wait set and the lower limit named", changes, err)

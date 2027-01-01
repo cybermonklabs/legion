@@ -115,7 +115,7 @@ no_auth_user: "admin"
 	testnats.AllowReconnect(t, conn)
 	held := &attempt{conn: conn, owner: acquired.owner, work: work, cancel: cancel}
 	defer held.close()
-	wait := &grantWait{held: held, start: noRecord, stores: declaredRows(t, "KV_envoy_listener", "ENVOY_MEASURE"), clock: clk, stderr: stderr}
+	wait := &grantWait{held: held, start: noRecord, stores: declaredRows(t, "KV_envoy_listener", "ENVOY_MEASURE"), options: reconcile.Options{MakeMissing: true}, clock: clk, stderr: stderr}
 	type result struct {
 		changes []reconcile.Change
 		err     error

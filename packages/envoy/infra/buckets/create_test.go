@@ -336,7 +336,7 @@ func TestTheTopologyJobFindsNothingToChangeOnTheBucketsCreateMakes(t *testing.T)
 		}
 		t.Fatalf("the topology Job's check of the copied rows on the buckets create made: %v; differences:\n%s", err, strings.Join(found, "\n"))
 	}
-	changes, err := reconcile.Apply(t.Context(), conn, rows, reconcile.Options{})
+	changes, err := reconcile.Apply(t.Context(), conn, rows, reconcile.Options{MakeMissing: true})
 	if err != nil || len(changes) != 0 {
 		t.Fatalf("the topology Job's apply of the copied rows on the buckets create made: %v; changes %v", err, changes)
 	}

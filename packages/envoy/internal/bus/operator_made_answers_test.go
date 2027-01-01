@@ -173,8 +173,8 @@ func TestAnOperatorMadeReadOfALostBucketNamesItsMaker(t *testing.T) {
 		makes        bool
 	}{
 		{"a bucket of a row", MergeStateBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairTopologyJob, false},
-		{"a bucket of the session listener's start", LegionAgentBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairSessionListener, false},
-		{"a bucket of that start in a process that makes it too", LegionAgentBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment), WithKeptBuckets(LegionAgentBucket)}, RepairSessionListener, true},
+		{"a bucket outside the table", "unlisted", []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairSessionListener, false},
+		{"a bucket outside the table in a process that makes it too", "unlisted", []ConnectOption{WithEnvironment(operatorMadeEnvironment), WithKeptBuckets("unlisted")}, RepairSessionListener, true},
 		{"a copied bucket", SessionBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, 0, false},
 		{"a bucket of a row, with the variable unset", MergeStateBucket, nil, 0, false},
 	} {
@@ -210,9 +210,8 @@ func TestAnOperatorMadeReadOfALostBucketNamesItsMaker(t *testing.T) {
 }
 
 // A client with StreamsOperatorMadeEnvVar set whose stream is deleted while it runs makes no
-// stream when it reconnects: its reconnect hook reads the stream and fails naming it, its maker,
-// the session listener, and the variable's removal, since the client owns the stream, followed by
-// the server's answer; the hub still holds no stream. The wait ends at the first failed hook or at
+// stream when it reconnects: its reconnect hook reads the stream and fails naming it and the recovery
+// of the hub, followed by the server's answer; the hub still holds no stream. The wait ends at the first failed hook or at
 // a stream the hub holds, so a reconnect that makes the stream fails the test at once.
 func TestAnOperatorMadeReconnectMakesNoStream(t *testing.T) {
 	t.Parallel()
@@ -256,7 +255,7 @@ func TestAnOperatorMadeReconnectMakesNoStream(t *testing.T) {
 		t.Fatalf("after the reconnect %s reads %v, want it still missing", Stream, err)
 	}
 	logged := fmt.Sprint(logs.recordsWithMsg(t, failed)[0]["error"])
-	const want = "ENVOY_NOTIFICATIONS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: restart the hub's session listener (envoy-nats-listener), whose start makes it, or remove ENVOY_STREAMS_OPERATOR_MADE from this process (nats: stream not found)"
+	const want = "ENVOY_NOTIFICATIONS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: where the hub has lost it, follow packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub; on a new hub, the start of its session listener (envoy-nats-listener) makes it, or a run of the topology Job with ENVOY_COPIED_BUCKET_REPAIR=create where that listener makes no store (nats: stream not found)"
 	if !strings.HasSuffix(logged, want) {
 		t.Fatalf("the failed reconnect hook logged %q, want it to end with %q", logged, want)
 	}

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/topology/apply.go b/packages/envoy/internal/topology/apply.go
+--- a/packages/envoy/internal/topology/apply.go
++++ b/packages/envoy/internal/topology/apply.go
+@@ -143,7 +143,7 @@
+ }
+ 
+ func (o Options) makes(store topology.Store) bool {
+-	return o.MakeMissing || o.Lost.covers(store.Name(), "")
++	return true
+ }
+ 
+ func missingStore(store topology.Store) *MissingStore {

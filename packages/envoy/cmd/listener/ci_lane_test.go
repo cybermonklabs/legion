@@ -574,6 +574,10 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	}
 }
 
+// A full store of CI deliveries refuses a new one and drops none of those that it holds: the listener answers
+// the refused one with 503 and Retry-After, and counts it. Every other notification is stored meanwhile. The
+// breaks it catches are a full store that discards its oldest delivery with nobody told, and one that stops
+// the notifications too.
 func TestAFullCILaneRefusesANewDeliveryAndKeepsTheStoredOnes(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
@@ -612,6 +616,11 @@ func TestAFullCILaneRefusesANewDeliveryAndKeepsTheStoredOnes(t *testing.T) {
 	}
 	if held[0].Header.Get(natsgo.MsgIdHdr) != first {
 		t.Errorf("the full stream no longer holds the first delivery")
+	}
+	requireDelivered(t, listener, "push", uuid.NewString(), []byte(`{"ref":"refs/heads/main","repository":{"full_name":"acme/widgets","id":541},"sender":{"login":"octocat","type":"User"}}`))
+	const notification = "notifications.github.acme.widgets.push.branch.main"
+	if stored := githubLaneSubjects(t, hub.js); !slices.Contains(stored, notification) {
+		t.Errorf("%s holds %q while %s is full, want %s among them", bus.Stream, stored, ciLaneStreamName, notification)
 	}
 }
 

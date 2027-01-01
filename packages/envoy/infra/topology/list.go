@@ -41,7 +41,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
-	set := flags.String("set", todaySet, "the set of servers whose rows to print: today, native or one")
+	set := flags.String("set", topology.TodaySet, "the set of servers whose rows to print: today, native or one")
 	webhookIntake := flags.Bool("webhook-intake", false, "include the webhook repeat guard's bucket")
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
@@ -61,10 +61,10 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	if !isSet(*set) {
+	if !topology.IsSet(*set) {
 		return usage(setRefusal)
 	}
-	if *webhookIntake && *set == nativeSet {
+	if *webhookIntake && *set == topology.NativeSet {
 		return usage(wrongSet(*set, "KV_"+topology.WebhookHandledBucket))
 	}
 	data, err := setListing(*set, *webhookIntake)

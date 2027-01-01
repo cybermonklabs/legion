@@ -21,7 +21,7 @@ import (
 
 func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuffer) *lease {
 	t.Helper()
-	l := openDeliveryLease(t.Context(), urls, 1, leaseTestMachine, instance, logging.NewWithWriter(leaseTestMachine, logs), newNATSStart(listenerCredentialWait), nil)
+	l := openDeliveryLease(t.Context(), urls, 1, leaseTestMachine, instance, logging.NewWithWriter(leaseTestMachine, logs), newNATSStart(listenerCredentialWait), nil, nil)
 	if l == nil {
 		t.Fatalf("the delivery lease did not open:\n%s", logs.String())
 	}

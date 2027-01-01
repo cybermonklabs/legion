@@ -615,7 +615,7 @@ A session id that Dispatch's form cannot name (`native.ValidNativeSessionID`) ke
 When the send stores a copy for its target session on Dispatch's lane, a listener whose NATS user may not publish that lane answers the `publish_denied` row of “Send and publish answers” and stores no copy on an agent subject instead.
 A role send whose target no longer holds the role is still kept on the role's kept lane or handed off to its daemon, also by such a listener.
 
-On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` is private from that session too, since only services read the lists.
+On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` and the record of a refused message under `notifications.envoy.deadletter.` are private from that session too, since only services read them.
 
 `ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`), and, with `enforce`, each PUT on `/v1/legion/`.
 Its decision allows such a request only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.
@@ -701,7 +701,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `DELEGATION_ONLY_TOKEN` | 403 | A delegated token asked for more than its policy permits |
 | `bus_unanswered` | 503 | The message bus or a bucket did not answer; nothing says the message is stored |
 | `role_view_not_ready` | 503 | The listener's copy of the role claims cannot be served, since its watch ended or has not filled; the error keeps the words of a bus that did not answer, which deployed clients read |
-| `stream_full` | 503 | The stream, or a bucket that the request writes, refused the write because it holds its byte limit or its message limit; nothing was stored |
+| `stream_full` | 503 | The stream, or a bucket that the request writes, refused the write because it holds its byte limit or its message limit; nothing was stored. A registration's error keeps the words of a bus that did not answer, which deployed clients read |
 | `not_sent` | 503 | Nothing was sent, since the deployed stream does not capture the topic, or the lookup of a copy stored under the message's key did not answer |
 | `maybe_stored` | 503 | An earlier attempt went out unanswered or is still in process, so the stream may hold the message |
 | `stored_copy_unread` | 503 | The stream already knew the message's id, and the listener has no copy it can answer with: it could not read one, found none at the sequence named, or, on a kept role publish, found one that had ended and then failed to keep the message again. The sender sends again under the same key |

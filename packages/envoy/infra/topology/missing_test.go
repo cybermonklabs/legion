@@ -5,7 +5,7 @@ package topology_test
 import (
 	"bytes"
 	"encoding/json"
-	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -114,7 +114,7 @@ func aWordNamesAReader(t *testing.T, h *commandHub) {
 	require.Contains(t, lines(stdout), "made consumer "+topology.ClickHouseCIDurable+" on stream "+topology.CIEventsStream)
 	require.Equal(t, &createdStores{Word: ci, Made: []string{topology.ClickHouseCIDurable}, Done: true}, readRecordOf(t, record).created)
 
-	const notifications = "create:" + topology.ClickHouseNotificationsDurable
+	const notifications = "create:fanout-log-0"
 	h.delete(t, topology.Stream)
 	record = &command.FakeRecord{}
 	code, _, stderr = h.applyUnder(t, notifications, record)
@@ -124,20 +124,19 @@ func aWordNamesAReader(t *testing.T, h *commandHub) {
 	require.Equal(t, &createdStores{Word: notifications, Made: []string{}}, readRecordOf(t, record).created)
 }
 
-// A word that names ENVOY_NOTIFICATIONS makes it under the hold with its consumer, without the captures
-// that wait for the auth service, and is done with that. create:all makes every store that is missing.
+// A word that names ENVOY_NOTIFICATIONS makes it under the hold with its readers, and is done with that.
+// create:all makes every store that is missing.
 func aWordMakesAReservedStream(t *testing.T, h *commandHub) {
 	const word = "create:" + topology.Stream
 	h.delete(t, topology.Stream)
 	record := &command.FakeRecord{}
 	code, stdout, stderr := h.applyUnder(t, word, record)
 	require.Equal(t, 0, code, stderr)
-	require.ElementsMatch(t, notificationFamilies, withheldBy(stdout))
-	made, there := h.streamOf(t, topology.Stream)
-	require.True(t, there)
-	require.False(t, slices.ContainsFunc(made.Subjects, func(subject string) bool { return slices.Contains(notificationFamilies, subject) }), "%v", made.Subjects)
-	require.Contains(t, lines(stdout), "made consumer "+topology.ClickHouseNotificationsDurable+" on stream "+topology.Stream)
+	h.requireStream(t, topology.Stream, true)
 	withReaders := append([]string{topology.Stream}, durablesOf(rowOf(t, topology.Stream))...)
+	for _, durable := range withReaders[1:] {
+		require.Contains(t, lines(stdout), "made consumer "+durable+" on stream "+topology.Stream)
+	}
 	require.Equal(t, &createdStores{Word: word, Made: withReaders, Done: true},
 		readRecordOf(t, record).created)
 
@@ -224,47 +223,64 @@ func TestTopologyApplyMakesWhatItMayOnOneHub(t *testing.T) {
 	}
 }
 
-// On the native servers the release's own gate withholds both captures of ENVOY_MAILBOXES, whatever
-// ENVOY_COPIED_BUCKET_REPAIR says: apply names the stream that the hub lacks as owed to the auth service,
-// sends no write, exits 0 and records the stream owed. The breaks it catches are a stream made before its
-// captures are denied to other clients, and a wait that fails the topology Job as a lost store.
+// A store comes back only by its name. A run without the word names each store that the hub lacks, also
+// before the first one is made, makes none of them and fails, and it still makes a reader that a standing
+// store lacks. The word makes each store that it names once: one that is lost after that is named again and
+// not made. The break it catches is a lost store that comes back empty with nobody told.
 //
 //nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyOwesTheMailboxStreamToTheAuthService(t *testing.T) {
+func TestALostStoreComesBackOnceByItsNameAlone(t *testing.T) {
 	h := startNamedHub(t, "envoy-native-test")
-	apply := []string{"apply", "--set", "native", "--servers", h.url, "--seed-file", h.seedFile}
-	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "create")
-	var stdout, stderr bytes.Buffer
-	require.Equal(t, 0, command.Command(testwait.Context(t), apply, &stdout, &stderr), stderr.String())
-	h.settle(t, madeOn(topology.NativeServers)...)
-	recordInput(t, "reserved")
-	watch := h.watchWrites(t)
-	owed := "left stream ENVOY_MAILBOXES unmade: " +
-		waitingFor("notifications.envoy.mailbox.>, notifications.envoy.mailbox.session.>")
-	for _, repair := range []string{"", "create"} {
-		t.Run("repair "+repair, func(t *testing.T) {
-			if repair == "" {
-				unsetenv(t, "ENVOY_COPIED_BUCKET_REPAIR")
-			} else {
-				t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", repair)
-			}
-			record := &command.FakeRecord{}
-			var stdout, stderr bytes.Buffer
-			code := command.CommandWithRecord(testwait.Context(t), apply, &stdout, &stderr, record)
-			require.Equal(t, 0, code, stderr.String())
-			require.Empty(t, stderr.String())
-			require.Contains(t, lines(stdout.String()), owed)
-			require.Empty(t, watch.take(t), "apply sent a write")
-			h.requireStream(t, topology.MailboxStream, false)
-			read := readRecordOf(t, record)
-			require.Equal(t, "passed", read.result)
-			require.Contains(t, read.owed, map[string]string{"store": topology.MailboxStream, "reason": "waiting for the auth service"})
-		})
+	recordInput(t, "off")
+	record := &command.FakeRecord{}
+	apply := func(repair string) (int, string, string) {
+		if repair == "" {
+			unsetenv(t, "ENVOY_COPIED_BUCKET_REPAIR")
+		} else {
+			t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", repair)
+		}
+		var stdout, stderr bytes.Buffer
+		args := []string{"apply", "--set", "native", "--servers", h.url, "--seed-file", h.seedFile}
+		code := command.CommandWithRecord(testwait.Context(t), args, &stdout, &stderr, record)
+		return code, stdout.String(), stderr.String()
 	}
+	native := rowsOn(topology.NativeServers)
+
+	code, _, stderr := apply("")
+	require.Equal(t, 1, code, "a run without the word made the stores that the hub lacks")
+	var names []string
+	for _, store := range native {
+		require.Contains(t, stderr, "stream "+store.Name()+" is missing")
+		names = append(names, strings.TrimPrefix(store.Name(), "KV_"))
+	}
+	require.Empty(t, h.streams(t))
+	code, _, stderr = apply("create:" + strings.Join(names, ","))
+	require.Equal(t, 0, code, stderr)
+	h.settle(t, native...)
+
+	const rows = "KV_" + topology.FanoutStateBucket
+	reader := topology.FanoutRowsReaderName(0)
+	h.delete(t, nativeRecords)
+	require.NoError(t, h.admin.DeleteConsumer(rows, reader, nats.Context(testwait.Context(t))))
+	code, stdout, stderr := apply("")
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "stream "+nativeRecords+" is missing")
+	h.requireStream(t, nativeRecords, false)
+	require.Contains(t, lines(stdout), "made consumer "+reader+" on stream "+rows)
+
+	const word = "create:" + topology.SessionRecordsBucket
+	code, _, stderr = apply(word)
+	require.Equal(t, 0, code, stderr)
+	h.requireStream(t, nativeRecords, true)
+	h.delete(t, nativeRecords)
+	code, _, stderr = apply(word)
+	require.Equal(t, 1, code, "a word that is done made a store that was lost after it")
+	require.Contains(t, stderr, "stream "+nativeRecords+" is missing")
+	h.requireStream(t, nativeRecords, false)
 }
 
-// A word that names nothing of the table exits 2, and one whose record cannot be read exits 1, before
-// apply connects.
+// A word that names nothing of the table, or a store of the other set of servers, exits 2, and one whose
+// record cannot be read exits 1, before apply connects.
 //
 //nolint:paralleltest // it sets the environment.
 func TestTopologyApplyReadsItsCreateWordBeforeItConnects(t *testing.T) {
@@ -272,10 +288,12 @@ func TestTopologyApplyReadsItsCreateWordBeforeItConnects(t *testing.T) {
 		name, word string
 		fixture    command.Fixture
 		code       int
+		says       string
 	}{
-		{"no name", "create:", command.Fixture{ConfigMaps: map[string]*command.FakeRecord{"envoy/envoy-topology-report": {}}}, 2},
-		{"an undeclared name", "create:envoy_interests,envoy_absent", command.Fixture{ConfigMaps: map[string]*command.FakeRecord{"envoy/envoy-topology-report": {}}}, 2},
-		{"an unreadable record", "create:envoy_interests", command.Fixture{}, 1},
+		{"no name", "create:", command.Fixture{ConfigMaps: map[string]*command.FakeRecord{"envoy/envoy-topology-report": {}}}, 2, `"create:"`},
+		{"an undeclared name", "create:envoy_interests,envoy_absent", command.Fixture{ConfigMaps: map[string]*command.FakeRecord{"envoy/envoy-topology-report": {}}}, 2, `["envoy_absent"]`},
+		{"a name of the other set", "create:envoy_interests," + topology.SessionRecordsBucket, command.Fixture{ConfigMaps: map[string]*command.FakeRecord{"envoy/envoy-topology-report": {}}}, 2, nativeRecords + " belongs on the native servers"},
+		{"an unreadable record", "create:envoy_interests", command.Fixture{}, 1, "create:envoy_interests"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recordInput(t, "reserved")
@@ -285,7 +303,7 @@ func TestTopologyApplyReadsItsCreateWordBeforeItConnects(t *testing.T) {
 			code := row.fixture.Command(testwait.Context(t), []string{"apply", "--servers", url, "--token-file", "unread-token"}, &stdout, &stderr)
 			require.Equal(t, row.code, code, stderr.String())
 			require.Empty(t, stdout.String())
-			require.Contains(t, stderr.String(), row.word)
+			require.Contains(t, stderr.String(), row.says)
 			finish()
 		})
 	}

@@ -1403,9 +1403,7 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 		publishes = append(publishes, call.Call)
 	}
 	require.ElementsMatch(t, natsgrant.CatchupStore().Publish, publishes)
-	require.Equal(t, map[string][]string{
-		"ENVOY_NOTIFICATIONS": {"notifications.envoy.list.*"},
-	}, in.CatchupStreamSubjects)
+	require.Empty(t, in.CatchupStreamSubjects)
 }
 
 func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {

@@ -507,7 +507,7 @@ func (c *leaseConn) end() {
 	c.conn.Close()
 }
 
-func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart, unreadable *metrics.Counter) *lease {
+func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart, unreadable, storeFull *metrics.Counter) *lease {
 	opened := &leaseConn{}
 	return runStartStep(deliveryLeaseStep(replicas, logger, start, &opened.stepConn), func() (*lease, error) {
 		if opened.conn != nil && opened.conn.IsClosed() {
@@ -539,7 +539,7 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 		}
 		l := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, reopen)
 		l.disconnect = opened.end
-		l.unreadable = unreadable
+		l.unreadable, l.storeFull = unreadable, storeFull
 		return l, nil
 	})
 }

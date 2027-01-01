@@ -136,32 +136,29 @@ func (s *sentRequests) RequestWithContext(ctx context.Context, subject string, d
 	return s.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// A copied bucket or a reserved stream the hub lacks held writes nobody can bring back, so Apply makes
-// it again, empty, only under MakeMissing, under the hold and without it. Otherwise it names it, sends
-// no create of it, and still makes and raises every other row. A subject of the stream that waits
-// changes nothing of that.
-func TestApplyMakesAMissingCopiedBucketOrReservedStreamOnlyWhereItMay(t *testing.T) {
+// An empty store would hide the loss of what the lost one held, so Apply makes a missing store only under
+// MakeMissing, under the hold and without it. Otherwise it names it, sends no create of it, and still
+// raises every other row.
+func TestApplyMakesAMissingStoreOnlyWhereItMay(t *testing.T) {
 	t.Parallel()
 	for _, options := range []reconcile.Options{{}, {Hold: true}, {MakeMissing: true}, {Hold: true, MakeMissing: true}} {
 		t.Run(fmt.Sprintf("hold %t, make %t", options.Hold, options.MakeMissing), func(t *testing.T) {
 			t.Parallel()
 			s := startServer(t, 1<<30)
 			bucket, reserved, held, plain := copiedRow("copied_missing", 1<<20), reservedRow(), copiedRow("copied_held", 2<<20), plainRow("PLAIN", 1<<20)
-			reserved.Stream.Subjects = append(reserved.Stream.Subjects, "reserved.waits.>")
-			options.Withheld = withholds("reserved.waits.>")
 			deployed := held.Config()
 			deployed.MaxBytes = 1 << 20
 			s.make(t, deployed)
 
 			hub := &sentRequests{Requester: s.api}
-			changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{bucket, reserved, held, plain}, options)
+			changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{bucket, reserved, plain, held}, options)
 			got := findingsOf(err)
 			var missing []string
-			want := []changeKey{{"KV_copied_held", "", "max_bytes"}, {"PLAIN", "", ""}}
+			want := []changeKey{{"KV_copied_held", "", "max_bytes"}}
 			if options.MakeMissing {
-				want = slices.Concat([]changeKey{{"KV_copied_missing", "", ""}, {"RESERVED", "", ""}, {"RESERVED", "", "subjects"}, {"RESERVED", "", "subjects"}, {"RESERVED", "first", ""}, {"RESERVED", "second", ""}}, want)
+				want = slices.Concat([]changeKey{{"KV_copied_missing", "", ""}, {"RESERVED", "", ""}, {"RESERVED", "", "subjects"}, {"RESERVED", "first", ""}, {"RESERVED", "second", ""}, {"PLAIN", "", ""}}, want)
 			} else {
-				missing = []string{"KV_copied_missing", "RESERVED"}
+				missing = []string{"KV_copied_missing", "RESERVED", "PLAIN"}
 			}
 			if !slices.Equal(got.missing, missing) || len(got.refused)+len(got.rooms)+len(got.other) > 0 {
 				t.Fatalf("apply returned %v, want %v named missing and nothing else", err, missing)
@@ -169,7 +166,7 @@ func TestApplyMakesAMissingCopiedBucketOrReservedStreamOnlyWhereItMay(t *testing
 			if keys := changeKeys(changes); !slices.Equal(keys, want) {
 				t.Fatalf("apply returned the changes %v, want %v", keys, want)
 			}
-			for _, stream := range []string{"KV_copied_missing", "RESERVED"} {
+			for _, stream := range []string{"KV_copied_missing", "RESERVED", "PLAIN"} {
 				if _, there := s.streamConfig(t, stream); there != options.MakeMissing {
 					t.Errorf("after the apply the hub holds %s: %t, want %t", stream, there, options.MakeMissing)
 				}
@@ -180,24 +177,15 @@ func TestApplyMakesAMissingCopiedBucketOrReservedStreamOnlyWhereItMay(t *testing
 			if config, _ := s.streamConfig(t, "KV_copied_held"); config.MaxBytes != 2<<20 {
 				t.Errorf("the copied bucket the hub holds has a byte limit of %d, want it raised to its row's %d", config.MaxBytes, 2<<20)
 			}
-			if _, there := s.streamConfig(t, "PLAIN"); !there {
-				t.Error("apply stopped at a missing store and left PLAIN unmade")
-			}
 		})
 	}
 }
 
-// Where a person restores the hub's stores before a run makes one again, Apply makes no missing store that
-// stands in $G, and names each. It makes only what somebody has called lost for good, and calls Making
-// before each create. A consumer that a standing stream lacks and a store that no hub has held are made
-// as ever.
-func TestApplyMakesAgainOnlyWhatIsCalledLost(t *testing.T) {
+// Apply makes each missing store that somebody has named, and names each other one. It calls Making before
+// each create. A consumer that a standing stream lacks is made as ever.
+func TestApplyMakesOnlyWhatIsNamed(t *testing.T) {
 	t.Parallel()
-	standing := func(store topology.Store) topology.Store {
-		store.Global = true
-		return store
-	}
-	read, lost, alike, reserved, fresh := standing(plainRow("READ", 1<<20)), standing(copiedRow("lost", 1<<20)), standing(plainRow("ALIKE", 1<<20)), standing(reservedRow()), plainRow("FRESH", 1<<20)
+	read, lost, alike, reserved := plainRow("READ", 1<<20), copiedRow("lost", 1<<20), plainRow("ALIKE", 1<<20), reservedRow()
 	read.Consumers = []topology.Consumer{{Config: nats.ConsumerConfig{Durable: "reader", AckPolicy: nats.AckExplicitPolicy, AckWait: 30 * time.Second}}}
 	reserved.HeldSubjects, reserved.Stream.Subjects = nil, []string{"reserved.main.>"}
 	broken := errors.New("the record is gone")
@@ -210,12 +198,12 @@ func TestApplyMakesAgainOnlyWhatIsCalledLost(t *testing.T) {
 		made    []changeKey
 		missing []string
 	}{
-		{name: "nothing is called lost", made: []changeKey{{"READ", "reader", ""}, {"FRESH", "", ""}}, missing: []string{"KV_lost", "ALIKE", "RESERVED"}},
+		{name: "nothing is named", made: []changeKey{{"READ", "reader", ""}}, missing: []string{"KV_lost", "ALIKE", "RESERVED"}},
 		{name: "a bucket and the reserved stream", called: []string{"KV_lost", "RESERVED"},
 			calls: []string{madeLost, madeReserved, madeFirst, "make consumer second on stream RESERVED"},
-			made:  []changeKey{{"READ", "reader", ""}, {"KV_lost", "", ""}, {"RESERVED", "", ""}, {"RESERVED", "first", ""}, {"RESERVED", "second", ""}, {"FRESH", "", ""}}, missing: []string{"ALIKE"}},
+			made:  []changeKey{{"READ", "reader", ""}, {"KV_lost", "", ""}, {"RESERVED", "", ""}, {"RESERVED", "first", ""}, {"RESERVED", "second", ""}}, missing: []string{"ALIKE"}},
 		{name: "a stream that stands", called: []string{"READ"}, calls: []string{"make consumer reader on stream READ"},
-			made: []changeKey{{"READ", "reader", ""}, {"FRESH", "", ""}}, missing: []string{"KV_lost", "ALIKE", "RESERVED"}},
+			made: []changeKey{{"READ", "reader", ""}}, missing: []string{"KV_lost", "ALIKE", "RESERVED"}},
 		{name: "Making fails", called: []string{"KV_lost", "RESERVED"}, fails: madeReserved, calls: []string{madeLost, madeReserved},
 			made: []changeKey{{"READ", "reader", ""}, {"KV_lost", "", ""}}, missing: []string{"ALIKE"}},
 	} {
@@ -239,7 +227,7 @@ func TestApplyMakesAgainOnlyWhatIsCalledLost(t *testing.T) {
 				}
 				return nil
 			}
-			changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{read, lost, alike, reserved, fresh}, reconcile.Options{Restoring: true, Lost: &reconcile.Lost{
+			changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{read, lost, alike, reserved}, reconcile.Options{Lost: &reconcile.Lost{
 				Covers: func(stream, _ string) bool { return slices.Contains(tc.called, stream) },
 				Making: making,
 			}})
@@ -309,7 +297,7 @@ func TestApplyHoldsAReservedRowAndMakesOnlyTheConsumersItsStreamLacks(t *testing
 		first.AckWait = time.Minute
 		s.make(t, behind, first)
 
-		changes, err := reconcile.Apply(testwait.Context(t), s.api, stores, reconcile.Options{Hold: true})
+		changes, err := reconcile.Apply(testwait.Context(t), s.api, stores, reconcile.Options{Hold: true, MakeMissing: true})
 		got := findingsOf(err)
 		want := []changeKey{{"RESERVED", "", "max_bytes"}, {"RESERVED", "first", "ack_wait"}}
 		if keys := refusedKeys(got); !slices.Equal(keys, want) || len(got.missing)+len(got.rooms)+len(got.other) > 0 {
@@ -329,7 +317,7 @@ func TestApplyHoldsAReservedRowAndMakesOnlyTheConsumersItsStreamLacks(t *testing
 			t.Fatalf("apply returned the changes %v, want RESERVED held, its lane owed, second made and PLAIN made", changes)
 		}
 
-		changes, err = reconcile.Apply(testwait.Context(t), s.api, stores, reconcile.Options{})
+		changes, err = reconcile.Apply(testwait.Context(t), s.api, stores, reconcile.Options{MakeMissing: true})
 		if err != nil {
 			t.Fatalf("apply without the hold: %v", err)
 		}
@@ -364,7 +352,7 @@ func TestApplyReportsAnUpdateTheHubHasNoRoomForAndGoesOn(t *testing.T) {
 			made.MaxBytes = 8 << 20
 			s.make(t, made)
 
-			changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{roomy, next}, reconcile.Options{Hold: hold})
+			changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{roomy, next}, reconcile.Options{Hold: hold, MakeMissing: true})
 			got := findingsOf(err)
 			if !slices.Equal(got.rooms, []string{"ROOMY"}) || len(got.refused)+len(got.missing)+len(got.other) > 0 {
 				t.Fatalf("apply returned %v, want ROOMY's update refused for want of room alone", err)
@@ -409,18 +397,17 @@ func TestApplyReportsACreateTheHubHasNoRoomForAndGoesOn(t *testing.T) {
 		name        string
 		store       topology.Store
 		description string
-		options     reconcile.Options
-		ends        bool
+		hold, ends  bool
 	}{
 		{name: "10047", store: roomy},
-		{name: "10047 under the hold", store: roomy, options: reconcile.Options{Hold: true}},
+		{name: "10047 under the hold", store: roomy, hold: true},
 		{name: "10005 naming insufficient storage", store: small, description: "no suitable peers for placement, insufficient storage"},
-		{name: "10047 at a first creation", store: reserved, options: reconcile.Options{Hold: true, MakeMissing: true}},
+		{name: "10047 at a first creation", store: reserved, hold: true},
 		{name: "10005 naming insufficient storage at a first creation", store: reservedRow(),
-			description: "no suitable peers for placement, insufficient storage", options: reconcile.Options{Hold: true, MakeMissing: true}},
+			description: "no suitable peers for placement, insufficient storage", hold: true},
 		{name: "10005 naming no storage", store: small, description: "no suitable peers for placement, peer offline", ends: true},
 		{name: "10005 naming no storage at a first creation", store: reservedRow(),
-			description: "no suitable peers for placement, peer offline", options: reconcile.Options{Hold: true, MakeMissing: true}, ends: true},
+			description: "no suitable peers for placement, peer offline", hold: true, ends: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -430,7 +417,7 @@ func TestApplyReportsACreateTheHubHasNoRoomForAndGoesOn(t *testing.T) {
 			if row.description != "" {
 				hub = &refusedCreate{Requester: s.api, stream: name, description: row.description}
 			}
-			changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row.store, plainRow("NEXT", 1<<20)}, row.options)
+			changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row.store, plainRow("NEXT", 1<<20)}, reconcile.Options{Hold: row.hold, MakeMissing: true})
 			got := findingsOf(err)
 			if _, there := s.streamConfig(t, name); there {
 				t.Fatalf("the hub holds %s after it refused its create", name)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,12 +28,17 @@ type Difference struct {
 	Consumer           string
 	Field              string
 	Declared, Deployed string
-	Owed               string
+	// Lane is set for a lane that CheckLanes misses, and Consumer and Field are then empty.
+	Lane string
+	Owed string
 	// Owing is which kind of step Owed leaves the difference to; it is set exactly where Owed is.
 	Owing Owing
 }
 
 func (d Difference) String() string {
+	if d.Lane != "" {
+		return named(d.Stream, "") + " lacks the lane " + d.Lane
+	}
 	line := fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
 	if d.Field == "" {
 		line = named(d.Stream, d.Consumer) + " is missing"
@@ -94,11 +100,6 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, options
 			owed, owing := "", Owing(0)
 			if store.Unresolved() {
 				owed, owing = unresolvedReason(store), OwedUnresolved
-			} else if _, unmade, _ := options.absent(store); unmade != nil {
-				for _, change := range unmade {
-					differences = append(differences, Difference{Stream: name, Consumer: change.Consumer, Owed: change.Owed, Owing: change.Owing})
-				}
-				continue
 			}
 			differences = append(differences, Difference{Stream: name, Owed: owed, Owing: owing})
 			for _, consumer := range store.Consumers {
@@ -203,7 +204,7 @@ func (c comparison[C]) heldRefusals(stream, consumer string) []error {
 	return refusals
 }
 
-const laneOwed = "no apply of this release adds a keyed lane"
+const laneOwed = "apply adds it only where ENVOY_TOPOLOGY_ADD_LANES names it"
 
 func laneDifferences(stream string, lanes []string) []Difference {
 	var owed []Difference
@@ -214,22 +215,16 @@ func laneDifferences(stream string, lanes []string) []Difference {
 }
 
 // subjectsToward is the subjects of an update toward the row, for a stream that captures deployed, and what
-// it leaves: each keyed lane the stream lacks, each declared subject that waits, and each captured one the
-// row does not declare. nats-server deletes nothing where a subject goes, but its messages would no longer
-// be stored.
-func subjectsToward(store topology.Store, deployed []string, withheld Withholding) ([]string, []Difference) {
+// it leaves: each keyed lane the stream lacks, and each captured subject the row does not declare.
+// nats-server deletes nothing where a subject goes, but its messages would no longer be stored.
+func subjectsToward(store topology.Store, deployed []string) ([]string, []Difference) {
 	declared, lanes := declaredSubjects(store, deployed)
 	toward := slices.Clone(deployed)
 	owed := laneDifferences(store.Name(), lanes)
 	for _, subject := range declared {
-		if slices.Contains(deployed, subject) {
-			continue
+		if !slices.Contains(deployed, subject) {
+			toward = append(toward, subject)
 		}
-		if why := withheld.reason([]string{subject}); why != "" {
-			owed = append(owed, Difference{Stream: store.Name(), Field: "subjects", Declared: show(subject), Deployed: "absent", Owed: why, Owing: OwedWithheld})
-			continue
-		}
-		toward = append(toward, subject)
 	}
 	for _, subject := range deployed {
 		if !slices.Contains(declared, subject) {
@@ -275,7 +270,7 @@ func compareStream(store topology.Store, stream heldConfig, options Options) (co
 	if declared.MaxBytes <= 0 {
 		declared.MaxBytes = deployed.MaxBytes
 	}
-	subjects, owed := subjectsToward(store, deployed.Subjects, options.Withheld)
+	subjects, owed := subjectsToward(store, deployed.Subjects)
 	declared.Subjects = subjects
 	rules := streamRules
 	keepsBatched := store.Name() == topology.Stream
@@ -435,6 +430,7 @@ const (
 	loweredPerSubject      = "Apply never lowers a per-subject message limit, a bucket's history: the server deletes the stored messages past a lower one at once"
 	loweredAge             = "Apply never lowers an age: the server deletes the stored messages older than a lower one"
 	loweredReplicas        = "Apply never lowers a replica count: the hub would keep fewer copies of what it stores"
+	loweredConsumers       = "Apply never lowers a stream's limit of consumers: the server makes no consumer past a lower one"
 	changedRetention       = "Apply never changes retention: a change from limits to interest deletes the stored messages no consumer wants"
 	changedStorage         = "nats-server changes no stream's storage in place"
 	msgTTLDisallowed       = "nats-server turns no stream's per-message TTLs off in place: \"message TTL status can not be disabled\""
@@ -474,9 +470,7 @@ func streamFields(declared, deployed nats.StreamConfig, stored storedState) fiel
 	if !sameLimit(declared.MaxMsgSize, deployed.MaxMsgSize) {
 		f.add("max_msg_size", declared.MaxMsgSize, deployed.MaxMsgSize, "", func(c *nats.StreamConfig) { c.MaxMsgSize = declared.MaxMsgSize })
 	}
-	if !sameLimit(declared.MaxConsumers, deployed.MaxConsumers) {
-		f.add("max_consumers", declared.MaxConsumers, deployed.MaxConsumers, "", func(c *nats.StreamConfig) { c.MaxConsumers = declared.MaxConsumers })
-	}
+	limit(&f, "max_consumers", declared.MaxConsumers, deployed.MaxConsumers, loweredConsumers, func(c *nats.StreamConfig) { c.MaxConsumers = declared.MaxConsumers })
 	if declared.Duplicates != deployed.Duplicates {
 		f.add("duplicate_window", declared.Duplicates, deployed.Duplicates, "", func(c *nats.StreamConfig) { c.Duplicates = declared.Duplicates })
 	}
@@ -508,19 +502,24 @@ func streamFields(declared, deployed nats.StreamConfig, stored storedState) fiel
 	if deployed.Mirror != nil {
 		f.add("mirror", none{}, deployed.Mirror.Name, "", func(c *nats.StreamConfig) { c.Mirror = nil })
 	}
-	if !sameRepublish(declared.RePublish, deployed.RePublish) {
-		f.add("republish", republishShown(declared.RePublish), republishShown(deployed.RePublish), "", func(c *nats.StreamConfig) {
-			c.RePublish = nil
-			if declared.RePublish != nil {
-				republish := *declared.RePublish
-				c.RePublish = &republish
-			}
-		})
+	if !reflect.DeepEqual(declared.RePublish, deployed.RePublish) {
+		f.add("republish", showRepublish(declared.RePublish), showRepublish(deployed.RePublish), "", func(c *nats.StreamConfig) { c.RePublish = declared.RePublish })
 	}
 	if deployed.SubjectTransform != nil {
 		f.add("subject_transform", none{}, deployed.SubjectTransform.Source+" to "+deployed.SubjectTransform.Destination, "", func(c *nats.StreamConfig) { c.SubjectTransform = nil })
 	}
 	return f
+}
+
+func showRepublish(republish *nats.RePublish) any {
+	if republish == nil {
+		return none{}
+	}
+	shown := republish.Source + " to " + republish.Destination
+	if republish.HeadersOnly {
+		shown += ", headers only"
+	}
+	return shown
 }
 
 func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
@@ -549,24 +548,6 @@ func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
 		}
 	}
 	return config
-}
-
-func sameRepublish(declared, deployed *nats.RePublish) bool {
-	if declared == nil || deployed == nil {
-		return declared == deployed
-	}
-	return *declared == *deployed
-}
-
-func republishShown(republish *nats.RePublish) any {
-	if republish == nil {
-		return none{}
-	}
-	shown := republish.Source + " to " + republish.Destination
-	if republish.HeadersOnly {
-		shown += ", headers only"
-	}
-	return shown
 }
 
 func refusedIf(refuse bool, reason string) string {

@@ -13,6 +13,7 @@ go_library(
         "fanout_readers.go",
         "intake.go",
         "lacking_servers.go",
+        "mailboxes.go",
         "message_ids.go",
         "request_info.go",
         "retired.go",

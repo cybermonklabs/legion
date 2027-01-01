@@ -89,15 +89,18 @@ func podPatterns(t *testing.T) []string {
 	return patterns
 }
 
+// podInventory is what each store captures once a listener that makes its own streams has started on a hub
+// that Apply made: Apply leaves the private wake lane out of the notification stream, and the listener adds it.
 func podInventory(t *testing.T) map[string][]string {
 	t.Helper()
-	inventory := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
+	inventory := map[string][]string{}
 	for _, bucket := range slices.Concat(bus.CopiedBuckets(), bus.ListenerBuckets(), []string{consumernames.SessionBucket}) {
 		inventory["KV_"+bucket] = []string{"$KV." + bucket + ".>"}
 	}
 	for _, store := range podTable(t) {
 		inventory[store.Name()] = store.CreateConfig().Subjects
 	}
+	inventory[bus.Stream] = append(inventory[bus.Stream], bus.PrivateLegionWakeSubjects())
 	return inventory
 }
 

@@ -106,7 +106,7 @@ func TestApplyFailsWhereTheHubHoldsAnotherSettingThanItMeant(t *testing.T) {
 					}
 				}
 			}}
-			changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row, plainRow("NEXT", 1<<20)}, reconcile.Options{})
+			changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row, plainRow("NEXT", 1<<20)}, reconcile.Options{MakeMissing: true})
 			if hub.change != nil {
 				t.Fatalf("apply sent no %s", tc.written)
 			}

@@ -13,7 +13,6 @@
           "notifications.github.\u003e",
           "notifications.slack.\u003e",
           "notifications.legion.\u003e",
-          "private.*.notifications.legion.wake",
           "notifications.ghostwispr.\u003e",
           "notifications.whatsapp.\u003e",
           "notifications.team.\u003e",
@@ -24,10 +23,11 @@
           "notifications.envoy.takeover.\u003e",
           "envoy.private.direct_send.\u003e",
           "notifications.envoy.github_rate.\u003e",
-          "notifications.envoy.agentinput.cut",
           "notifications.envoy.deadletter.*.*",
           "notifications.envoy.brokerwake.\u003e",
-          "notifications.envoy.notice.\u003e"
+          "notifications.envoy.notice.\u003e",
+          "notifications.envoy.list.*",
+          "private.*.notifications.legion.wake"
         ],
         "retention": "limits",
         "max_consumers": 24000,
@@ -50,29 +50,14 @@
         "allow_msg_ttl": false
       },
       "held_subjects": [
+        "notifications.envoy.deadletter.*.*",
         "notifications.envoy.brokerwake.\u003e",
-        "notifications.envoy.notice.\u003e"
+        "notifications.envoy.notice.\u003e",
+        "notifications.envoy.list.*",
+        "private.*.notifications.legion.wake"
       ],
       "reserved": true,
       "consumers": [
-        {
-          "durable_name": "clickhouse-notifications",
-          "deliver_policy": "all",
-          "ack_policy": "explicit",
-          "ack_wait": 60000000000,
-          "max_deliver": -1,
-          "filter_subjects": [
-            "notifications.dispatch.\u003e",
-            "notifications.legion.*.state",
-            "notifications.legion.*.worker",
-            "notifications.github.\u003e",
-            "notifications.envoy.refused_message_end.\u003e",
-            "notifications.envoy.github_rate.\u003e"
-          ],
-          "replay_policy": "instant",
-          "max_ack_pending": 10000,
-          "num_replicas": 0
-        },
         {
           "durable_name": "fanout-log-0",
           "deliver_policy": "all",

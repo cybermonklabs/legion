@@ -65,9 +65,6 @@ const (
 	// Stream is the notification stream, internal/bus.Stream: every notification Envoy stores,
 	// the listener's own lanes and the store records.
 	Stream = "ENVOY_NOTIFICATIONS"
-	// ClickHouseNotificationsDurable is ClickHouse's durable pull consumer of Stream, which Stream's
-	// row declares with the configuration internal/bus.ClickHouseDurableConfig gives it.
-	ClickHouseNotificationsDurable = "clickhouse-notifications"
 	// MailboxStream is the stream of native session mail, a reserved row of the table.
 	MailboxStream = "ENVOY_MAILBOXES"
 
@@ -244,9 +241,6 @@ type Store struct {
 	// stream holds no message. A store that is often empty in use, as one of role mail is, must not set it:
 	// an apply of an older release would lower its limit.
 	LowersWhenEmpty bool
-	// Global is whether production's hub holds the store in $G, its one account until it has others. One that is
-	// missing lost what it held, so a topology Job makes none while a person restores the hub.
-	Global bool
 	// MaxBytesCap is a run's cap on this store's byte limit, 0 for none. The table sets none. A store made
 	// under a cap below its declared limit gets the cap, and one that stands between the two is as declared.
 	MaxBytesCap int64
@@ -449,7 +443,8 @@ func (s Store) AdoptsStreamID() bool {
 // where the store holds an identity.
 func (s Store) CarriesStreamID() bool {
 	switch s.Name() {
-	case "KV_" + PrivateProjectsBucket,
+	case native.MailboxStream,
+		"KV_" + PrivateProjectsBucket,
 		"KV_" + SessionRecordsBucket,
 		"KV_" + native.FanoutBucket:
 		return true

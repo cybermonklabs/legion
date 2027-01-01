@@ -3,6 +3,7 @@
 package realhub_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -83,12 +84,41 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			stream.Config.MaxMsgs = 1
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+undeclared, stream.Config)
 		})
+		t.Run("step_09_add_the_named_lanes_to_the_log_alone", func(t *testing.T) {
+			admin := h.open(t, user("admin"))
+			held := func() map[string]json.RawMessage {
+				t.Helper()
+				var answer struct {
+					Config map[string]json.RawMessage `json:"config"`
+				}
+				admin.api(t, jsAPI+"STREAM.INFO."+bus.Stream, nil, &answer)
+				return answer.Config
+			}
+			lanes := []string{"notifications.envoy.list.*", "notifications.envoy.notice.>"}
+			run := func(word string) result {
+				t.Helper()
+				args := []string{"topology", word, "--set", "one", "--servers", strings.Join(h.urls, ","), "--seed-file", h.seeds["topology"]}
+				return runCommand(t, h.bin.infra, args, append(cleanEnvironment(), "ENVOY_TOPOLOGY_ADD_LANES="+strings.Join(lanes, ",")), nil)
+			}
+			before := held()
+			var own []string
+			require.NoError(t, json.Unmarshal(before["subjects"], &own))
+			run("check").wantBesideOwed(t, 1, "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[0], "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[1])
+			run("apply").wantBesideOwed(t, 0, append(heldLines(), fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, append(slices.Clone(own), lanes...)))...)
+			after := held()
+			require.NotEqual(t, before["subjects"], after["subjects"])
+			delete(before, "subjects")
+			delete(after, "subjects")
+			require.Equal(t, before, after)
+			run("apply").wantBesideOwed(t, 0, heldLines()...)
+			run("check").wantBesideOwed(t, 0)
+		})
 	})
 	t.Run("step_10_one_apply_makes_an_empty_hub", func(t *testing.T) {
 		t.Parallel()
 		h := newEmptyHub(t, bin, natsgrant.Topology(), false)
 		h.startCallout(t, false)
-		env := append(cleanEnvironment(), "ENVOY_TOPOLOGY_HOLD=off", "ENVOY_COPIED_BUCKET_REPAIR=create")
+		env := append(cleanEnvironment(), "ENVOY_TOPOLOGY_HOLD=off")
 		apply := func(t *testing.T) result {
 			t.Helper()
 			return runCommand(t, h.bin.infra, []string{"topology", "apply", "--set", "one", "--servers", strings.Join(h.urls, ","), "--token-file", h.tokens["topology"]}, env, nil)
@@ -105,11 +135,11 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		}
 		first := apply(t)
 		first.wantBesideOwed(t, 0, want...)
-		first.wantFamiliesOwed(t)
 		require.Empty(t, first.stderr)
 		h.settle(t)
-		require.Subset(t, h.open(t, user("admin")).stream(t, topology.Stream).Config.Subjects, bus.StreamCarriedSubjects(),
-			"the stream captures less than every listener's messages")
+		carried := slices.DeleteFunc(bus.StreamCarriedSubjects(), func(subject string) bool { return subject == bus.PrivateLegionWakeSubjects() })
+		require.Subset(t, h.open(t, user("admin")).stream(t, topology.Stream).Config.Subjects, carried,
+			"the stream captures less than every listener's messages but its keyed lane")
 		h.takesAMessage(t)
 		h.topology(t, "check", service("topology")).wantBesideOwed(t, 0)
 		apply(t).wantBesideOwed(t, 0)
@@ -296,7 +326,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.False(t, got.AllowMsgTTL)
 		},
 	}
-	onLog, onRows := []string{topology.ClickHouseNotificationsDurable}, []string{}
+	onLog, onRows := []string{}, []string{}
 	for slice := range 8 {
 		onLog = append(onLog, fmt.Sprintf("fanout-log-%d", slice), fmt.Sprintf("fanout-oldlog-%d", slice))
 		onRows = append(onRows, fmt.Sprintf("fanout-rows-%d", slice))
@@ -304,6 +334,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	require.Equal(t, map[string][]string{
 		topology.Stream:     onLog,
 		"KV_envoy_fanout":   onRows,
+		"ENVOY_MAILBOXES":   {topology.CatchupOldMailDurable},
 		"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
 		"ENVOY_CI_COPIES":   {"dispatch-ci"},
 		"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},

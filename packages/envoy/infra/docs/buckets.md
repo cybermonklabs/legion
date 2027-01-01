@@ -220,8 +220,8 @@ Deployments with automatic provisioning run `envoy-infra buckets create` before 
 For other deployments, run the command as described under [first deployment](#first-deployment-replacement-and-restore).
 Deleting a bucket loses the writes it acknowledged.
 
-The listener, `envoy-infra topology apply` and `envoy-listener raise-holder-epochs` each name the repair of a missing bucket.
-None can read whether the hub has a static user to run `create`, so the deployment sets `ENVOY_COPIED_BUCKET_REPAIR` on each:
+The listener and `envoy-listener raise-holder-epochs` each name the repair of a missing bucket.
+Neither can read whether the hub has a static user to run `create`, so the deployment sets `ENVOY_COPIED_BUCKET_REPAIR` on each:
 
 | Value | The repair they name |
 | --- | --- |
@@ -229,8 +229,10 @@ None can read whether the hub has a static user to run `create`, so the deployme
 | `restore` | [Recovery of the hub](nats-hub.md#recovery-of-the-hub), for a hub whose only static user is the auth service's |
 | unset | `envoy-infra buckets create`, run as a listener's NATS user with `--inbox-prefix _INBOX.`, or as the bucket operator |
 
-Any other value stops the listener's start and ends the other two before they connect.
-The topology command alone also takes `create:<name>[,<name>]...` and `create:all`, for stores that [nobody can bring back](nats-hub.md#recovery-of-the-hub), and under `create` it makes a missing store itself, empty.
+Any other value stops the listener's start, and ends `raise-holder-epochs` and `envoy-infra topology apply` before they connect.
+The topology command names both repairs of every missing store, whatever the value, and makes one only where the value says so.
+Under `create` it makes each missing store itself, empty.
+It alone also takes `create:<name>[,<name>]...` and `create:all`, for stores that a release has just added and for those that [nobody can bring back](nats-hub.md#recovery-of-the-hub).
 So set the `create:` values on the topology Job, and leave the listener at `restore`.
 
 A listener can serve without `envoy_known_sessions`.

@@ -52,7 +52,7 @@ Delete nothing then.
 
 The deploy job is the provisioning Job that runs `envoy-infra topology apply`.
 Both ways need a release whose deploy job makes the nine stores and reads `ENVOY_COPIED_BUCKET_REPAIR`.
-The deploy job of this release does neither, so with this release stop nothing and delete nothing.
+The deploy job of this release makes none of the nine, so with this release stop nothing and delete nothing.
 
 The steps are for [the clustered hub](#the-clustered-hub-gcpclusterednatshub): `envoy-infra barrier-read`, which they need, refuses a hub on one machine.
 Without the setting the deploy job makes none of the nine again.
@@ -324,12 +324,10 @@ It refuses:
   `_INBOX.>`, the same grant the auth service answers the reader's broker-minted credential with.
   Its seed belongs only to the reader. The set holds no consumer create, so the reader binds only
   durables that exist: a listener whose user holds the session consumers' calls (`listener` or a
-  `listenerMachineId` user) creates `clickhouse-notifications` at its start, as
-  `envoy-infra topology apply` does where the stream lacks it, and that command, or the webhook
-  listener before it, creates `clickhouse-ci`. A webhook listener with
-  `ENVOY_STREAMS_OPERATOR_MADE=1` creates no consumer on `ENVOY_CI_EVENTS`, so there only that
-  command does. No operator's grant creates or deletes
-  `clickhouse-notifications`.
+  `listenerMachineId` user) creates `clickhouse-notifications` at its start, and
+  `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`.
+  A webhook listener with `ENVOY_STREAMS_OPERATOR_MADE=1` creates no consumer on
+  `ENVOY_CI_EVENTS`, so there only that command does.
   A hub with a layout step (`accountLayout`) refuses such a user ([The account layout](#the-account-layout)).
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client. The hub renders these rules as they are
@@ -354,7 +352,7 @@ broker's NATS callout needs no generated static listener grant.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the stores of the public `topology` table, is no kind of `users`.
 On a hub with `authCallout` it is a service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user for it.
-On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, and a create or update carries a configuration of its holder's choosing.
+On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, and updates `ENVOY_NOTIFICATIONS`, and a create or update carries a configuration of its holder's choosing.
 A hub with a layout step refuses a user with these rules: such a hub has `authCallout`, so its topology identity is the auth service's.
 On AWS, `authorization.heldRender` removes a static topology user's JetStream access.
 For a topology job on a held hub, configure `authorization.callout` and use `topology.natsAudience` with `topology.taskRoleArn`.
@@ -642,7 +640,7 @@ held.
 The topology table does not declare the bucket `envoy_session_consumers`, nor six stores of the role service: the buckets `envoy_role_leases`, `envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the stream `ENVOY_ROLE_MAILBOXES`.
 So the Job cannot make them.
 It declares no `ENVOY_CONTROL` either, and no program of this release needs that stream.
-The table does declare `ENVOY_NOTIFICATIONS` and the five buckets that a listener copies, but the Job makes a missing one only where `ENVOY_COPIED_BUCKET_REPAIR` says so ([Recovery of the hub](#recovery-of-the-hub)).
+The Job makes a missing store that the table declares only where `ENVOY_COPIED_BUCKET_REPAIR` says so ([Recovery of the hub](#recovery-of-the-hub)).
 Before you set the two settings to `true`, the hub must hold every one of these stores that a running program needs.
 When `ENVOY_NOTIFICATIONS` or a copied bucket is missing later, and no run of the Job is to make it:
 
@@ -674,6 +672,31 @@ The service is not ready until each store is there in the right form: its `/read
 is missing or wrong ([Connections and stores](../../cmd/role-service/README.md#connections-and-stores)).
 The buckets of the leases, the succession and the groups must keep 3 values of a key, and a bucket
 keeps 1 unless you say otherwise.
+
+With `--set native` or `--set one` the Job also makes `ENVOY_MAILBOXES`, the stream of the sessions' mail, where `ENVOY_COPIED_BUCKET_REPAIR` says so, and its reader `catchup-old-mail`.
+A run does not look at the hub's [login level](#the-login-level).
+So raise the hub to level 8 first: from level 4 on no login but the stream's writers can write to it, and below level 8 the auth service refuses the Job the reader.
+Before that run, each auth service that answers the hub's sign-ins runs a release that declares the stream, since the Job's rights come from the auth service that answers it.
+An older one that answers refuses the Job, and the run fails with the refused call in its error.
+At level 8 or higher, no auth service that offers only lower levels can answer.
+
+The Job adds a keyed lane to `ENVOY_NOTIFICATIONS` only where `ENVOY_TOPOLOGY_ADD_LANES` names it, also under the hold, and names each other one that the stream lacks as owed.
+The setting is a comma-separated list, and it may name `notifications.envoy.list.*`, `notifications.envoy.notice.>`, `notifications.envoy.deadletter.*.*`, `notifications.envoy.brokerwake.>` and `private.*.notifications.legion.wake`.
+Follow this order on each hub:
+
+1. Update each auth service that answers the hub, since it gives the Job the right to update the stream.
+   On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
+2. Raise the hub to [login level](#the-login-level) 1 or higher, and to 4 or higher before you name `private.*.notifications.legion.wake`.
+   Each of these levels denies the lanes to every login but those that write them.
+   The run does not look at the level.
+   Without it other clients can write the lanes, and the services that read the lanes trust what they find.
+3. Before you name `notifications.envoy.deadletter.*.*`, update each session listener.
+   An earlier listener lets a session follow the records of refused messages.
+4. Then set `ENVOY_TOPOLOGY_ADD_LANES` on the Job.
+
+`envoy-infra topology check` with the same setting names each of these lanes that the stream lacks, and exits 1.
+A listener keeps the added lanes at its start.
+To take a lane out again, an operator updates the stream: a run that no longer names the lane leaves it.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -1720,7 +1743,10 @@ The release that guards the first write of each record adds the stream info of
 and to `EdgePermissions`, with the same effect on every hub with one of their users. Copy a built set
 again into each `permissions` user that holds a copy of one of them: without that call the server
 refuses the guard's read, and no session's first consumer-name record is written. Copy
-`natsgrant.Topology()` again too, and update the auth service before the topology Job.
+`natsgrant.Topology()` again too. Update the auth service before a topology Job that runs a release older
+than `legion-envoy` 83.1.0. Where the Job runs 83.1.0 or a later release that still reads
+`ENVOY_NEW_STORES_IN_GLOBAL`, update both together and give the new Job `--admit-wait`: the new auth
+service refuses the question for its own account that the earlier Job asks, which stops that Job's whole run.
 The release that adds `listener.senderMessagesPerMinute` and `listener.senderMessageBurst` renders
 neither variable for a hub that sets neither input, so such a hub keeps its VM. Setting, changing
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
@@ -2154,10 +2180,17 @@ to a listed patched build.
 
 ## Recovery of the hub
 
-A listener keeps a copy of five key-value buckets. When the hub has lost one, the listener and
-`envoy-infra topology apply` and `check` report it missing, and none of them makes it again on its own.
-`apply` treats a lost `ENVOY_NOTIFICATIONS` the same way, and with `ENVOY_COPIED_BUCKET_REPAIR=restore`
-each other store that production's hub holds in `$G`.
+When a hub lacks a store of the topology table, `envoy-infra topology apply` and `check` name it and
+fail, and neither makes it. That holds for every store, on both sets of servers, since no run can tell a
+lost store from one that a release has just added. A listener names each of the five buckets that it keeps
+a copy of.
+
+**A store that a release has just added** is made by its name. Set
+`ENVOY_COPIED_BUCKET_REPAIR=create:<name>[,<name>]...` and `ENVOY_TOPOLOGY_REPORT` on the topology Job for
+the deploy of that release. The release's entry in the changelog gives the names for each set. Take the
+value out of the settings after that run.
+
+**A store that was lost** held writes that an empty one in its place would hide.
 
 On a hub whose only static user is the auth service's, `envoy-infra buckets create` cannot make it
 again: it connects with the seed of a static user, and this hub has none for it. An empty bucket
@@ -2166,12 +2199,20 @@ landed, and the empty bucket holds none of them.
 
 **So a person decides on the recovery before anything makes the store.** This release has no command
 that brings back a lost store from a copy.
-Where nobody can bring a store back, run the topology Job once with
-`ENVOY_COPIED_BUCKET_REPAIR=create:<name>[,<name>]...`, or `create:all` for every store that is
-missing, and with `ENVOY_TOPOLOGY_REPORT` set. It makes each named store again, empty, and notes that
-in [its record](../README.md#the-record-of-a-topology-run). A bucket goes by its bucket name, a stream
+Where nobody can bring a store back, run the topology Job once with the same setting and the lost store's
+name, or with `create:all` for every store that is missing, and with `ENVOY_TOPOLOGY_REPORT` set. It makes
+each of them again, empty, and notes that in [its record](../README.md#the-record-of-a-topology-run). A bucket goes by its bucket name, a stream
 by its stream name, and a consumer by its durable name. Each value works once: a store that is lost
 later is reported missing again, though the variable still names it.
+
+`create:all` passes over the role service's stores on the native servers: `envoy_role_leases`,
+`envoy_role_outcomes`, `envoy_role_succession` and the four `ENVOY_ROLE_MAILBOXES_<n>`. They are given up
+together, and only their names make them. Run
+`envoy-role-service change-group --leases-lost --store-lost` first: it writes the time of the loss into
+both stores of the group keys, and then prints the value to set.
+
+A hub whose stores may start empty, such as a test's, takes the plain value `create`: each run then makes
+every missing store.
 
 The decision depends on what the bucket held:
 
@@ -2593,22 +2634,24 @@ digest and the pods as they were, and the reloader applies it. A
 ### Sizes
 
 With neither `streamMaxBytes` nor `maxFileStoreGb`, each server has a claim of `diskSizeGb`, 10 GiB by default, a file store of 90% of it, `natsMemory` of `2Gi` by default, and `GOMEMLIMIT` at 80% of that memory.
-With either input, the topology table (`envoy-infra topology list --json`) sizes the hub:
+With either input, the topology table (`envoy-infra topology list --json`) sizes the hub.
+`topologySet` says which rows count: `today` or `native` where the hub is one of the two sets of servers, and `one`, its default, for all of them.
+A small hub whose stores are capped with `--max-store-bytes` leaves `maxFileStoreGb` and `streamMaxBytes` unset.
 
 - `maxFileStoreGb` must hold every byte limit the table declares, with `ENVOY_NOTIFICATIONS`' at the larger of `streamMaxBytes` and its own, the last limit of each retired stream, and a tenth of that sum for the Raft log.
-  At `ENVOY_NOTIFICATIONS`' own limit that is the `fileStore` that `envoy-infra topology list --set one --webhook-intake --json` prints.
+  At `ENVOY_NOTIFICATIONS`' own limit that is the `fileStore` that `envoy-infra topology list --set one --webhook-intake --json` prints, with the hub's `topologySet` as the `--set`; the native servers take no `--webhook-intake`.
   JetStream refuses a store past `max_file_store`, so the hub refuses a smaller value and names the need.
   With `streamMaxBytes` alone, the need in whole GiB is the default, and `diskSizeGb` is that number divided by 0.9.
 - `GOMEMLIMIT` is 70% of `natsMemory` less 2,271 MiB, the most memory measured outside nats-server's heap, so resident memory stays at or under 70% of the container's limit.
 - `natsMemory` must hold the message ids of the duplicate windows and the subject index of every declared store but `KV_envoy_webhook_handled`, with `ENVOY_NOTIFICATIONS` at the larger of `streamMaxBytes` and its own limit, 104,854 MiB.
   That floor in whole Gi is the default, and the hub refuses a smaller value and names the floor, which of the two limits counted, and each count its owner still owes.
-  With `streamMaxBytes` unset, or at most 104,854 MiB, the floor is 42.42 GiB, so the default is `43Gi`.
+  With `topologySet` unset and `streamMaxBytes` unset or at most 104,854 MiB, the floor is 42.42 GiB, so the default is `43Gi`.
   GKE Autopilot runs `43Gi` only with a `natsCpu` of at least `6545m`, or with `natsComputeClassName`.
 - `KV_envoy_webhook_handled` needs 27.23 GiB more, and the hub does not check that: `envoy-infra topology apply` makes the bucket only with `--webhook-intake`.
   The number is for 63.9 million subjects, the load that the bucket's limit of 25 GiB is for, and not for ten times today's.
   So where a hub is to take webhooks:
   1. Raise `natsMemory` by 27.23 GiB and deploy the hub.
-  2. Then run `envoy-infra topology apply` with `--webhook-intake` for the first time.
+  2. Then run `envoy-infra topology apply` with `--webhook-intake` for the first time, with `ENVOY_COPIED_BUCKET_REPAIR=create:envoy_webhook_handled`.
 
 ### Synced writes
 
@@ -2676,8 +2719,8 @@ Of the records of moves it has only the reads.
 Production supplies one row for each call that the grant of `catchup-store` publishes, so at either step `CATCHUP_STORE` imports each of those calls and `$JS.API.INFO`.
 `SERVING`, which holds `catchup-answer`, exports none of the addresses at which that login answers the sessions, so only the answering login still needs a hub with one account.
 At either step the account that holds `ENVOY_MAILBOXES` exports the live names of the stored copies, `envoy.live.session.>`, to `CLIENTS` alone.
-`CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning: it names each publish of that login that no row of the topology table captures, which is `notifications.envoy.list.*` alone.
-The row of `ENVOY_NOTIFICATIONS` declares `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>`, and a hub's stream captures each once `envoy-infra topology apply` has added it.
+`CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning: it names each publish of that login that no row of the topology table captures, and each of today's has a row.
+The row of `ENVOY_NOTIFICATIONS` declares `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*`, `notifications.envoy.notice.>` and `private.*.notifications.legion.wake`, and the topology Job adds them only where `ENVOY_TOPOLOGY_ADD_LANES` names them: else it names each as owed.
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
 At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
@@ -3236,7 +3279,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3254,11 +3297,6 @@ The order in which the session watch goes live, this raise included, is in [the 
 The watch's grant, `natsgrant.SessionWatch()`, is: create and read one named durable that filters `notifications.legion.wake`, plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
 The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
 How the watch reads a key, and when its list is complete, is in [the auth service's README](../../cmd/cipherd/README.md).
-
-Level 9 denies the same subjects as level 8.
-It exempts one more grant, the topology service's, from the three subjects that create the consumer `clickhouse-notifications` of ENVOY_NOTIFICATIONS.
-An auth service that offers only the levels up to 8 denies the topology service that consumer.
-A hub goes to level 9 by the same steps as to level 8.
 
 **Before you raise the level,** check these:
 
@@ -3342,8 +3380,7 @@ Below that level the hub can sign in an auth service without the kind, a release
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
-From level 9 to 8 it passes, and from level 8 to 7 too, since the three deny the same subjects.
-Below level 9 an auth service of an earlier release can answer a sign-in again, and it refuses the topology step the consumer `clickhouse-notifications`.
+From level 8 to 7 it passes, since both deny the same subjects.
 Below level 8 an auth service of an earlier release can answer a sign-in again.
 It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.
 From level 7 to 6 it passes where no auth service lists a `session-watch` entry and no stored stream captures the subjects of the session watch's durable: level 6 lacks only the denies of that durable.

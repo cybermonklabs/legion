@@ -93,7 +93,6 @@ func rowsINFRA557(inputs Inputs) []Store {
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
-			Global:    true,
 			Writer:    "each machine's listener pods (internal/bus)",
 			WriteRule: "a machine's delivery lease, its stopping pods' clean-hand-back marks, its delivery ledger and the failed renewals of role claims that its pods share, each expiring with the bucket's TTL",
 			Source:    "cmd/listener/lease_bucket.go, openListenerState, at ListenerStateMaxAge; the byte limit is Sizing's 64 MiB floor until the size and count of its leases and of its shared renewal failures stand (" + listenerStateDecision + ")",

@@ -208,7 +208,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := reconcile.Apply(ctx, limited, topology.Declared(), reconcile.Options{})
+		_, err := reconcile.Apply(ctx, limited, topology.Declared(), reconcile.Options{MakeMissing: true})
 		returned <- err
 	}()
 	create := createPrefix + "." + topology.CIEventsSubjects

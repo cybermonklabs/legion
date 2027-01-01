@@ -593,8 +593,7 @@ func fanoutLogReaderCalls() []string {
 // store or consumer of the table without each of its entries, or an entry of no store of the
 // table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
 // state bucket and the CI events stream with ClickHouse's durable. Its calls on the notification
-// stream's consumers are the info and create of ClickHouse's declared durable,
-// clickhouse-notifications, and of fan-out's two log readers of each slice, alone. No publish entry collides, by nats-server's own rule for two
+// stream's consumers are the info and create of fan-out's two log readers of each slice, alone. No publish entry collides, by nats-server's own rule for two
 // subjects one literal subject could both match (SubjectsCollide), with the info, create or update of
 // a stream the table does not hold, with a
 // stream's delete or purge, with the info or create of another consumer of the CI events stream or
@@ -621,12 +620,7 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 			notificationConsumers = append(notificationConsumers, entry)
 		}
 	}
-	clickHouse := []string{
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications.>",
-	}
-	require.Equal(t, append(clickHouse, fanoutLogReaderCalls()...), notificationConsumers, "Topology()'s calls on the notification stream's consumers")
+	require.Equal(t, fanoutLogReaderCalls(), notificationConsumers, "Topology()'s calls on the notification stream's consumers")
 	forbidden := []string{
 		"$JS.API.STREAM.CREATE.KV_envoy_privacy_answer",
 		"$JS.API.STREAM.UPDATE.KV_envoy_privacy_answer",

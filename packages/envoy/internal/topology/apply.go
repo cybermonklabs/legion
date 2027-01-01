@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -52,12 +53,6 @@ const (
 	// OwedNewerRelease is what only a later release's table can have set: a captured subject, or a deny of
 	// deletes or purges, that the row does not declare. Apply leaves both as the hub holds them.
 	OwedNewerRelease
-	// OwedWithheld is what a row lacks while the auth service has to deny it first (Withholding): one subject
-	// of its stream, or the stream itself where the hub holds none and each of its subjects waits.
-	OwedWithheld
-	// OwedStoreUnmade is a declared consumer of a withheld row's stream that the hub lacks: only the
-	// topology Job makes it, once the stream stands.
-	OwedStoreUnmade
 )
 
 // madeStream is the change of a stream made with limit as its byte limit, which a cap can put below its row's.
@@ -87,21 +82,6 @@ func (c Change) String() string {
 
 const reservedHeld = "the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it as the hub holds it"
 
-// ConsumerOfUnmadeStream is the Owed of a declared consumer of a withheld row's absent stream
-// (OwedStoreUnmade).
-const ConsumerOfUnmadeStream = "its stream is withheld, and only the topology Job makes this consumer, once the stream stands"
-
-// Withholding says why captures wait, and "" where they do not. captures are the subjects a create of a
-// stream would take, or one subject alone.
-type Withholding func(captures []string) string
-
-func (w Withholding) reason(captures []string) string {
-	if w == nil || len(captures) == 0 {
-		return ""
-	}
-	return w(slices.Clone(captures))
-}
-
 // Options are how Apply treats the table's rows beyond their settings.
 type Options struct {
 	// Hold holds each reserved row (topology.Store.Reserved) whose stream the hub holds: Apply sends
@@ -109,23 +89,14 @@ type Options struct {
 	// the hub lacks, and refuses every other difference of it, each raise it would make without the
 	// hold included.
 	Hold bool
-	// MakeMissing is whether Apply makes a store whose loss an empty one would hide: a bucket a listener
-	// copies (topology.Store.Copied) and a reserved row's stream, under the hold and without it. Without
-	// MakeMissing Apply sends no create of one the hub lacks and returns a MissingStore for it.
+	// MakeMissing is whether Apply makes each store that the hub lacks, under the hold and without it. An
+	// empty store would hide the loss of what the lost one held, and Apply cannot tell a lost store from one
+	// that no run has made yet. So without MakeMissing it sends no create of a store that Lost does not
+	// cover, and returns a MissingStore for it.
 	MakeMissing bool
-	// Restoring is whether a person restores the hub's stores before a run makes one again. Apply then
-	// makes no store that stands in $G either (topology.Store.Global): it returns a MissingStore for each
-	// one the hub lacks, a withheld row's included. No run sets it with MakeMissing.
-	Restoring bool
-	// Lost, where set, is the stores and consumers that somebody has called lost for good: Apply makes each
-	// again, empty, whatever Restoring and MakeMissing say.
+	// Lost, where set, is the stores and consumers that somebody has named to be made, empty: Apply makes
+	// each, whatever MakeMissing says.
 	Lost *Lost
-	// Withheld, where set, is asked for each subject that Apply would add to a stream. One that waits is
-	// left out and returned owed (OwedWithheld), and a later run adds it in place; each other subject and
-	// setting of the row applies. Where every subject of a stream that the hub lacks waits, Apply sends no
-	// create, whatever the other options say, and returns the stream owed (OwedWithheld) with its declared
-	// consumers (OwedStoreUnmade).
-	Withheld Withholding
 	// LowerEmpty is whether Apply gives a stream that holds no message the smaller byte limit of its row,
 	// where the row allows it (topology.Store.LowersWhenEmpty).
 	LowerEmpty bool
@@ -135,7 +106,7 @@ type Options struct {
 	Lowered *bool
 }
 
-// Lost is the stores and consumers that somebody has called lost for good.
+// Lost is the stores and consumers that somebody has named to be made, empty.
 type Lost struct {
 	// Covers reports whether the stream is one of them, or with a consumer whether that consumer is one or
 	// is made again with its stream.
@@ -172,36 +143,15 @@ func (o Options) order(stores []topology.Store) []int {
 }
 
 func (o Options) makes(store topology.Store) bool {
-	if o.restores(store) {
-		return false
-	}
-	return o.MakeMissing || o.Lost.covers(store.Name(), "") || !store.Copied && !store.Reserved
+	return o.MakeMissing || o.Lost.covers(store.Name(), "")
 }
 
-func (o Options) restores(store topology.Store) bool {
-	return o.Restoring && store.Global && !o.Lost.covers(store.Name(), "")
-}
-
-// absent is what Apply does about a store the hub lacks: the subjects it makes the store with, or the
-// store with its declared consumers as owed, or the store named missing.
-func (o Options) absent(store topology.Store) (subjects []string, owed []Change, missing *MissingStore) {
-	subjects = store.CreateConfig().Subjects
-	if !o.restores(store) {
-		if why := o.Withheld.reason(subjects); why != "" {
-			subjects = slices.DeleteFunc(subjects, func(subject string) bool { return o.Withheld.reason([]string{subject}) != "" })
-			if len(subjects) == 0 {
-				return nil, withheldAbsent(store, why), nil
-			}
-		}
-	}
-	if o.makes(store) {
-		return subjects, nil, nil
-	}
-	missing = &MissingStore{Stream: store.Name()}
+func missingStore(store topology.Store) *MissingStore {
+	missing := &MissingStore{Stream: store.Name()}
 	if store.Copied {
 		missing.Bucket = store.Bucket.Bucket
 	}
-	return nil, nil, missing
+	return missing
 }
 
 // RoomRefusal is a stream the hub refused to update, or with Create to make, for want of file-store
@@ -236,6 +186,18 @@ func isRoomRefusal(err error) bool {
 	var answer *APIError
 	return errors.As(err, &answer) && (answer.ErrCode == errCodeStorageResourcesExceeded ||
 		answer.ErrCode == ErrCodeNoSuitablePeers && strings.Contains(answer.Description, "insufficient storage"))
+}
+
+// OnlyLeftAside reports whether err holds nothing but stores and settings that Apply passed over while it
+// went on with the next ones: refusals, stores without room, and missing stores.
+func OnlyLeftAside(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(one error) bool { return !OnlyLeftAside(one) })
+	}
+	var refusal *Refusal
+	var room *RoomRefusal
+	var missing *MissingStore
+	return err == nil || errors.As(err, &refusal) || errors.As(err, &room) || errors.As(err, &missing)
 }
 
 // MissingStore is a store the hub lacks and Options do not let Apply make. Made again it is empty: an
@@ -327,9 +289,8 @@ func unansweredWrite(err error, changes ...Change) error {
 // store. Under Options.Restoring that holds for each store that stands in $G. A stream is made without its keyed lanes (topology.Store.HeldSubjects), and an existing one
 // keeps each it holds; for each the stream lacks Apply returns a change that names it as owed
 // (Change.Owed). ENVOY_NOTIFICATIONS' fast batches (allow_batched) stay as the hub has them. A table
-// whose subjects overlap is refused before any request. A stream is made, or updated, without the subjects
-// that Options.Withheld holds back, and not made at all where it holds back each. A store or a consumer
-// that Options.Lost covers is made again, empty.
+// whose subjects overlap is refused before any request. A store or a consumer that Options.Lost covers
+// is made again, empty.
 //
 // Apply gives a store that stands an identity (topology.Store.AdoptsStreamID) only where the stream's leader
 // answers that it holds none (bus.AnsweredByLeader): any other member can answer with the configuration from
@@ -342,15 +303,14 @@ func unansweredWrite(err error, changes ...Change) error {
 // A store with a cap below its declared byte limit (topology.Store.MaxBytesCap) is made with the cap as its
 // limit, and the change says so. Where it stands with a limit between the two, Apply leaves that limit.
 //
-// A store with a cap below its declared byte limit (topology.Store.MaxBytesCap) is made with the cap as its
-// limit, and the change says so. Where it stands with a limit between the two, Apply leaves that limit.
-//
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
-// an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
-// less, no limit, is the highest: a lower per-subject limit deletes stored messages at once
+// an age, a replica count, a stream's limit of consumers or a consumer's limit of unacknowledged
+// deliveries, where a limit of 0 or less, no limit, is the highest: a lower per-subject limit deletes
+// stored messages at once
 // (fileStore.UpdateConfig, server/filestore.go:792-797). For each it leaves the hub's value, returns a
 // change that names both values as owed (OwedSmaller), and refuses nothing. The one exception is the byte
-// limit of an empty stream under Options.LowerEmpty. It refuses a first byte or
+// limit of an empty stream under Options.LowerEmpty, where the stream's leader answers that it is empty:
+// another member can be behind. It refuses a first byte or
 // message limit on a stream that discards old messages, and per-message TTLs turned on in a stream that
 // holds a message. A first limit of which a stream holds more than 70% it leaves unset and returns as owed
 // (OwedFirstLimit), and so it does the first age of a stream that has none (OwedFirstAge). A subject that
@@ -439,14 +399,10 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, optio
 		return []Change{{Stream: name, Owed: unresolvedReason(store), Owing: OwedUnresolved}}, nil, nil
 	}
 	if !found {
-		subjects, owed, missing := options.absent(store)
-		if missing != nil {
-			return nil, []error{missing}, nil
+		if !options.makes(store) {
+			return nil, []error{missingStore(store)}, nil
 		}
-		if owed != nil {
-			return owed, nil, nil
-		}
-		return makeStore(ctx, conn, store, subjects, options, lowered)
+		return makeStore(ctx, conn, store, options, lowered)
 	}
 	return applyHeld(ctx, conn, store, held, options, lowered)
 }
@@ -469,6 +425,11 @@ func applyHeld(ctx context.Context, conn Requester, store topology.Store, held h
 		if (compared.identifies || store.CarriesStreamID()) && !held.fromSettledLeader() {
 			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), errUnsettledLeader)
 		}
+		if compared.lowers {
+			if err := bus.AnsweredByLeader(held.cluster, compared.deployed.Replicas); err != nil {
+				return nil, refusals, fmt.Errorf("lower the byte limit of %s: %w", named(name, ""), err)
+			}
+		}
 		body, err := json.Marshal(update.held)
 		if err == nil {
 			err = updateStream(ctx, conn, name, body, *lowered)
@@ -490,7 +451,7 @@ func applyHeld(ctx context.Context, conn Requester, store topology.Store, held h
 	}
 	changes = append(changes, owedChanges(compared.owedDifferences(name, ""))...)
 	for _, consumer := range store.Consumers {
-		made, refused, err := applyConsumer(ctx, conn, name, replicas, consumer, options.Lost, false)
+		made, refused, err := applyConsumer(ctx, conn, name, replicas, consumer, options, false)
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
@@ -525,21 +486,12 @@ func updateStream(ctx context.Context, conn Requester, name string, body []byte,
 	}
 }
 
-func withheldAbsent(store topology.Store, why string) []Change {
-	owed := []Change{{Stream: store.Name(), Owed: why, Owing: OwedWithheld}}
-	for _, consumer := range store.Consumers {
-		owed = append(owed, Change{Stream: store.Name(), Consumer: consumer.Config.Durable, Owed: ConsumerOfUnmadeStream, Owing: OwedStoreUnmade})
-	}
-	return owed
-}
-
-func makeStore(ctx context.Context, conn Requester, store topology.Store, subjects []string, options Options, lowered *bool) ([]Change, []error, error) {
+func makeStore(ctx context.Context, conn Requester, store topology.Store, options Options, lowered *bool) ([]Change, []error, error) {
 	name := store.Name()
 	if err := options.Lost.making(ctx, name, ""); err != nil {
 		return nil, nil, err
 	}
 	config := createConfig(store)
-	config.Subjects = subjects
 	created := madeStream(store, config.MaxBytes)
 	if err := makeStream(ctx, conn, config); err != nil {
 		if refusal := createRefusedForRoom(name, err); refusal != nil {
@@ -556,14 +508,14 @@ func makeStore(ctx context.Context, conn Requester, store topology.Store, subjec
 		return applyHeld(ctx, conn, store, held, options, lowered)
 	}
 	changes := []Change{created}
-	_, owed := subjectsToward(store, subjects, options.Withheld)
+	_, owed := subjectsToward(store, config.Subjects)
 	made, err := confirmStream(ctx, conn, store, options, comparison[nats.StreamConfig]{owed: owed})
 	if err != nil {
 		return changes, nil, err
 	}
 	changes = append(changes, owedChanges(made.owed)...)
 	for _, consumer := range store.Consumers {
-		more, refused, err := applyConsumer(ctx, conn, name, made.deployed.Replicas, consumer, options.Lost, false)
+		more, refused, err := applyConsumer(ctx, conn, name, made.deployed.Replicas, consumer, options, false)
 		changes = append(changes, more...)
 		if err != nil || len(refused) > 0 {
 			return changes, refused, err
@@ -650,7 +602,7 @@ func holdStore(ctx context.Context, conn Requester, store topology.Store, held h
 	refusals := compared.heldRefusals(name, "")
 	changes = append(changes, owedChanges(compared.owedDifferences(name, ""))...)
 	for _, consumer := range store.Consumers {
-		made, refused, err := applyConsumer(ctx, conn, name, compared.deployed.Replicas, consumer, options.Lost, true)
+		made, refused, err := applyConsumer(ctx, conn, name, compared.deployed.Replicas, consumer, options, true)
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
@@ -669,7 +621,7 @@ func owedChanges(owed []Difference) []Change {
 	return changes
 }
 
-func applyConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer, lost *Lost, hold bool) ([]Change, []error, error) {
+func applyConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer, options Options, hold bool) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
 	existed, assigned := false, false
 	for {
@@ -690,7 +642,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 				assigned = true
 				continue
 			}
-			if err := lost.making(ctx, stream, durable); err != nil {
+			if err := options.Lost.making(ctx, stream, durable); err != nil {
 				return nil, nil, err
 			}
 			change, err := makeConsumer(ctx, conn, stream, consumer)

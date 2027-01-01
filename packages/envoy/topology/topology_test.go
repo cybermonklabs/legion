@@ -317,7 +317,6 @@ func TestTheTableNamesTheStoresItsProgramsOpen(t *testing.T) {
 	t.Parallel()
 	for _, pair := range []struct{ table, program string }{
 		{topology.Stream, bus.Stream},
-		{topology.ClickHouseNotificationsDurable, bus.ClickHouseDurable},
 		{topology.InterestBucket, bus.InterestBucket},
 		{topology.RoleClaimBucket, bus.RoleClaimBucket},
 		{topology.SessionBucket, bus.SessionBucket},
@@ -547,9 +546,9 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	for _, topic := range []string{
 		"notifications.envoy.deadletter.ses_a.ctx_a",
 		"notifications.envoy.deadletter.r.ctx_a",
-		"notifications.envoy.agentinput.cut",
 		"notifications.envoy.brokerwake.INFRA",
 		"notifications.envoy.notice.INFRA.ses_a",
+		"notifications.envoy.list.ses_a",
 		"notifications.legion.infra.input.v1.ses_a.message",
 		"private.INFRA.notifications.legion.wake",
 	} {
@@ -559,7 +558,7 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	}
 	for _, topic := range []string{
 		"notifications.envoy.mailbox.ses_a.ctx_a",
-		"notifications.envoy.agentinput.cut.extra",
+		"notifications.envoy.agentinput.cut",
 		"notifications.envoy.fanout.owner.0",
 		"notifications.envoy.context.ses_a.ctx_a",
 		"notifications.envoy.authority.repository.acme.widgets",
@@ -679,7 +678,7 @@ func notificationFaults(row topology.Store) []string {
 	if config.SubjectDeleteMarkerTTL != 0 {
 		fault("a subject delete-marker TTL %s", config.SubjectDeleteMarkerTTL)
 	}
-	lanes := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
+	lanes := []string{"notifications.envoy.deadletter.*.*", "notifications.envoy.brokerwake.>", "notifications.envoy.notice.>", "notifications.envoy.list.*", "private.*.notifications.legion.wake"}
 	if !slices.Equal(row.HeldSubjects, lanes) {
 		fault("held subjects %v, want the keyed lanes %v", row.HeldSubjects, lanes)
 	}
@@ -716,37 +715,6 @@ func TestTheNotificationRowHoldsItsBehavioralContract(t *testing.T) {
 		if got := notificationFaults(faulted); len(got) != 1 {
 			t.Errorf("control: %s names %v, want one fault", control.name, got)
 		}
-	}
-}
-
-func TestTheClickHouseNotificationsDurableIsTheListenersDeclaration(t *testing.T) {
-	t.Parallel()
-	row := rowNamed(t, topology.Stream)
-	var declared *nats.ConsumerConfig
-	for _, consumer := range row.Consumers {
-		if consumer.Config.Durable == topology.ClickHouseNotificationsDurable {
-			declared = &consumer.Config
-		}
-	}
-	if readers := len(topology.FanoutLogReaders()); declared == nil || len(row.Consumers) != 1+readers {
-		t.Fatalf("ENVOY_NOTIFICATIONS declares %v, want clickhouse-notifications and fan-out's %d readers", row.Consumers, readers)
-	}
-	sameAsListener := func(config nats.ConsumerConfig) bool {
-		want := bus.ClickHouseDurableConfig()
-		config.FilterSubjects = slices.Sorted(slices.Values(config.FilterSubjects))
-		want.FilterSubjects = slices.Sorted(slices.Values(want.FilterSubjects))
-		return reflect.DeepEqual(config, want)
-	}
-	if !sameAsListener(*declared) {
-		t.Fatalf("the row declares clickhouse-notifications as %+v, internal/bus %+v", *declared, bus.ClickHouseDurableConfig())
-	}
-	if got, want := len(declared.FilterSubjects), len(bus.ClickHouseFilters()); got != want {
-		t.Fatalf("the row declares %d filters, internal/bus %d", got, want)
-	}
-	narrowed := *declared
-	narrowed.FilterSubjects = narrowed.FilterSubjects[1:]
-	if sameAsListener(narrowed) {
-		t.Fatal("control: a declaration with a filter fewer reads as the listener's")
 	}
 }
 

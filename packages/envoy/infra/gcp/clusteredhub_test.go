@@ -469,6 +469,63 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 	require.NotContains(t, refusal.Error(), "above the 48 GiB", "a floor of 31.39 GiB")
 }
 
+// A hub that is one of two sets of servers holds the rows of that set alone, and is sized by them: the fileStore
+// that `envoy-infra topology list --set` prints for it, and a memory floor without the other set's ids and subjects.
+// The breaks it catches: a hub for the mail refused for the log's byte limits, and a hub for the log that pays for
+// the mail.
+func TestClusteredNatsHubIsSizedByTheRowsOfItsSetOfServers(t *testing.T) {
+	t.Parallel()
+	gib := func(set string, intake ...string) int {
+		var stdout, stderr bytes.Buffer
+		require.Zero(t, topologycommand.Command(t.Context(), append([]string{"list", "--set", set, "--json"}, intake...), &stdout, &stderr), stderr.String())
+		var listing struct {
+			FileStore int64 `json:"fileStore"`
+		}
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &listing))
+		return int((listing.FileStore + 1<<30 - 1) >> 30)
+	}
+	resolve := func(set *string, store, disk int, memory *string) error {
+		args := clusteredArgs()
+		args.TopologySet, args.MaxFileStoreGb, args.DiskSizeGb = set, pulumi.IntRef(store), pulumi.IntRef(disk)
+		args.NatsCpu, args.NatsMemory = pulumi.StringRef(sizedCPU), memory
+		_, err := gcp.ResolveClusteredNatsHub(args)
+		return err
+	}
+	memory := pulumi.StringRef("45Gi")
+	native, today, one := pulumi.StringRef("native"), pulumi.StringRef("today"), pulumi.StringRef("one")
+	require.NoError(t, resolve(native, 315, 450, memory))
+	require.NoError(t, resolve(today, 3460, 3845, memory))
+	for _, row := range []struct {
+		name string
+		set  *string
+		need int
+	}{
+		{"native", native, gib("native")},
+		{"today", today, gib("today", "--webhook-intake")},
+		{"one", one, tableStoreGiB},
+		{"unset", nil, tableStoreGiB},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			require.NoError(t, resolve(row.set, row.need, row.need+400, memory), "maxFileStoreGb %d, at the need", row.need)
+			var input *core.InputError
+			require.ErrorAs(t, resolve(row.set, row.need-1, row.need+400, memory), &input)
+			require.Equal(t, "maxFileStoreGb", input.Input)
+		})
+	}
+
+	var input *core.InputError
+	require.ErrorAs(t, resolve(pulumi.StringRef("mail"), 315, 450, memory), &input)
+	require.Equal(t, "topologySet", input.Input)
+	require.ErrorAs(t, resolve(native, 315, 450, pulumi.StringRef("2Gi")), &input)
+	require.Equal(t, "natsMemory", input.Input)
+	require.NotContains(t, input.Error(), "ENVOY_NOTIFICATIONS")
+	args := clusteredArgs()
+	args.TopologySet, args.StreamMaxBytes, args.NatsCpu = native, pulumi.IntRef(infra546StreamMaxBytes), pulumi.StringRef(sizedCPU)
+	_, err := gcp.ResolveClusteredNatsHub(args)
+	require.ErrorAs(t, err, &input)
+	require.Equal(t, "streamMaxBytes", input.Input)
+}
+
 // The memory floor counts each store that the topology command makes without --webhook-intake, and leaves
 // out exactly the one that the flag adds, envoy_webhook_handled.
 func TestClusteredNatsHubMemoryLeavesOutOnlyTheStoreOfTheWebhookIntake(t *testing.T) {
@@ -489,7 +546,7 @@ func TestClusteredNatsHubMemoryLeavesOutOnlyTheStoreOfTheWebhookIntake(t *testin
 		return names
 	}
 	var counted []string
-	for _, store := range gcp.ClusteredHubMemoryStores() {
+	for _, store := range gcp.ClusteredHubMemoryStores(topology.Declared()) {
 		counted = append(counted, store.Name())
 	}
 	require.ElementsMatch(t, listed(), counted)

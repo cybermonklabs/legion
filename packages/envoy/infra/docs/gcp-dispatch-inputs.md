@@ -1022,7 +1022,7 @@ The WARN line `listener sends a copy without the header that names the subject i
 Where that line starts a wait, add one hour: wait 76 hours for a role and 73 hours for one session.
 Have `BROKER_ENVOY_WAKE_LANE=brokerwake` on for 72 hours first, and keep it on while the check is on: the listener refuses a wake that the broker sends to a session's agent subject.
 The broker's old path logs at INFO `broker: a wake went out on its session's agent subject, through the listener`.
-A deployment must first add `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>` to the stream's subjects; consumer filters alone do not store either lane.
+A deployment must first add `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>` to the stream's subjects, as the topology Job does where `ENVOY_TOPOLOGY_ADD_LANES` names them; consumer filters alone do not store either lane.
 Keep both in the stream while the check is on.
 With the source check on, the listener keeps a kept letter and a pending handover notice owed until the stream takes the notice lane.
 A letter whose session name has no notice subject is refused without blocking the role's next message.

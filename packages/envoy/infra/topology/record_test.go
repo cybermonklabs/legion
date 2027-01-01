@@ -28,31 +28,31 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The hold and the repair of a missing store say what the reconciler may do, each alone. A create word is
-// restore for what it does not name. ENVOY_TOPOLOGY_STAND_UP changes nothing. A malformed value of any
+// The hold and the word for a missing store say what the reconciler may do, each alone. Only create makes
+// every missing store. ENVOY_TOPOLOGY_STAND_UP changes nothing. A malformed value of any
 // variable apply reads is refused.
 func TestThePodInputSaysWhatApplyMayDo(t *testing.T) {
 	t.Parallel()
 	const hold, repair, report = "ENVOY_TOPOLOGY_HOLD", "ENVOY_COPIED_BUCKET_REPAIR", "ENVOY_TOPOLOGY_REPORT"
 	const standUp = "ENVOY_TOPOLOGY_STAND_UP"
 	for _, row := range []struct {
-		env                   map[string]string
-		held, makes, restores bool
+		env         map[string]string
+		held, makes bool
 	}{
-		{map[string]string{}, true, false, false},
-		{map[string]string{hold: "reserved"}, true, false, false},
-		{map[string]string{hold: "off"}, false, false, false},
-		{map[string]string{repair: "restore"}, true, false, true},
-		{map[string]string{repair: "create"}, true, true, false},
-		{map[string]string{repair: "create:envoy_interests", report: "envoy/envoy-topology-report"}, true, false, true},
-		{map[string]string{repair: "create:all", report: "envoy/envoy-topology-report"}, true, false, true},
-		{map[string]string{hold: "off", repair: "restore"}, false, false, true},
-		{map[string]string{hold: "off", repair: "create"}, false, true, false},
-		{map[string]string{standUp: "1"}, true, false, false},
+		{map[string]string{}, true, false},
+		{map[string]string{hold: "reserved"}, true, false},
+		{map[string]string{hold: "off"}, false, false},
+		{map[string]string{repair: "restore"}, true, false},
+		{map[string]string{repair: "create"}, true, true},
+		{map[string]string{repair: "create:envoy_interests", report: "envoy/envoy-topology-report"}, true, false},
+		{map[string]string{repair: "create:all", report: "envoy/envoy-topology-report"}, true, false},
+		{map[string]string{hold: "off", repair: "restore"}, false, false},
+		{map[string]string{hold: "off", repair: "create"}, false, true},
+		{map[string]string{standUp: "1"}, true, false},
 	} {
 		got, err := command.OptionsOf(row.env)
 		require.NoError(t, err, "%v", row.env)
-		require.Equal(t, []bool{row.held, row.makes, row.restores}, []bool{got.Hold, got.MakeMissing, got.Restoring}, "%v", row.env)
+		require.Equal(t, []bool{row.held, row.makes}, []bool{got.Hold, got.MakeMissing}, "%v", row.env)
 	}
 	for _, malformed := range []map[string]string{
 		{hold: "on"},
@@ -61,9 +61,6 @@ func TestThePodInputSaysWhatApplyMayDo(t *testing.T) {
 		{report: "envoy-topology-report"},
 		{standUp: "0"},
 		{standUp: ""},
-		{"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
-		{"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "aaaa"},
-		{"ENVOY_TOPOLOGY_AUTH_CONF": "envoy-nats-config"},
 	} {
 		_, err := command.OptionsOf(malformed)
 		require.Error(t, err, "%v", malformed)
@@ -73,8 +70,7 @@ func TestThePodInputSaysWhatApplyMayDo(t *testing.T) {
 var (
 	runIDForm   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	digestForm  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	owedReasons = []string{"topology job", "lane key", "unresolved", "smaller value", "waiting for the auth service",
-		"first limit", "first age", "newer release", "topology hold"}
+	owedReasons = []string{"lane key", "unresolved", "smaller value", "first limit", "first age", "newer release", "topology hold"}
 )
 
 type readRecord struct {
@@ -83,6 +79,7 @@ type readRecord struct {
 	hasRefused            bool
 	owed                  []map[string]string
 	created               *createdStores
+	lanes                 []string
 }
 
 type createdStores struct {
@@ -142,7 +139,7 @@ func readAgreedRecord(data map[string]string) (readRecord, error) {
 				return r, fmt.Errorf("owed holds %s, no entry of the agreed form (%v)", entry, err)
 			}
 			for key := range fields {
-				if !slices.Contains([]string{"store", "consumer", "field", "reason"}, key) {
+				if !slices.Contains([]string{"store", "consumer", "field", "subject", "reason"}, key) {
 					return r, fmt.Errorf("owed holds %s, with the key %s", entry, key)
 				}
 			}
@@ -158,6 +155,11 @@ func readAgreedRecord(data map[string]string) (readRecord, error) {
 		r.created = &createdStores{}
 		if err := decoder.Decode(r.created); err != nil || !strings.HasPrefix(r.created.Word, "create:") || r.created.Made == nil {
 			return r, fmt.Errorf("created %s is no word and list of names (%v)", text, err)
+		}
+	}
+	if text, ok := data["lanes"]; ok {
+		if err := json.Unmarshal([]byte(text), &r.lanes); err != nil || r.lanes == nil || r.result == "" {
+			return r, fmt.Errorf("lanes %s is no list of a run that ended (%v)", text, err)
 		}
 	}
 	if text, ok := data["job-hold"]; ok {
@@ -188,11 +190,12 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 		{Stream: topology.MeasureStream, Field: "max_bytes", From: "2097152", To: "1048576", Owed: "never lowered", Owing: reconcile.OwedSmaller},
 		{Stream: topology.Stream, Held: true},
 		{Stream: topology.Stream, Field: "subjects", From: "absent", To: `"notifications.envoy.notice.>"`, Owed: "the lane key", Owing: reconcile.OwedLane},
+		{Stream: topology.Stream, Field: "subjects", From: "absent", To: `"notifications.envoy.list.*"`, Owed: "the lane key", Owing: reconcile.OwedLane},
 		{Stream: topology.MeasureStream},
 	}
 	refusals := errors.Join(
 		&reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.MeasureStream, Field: "max_bytes", Declared: "1048576", Deployed: "-1"}, Reason: "fuller than 70%"},
-		&reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.Stream, Consumer: topology.ClickHouseNotificationsDurable}, Reason: "held"},
+		&reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.Stream, Consumer: "fanout-log-0"}, Reason: "held"},
 		&reconcile.RoomRefusal{Stream: topology.CIEventsStream, Changes: []reconcile.Change{{Stream: topology.CIEventsStream, Field: "max_bytes", From: "1", To: "2"}},
 			Err: &reconcile.APIError{Code: 500, ErrCode: 10047, Description: "insufficient storage resources available"}},
 		&reconcile.RoomRefusal{Stream: topology.ControlStream, Create: true,
@@ -207,7 +210,7 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 	require.Equal(t, "refused", refused.result)
 	require.Equal(t, []map[string]string{
 		{"store": "ENVOY_MEASURE", "consumer": "", "field": "max_bytes", "hub": "-1", "row": "1048576"},
-		{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "field": "", "hub": "absent", "row": "declared"},
+		{"store": "ENVOY_NOTIFICATIONS", "consumer": "fanout-log-0", "field": "", "hub": "absent", "row": "declared"},
 		{"store": "ENVOY_CI_EVENTS", "consumer": "", "field": "room", "hub": "insufficient storage resources available (status 500, error code 10047)", "row": "max_bytes 2"},
 		{"store": "ENVOY_CONTROL", "consumer": "", "field": "room", "hub": "no suitable peers for placement, insufficient storage (status 400, error code 10005)", "row": "declared"},
 		{"missingBucket": "envoy_interests"},
@@ -217,7 +220,8 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 		{"store": "ENVOY_CONTROL", "reason": "unresolved"},
 		{"store": "ENVOY_MEASURE", "field": "max_bytes", "reason": "smaller value"},
 		{"store": "ENVOY_NOTIFICATIONS", "reason": "topology hold"},
-		{"store": "ENVOY_NOTIFICATIONS", "field": "subjects", "reason": "lane key"},
+		{"store": "ENVOY_NOTIFICATIONS", "field": "subjects", "subject": "notifications.envoy.notice.>", "reason": "lane key"},
+		{"store": "ENVOY_NOTIFICATIONS", "field": "subjects", "subject": "notifications.envoy.list.*", "reason": "lane key"},
 	}, refused.owed)
 	require.False(t, liftable(refused, digest))
 
@@ -241,18 +245,6 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 	require.Len(t, passed.owed, 1)
 	require.True(t, liftable(passed, digest), "a record that owes an entry and refuses nothing holds the lift")
 	require.False(t, liftable(passed, hex.EncodeToString(make([]byte, 32))), "a record of another table lifts")
-
-	withheld, err := readAgreedRecord(command.WrittenRecord(runID, digest, []reconcile.Change{
-		{Stream: topology.Stream, Owed: "it waits", Owing: reconcile.OwedWithheld},
-		{Stream: topology.Stream, Consumer: topology.ClickHouseNotificationsDurable, Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
-	}, nil))
-	require.NoError(t, err)
-	require.Equal(t, "passed", withheld.result)
-	require.Equal(t, []map[string]string{
-		{"store": "ENVOY_NOTIFICATIONS", "reason": "waiting for the auth service"},
-		{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "reason": "topology job"},
-	}, withheld.owed)
-	require.True(t, liftable(withheld, digest), "a record whose one gap is a withheld row holds the lift")
 
 	t.Run("control: a digest with its algorithm's prefix", func(t *testing.T) {
 		prefixed := maps.Clone(passedData)

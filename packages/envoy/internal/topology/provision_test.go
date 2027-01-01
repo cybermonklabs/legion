@@ -61,13 +61,12 @@ func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 		{"each store is made with a fresh stream id and keeps it", applyMakesEachStoreWithAFreshStreamIDAndKeepsIt},
 		{"the stream id, the recovery records and the generation are kept and other metadata removed", applyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetadata},
 		{"an unresolved store is left unmade, then made at a fixture capacity", applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity},
-		{"ClickHouse's notifications durable is made with every filter", applyMakesClickHouseNotificationsWithEveryFilter},
-		{"the keyed lanes are owed, and a listener's stream owes the protected captures alone", applyOwesTheKeyedLanesAlone},
+		{"the keyed lanes are owed, and a listener's stream owes nothing else", applyOwesTheKeyedLanesAlone},
 		{"fast batches stay as the hub has them and are never named", applyLeavesFastBatchesAsTheHubHasThem},
 		{"a consumer is made only once its stream's replicas are assigned and current", applyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent},
 		{"the inactive threshold of a consumer that is not durable is refused and kept", applyLeavesTheInactiveThresholdOfAConsumerThatIsNotDurable},
 		{"a copied bucket an older create made gets its first limit and its stamps", applyLimitsAndStampsACopiedBucketAnOlderCreateMade},
-		{"a reserved row's absent stream is made where nothing withholds it", applyMakesAReservedRowsAbsentStreamNothingWithholds},
+		{"a reserved row's absent stream is made", applyMakesAReservedRowsAbsentStream},
 		{"ENVOY_MAILBOXES is made at its starting byte limit", applyMakesTheMailboxStreamAtItsStartingLimit},
 		{"the listener's ensure leaves the first-created notification stream as its row", theListenersEnsureLeavesTheFirstCreatedNotificationStreamAsItsRow},
 	})
@@ -267,7 +266,7 @@ func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing
 	if !row.Unresolved() {
 		t.Fatalf("%s's row states a byte limit, want it unresolved", row.Name())
 	}
-	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 	if err != nil || len(changes) != 1 || changes[0].Stream != row.Name() || changes[0].Owing != reconcile.OwedUnresolved ||
 		!strings.Contains(changes[0].String(), row.Name()) || !strings.Contains(changes[0].Owed, "the count of records") || !strings.Contains(changes[0].Owed, "the count of markers") {
 		t.Fatalf("apply returned %v (%v), want one change that leaves %s unmade and names the numbers that its byte limit waits for", changes, err, row.Name())
@@ -297,24 +296,11 @@ func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing
 	}
 }
 
-func applyMakesClickHouseNotificationsWithEveryFilter(t *testing.T, h *hub) {
-	row := rowNamed(t, topology.Stream)
-	h.applied(t, []topology.Store{row})
-	held := h.consumer(t, row.Name(), topology.ClickHouseNotificationsDurable)
-	want := bus.ClickHouseDurableConfig()
-	if !sameSet(held.FilterSubjects, want.FilterSubjects) || held.Durable != want.Durable ||
-		held.DeliverSubject != "" || held.AckPolicy != want.AckPolicy || held.DeliverPolicy != want.DeliverPolicy || held.ReplayPolicy != want.ReplayPolicy ||
-		held.MaxDeliver != want.MaxDeliver || held.MaxAckPending != want.MaxAckPending || held.AckWait != want.AckWait {
-		t.Fatalf("Apply made %s as %+v, want internal/bus's %+v", topology.ClickHouseNotificationsDurable, held, want)
-	}
-}
-
-// Apply makes ENVOY_NOTIFICATIONS with every capture but its two keyed lanes, so that Check owes the
+// Apply makes ENVOY_NOTIFICATIONS with every capture but its keyed lanes, so that Check owes the
 // lanes and finds nothing else. On a stream with the captures a listener makes it with, as
-// production's is, Check asks about the protected captures the row adds and about no other, and finds
-// nothing that is not owed. On a stream that holds the lanes, Apply and Check find nothing. The breaks
-// it catches are a keyed lane made or refused, and a capture in the row that is neither production's
-// nor one of those families.
+// production's is, Check finds nothing that is not owed. On a stream that holds the lanes, Apply and
+// Check find nothing. The breaks it catches are a keyed lane made or refused, and a capture in the row
+// that is neither production's nor a lane.
 func applyOwesTheKeyedLanesAlone(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.Stream)
 	h.applied(t, []topology.Store{row})
@@ -323,7 +309,7 @@ func applyOwesTheKeyedLanesAlone(t *testing.T, h *hub) {
 		t.Fatalf("read %s: %v", row.Name(), err)
 	}
 	made := modern.CachedInfo().Config
-	lanes := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
+	lanes := []string{"notifications.envoy.deadletter.*.*", "notifications.envoy.brokerwake.>", "notifications.envoy.notice.>", "notifications.envoy.list.*", "private.*.notifications.legion.wake"}
 	for _, subject := range lanes {
 		if slices.Contains(made.Subjects, subject) {
 			t.Fatalf("Apply made %s with the keyed lane %s", row.Name(), subject)
@@ -343,7 +329,10 @@ func applyOwesTheKeyedLanesAlone(t *testing.T, h *hub) {
 		}
 		owed = append(owed, difference.Field+" "+difference.Declared)
 	}
-	wantOwed := []string{`subjects "notifications.envoy.brokerwake.>"`, `subjects "notifications.envoy.notice.>"`}
+	wantOwed := []string{}
+	for _, lane := range lanes {
+		wantOwed = append(wantOwed, fmt.Sprintf("subjects %q", lane))
+	}
 	if !slices.Equal(owed, wantOwed) {
 		t.Fatalf("Check owes %v, want %v", owed, wantOwed)
 	}
@@ -354,14 +343,9 @@ func applyOwesTheKeyedLanesAlone(t *testing.T, h *hub) {
 		t.Fatalf("give %s the captures of a listener's stream: %v", row.Name(), err)
 	}
 	h.settle(t, []topology.Store{row})
-	asked := withholding{answer: func([]string) string { return "withheld" }}
-	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Withheld: asked.why})
+	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
 	if err != nil || slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
 		t.Fatalf("Check on a listener's stream returned %v (%v), want only owed differences", differences, err)
-	}
-	protected := []string{"notifications.envoy.agentinput.cut", "notifications.envoy.deadletter.*.*"}
-	if captures := slices.Concat(asked.asked...); len(asked.asked) != len(protected) || !sameSet(captures, protected) {
-		t.Fatalf("Check on a listener's stream asked about the captures %v, want each of %v alone", asked.asked, protected)
 	}
 
 	held := made
@@ -472,7 +456,7 @@ func applyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent(t *testi
 			info.Cluster.Replicas = []*nats.PeerInfo{{Name: "lagging", Current: false}, {Name: "current", Current: true}}
 		},
 	}}
-	changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row}, reconcile.Options{})
+	changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 	if err != nil || !slices.Equal(changeKeys(changes), []changeKey{{"ASSIGNED", "reader", ""}}) {
 		t.Fatalf("apply returned %v (%v), want the reader made", changes, err)
 	}

@@ -1,4 +1,13 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+_CALLOUTD_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+    "command": "calloutd",
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+    }],
+})}
 
 go_library(
     name = "topology",
@@ -9,8 +18,7 @@ go_library(
         "acquisition_wait.go",
         "apply.go",
         "command.go",
-        "denycheck.go",
-        "families.go",
+        "lanes.go",
         "list.go",
         "owedreport.go",
         "pod.go",
@@ -24,14 +32,13 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/topology",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/staticcensus",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -54,16 +61,17 @@ go_test(
         "acquisition_wait_test.go",
         "acquisition_wss_lifetime_test.go",
         "command_test.go",
-        "deny_read_test.go",
-        "deny_test.go",
         "export_test.go",
         "grant_refusal_test.go",
         "grant_wait_test.go",
         "hold_test.go",
+        "lanes_test.go",
         "list_test.go",
         "missing_test.go",
         "owedreport_test.go",
         "record_test.go",
+        "report_test.go",
+        "role_stores_test.go",
         "selected_stores_test.go",
         "server_sets_test.go",
         "word_test.go",
@@ -71,23 +79,13 @@ go_test(
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
     embed = [":topology"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "calloutd",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-        }],
-    })},  # keep
+    env = _CALLOUTD_ENV,  # keep
     shards = 12,  # keep
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/natslayout",
-        "//packages/envoy/staticcensus",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//assert",
@@ -174,4 +172,29 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_control_run_test(
+    name = "control_lost_store_made_unasked",
+    size = "small",
+    timeout = "short",
+    env = _CALLOUTD_ENV,
+    filter = "TestALostStoreComesBackOnceByItsNameAlone",
+    library = "//packages/envoy/internal/topology",
+    message = "a run without the word made the stores that the hub lacks",
+    patch = "faults/lost-store-made-unasked.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/infra/topology/faults/"],
+    runs = [":control_lost_store_made_unasked"],
 )

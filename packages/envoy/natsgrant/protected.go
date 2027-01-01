@@ -377,7 +377,7 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		}
 	case ownerTopology:
 		switch name.family {
-		case consumerProvisioned, consumerClickHouse, consumerFanout, consumerCatchupOldMail:
+		case consumerProvisioned, consumerFanout, consumerCatchupOldMail:
 			return consumerCreate
 		}
 	case ownerFanout:

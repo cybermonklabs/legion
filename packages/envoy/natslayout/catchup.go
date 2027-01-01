@@ -19,7 +19,6 @@ func catchupStorageInputs(publish []string) (Inputs, error) {
 		CatchupStreamSubjects: map[string][]string{},
 	}
 	captures := declaredCaptures(Inputs{})
-	families := writerFamilies()
 	targets := catchupTargets()
 	for _, subject := range publish {
 		response, err := catchupResponseType(subject)
@@ -28,9 +27,6 @@ func catchupStorageInputs(publish []string) (Inputs, error) {
 		}
 		stream, _ := jsNames(subject)
 		if !strings.HasPrefix(subject, jsSubjects) {
-			if i := slices.IndexFunc(families, func(f writerFamily) bool { return natsgrant.SubjectsOverlap(f.subject, subject) }); i >= 0 {
-				return Inputs{}, fmt.Errorf("natslayout: catch-up's storage grant permits %s, which reaches %s of %s, and %s alone writes that", subject, families[i].subject, families[i].stream, families[i].account)
-			}
 			if stream, err = capturingStream(captures, subject); err != nil {
 				return Inputs{}, err
 			}
@@ -174,6 +170,11 @@ func checkCatchupStorage(in Inputs) error {
 				return fmt.Errorf("natslayout: the catch-up storage call %s does not name its target %s", c.Call, c.Target)
 			}
 			continue
+		}
+		for _, f := range writerFamilies() {
+			if natsgrant.SubjectsOverlap(f.subject, c.Call) {
+				return fmt.Errorf("natslayout: the catch-up storage call %s reaches %s of %s, which %s alone writes", c.Call, f.subject, f.stream, f.account)
+			}
 		}
 		if !slices.ContainsFunc(captures[target], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
 			return fmt.Errorf("natslayout: the catch-up storage call %s lies in no capture of its target %s", c.Call, c.Target)

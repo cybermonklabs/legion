@@ -197,6 +197,7 @@ type lease struct {
 	disconnect     func()
 	leaderRequests func(bus.KeyValue) bus.Requester
 	unreadable     *metrics.Counter
+	storeFull      *metrics.Counter
 	reopening      bool
 	runCtx         context.Context
 	stop           context.CancelFunc
@@ -843,10 +844,16 @@ func (l *lease) put(ctx context.Context, record leaseRecord, rev uint64) (uint64
 		return 0, fmt.Errorf("encode the lease record: %w", err)
 	}
 	var next uint64
+	method := "update"
 	if rev == 0 {
+		method = "create"
 		next, err = l.bucket().CreateWithin(ctx, l.key, value)
 	} else {
 		next, err = l.bucket().UpdateWithin(ctx, l.key, value, rev)
+	}
+	// The lease has a connection of its own, which no bus.Client serves, so its bucket handle counts nothing.
+	if store, full := bus.FullStoreName(err); full {
+		l.storeFull.Inc([2]string{"store", store}, [2]string{"method", method})
 	}
 	if err != nil {
 		if lost := context.Cause(ctx); errors.Is(lost, bus.ErrRequestLostWithConnection) {

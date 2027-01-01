@@ -120,7 +120,7 @@ func TestEachOfFanoutsStoresKeepsAnIdentityOfItsOwn(t *testing.T) {
 
 func (h *identityHub) applyOn(t *testing.T, conn reconcile.Requester) []changeKey {
 	t.Helper()
-	changes, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{h.row}, reconcile.Options{})
+	changes, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{h.row}, reconcile.Options{MakeMissing: true})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -258,7 +258,7 @@ func (h *identityHub) givenToAStoreThatHoldsNone(t *testing.T) {
 	if want := []reconcile.Difference{{Stream: name, Field: identityField, Declared: fresh, Deployed: "absent"}}; err != nil || !slices.Equal(found, want) {
 		t.Fatalf("Check finds %v (%v), want %v", found, err, want)
 	}
-	changes, err := reconcile.Apply(testwait.Context(t), h.conn, []topology.Store{h.row}, reconcile.Options{})
+	changes, err := reconcile.Apply(testwait.Context(t), h.conn, []topology.Store{h.row}, reconcile.Options{MakeMissing: true})
 	if want := []reconcile.Change{{Stream: name, Field: identityField, From: "absent", To: fresh}}; err != nil || !slices.Equal(changes, want) {
 		t.Fatalf("Apply made the changes %v (%v), want %v", changes, err, want)
 	}
@@ -495,7 +495,7 @@ func (h *identityHub) requireAnotherRunAsked(t *testing.T, conn requestFunc) req
 	t.Helper()
 	var replies []recordedReply
 	remembering := rememberReplies(conn, &replies)
-	changes, err := reconcile.Apply(testwait.Context(t), remembering, []topology.Store{h.row}, reconcile.Options{})
+	changes, err := reconcile.Apply(testwait.Context(t), remembering, []topology.Store{h.row}, reconcile.Options{MakeMissing: true})
 	if !reconcile.IsMomentary(err) || len(changes) > 0 {
 		t.Fatalf("Apply made %v and ended with %v, want nothing made and an error that asks for another run", changes, err)
 	}
@@ -623,12 +623,12 @@ func TestApplysReadAfterARefusedCreateWritesItsLine(t *testing.T) {
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	row := withBucket(rowNamed(t, "KV_"+topology.PrivateProjectsBucket), func(c *nats.KeyValueConfig) { c.Replicas = 1 })
-	if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}, reconcile.Options{}); err != nil {
+	if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}, reconcile.Options{MakeMissing: true}); err != nil {
 		t.Fatalf("make the store: %v", err)
 	}
 	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
 	lagging := &laggingMember{Requester: conn, missing: map[string]string{streamInfoSubject(row): streamNotFound}, always: true}
-	changes, err := reconcile.Apply(testwait.Context(t), lagging, []topology.Store{row}, reconcile.Options{})
+	changes, err := reconcile.Apply(testwait.Context(t), lagging, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 	if err == nil || len(changes) > 0 {
 		t.Fatalf("Apply, whose second read found no store, made %v and ended with %v, want nothing made and an error", changes, err)
 	}

@@ -18,7 +18,7 @@ import (
 var ErrStoreFull = errors.New("store is full")
 
 // StoreFullPrefix opens the error of every 503 the listener answers for an ErrStoreFull, on its /v1
-// routes and its webhook routes.
+// routes, but for a registration's, and its webhook routes.
 const StoreFullPrefix = "envoy: the message bus refused the message because its stream is full"
 
 type fullStore struct{ store, text string }

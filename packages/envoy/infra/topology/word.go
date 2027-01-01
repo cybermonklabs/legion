@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -17,8 +19,8 @@ const (
 )
 
 // createWord is ENVOY_COPIED_BUCKET_REPAIR's create:<name>[,<name>]... or create:all: the stores and
-// readers of the table that a deployment calls lost for good. A bucket goes by its bucket name, a stream
-// by its stream name and a reader by its durable name.
+// readers of the table that a run may make, empty. A bucket goes by its bucket name, a stream by its
+// stream name and a reader by its durable name.
 type createWord struct {
 	text  string
 	all   bool
@@ -36,23 +38,45 @@ func readCreateWord(value string) (createWord, bool) {
 	return createWord{text: value, names: strings.Split(list, ",")}, true
 }
 
+// storeName is the name by which a create word names store. A row can declare its bucket as a stream, for a
+// setting that a bucket's own configuration lacks.
 func storeName(store topology.Store) string {
-	switch {
-	case store.Bucket != nil:
-		return store.Bucket.Bucket
-	case store.Object != nil:
+	if store.Object != nil {
 		return store.Object.Bucket
 	}
-	return store.Name()
+	return strings.TrimPrefix(store.Name(), "KV_")
+}
+
+func declares(store topology.Store, name string) bool {
+	return storeName(store) == name ||
+		slices.ContainsFunc(store.Consumers, func(consumer topology.Consumer) bool { return consumer.Config.Durable == name })
 }
 
 func (w createWord) undeclared(stores []topology.Store) []string {
 	return slices.DeleteFunc(slices.Clone(w.names), func(name string) bool {
-		return slices.ContainsFunc(stores, func(store topology.Store) bool {
-			return storeName(store) == name ||
-				slices.ContainsFunc(store.Consumers, func(consumer topology.Consumer) bool { return consumer.Config.Durable == name })
-		})
+		return slices.ContainsFunc(stores, func(store topology.Store) bool { return declares(store, name) })
 	})
+}
+
+// ofRoleGroup reports whether stream is one of the role service's stores on the native servers. They are
+// given up together, so create:all passes over them and only their names make them.
+func ofRoleGroup(stream string) bool {
+	servers, err := topology.ServersOf(stream)
+	return err == nil && servers == topology.NativeServers && slices.Contains(natsgrant.RoleServiceStores(), stream)
+}
+
+// missingRepair is what a person does about a stream of stores that the hub lacks. No run can tell a store
+// that its release has just added from one that is lost, so the text gives both.
+func missingRepair(stores []topology.Store, stream string) string {
+	if ofRoleGroup(stream) {
+		return "it is one of the role service's stores, which are given up together: run envoy-role-service change-group --leases-lost --store-lost, which prints the value of " + bus.CopiedBucketRepairEnvVar + " that makes them"
+	}
+	name := stream
+	if i := slices.IndexFunc(stores, func(store topology.Store) bool { return store.Name() == stream }); i >= 0 {
+		name = storeName(stores[i])
+	}
+	return "if this release has just added it, name it in " + bus.CopiedBucketRepairEnvVar + " as " + createWordPrefix + name +
+		"; if not, it is lost: bring it back from its copy, since " + createWordPrefix + " would make it empty (packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub)"
 }
 
 // created is the record's key of that name: what the runs of one word have made. A word that is done makes
@@ -78,7 +102,7 @@ func createdBy(data map[string]string, word createWord) (created, error) {
 	return held, nil
 }
 
-// lostRun makes again what the run's word names (reconcile.Lost), and notes each name in the record first.
+// lostRun makes what the run's word names (reconcile.Lost), and notes each name in the record first.
 type lostRun struct {
 	word   createWord
 	stores []topology.Store
@@ -95,7 +119,7 @@ func (l *lostRun) name(stream string) string {
 }
 
 func (l *lostRun) covers(stream, consumer string) bool {
-	return l.word.all || slices.Contains(l.word.names, l.name(stream)) || consumer != "" && slices.Contains(l.word.names, consumer)
+	return l.word.all && !ofRoleGroup(stream) || slices.Contains(l.word.names, l.name(stream)) || consumer != "" && slices.Contains(l.word.names, consumer)
 }
 
 func (l *lostRun) making(ctx context.Context, stream, consumer string) error {
@@ -113,7 +137,7 @@ func (l *lostRun) making(ctx context.Context, stream, consumer string) error {
 }
 
 // done reports whether nothing that the word covers is missing after a run that ended so, except what
-// waits for its deny or its byte limit.
+// waits for its byte limit.
 func (l *lostRun) done(ended outcome) bool {
 	if len(ended.failure) > 0 {
 		return false

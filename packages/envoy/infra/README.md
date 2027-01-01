@@ -87,8 +87,7 @@ Use the token option when both `authorization.callout` and `authorization.stream
 With `authorization.heldRender`, configure `authorization.callout` and use the token option because the static topology user loses its JetStream access.
 The task role needs the matching AWS role-token policy and the broker's `topology` grant.
 The topology grant covers the stores listed by `envoy-infra topology list --json --set one`.
-This job makes no missing bucket that a listener copies, no missing `ENVOY_NOTIFICATIONS` and no missing `ENVOY_MAILBOXES`.
-Where the hub lacks a copied bucket or the `ENVOY_NOTIFICATIONS` that `topology.stores` names, the job fails and names the repair.
+This job runs with `ENVOY_COPIED_BUCKET_REPAIR=create`, so it makes each store of `topology.stores` that the hub lacks, empty, also one that the hub has lost.
 Use the dedicated bucket operator for the copied listener buckets.
 
 Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
@@ -229,7 +228,7 @@ So find these readers before you roll out a server build with the rule.
 | The line begins with | Meaning |
 | --- | --- |
 | `found, now:` | A store takes the subject now. |
-| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: a store of `envoy-infra topology list --json --webhook-intake`, or the notification stream on a hub that has one. |
+| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: a store of `envoy-infra topology list --json --set one --webhook-intake`, or the notification stream on a hub that has one. |
 
 Each line gives the account, the store, the subject, the reader, the stream that it reads and a server that knows it.
 A reader's name and its subject can hold the name of a project or a session, so keep the output out of public places.
@@ -278,7 +277,8 @@ The ConfigMap must exist, and the pod's ServiceAccount needs a get and an update
 | `digest` | the lowercase hex SHA-256 of the bytes that `envoy-infra topology list --json` prints with the run's `--set` |
 | `result` | `passed`; `refused`, where the run refused a difference or found a store missing that it may not make; `failed`, where another error ended it |
 | `refused` | `{"store","consumer","field","hub","row"}` for each refused difference, with the field `room` where the hub had no file-store room, a missing stream with `hub` `absent` and `row` `declared`, and `{"missingBucket":...}` for each missing copied bucket |
-| `owed` | `{"store","consumer","field","reason"}` for each owed difference, with one of the reasons below |
+| `owed` | `{"store","consumer","field","subject","reason"}` for each owed difference, with one of the reasons below; `subject` is the capture that a stream lacks, with `lane key` alone |
+| `lanes` | a list of the subjects under `notifications.envoy.` that `ENVOY_NOTIFICATIONS` captured when the run ended; no key where the run's set has no such stream, the hub holds none, or the run could not read it |
 | `created` | `{"word","made","done"}`, with a `create:` value of `ENVOY_COPIED_BUCKET_REPAIR` alone: the value, each name that its runs were about to make, and whether nothing that it names is missing any more |
 | `failure` | the error, with `failed` alone |
 
@@ -286,9 +286,7 @@ The ConfigMap must exist, and the pod's ServiceAccount needs a get and an update
 | --- | --- |
 | `topology hold` | a stream that the run left as the hub holds it, since `ENVOY_TOPOLOGY_HOLD` is `reserved` or unset |
 | `unresolved` | a store whose byte limit waits for its owners |
-| `waiting for the auth service` | a captured subject that only named writers may publish, until a release can read that the auth service denies it to the others |
 | `lane key` | a keyed lane's captured subject |
-| `topology job` | a declared consumer of a stream that is not made yet |
 | `smaller value` | a setting that the table would make smaller |
 | `first limit` | a first limit that the stream's messages fill to more than 70% |
 | `first age` | a first age, by which the server would delete the older messages at once |

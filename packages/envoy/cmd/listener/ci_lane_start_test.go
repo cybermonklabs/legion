@@ -294,7 +294,7 @@ func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != ciLaneStreamName {
 		t.Fatalf("the operator-made start on a hub with no %s = %v, want a *bus.StoreNotMadeError of the stream", ciLaneStreamName, err)
 	}
-	const want = "ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (stream not found (status 404, error code 10059))"
+	const want = "ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table where ENVOY_COPIED_BUCKET_REPAIR says so, and a change to the Job's pod template runs the Job again (stream not found (status 404, error code 10059))"
 	if err.Error() != want {
 		t.Fatalf("the operator-made start on a hub with no %s ended with\n%s\nwant\n%s", ciLaneStreamName, err, want)
 	}
@@ -330,7 +330,7 @@ func TestTheCILaneStartMakesNoConsumerWhenStreamsAreOperatorMade(t *testing.T) {
 	testnats.CreateStreamOn(t, hub.conn, row.Config())
 	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
 	sent := &creates{Requester: hub.conn}
-	const missing = "github ci lane: consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again; the listener starts without it"
+	const missing = "github ci lane: consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table where ENVOY_COPIED_BUCKET_REPAIR says so, and a change to the Job's pod template runs the Job again; the listener starts without it"
 	start := func(operatorMade bool) (consumerCreates int32, warnings int) {
 		t.Helper()
 		before := sent.consumers.Load()

@@ -1008,7 +1008,7 @@ func main() {
 	}
 	var deliveryLease *lease
 	if edge == nil {
-		deliveryLease = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start, unreadableSubjects)
+		deliveryLease = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start, unreadableSubjects, storeFullRefusals)
 	} else {
 		logger.Info("delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease",
 			slog.String("bucket", bus.ListenerStateBucket))

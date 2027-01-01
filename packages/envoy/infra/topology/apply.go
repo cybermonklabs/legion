@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -61,10 +62,11 @@ func (a applyRun) run(ctx context.Context) int {
 	a.printFindings(err)
 	ended := outcomeOf(changes, err)
 	code := 0
-	if len(ended.failure) > 0 || len(ended.missing) > 0 || len(ended.refused) > 0 && !a.pod.hold {
+	if len(ended.failure) > 0 || len(ended.unmade) > 0 || len(ended.refused) > 0 && !a.pod.hold {
 		code = 1
 	}
 	if record != nil {
+		ended.lanes = a.logLanes()
 		wrote, err := record.end(context.WithoutCancel(ctx), ended, lost != nil && lost.done(ended))
 		switch {
 		case err != nil:
@@ -80,6 +82,23 @@ func (a applyRun) run(ctx context.Context) int {
 	return code
 }
 
+// logLanes is the log's captures under laneRoot once the run has ended. It is nil where the run's set has no
+// log, the hub holds none, or the run cannot read it.
+func (a applyRun) logLanes() []string {
+	held := a.wait.held
+	if held == nil || !slices.ContainsFunc(a.wait.stores, func(store topology.Store) bool { return store.Name() == topology.Stream }) {
+		return nil
+	}
+	captures, err := reconcile.Captures(held.work, held, topology.Stream)
+	if err != nil {
+		stderrf(a.stderr, "%s: the record %s names no lanes: %v\n", a.program, a.pod.report, requestError(held.work, err))
+	}
+	if captures == nil {
+		return nil
+	}
+	return append([]string{}, slices.DeleteFunc(captures, func(subject string) bool { return !strings.HasPrefix(subject, laneRoot) })...)
+}
+
 // inTableOrder puts changes in the order of stores. reconcile.Apply takes a stream whose limit it may lower
 // ahead of its place in the table, so where the hub's answer ends a run at that stream, the changes of the
 // next run come after it.
@@ -90,8 +109,6 @@ func inTableOrder(stores []topology.Store, changes []reconcile.Change) {
 	}
 	slices.SortStableFunc(changes, func(a, b reconcile.Change) int { return cmp.Compare(place[a.Stream], place[b.Stream]) })
 }
-
-const missingStreamRepair = "follow Recovery of the hub in the hub's manual, packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub; where nobody can bring it back, a run with ENVOY_COPIED_BUCKET_REPAIR=create:<name> makes it again, empty, once for each value of the variable; on a hub whose stores may start empty, a run with create makes it"
 
 func (a applyRun) startRecord(ctx context.Context) (*runRecord, error) {
 	record := &runRecord{maps: a.configMap(*a.pod.report), runID: newRunID()}
@@ -117,11 +134,7 @@ func (a applyRun) printFindings(err error) {
 	}
 	var missing *reconcile.MissingStore
 	if errors.As(err, &missing) {
-		repair := missingStreamRepair
-		if missing.Bucket != "" {
-			repair = a.pod.repair.String()
-		}
-		stderrf(a.stderr, "%s: %v; %s\n", a.program, err, repair)
+		stderrf(a.stderr, "%s: %v; %s\n", a.program, err, missingRepair(a.wait.stores, missing.Stream))
 		return
 	}
 	stderrf(a.stderr, "%s: %v\n", a.program, err)

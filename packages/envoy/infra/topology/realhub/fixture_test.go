@@ -50,9 +50,11 @@ var (
 
 // TestMain runs every test, and each envoy-infra it starts, under the hold, the production default.
 func TestMain(m *testing.M) {
-	if err := os.Setenv("ENVOY_TOPOLOGY_HOLD", "reserved"); err != nil {
-		fmt.Fprintf(os.Stderr, "set ENVOY_TOPOLOGY_HOLD: %v\n", err)
-		os.Exit(1)
+	for name, value := range map[string]string{"ENVOY_TOPOLOGY_HOLD": "reserved", "ENVOY_COPIED_BUCKET_REPAIR": "create"} {
+		if err := os.Setenv(name, value); err != nil {
+			fmt.Fprintf(os.Stderr, "set %s: %v\n", name, err)
+			os.Exit(1)
+		}
 	}
 	os.Exit(testwait.Run(m))
 }
@@ -757,8 +759,8 @@ func (p *probe) streamNames(t *testing.T) []string {
 	return inventory.Streams
 }
 
+// defaultDurables are consumers that an apply makes.
 var defaultDurables = map[string][]string{
-	topology.Stream:     {topology.ClickHouseNotificationsDurable},
 	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
 	"ENVOY_CI_COPIES":   {"dispatch-ci"},
 	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
@@ -887,7 +889,7 @@ func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
 	for _, line := range strings.Split(strings.TrimSuffix(got.stdout, "\n"), "\n") {
 		switch {
 		case line == "":
-		case strings.Contains(line, ": owed, ") || strings.HasPrefix(line, "left stream "):
+		case strings.Contains(line, ": owed, ") || strings.HasPrefix(line, "left stream ") || strings.HasPrefix(line, "left consumer "):
 			owed++
 		default:
 			rest = append(rest, line)
@@ -895,22 +897,6 @@ func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
 	}
 	require.Equal(t, lines, rest)
 	require.Positive(t, owed, "the notification stream's keyed lanes print as owed")
-}
-
-// notificationFamilies are the protected families a create of ENVOY_NOTIFICATIONS captures, in the
-// order of natsgrant.ProtectedFamilies.
-var notificationFamilies = []string{
-	"notifications.envoy.agentinput.cut",
-	"notifications.envoy.deadletter.*.*",
-}
-
-// wantFamiliesOwed requires one line for each protected family that ENVOY_NOTIFICATIONS was made without.
-func (got result) wantFamiliesOwed(t *testing.T) {
-	t.Helper()
-	for _, family := range notificationFamilies {
-		require.Contains(t, strings.Split(got.stdout, "\n"), "left stream "+topology.Stream+`: subjects is absent, declared "`+family+
-			`": owed, waiting for the auth service: this release cannot read that it denies `+family)
-	}
 }
 
 // takesAMessage connects as a listener does to a hub whose streams an operator made, publishes one stored
@@ -982,7 +968,7 @@ func (h *hub) makeReservedConsumers(t *testing.T) {
 func madeLines() []string {
 	var made []string
 	for _, store := range topology.Declared() {
-		if store.Unresolved() || store.Copied || store.Reserved || store.Name() == handledStream {
+		if store.Unresolved() || store.Copied || store.Name() == topology.Stream || store.Name() == handledStream {
 			continue
 		}
 		made = append(made, "made stream "+store.Name())

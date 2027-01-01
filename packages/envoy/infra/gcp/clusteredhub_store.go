@@ -4,12 +4,11 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
-	"sync"
 
 	"github.com/sjawhar/envoy/topology"
 )
 
-// clusteredHubTable is what the sizing reads from the topology table once: every declared byte
+// clusteredHubTable is what the sizing reads of one set of servers from the topology table: every declared byte
 // limit, ENVOY_NOTIFICATIONS' by itself since streamMaxBytes can raise it, and the last limit of each
 // retired stream, the owed terms of each, and what clusteredHubMemoryStores take of a server's memory.
 type clusteredHubTable struct {
@@ -45,9 +44,13 @@ func (t clusteredHubTable) notificationsLimit(streamMaxBytes *int) int64 {
 	return max(t.notifications, int64(*streamMaxBytes))
 }
 
-var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
+func readClusteredHubTable(set string) (clusteredHubTable, error) {
 	table := clusteredHubTable{others: new(big.Rat)}
-	for _, store := range topology.Declared() {
+	stores, err := clusteredHubStores(set)
+	if err != nil {
+		return clusteredHubTable{}, err
+	}
+	for _, store := range stores {
 		name, limit, owed := store.Name(), max(store.Config().MaxBytes, 0), len(store.Owed())
 		if owed > 0 {
 			limit = max(limit, store.StatedLimit())
@@ -63,20 +66,39 @@ var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
 		}
 	}
 	for _, stream := range topology.Retired() {
-		table.others.Add(table.others, big.NewRat(stream.MaxBytes, 1))
+		holds, err := topology.SetHolds(set, stream.Name)
+		if err != nil {
+			return clusteredHubTable{}, err
+		}
+		if holds {
+			table.others.Add(table.others, big.NewRat(stream.MaxBytes, 1))
+		}
 	}
-	var err error
-	if table.memory, err = readClusteredHubTableMemory(clusteredHubMemoryStores()); err != nil {
+	if table.memory, err = readClusteredHubTableMemory(clusteredHubMemoryStores(stores)); err != nil {
 		return clusteredHubTable{}, err
 	}
 	return table, nil
-})
+}
 
-// clusteredHubMemoryStores is every declared store that `topology apply` makes without
-// --webhook-intake. envoy_webhook_handled is the one it leaves out: a hub that does not take webhooks
-// has no such store, and its subjects at its byte limit would take 27.23 GiB of natsMemory.
-func clusteredHubMemoryStores() []topology.Store {
-	return slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
+func clusteredHubStores(set string) ([]topology.Store, error) {
+	var held []topology.Store
+	for _, store := range topology.Declared() {
+		holds, err := topology.SetHolds(set, store.Name())
+		if err != nil {
+			return nil, err
+		}
+		if holds {
+			held = append(held, store)
+		}
+	}
+	return held, nil
+}
+
+// clusteredHubMemoryStores is each of stores that `topology apply` makes without --webhook-intake.
+// envoy_webhook_handled is the one it leaves out: a hub that does not take webhooks has no such store,
+// and its subjects at its byte limit would take 27.23 GiB of natsMemory.
+func clusteredHubMemoryStores(stores []topology.Store) []topology.Store {
+	return slices.DeleteFunc(slices.Clone(stores), func(store topology.Store) bool {
 		return store.Name() == "KV_"+topology.WebhookHandledBucket
 	})
 }
@@ -117,16 +139,12 @@ func owedLimit(name string, counted int64, owed int) string {
 	return fmt.Sprintf("%s at %d B, the larger of its declared byte limit and the one its stated terms give, while %d numbers of its input are not known", name, counted, owed)
 }
 
-// clusteredHubStoreNeed is the file store each server needs for the topology table: every declared
+// storeNeed is the file store each server needs for the table's rows of its set: every declared
 // byte limit, ENVOY_NOTIFICATIONS' at notificationsLimit; the last limit of each retired stream
 // (topology.Retired), which a hub can still hold; and a tenth of their sum for the Raft log.
 // Each owed term counts at the least the spec or the table states and is named in owed, so the need
 // is a lower bound while owed is not empty.
-func clusteredHubStoreNeed(streamMaxBytes *int) (need *big.Rat, owed []string, err error) {
-	table, err := readClusteredHubTable()
-	if err != nil {
-		return nil, nil, err
-	}
+func (table clusteredHubTable) storeNeed(streamMaxBytes *int) (need *big.Rat, owed []string) {
 	notifications := table.notificationsLimit(streamMaxBytes)
 	limits := new(big.Rat).Add(table.others, big.NewRat(notifications, 1))
 	need = new(big.Rat).Mul(limits, clusteredHubRaftHeadroom)
@@ -134,5 +152,5 @@ func clusteredHubStoreNeed(streamMaxBytes *int) (need *big.Rat, owed []string, e
 	if table.notificationsOwed > 0 {
 		owed = append(owed, owedLimit(topology.Stream, notifications, table.notificationsOwed))
 	}
-	return need, append(owed, table.owed...), nil
+	return need, append(owed, table.owed...)
 }

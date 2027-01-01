@@ -10,14 +10,14 @@ import (
 
 const (
 	notificationsHeld = `[{"store":"ENVOY_NOTIFICATIONS","reason":"topology hold"}]`
-	mailboxesOwed     = `[{"store":"ENVOY_MAILBOXES","reason":"waiting for the auth service"}]`
-	readerOwed        = `[{"store":"ENVOY_NOTIFICATIONS","consumer":"clickhouse-notifications","reason":"topology job"}]`
+	mailboxesOwed     = `[{"store":"ENVOY_MAILBOXES","reason":"unresolved"}]`
+	readerOwed        = `[{"store":"ENVOY_NOTIFICATIONS","consumer":"fanout-log-0","reason":"unresolved"}]`
 )
 
 // A scheduled check passes a setting of a row that the last apply held, a setting that the check itself
 // finds owed, and a missing store or consumer that the record owes. It fails on any other missing store,
 // though the check finds it owed or its row was held. The breaks it catches are a page for
-// ENVOY_MAILBOXES, which waits for the auth service, and none for a lost ENVOY_NOTIFICATIONS.
+// a store that waits for its byte limit, and none for a lost ENVOY_NOTIFICATIONS.
 func TestAScheduledCheckPassesWhatTheRecordOwes(t *testing.T) {
 	t.Parallel()
 	missing := func(stream, consumer string) reconcile.Difference {
@@ -35,15 +35,15 @@ func TestAScheduledCheckPassesWhatTheRecordOwes(t *testing.T) {
 		{"a missing consumer of that store", mailboxesOwed, missing("ENVOY_MAILBOXES", "reader"), true},
 		{"a missing store that the record does not name", mailboxesOwed, missing("ENVOY_CI_EVENTS", ""), false},
 		{"a missing store that only the check finds owed", `[]`,
-			reconcile.Difference{Stream: "ENVOY_MAILBOXES", Owed: "waiting for the auth service", Owing: reconcile.OwedWithheld}, false},
+			reconcile.Difference{Stream: "ENVOY_MAILBOXES", Owed: "its byte limit waits", Owing: reconcile.OwedUnresolved}, false},
 		{"a missing store of a held row", notificationsHeld, missing("ENVOY_NOTIFICATIONS", ""), false},
 		{"a missing store that the record owes a setting of",
-			`[{"store":"ENVOY_NOTIFICATIONS","field":"subjects","reason":"waiting for the auth service"}]`, missing("ENVOY_NOTIFICATIONS", ""), false},
+			`[{"store":"ENVOY_NOTIFICATIONS","field":"subjects","reason":"lane key"}]`, missing("ENVOY_NOTIFICATIONS", ""), false},
 		{"a missing store that the record owes a consumer of", readerOwed, missing("ENVOY_NOTIFICATIONS", ""), false},
-		{"a missing consumer that the record owes", readerOwed, missing("ENVOY_NOTIFICATIONS", "clickhouse-notifications"), true},
-		{"a missing consumer that the record does not name", mailboxesOwed, missing("ENVOY_NOTIFICATIONS", "clickhouse-notifications"), false},
+		{"a missing consumer that the record owes", readerOwed, missing("ENVOY_NOTIFICATIONS", "fanout-log-0"), true},
+		{"a missing consumer that the record does not name", mailboxesOwed, missing("ENVOY_NOTIFICATIONS", "fanout-log-0"), false},
 		{"a setting of a held row", notificationsHeld, setting("ENVOY_NOTIFICATIONS", ""), true},
-		{"a setting of a held row's consumer", notificationsHeld, setting("ENVOY_NOTIFICATIONS", "clickhouse-notifications"), true},
+		{"a setting of a held row's consumer", notificationsHeld, setting("ENVOY_NOTIFICATIONS", "fanout-log-0"), true},
 		{"a setting of a reserved row with no hold", `[]`, setting("ENVOY_NOTIFICATIONS", ""), false},
 		{"a setting of a row beside the held one", notificationsHeld, setting("ENVOY_CI_EVENTS", ""), false},
 		{"a setting that the check finds owed", `[]`,

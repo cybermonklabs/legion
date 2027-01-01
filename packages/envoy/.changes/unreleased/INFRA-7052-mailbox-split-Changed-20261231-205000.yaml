@@ -7,8 +7,8 @@ body: |-
   of at least `6545m`.
 
   **If the hub is to take webhooks,** first raise its `natsMemory` by 27.23 GiB and deploy it. Only then run
-  `envoy-infra topology apply` with `--webhook-intake`, which makes `envoy_webhook_handled`. The hub does not
-  check this. The number is for 63.9 million subjects, the load that the bucket's limit of 25 GiB is for, and
+  `envoy-infra topology apply` with `--webhook-intake` and the word `create:envoy_webhook_handled`, which makes
+  that bucket. The hub does not check this. The number is for 63.9 million subjects, the load that the bucket's limit of 25 GiB is for, and
   not for ten times today's.
 
   **`ENVOY_MAILBOXES` holds session mail alone.** Its row takes only `notifications.envoy.mailbox.session.>`,

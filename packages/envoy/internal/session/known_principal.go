@@ -35,7 +35,8 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 }
 
 // ReadWithIndex is Read for a caller who may not learn that a session has a record: the leader gets
-// the same two requests whether it holds one or not.
+// the same two requests whether it holds one or not. A record stored between the two is read again. The
+// error names no subject, sequence or cause: the log does.
 func (s *KnownSessions) ReadWithIndex(ctx context.Context, sessionID string) (KnownSession, bool, error) {
 	return s.read(ctx, sessionID, true, false)
 }
@@ -52,6 +53,9 @@ func (s *KnownSessions) read(ctx context.Context, sessionID string, index, requi
 	}
 	kv, _ := watcher.Handle()
 	entry, err := s.readConfirmed(ctx, kv, sessionID)
+	if index && errors.Is(err, bus.ErrSubjectExists) {
+		entry, err = s.readConfirmed(ctx, kv, sessionID)
+	}
 	if err == nil && index && entry.Kind != bus.LeaderAbsent {
 		err = readIndex(ctx, s.subjectGuard(kv), kv, sessionID)
 	}
@@ -59,7 +63,11 @@ func (s *KnownSessions) read(ctx context.Context, sessionID string, index, requi
 		if knownBucketGone(ctx, kv) {
 			return KnownSession{}, false, ErrKnownSessionsUnavailable
 		}
-		return KnownSession{}, false, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+		err = fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+		if index {
+			err = untold(s.logger(), sessionID, err)
+		}
+		return KnownSession{}, false, err
 	}
 	if entry.Kind != bus.LeaderPut {
 		return KnownSession{}, false, nil

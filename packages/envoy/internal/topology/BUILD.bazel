@@ -36,6 +36,7 @@ go_library(
         "create.go",
         "filestore.go",
         "identity.go",
+        "lanes.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/topology",
@@ -64,6 +65,7 @@ go_test(
         "hold_test.go",
         "identity_test.go",
         "isolation_test.go",
+        "lanes_test.go",
         "limit_lowering_test.go",
         "lower_empty_test.go",
         "mailbox_stream_test.go",
@@ -90,6 +92,7 @@ go_test(
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
@@ -211,11 +214,29 @@ go_control_run_test(
 )
 
 # keep
+go_control_run_test(
+    name = "control_full_bucket_drops_its_oldest_key",
+    size = "small",
+    timeout = "short",
+    env = _CALLOUTD_ENV,
+    filter = "TestABucketTheProvisioningStepMadeRefusesAPutAtItsByteLimitAndKeepsEveryKey",
+    library = "//packages/envoy/topology",
+    message = "want nats-server's full-store refusal (10077, maximum bytes exceeded)",
+    patch = "faults/full-bucket-drops-its-oldest-key.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_test",
+)
+
+# keep
 control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/internal/topology/faults/"],
-    runs = [":control_fanout_store_without_identity"],
+    runs = [
+        ":control_fanout_store_without_identity",
+        ":control_full_bucket_drops_its_oldest_key",
+    ],
 )

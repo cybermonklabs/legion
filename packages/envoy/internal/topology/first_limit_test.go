@@ -78,7 +78,7 @@ func TestApplySetsAFirstLimitWhereTheStreamRefusesWhenFullAndHasRoom(t *testing.
 			row.set(store.Stream, limit)
 
 			hub := &sentRequests{Requester: s.api}
-			changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{store}, reconcile.Options{})
+			changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{store}, reconcile.Options{MakeMissing: true})
 			if after := s.state(t, "LIMITED"); after.Msgs != before.Msgs || after.Bytes != before.Bytes {
 				t.Fatalf("after the apply the stream holds %d messages of %d bytes, want the %d of %d it held", after.Msgs, after.Bytes, before.Msgs, before.Bytes)
 			}
@@ -125,7 +125,7 @@ func TestApplyTurnsADiscardingStreamToRefusingInTheUpdateThatRaisesIt(t *testing
 		t.Fatalf("the stream holds all 100 messages in %d bytes, want it full and discarding", before.Bytes)
 	}
 	hub := &sentRequests{Requester: s.api}
-	changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row}, reconcile.Options{})
+	changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 	if err != nil || !slices.Equal(changeKeys(changes), []changeKey{{"TURNED", "", "discard"}, {"TURNED", "", "max_bytes"}}) {
 		t.Fatalf("apply returned %v (%v), want the discard rule and the byte limit set", changes, err)
 	}
@@ -160,7 +160,7 @@ func TestApplyTurnsPerMessageTTLsOnOnlyWhereTheStreamIsEmpty(t *testing.T) {
 			deployed.AllowMsgTTL, deployed.MaxBytes = false, 1<<20
 			s.make(t, deployed)
 			s.fill(t, "EXPIRING", messages)
-			changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{row}, reconcile.Options{})
+			changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 			got := findingsOf(err)
 			config, _ := s.streamConfig(t, "EXPIRING")
 			if config.MaxBytes != 2<<20 {

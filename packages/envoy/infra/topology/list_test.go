@@ -130,7 +130,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, int64(627_000_000_000), receipts.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci-receipts"}, receipts.Consumers)
 	notifications := listed.store(t, topology.Stream)
-	require.Len(t, notifications.Consumers, 17)
+	require.Len(t, notifications.Consumers, 16)
 	require.Equal(t, durablesOf(rowOf(t, topology.Stream)), notifications.Consumers)
 	require.Equal(t, int64(-1), *notifications.MaxMsgsPerSubject, "a stream that declares -1")
 	mailboxes := listTopology(t, "--set", "native").store(t, topology.MailboxStream)

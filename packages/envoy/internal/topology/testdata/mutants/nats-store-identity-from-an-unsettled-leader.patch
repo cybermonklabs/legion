@@ -15,4 +15,4 @@
 +		if false {
  			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), errUnsettledLeader)
  		}
- 		body, err := json.Marshal(update.held)
+ 		if compared.lowers {

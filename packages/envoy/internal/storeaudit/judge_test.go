@@ -518,7 +518,7 @@ func TestARunIsAccepted(t *testing.T) {
 
 func TestALineNamesAMissingStoreOnlyWithItsMakersRepair(t *testing.T) {
 	t.Parallel()
-	const row, made, copied = "KV_envoy_merge_state", "KV_legion_agents", "KV_envoy_known_sessions"
+	const row, made, copied = "KV_envoy_merge_state", bus.Stream, "KV_envoy_known_sessions"
 	line := func(message string) string {
 		return `{"time":"2026-12-25T02:31:51.1Z","level":"WARN","msg":"a pass failed","error":"` + message + `"}`
 	}
@@ -527,7 +527,7 @@ func TestALineNamesAMissingStoreOnlyWithItsMakersRepair(t *testing.T) {
 		want       []string
 	}{
 		{"a store of the table", line(bus.MissingStore(row, true, false, errors.New("nats: bucket not found")).Error()), []string{row}},
-		{"a store of the session listener that the process makes too", line(bus.MissingStore(made, true, true, nil).Error()), []string{made}},
+		{"a lost ENVOY_NOTIFICATIONS in a process that makes it too", line(bus.MissingStore(made, true, true, nil).Error()), []string{made}},
 		{"a copied bucket", line(bus.MissingStore(copied, true, false, nil).Error()), []string{copied}},
 		{"copied buckets that the listener lists", "level=WARN msg=\"listener KV bucket is missing\" buckets=\"[envoy_known_sessions envoy_roles]\" repair=\"make it with `envoy-infra buckets create`\"", []string{copied, "KV_envoy_roles"}},
 		{"a store with no repair", line(made + " is missing, and " + bus.ErrStreamNotMade.Error()), nil},

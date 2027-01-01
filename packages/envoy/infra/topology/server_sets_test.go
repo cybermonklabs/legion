@@ -34,11 +34,6 @@ func rowsOn(servers topology.ServerSet) []topology.Store {
 	})
 }
 
-// madeOn are the rows of one set of servers that an apply makes. ENVOY_MAILBOXES waits for the auth service.
-func madeOn(servers topology.ServerSet) []topology.Store {
-	return slices.DeleteFunc(rowsOn(servers), func(row topology.Store) bool { return row.Name() == topology.MailboxStream })
-}
-
 func namesOf(rows []topology.Store) []string {
 	names := make([]string, 0, len(rows))
 	for _, row := range rows {
@@ -55,8 +50,8 @@ func madeUnder(limit int64, rows []topology.Store) []string {
 			line += fmt.Sprintf(" with max_bytes %d, below the declared %d", limit, declared)
 		}
 		made = append(made, line)
-		for _, consumer := range row.Consumers {
-			made = append(made, "made consumer "+consumer.Config.Durable+" on stream "+row.Name())
+		for _, durable := range durablesOf(row) {
+			made = append(made, "made consumer "+durable+" on stream "+row.Name())
 		}
 	}
 	return made
@@ -128,7 +123,7 @@ func (h *commandHub) refusesOtherSets(t *testing.T, watch *writeWatch, cluster s
 func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 	h := startNamedHub(t, "envoy-test")
 	watch := h.watchWrites(t)
-	today, native := madeOn(topology.LogServers), madeOn(topology.NativeServers)
+	today, native := rowsOn(topology.LogServers), rowsOn(topology.NativeServers)
 	require.Contains(t, namesOf(native), nativeRecords)
 
 	t.Run("the_native_run_ends_before_any_change", func(t *testing.T) {
@@ -191,17 +186,17 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 func TestTopologyOnTheNativeServersKeepsToTheirStores(t *testing.T) {
 	h := startNamedHub(t, "envoy-native-test")
 	watch := h.watchWrites(t)
-	native := madeOn(topology.NativeServers)
+	native := rowsOn(topology.NativeServers)
 
 	t.Run("every_other_run_ends_before_any_change", func(t *testing.T) {
 		h.refusesOtherSets(t, watch, "envoy-native-test", nil, []string{"--set", "today"}, []string{"--set", "one"})
 	})
-	const limit = 64 << 20
+	const limit = 20_000_000_000
 	capped := []string{"--set", "native", "--max-store-bytes", strconv.Itoa(limit)}
 	t.Run("makes_only_native_stores", func(t *testing.T) {
 		got := h.run(t, "apply", capped...)
 		require.Equal(t, setRun{stdout: madeUnder(limit, native)}, got)
-		require.Contains(t, got.stdout, "made stream "+nativeRecords+" with max_bytes 67108864, below the declared 68719476736")
+		require.Contains(t, got.stdout, "made stream "+nativeRecords+" with max_bytes 20000000000, below the declared 68719476736")
 		require.ElementsMatch(t, namesOf(native), h.streams(t))
 	})
 	h.settle(t, native...)
@@ -218,7 +213,10 @@ func TestTopologyOnTheNativeServersKeepsToTheirStores(t *testing.T) {
 	})
 	t.Run("a_lost_store_of_its_own_is_missing", func(t *testing.T) {
 		require.NoError(t, h.admin.DeleteStream(nativeRecords, nats.Context(testwait.Context(t))))
-		require.Equal(t, setRun{code: 1, stdout: []string{"stream " + nativeRecords + " is missing"}}, h.run(t, "check", capped...))
+		got := h.run(t, "check", capped...)
+		require.Equal(t, 1, got.code)
+		require.Equal(t, []string{"stream " + nativeRecords + " is missing"}, got.stdout)
+		requireRepairs(t, strings.Join(got.stdout, "\n"), got.stderr)
 	})
 }
 
@@ -249,11 +247,7 @@ func TestTopologyRefusesWhatIsNotOnItsSetBeforeItConnects(t *testing.T) {
 		{[]string{"--webhook-intake", "--max-store-bytes", strconv.Itoa(topology.WebhookHandledMaxBytes - 1)}, "that the listener needs in " + webhookHandledStream},
 		{[]string{"--stores", webhookHandledStream, "--webhook-intake", "--max-store-bytes", "1"}, "that the listener needs in " + webhookHandledStream},
 	} {
-		words := []string{"apply", "check"}
-		if !slices.Contains(row.args, "--stores") {
-			words = append(words, "deny-check")
-		}
-		for _, word := range words {
+		for _, word := range []string{"apply", "check"} {
 			var stdout, stderr bytes.Buffer
 			args := append([]string{word, "--servers", "nats://127.0.0.1:1", "--seed-file", "unread"}, row.args...)
 			require.Equal(t, 2, command.Command(t.Context(), args, &stdout, &stderr), "%v: %s", args, stderr.String())

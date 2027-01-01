@@ -24,10 +24,11 @@ const measureSubjects = "envoy-measure.>"
 const measureMaxBytes = 1 << 20
 
 const (
+	deadLetterCaptures = "notifications.envoy.deadletter.*.*"
 	brokerWakeCaptures = "notifications.envoy.brokerwake.>"
 	noticeCaptures     = "notifications.envoy.notice.>"
-
-	mailboxSessionCaptures = "notifications.envoy.mailbox.session.>"
+	listCaptures       = "notifications.envoy.list.*"
+	privateWakes       = "private.*.notifications.legion.wake"
 )
 
 func notificationSubjects() []string {
@@ -37,7 +38,6 @@ func notificationSubjects() []string {
 		"notifications.github.>",
 		"notifications.slack.>",
 		"notifications.legion.>",
-		"private.*.notifications.legion.wake",
 		"notifications.ghostwispr.>",
 		"notifications.whatsapp.>",
 		"notifications.team.>",
@@ -48,26 +48,16 @@ func notificationSubjects() []string {
 		"notifications.envoy.takeover.>",
 		"envoy.private.direct_send.>",
 		"notifications.envoy.github_rate.>",
-		"notifications.envoy.agentinput.cut",
-		"notifications.envoy.deadletter.*.*",
+		deadLetterCaptures,
 		brokerWakeCaptures,
 		noticeCaptures,
+		listCaptures,
+		privateWakes,
 	}
 }
 
 func heldNotificationSubjects() []string {
-	return []string{brokerWakeCaptures, noticeCaptures}
-}
-
-func clickHouseNotificationFilters() []string {
-	return []string{
-		"notifications.dispatch.>",
-		"notifications.legion.*.state",
-		"notifications.legion.*.worker",
-		"notifications.github.>",
-		"notifications.envoy.refused_message_end.>",
-		"notifications.envoy.github_rate.>",
-	}
+	return []string{deadLetterCaptures, brokerWakeCaptures, noticeCaptures, listCaptures, privateWakes}
 }
 
 func spentProofSizing() *Sizing {
@@ -117,8 +107,6 @@ func legionTasksSizing() *Sizing {
 }
 
 const (
-	mailboxMaxAge        = 72 * time.Hour
-	mailboxStartMaxBytes = 20_000_000_000
 	mailboxCopies        = 35_000_000
 	mailboxStartFraction = 10
 )
@@ -159,56 +147,16 @@ func rowsINFRA7052() []Store {
 				Replicas:          Replicas,
 				Duplicates:        notificationRetention,
 			},
-			Consumers: append([]Consumer{{
-				Config: nats.ConsumerConfig{
-					Durable:        ClickHouseNotificationsDurable,
-					FilterSubjects: clickHouseNotificationFilters(),
-					AckPolicy:      nats.AckExplicitPolicy,
-					DeliverPolicy:  nats.DeliverAllPolicy,
-					ReplayPolicy:   nats.ReplayInstantPolicy,
-					MaxDeliver:     -1,
-					MaxAckPending:  10_000,
-					AckWait:        60 * time.Second,
-				},
-				Source: "dispatch://INFRA-7052/spec#b-storage-provisioning (R4): ClickHouse's clickhouse-notifications with the configuration internal/bus.ClickHouseDurableConfig gives it, every filter of internal/bus.ClickHouseFilters, at the stream's copies",
-			}}, fanoutLogReaders()...),
+			Consumers:    fanoutLogReaders(),
 			HeldSubjects: heldNotificationSubjects(),
 			Reserved:     true,
-			Global:       true,
 			Writer:       "Envoy's publishers through internal/bus: the listener's publish route, Dispatch's outbox and the Legion daemon",
 			WriteRule:    "one message per Nats-Msg-Id inside the 72-hour duplicate window; a message leaves only by age, and a full stream refuses a new one (discard new)",
 			BackedUp:     true,
 			Measured:     &MeasuredStore{Bytes: 5_497_365_664, Subjects: 149_620, EvaluatedAt: measuredAt},
 			Source:       "dispatch://INFRA-7052/spec#b-storage-bytes: ⌈10 × the 7-day maximum ÷ 0.5⌉ over testdata/measured-2026-12-10.json; age, duplicate window and consumer cap from internal/bus's streamCfg; subjects internal/bus.StreamCarriedSubjects and the captures of dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", the held ones only by the held streams update; max_msgs_per_subject -1, allow_atomic absent and allow_batched declared, owed to the held streams update",
 		},
-		{
-			Stream: &nats.StreamConfig{
-				Name:       MailboxStream,
-				Subjects:   []string{mailboxSessionCaptures},
-				Retention:  nats.LimitsPolicy,
-				MaxBytes:   mailboxStartMaxBytes,
-				Discard:    nats.DiscardNew,
-				MaxAge:     mailboxMaxAge,
-				Storage:    nats.FileStorage,
-				Replicas:   Replicas,
-				Duplicates: 2 * time.Minute,
-				RePublish: &nats.RePublish{
-					Source:      mailboxSessionCaptures,
-					Destination: "envoy.live.session.>",
-				},
-			},
-			Consumers: []Consumer{CatchupOldMail()},
-			Reserved:  true,
-			Writer:    "fan-out",
-			WriteRule: "one message for each session copy, each conditional on the session's last copy; a message leaves only by the 72-hour age, since the stream takes no Nats-TTL and nobody deletes one; a full stream refuses a new one (discard new)",
-			BackedUp:  true,
-			Sizing:    mailboxSizing(),
-			Subjects: &Number{
-				Value:  "85220",
-				Source: "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": one subject for each session with a copy less than 72 hours old, also after the session ended, 8,522 today, at ten times",
-			},
-			Source: "dispatch://INFRA-7052/comment/eed906e2-d375-4f2a-afce-ce2c0ca62f4f: session mail alone, a 72-hour age, no per-message TTL, no denied purge, no atomic batch, no message-count or message-size limit; no copy carries a message id, so the duplicate window is the server's default, 2 minutes; the republish of the session copies to envoy.live.session.>; direct reads off",
-		},
+		mailboxes(),
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   DPoPProofBucket,
@@ -218,7 +166,6 @@ func rowsINFRA7052() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
-			Global:    true,
 			Writer:    "every listener's broker auth (cmd/listener/brokerauth.go)",
 			WriteRule: "a create of one key per spent proof, its jti and target URI, which expires with the bucket's TTL; the one delete gives a proof back after a 503 an edge listener answered before serving anything",
 			Measured:  &MeasuredStore{Bytes: 15_480, Subjects: 165, EvaluatedAt: measuredAt},
@@ -233,7 +180,6 @@ func rowsINFRA7052() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
-			Global:    true,
 			Writer:    "no program of this repository (register P-envoy-51); internal/legionagents reads it",
 			WriteRule: "each Legion session under session.<id>, and the same entry under issue.<ISSUE>.<id> and role.<role_token>.<id>, never deleted",
 			Measured:  &MeasuredStore{Bytes: 0, Subjects: 0, EvaluatedAt: measuredAt},
@@ -247,7 +193,6 @@ func rowsINFRA7052() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
-			Global:    true,
 			Writer:    "none: no program reads or writes task values; the listener's grant keeps reads for earlier listeners",
 			WriteRule: "holds no key; a later writer brings its own bound",
 			Source:    "one history entry, file storage and no age limit; the byte limit is Sizing's 64 MiB floor, since no code writes the bucket (" + keyedRowsDecision + ", item 3)",
@@ -264,7 +209,6 @@ func rowsINFRA7052() []Store {
 				Replicas:   Replicas,
 				Duplicates: 2 * time.Minute,
 			},
-			Global:    true,
 			Writer:    "none: no grant publishes on envoy-measure.> (natsgrant.Measure)",
 			WriteRule: "stores nothing",
 			Source:    "natsgrant.Measure: no grant publishes on envoy-measure.>, so the stream holds no message and its byte limit is a bound alone (measureMaxBytes)",

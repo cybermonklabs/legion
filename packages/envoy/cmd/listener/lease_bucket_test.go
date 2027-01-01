@@ -222,7 +222,7 @@ func TestALeaseWaitsForTheBucketThatTheOperatorMakes(t *testing.T) {
 
 	opened := make(chan *lease, 1)
 	go func() {
-		opened <- openDeliveryLease(context.Background(), []string{uri}, 1, leaseTestMachine, "pod-waits", logging.NewWithWriter(leaseTestMachine, &logs), newNATSStart(listenerCredentialWait), nil)
+		opened <- openDeliveryLease(context.Background(), []string{uri}, 1, leaseTestMachine, "pod-waits", logging.NewWithWriter(leaseTestMachine, &logs), newNATSStart(listenerCredentialWait), nil, nil)
 	}()
 	requireNamed(listenerStateNotMadeLine, 0, 2)
 	requireNoWrite("while the bucket was missing at its start")

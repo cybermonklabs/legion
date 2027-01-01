@@ -117,7 +117,7 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 
 // CIStreamInfo reads stream's state with one STREAM.INFO, within ctx's bound. A stream the hub lacks
 // that the topology Job or envoy-infra buckets create makes answers MissingStore's error, which names
-// that maker; the session listener's stream keeps the server's answer.
+// that maker; ENVOY_NOTIFICATIONS keeps the server's answer.
 func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
@@ -147,7 +147,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 	}
 	if response.Error != nil {
 		eventline.APIErrorCode("Client.CIStreamInfo", "STREAM.INFO", int(response.Error.ErrorCode))
-		if response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound && MissingStoreRepair(stream) != RepairSessionListener {
+		if response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound && stream != Stream && MissingStoreRepair(stream) != RepairSessionListener {
 			return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, MissingStore(stream, c.operatorMade, false, response.Error))
 		}
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)

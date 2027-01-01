@@ -1,7 +1,9 @@
 kind: Changed
 body: |-
-  Update the auth service before the topology Job, and give a hub the new grants before its
-  listeners run this release. The new calls are:
+  Update the auth service before a topology Job that runs a release older than `legion-envoy` 83.1.0.
+  Where the Job runs 83.1.0 or a later release that still reads `ENVOY_NEW_STORES_IN_GLOBAL`, update the
+  two together and give the new Job `--admit-wait`. Give a hub the new grants before its listeners run this
+  release. The new calls are:
   - for the topology service, each declared store's create;
   - for the listener, host and Dispatch users, `$JS.API.STREAM.MSG.GET.KV_envoy_listener`. The get
     names no key, so a host's user can read each machine's lease record;
@@ -11,8 +13,8 @@ body: |-
   Copy these grants again into each hub user whose `permissions` you wrote yourself. The `measure`
   grant no longer reads the info of `ENVOY_CI_EVENTS`.
 
-  **The topology table** now declares Envoy's streams and buckets, each with its owner, writer,
-  backup mark and the source of its byte limit. The role service's five stores have no row yet.
+  **The topology table** now declares Envoy's streams and buckets, each with its writer, its
+  backup mark and the source of its byte limit. The role service's stores have no row yet.
   `envoy_session_records` is not backed up.
   Every limit but one leaves half of itself free at ten times today's load: the 64 GiB of
   `envoy_session_records` hold its largest expected stock, 37.5 GiB, once.
@@ -32,26 +34,38 @@ body: |-
 
   **On AWS,** the topology job passes `--set`, so it needs an image of this release or a later one.
 
-  **`envoy-infra topology apply`** makes what the hub lacks and raises limits. The one limit it
+  **The first run on a hub that may not lose a store** names the stores that this release adds. Set
+  `ENVOY_COPIED_BUCKET_REPAIR` on its topology job for that deploy, and take it back afterwards:
+  - with `--set today`, `create:envoy_ci_evidence,envoy_last_seen,envoy_transfers`;
+  - with `--set native`, `create:ENVOY_MAILBOXES,envoy_fanout,envoy_fanout_liveness,envoy_session_records`;
+  - with `--set one`, the names of both lists.
+
+  Run `topology check` first: it names each store that the hub lacks. One that is not in the list for its set
+  was lost, and the word would make it empty. A store that stands keeps what it holds.
+
+  **`envoy-infra topology apply`** makes the stores that it is told to make and raises limits. The one limit it
   lowers is the byte limit of `ENVOY_CI_COPIES` while that stream is empty:
   - `ENVOY_TOPOLOGY_HOLD`, `reserved` where it is unset, leaves `ENVOY_NOTIFICATIONS` and
     `ENVOY_MAILBOXES` as the hub holds them, but for a missing declared consumer. `off` ends that.
-  - A lost `ENVOY_NOTIFICATIONS`, or a lost bucket that a listener copies, is named with its repair, and
-    the run exits 1. `ENVOY_COPIED_BUCKET_REPAIR` says what may be made: `create` for a hub whose stores
-    may start empty, `restore` for one whose stores a person restores first, and `create:<name>` or
-    `create:all` for stores that nobody can bring back. A `create:` value works once and needs
-    `ENVOY_TOPOLOGY_REPORT`.
+  - A store that the hub lacks is named with its repair, and the run exits 1, since no run can tell a
+    lost store from a new one. `ENVOY_COPIED_BUCKET_REPAIR` says what may be made: `create` every missing
+    store, for a hub whose stores may start empty, and `create:<name>` or `create:all` the named or all of
+    them, once. A `create:` value needs `ENVOY_TOPOLOGY_REPORT`. Unset and `restore` make none.
+    `aws:NatsService` sets `create` on its topology job.
   - A first limit is set only where the messages fill at most 70% of it. A smaller limit, a first age,
     and what a newer release set are named as owed and left alone.
-  - A subject that only named writers may publish is left out of its stream, and named, until a release
-    can read that the auth service denies it to every other client.
+  - `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*`, `notifications.envoy.brokerwake.>`,
+    `notifications.envoy.notice.>` and `private.*.notifications.legion.wake` are declared for
+    `ENVOY_NOTIFICATIONS`. A run adds one only where `ENVOY_TOPOLOGY_ADD_LANES` names it, and names each
+    other one that the stream lacks as owed.
+  - No run looks at the hub's login level. Raise the hub to level 8 before a run makes `ENVOY_MAILBOXES`.
   - `--max-store-bytes` caps only a store that declares a byte limit. A store without one gets none.
-  - `ENVOY_TOPOLOGY_REPORT` names a ConfigMap in which a run records its result, what it refused and
-    what it left owed. `ENVOY_TOPOLOGY_STAND_UP` takes `1` and changes nothing yet.
+  - `ENVOY_TOPOLOGY_REPORT` names a ConfigMap in which a run records its result, what it refused,
+    what it left owed and, as `lanes`, which subjects under `notifications.envoy.` the log captured at its
+    end. `ENVOY_TOPOLOGY_STAND_UP` takes `1` and changes nothing yet.
 
   `topology check --owed-report` is a check for a schedule. It fails on a missing store unless the last
-  run's record owes it. `topology deny-check` looks for a client that can publish a subject that only
-  named writers may, and writes nothing.
+  run's record owes it.
 
   `envoy-infra buckets create` makes each copied bucket from its row of the table, byte limit included.
   The listener reads `ENVOY_COPIED_BUCKET_REPAIR` too and names that repair in its log and on `/healthz`.
@@ -66,6 +80,9 @@ body: |-
 
   **A full store** answers 503 with `Retry-After: 1` on every route, for a bucket as for a stream, and
   each refused write counts once in `envoy_store_full_refusals_total`, by `store` and `method`.
+
+  **The message for a missing store** names the topology Job for `legion_agents` and
+  `envoy_dpop_proofs`, and the recovery of the hub for `ENVOY_NOTIFICATIONS`.
 
   **A record that NATS lists but cannot read** is no longer taken for a missing one. The first write of
   a registration, an interest row, a send receipt, a CI state, a delivery lease and each other record
@@ -89,10 +106,6 @@ body: |-
   repeated send and a repeated GitHub delivery read their stored message by its number, so nats-server
   no longer searches the stream while every publish waits. A listener that makes `ENVOY_CI_EVENTS` at
   its start gives it an `envoy_stream_id`.
-
-  The protected-consumer inventory lets the topology service create `clickhouse-notifications`, and
-  login level 9 records that. This release offers levels 0 to 9, and a hub goes to level 9 by the same
-  steps as to level 8. The auth service of an earlier release denies the topology service that consumer.
 
   For Go callers: `kvask.Ask` takes the connection of its bucket's stream, and `bus.ErrStoreFull` names
   a full stream or bucket.

@@ -53,7 +53,6 @@ func Intake(copies int) [2]Store {
 				durable(IntakeGitHubDurable, IntakeGitHubSubjects, intakeGitHubUnacknowledged),
 				durable(IntakeSlackDurable, IntakeSlackSubjects, intakeSlackUnacknowledged),
 			},
-			Global:    true,
 			Source:    source,
 			Writer:    "intake's receiver; the processor reads",
 			WriteRule: "one message per stored attempt, envoy.intake.deliveries.<github|slack>.<sender token>.<attempt>, removed once its durable acknowledges it; the reclaim's fence subject, which no durable takes",
@@ -61,7 +60,6 @@ func Intake(copies int) [2]Store {
 		},
 		{
 			Object:    &nats.ObjectStoreConfig{Bucket: IntakeBodiesBucket, Storage: nats.FileStorage, Replicas: copies, MaxBytes: IntakeBodiesBytes},
-			Global:    true,
 			Source:    source,
 			Writer:    "intake's receiver puts and deletes its own attempt's object; the processor reads, lists and deletes",
 			WriteRule: "one object per attempt of a body above 512 KiB, named by its route, its sender's token, its sha256 digest and the attempt's id",

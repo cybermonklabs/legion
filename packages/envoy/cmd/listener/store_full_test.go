@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -342,17 +343,82 @@ func TestARegistrationAFullSelectionBucketRefusesIsAnsweredFull(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration("ses_selection_full", "epoch-1"))))
 
+	requireRegistrationRefusedFull(t, recorder, consumernames.SessionBucket)
+	if bucket, all := storeFullCounts(t, met, stream); bucket != 1 || all != 1 {
+		t.Fatalf("after the registration %s counts %d under %s and %d in all, want 1 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
+	}
+}
+
+func TestARegistrationWhoseEntryAFullBucketRefusesIsAnsweredFullAndKeepsItsConsumer(t *testing.T) {
+	t.Parallel()
+	c := newCauseCase(t, causeRigConfig{})
+	registered := newCauseSession(t, "full_entries", "notifications.team.full-entries")
+	c.keep(t, registered)
+	fillBucket(t, c.a.harness.client, bus.SessionBucket)
+	// A full bucket takes a record in place of one that is as large.
+	registered.body = registered.body.with("host", "a-host-that-makes-the-entry-larger")
+
+	for _, row := range []struct {
+		name            string
+		session         *causeSession
+		full, unchanged int64
+	}{
+		{"a heartbeat", registered, 0, 1},
+		{"a first registration", newCauseSession(t, "full_entries_first", "notifications.team.full-entries"), 1, 0},
+	} {
+		fullBefore, unchangedBefore := c.a.registrations(t)
+		recorder := c.a.send(http.MethodPost, "/v1/interests/subscribe", row.session.encoded(t, row.session.body), nil)
+		if full, unchanged := c.a.registrations(t); full-fullBefore != row.full || unchanged-unchangedBefore != row.unchanged {
+			t.Fatalf("%s took the full path %d times and the unchanged path %d times, want %d and %d", row.name, full-fullBefore, unchanged-unchangedBefore, row.full, row.unchanged)
+		}
+		requireRegistrationRefusedFull(t, recorder, bus.SessionBucket)
+		c.a.requireConsumer(t, row.session.id)
+	}
+}
+
+func requireRegistrationRefusedFull(t *testing.T, recorder *httptest.ResponseRecorder, bucket string) {
+	t.Helper()
 	var answer listenerwire.APIError
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the registration's answer %s: %v", recorder.Body.String(), err)
 	}
-	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
-		!strings.HasPrefix(answer.Error, streamFullPrefix) || !strings.Contains(answer.Error, "bucket "+consumernames.SessionBucket+" is full") {
-		t.Fatalf("a registration into the full selection bucket = %d (Retry-After %q) %+v, want 503 with Retry-After: 1 and an error that opens with %q and names the full bucket",
-			recorder.Code, recorder.Header().Get("Retry-After"), answer, streamFullPrefix)
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || answer.Code != listenerwire.CodeStreamFull ||
+		!strings.HasPrefix(answer.Error, busUnansweredPrefix+": ") || !strings.Contains(answer.Error, "bucket "+bucket+" is full") {
+		t.Fatalf("a registration into the full bucket %s = %d (Retry-After %q) %+v, want 503 with Retry-After: 1, the code %s and an error that opens with %q and names the full bucket",
+			bucket, recorder.Code, recorder.Header().Get("Retry-After"), answer, listenerwire.CodeStreamFull, busUnansweredPrefix)
 	}
-	if bucket, all := storeFullCounts(t, met, stream); bucket != 1 || all != 1 {
-		t.Fatalf("after the registration %s counts %d under %s and %d in all, want 1 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
+}
+
+func TestALeaseWriteThatTheFullBucketRefusesIsCounted(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	client, met := setupPublishTestClientOn(t, url), metrics.New()
+	l := openDeliveryLease(t.Context(), []string{url}, 1, leaseTestMachine, "pod-a", logging.NewWithWriter(leaseTestMachine, io.Discard), newNATSStart(listenerCredentialWait), nil, bus.RegisterStoreFullRefusals(met))
+	if l == nil {
+		t.Fatal("the open ended without a lease")
+	}
+	t.Cleanup(func() { l.bucket().Conn().Close() })
+	record := leaseRecord{leaseFields: leaseFields{Holder: "pod-a"}}
+	held, err := l.write(testwait.Context(t), record, 0)
+	if err != nil {
+		t.Fatalf("write the lease record while the bucket has room: %v", err)
+	}
+	stream := fillBucket(t, client, bus.ListenerStateBucket)
+	if bucket, all := storeFullCounts(t, met, stream); bucket != 0 || all != 0 {
+		t.Fatalf("before a refused write %s counts %d under %s and %d in all, want 0 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
+	}
+	// A full bucket takes a record in place of one that is as large.
+	record.DeliverSubject = "a.subject.that.makes.the.record.larger"
+	for i, rev := range []uint64{held, 0} {
+		if rev == 0 {
+			l.key += ".another"
+		}
+		if _, err := l.write(testwait.Context(t), record, rev); !errors.Is(err, bus.ErrStoreFull) {
+			t.Fatalf("the write at revision %d into the full bucket = %v, want %v", rev, err, bus.ErrStoreFull)
+		}
+		if bucket, all := storeFullCounts(t, met, stream); bucket != i+1 || all != i+1 {
+			t.Fatalf("after the refused write at revision %d %s counts %d under %s and %d in all, want %d for both", rev, bus.StoreFullRefusalsMetric, bucket, stream, all, i+1)
+		}
 	}
 }
 

@@ -153,7 +153,9 @@ Fan-out keeps two stores and has 24 readers, and `--set` says which of them a ru
 - `--set today`, which is the default, makes the sixteen readers of `ENVOY_NOTIFICATIONS`.
 - `--set one` makes all of these, for a deployment with one set of servers.
 
+A run makes a missing store only where `ENVOY_COPIED_BUCKET_REPAIR` names it, or is `create`.
 A run with `--stores` makes a stream's readers where it names the stream.
+It adds a keyed lane to `ENVOY_NOTIFICATIONS` only where [`ENVOY_TOPOLOGY_ADD_LANES`](../infra/docs/nats-hub.md#the-auth-service) names it.
 `envoy-infra topology list --json`, which takes `--set` too, names the readers of each store in its entry of `stores`, under `consumers`.
 No program of this release uses the two stores or the readers, so making them changes no delivery.
 
@@ -230,7 +232,7 @@ After seven days in a work queue, a delivery that still fails a retry moves to t
 Resending publishes a new work item with a new queue timestamp. The separate seven-day cutoff for continuous integration events uses their original receipt time and applies before the handler runs.
 
 To serve webhooks directly over HTTP, leave `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` unset on the listener.
-Before enabling the reader, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply --webhook-intake`.
+Before enabling the reader, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply --webhook-intake` and `ENVOY_COPIED_BUCKET_REPAIR=create:envoy_webhook_handled`.
 The listener requires 72-hour retention, room for 25 GiB per JetStream replica, and a bucket that refuses new writes at capacity while preserving the records it already holds.
 Use `fileStore` from `envoy-infra topology list --json --webhook-intake` to size each server before applying, with `--set one` too where the deployment has one set of servers. The bucket adds 27.5 GiB per server including Raft headroom.
 On a Google clustered hub, set `maxFileStoreGb` explicitly for the intake capacity. Keep the existing claim template size and use the [disk-growth order](../infra/docs/nats-hub.md#a-reload-not-a-replacement) if the retained claims need more room. Check that the preview preserves the StatefulSet and volumes.
@@ -271,7 +273,7 @@ A CI receipt names its copy by sequence and by the epoch of `ENVOY_CI_COPIES`, t
 To recreate the stream without this race:
 
 1. Unset `ENVOY_GITHUB_CI_COPIES` on every webhook listener and restart them, so that no delivery stores a receipt.
-2. Delete the stream and make it again with `envoy-infra topology apply`.
+2. Delete the stream and make it again with `envoy-infra topology apply` and `ENVOY_COPIED_BUCKET_REPAIR=create:ENVOY_CI_COPIES`.
 3. From the system account, send the request `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}` and collect every server's reply. Each reply lists the streams its server holds under `data.account_details[].stream_detail[]`, each with its `name` and `created`.
 4. Wait until every server of the cluster has replied and each one that lists `ENVOY_CI_COPIES` shows the new stream's `created`. Then set `ENVOY_GITHUB_CI_COPIES=on` again and restart the webhook listeners.
 

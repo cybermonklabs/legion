@@ -49,7 +49,7 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 		cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
 		url := cluster.Servers[0].URL()
 		conn, js := jetStreamOf(t, url)
-		if _, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t), reconcile.Options{}); err != nil {
+		if _, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t), reconcile.Options{MakeMissing: true}); err != nil {
 			t.Fatalf("apply the row of %s: %v", redeliveryStream, err)
 		}
 		cluster.AwaitStream(t, redeliveryStream, "$KV."+envoybustest.WebhookRedeliveryBucket+".topology-settled")
@@ -68,7 +68,7 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 			t.Fatalf("OpenState on an empty hub: %v", err)
 		}
 		row := redeliveryRow(t)
-		changes, err := reconcile.Apply(testwait.Context(t), conn, row, reconcile.Options{})
+		changes, err := reconcile.Apply(testwait.Context(t), conn, row, reconcile.Options{MakeMissing: true})
 		if err != nil {
 			t.Fatalf("apply the row of %s over the bucket OpenState made: %v", redeliveryStream, err)
 		}

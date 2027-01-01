@@ -77,7 +77,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
-			const want = "ENVOY_NOTIFICATIONS is missing: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"
+			const want = "ENVOY_NOTIFICATIONS is missing: where the hub has lost it, follow packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub; on a new hub, the start of its session listener (envoy-nats-listener) makes it, or a run of the topology Job with ENVOY_COPIED_BUCKET_REPAIR=create where that listener makes no store (nats: stream not found)"
 			naming := p.linesMatching(logLineStarting("").at("ERROR").where("naming "+testnatsstream.NotificationsStream, func(line dispatchlog.Line) bool {
 				return strings.Contains(line.Raw, testnatsstream.NotificationsStream)
 			}))

@@ -32,9 +32,13 @@ const (
 	owedKey    = "owed"
 	failureKey = "failure"
 	createdKey = "created"
+	// lanesKey is the log's captures under laneRoot, as the run read them at its end.
+	lanesKey = "lanes"
 	// jobHoldKey is a key of releases before the held rows stood in owedKey. A run removes it.
 	jobHoldKey = "job-hold"
 )
+
+const laneRoot = "notifications.envoy."
 
 const (
 	resultPassed  = "passed"
@@ -43,14 +47,12 @@ const (
 )
 
 const (
-	owedTopologyJob = "topology job"
-	owedLaneKey     = "lane key"
-	owedUnresolved  = "unresolved"
-	owedSmaller     = "smaller value"
-	owedWaiting     = "waiting for the auth service"
-	owedFirstLimit  = "first limit"
-	owedFirstAge    = "first age"
-	owedNewer       = "newer release"
+	owedLaneKey    = "lane key"
+	owedUnresolved = "unresolved"
+	owedSmaller    = "smaller value"
+	owedFirstLimit = "first limit"
+	owedFirstAge   = "first age"
+	owedNewer      = "newer release"
 	// owedHold is a reserved row that the hold leaves as the hub holds it.
 	owedHold = "topology hold"
 )
@@ -63,10 +65,6 @@ func owedReason(owing reconcile.Owing) string {
 		return owedLaneKey
 	case reconcile.OwedSmaller:
 		return owedSmaller
-	case reconcile.OwedWithheld:
-		return owedWaiting
-	case reconcile.OwedStoreUnmade:
-		return owedTopologyJob
 	case reconcile.OwedFirstLimit:
 		return owedFirstLimit
 	case reconcile.OwedFirstAge:
@@ -106,7 +104,9 @@ type owedEntry struct {
 	Store    string `json:"store"`
 	Consumer string `json:"consumer,omitempty"`
 	Field    string `json:"field,omitempty"`
-	Reason   string `json:"reason"`
+	// Subject is the lane that the stream lacks.
+	Subject string `json:"subject,omitempty"`
+	Reason  string `json:"reason"`
 }
 
 type outcome struct {
@@ -116,6 +116,8 @@ type outcome struct {
 	failure []error
 	// unmade is each stream that the run left the hub without: for want of room, or as missing.
 	unmade []string
+	// lanes is nil where the run did not read the log.
+	lanes []string
 }
 
 func outcomeOf(changes []reconcile.Change, err error) outcome {
@@ -137,7 +139,7 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 			o.failure = append(o.failure, fmt.Errorf("%s holds an owed kind (%d) the record names no reason of", change, change.Owing))
 			continue
 		}
-		owe(owedEntry{Store: change.Stream, Consumer: change.Consumer, Field: change.Field, Reason: reason})
+		owe(owedEntry{Store: change.Stream, Consumer: change.Consumer, Field: change.Field, Subject: lackedSubject(change), Reason: reason})
 	}
 	var walk func(error)
 	walk = func(err error) {
@@ -181,6 +183,13 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 	return o
 }
 
+func lackedSubject(change reconcile.Change) string {
+	if change.Field != "subjects" || change.Owing != reconcile.OwedLane {
+		return ""
+	}
+	return strings.Trim(change.To, `"`)
+}
+
 func (o outcome) result() string {
 	switch {
 	case len(o.failure) > 0:
@@ -207,7 +216,7 @@ func startData(data map[string]string, runID, digest string, made created) map[s
 		data = map[string]string{}
 	}
 	data[runIDKey], data[digestKey] = runID, digest
-	for _, key := range []string{resultKey, refusedKey, owedKey, failureKey, jobHoldKey, createdKey} {
+	for _, key := range []string{resultKey, refusedKey, owedKey, failureKey, jobHoldKey, createdKey, lanesKey} {
 		delete(data, key)
 	}
 	if made.Word != "" {
@@ -235,6 +244,10 @@ func endData(data map[string]string, o outcome) map[string]string {
 		data[refusedKey] = compactJSON(refused)
 	}
 	data[owedKey] = compactJSON(o.owed)
+	delete(data, lanesKey)
+	if o.lanes != nil {
+		data[lanesKey] = compactJSON(o.lanes)
+	}
 	delete(data, failureKey)
 	if len(o.failure) > 0 {
 		texts := make([]string, 0, len(o.failure))

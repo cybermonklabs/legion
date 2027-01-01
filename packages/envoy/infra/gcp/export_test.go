@@ -139,7 +139,12 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 }
 
 func ClusteredHubStoreNeed(streamMaxBytes *int) (*big.Rat, []string, error) {
-	return clusteredHubStoreNeed(streamMaxBytes)
+	table, err := readClusteredHubTable(topology.OneSet)
+	if err != nil {
+		return nil, nil, err
+	}
+	need, owed := table.storeNeed(streamMaxBytes)
+	return need, owed, nil
 }
 
 var (
@@ -151,7 +156,7 @@ var (
 var ClusteredHubGoMemLimit = clusteredHubGoMemLimit
 
 func ClusteredHubMemoryFloor(streamMaxBytes *int) (floor *big.Rat, owed []string, err error) {
-	table, err := readClusteredHubTable()
+	table, err := readClusteredHubTable(topology.OneSet)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -162,7 +167,7 @@ var ClusteredHubMemoryStores = clusteredHubMemoryStores
 
 // ClusteredHubMemoryFloorOf is the memory floor where the table declares stores alone.
 func ClusteredHubMemoryFloorOf(stores []topology.Store) (*big.Rat, error) {
-	table, err := readClusteredHubTable()
+	table, err := readClusteredHubTable(topology.OneSet)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +181,7 @@ func ClusteredHubMemoryFloorOf(stores []topology.Store) (*big.Rat, error) {
 // ClusteredHubMemoryRefusal is the refusal of a natsMemory below the floor where the table declares
 // notifications as ENVOY_NOTIFICATIONS' limit and its largest owed subject count is store's.
 func ClusteredHubMemoryRefusal(natsMemory string, notifications int64, store string, subjects int64) error {
-	table, err := readClusteredHubTable()
+	table, err := readClusteredHubTable(topology.OneSet)
 	if err != nil {
 		return err
 	}

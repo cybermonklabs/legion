@@ -95,16 +95,6 @@ func (a absentConfigMap) write(context.Context, recordObject) error {
 	return errors.New("update the ConfigMap " + a.name.String() + ": status 404: not found")
 }
 
-const (
-	UserA = userA
-	UserB = userB
-)
-
-var (
-	AuthConfOf  = authConfOf
-	GrantedUser = grantedUser
-)
-
 // OptionsOf is what apply gives the reconciler under the pod input env, read as apply reads its
 // environment.
 func OptionsOf(env map[string]string) (reconcile.Options, error) {

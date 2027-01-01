@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type windowSender interface {
@@ -203,6 +205,50 @@ func TestAPrivateProjectKeyThatNATSCannotReadCountsOnDispatchsOwnCounter(t *test
 	const want = `envoy_unreadable_subject_total{stream="KV_envoy_private_projects",writer="private_projects"} 2`
 	if text := string(registry.Text("envoy_unreadable_subject_total")); !slices.Contains(strings.Split(text, "\n"), want) {
 		t.Fatalf("after two unreadable keys Dispatch's counter holds no line %s, only:\n%s", want, text)
+	}
+}
+
+func TestAWriteThatAFullPrivateProjectsBucketRefusesCountsOnDispatchsOwnCounter(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	_, js := streamCheckBus(t, url)
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision the private-projects bucket: %v", err)
+	}
+	stream := "KV_" + topology.PrivateProjectsBucket
+	info, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", stream, err)
+	}
+	full := info.Config
+	full.MaxBytes = int64(info.State.Bytes) + 1
+	if _, err := js.UpdateStream(&full); err != nil {
+		t.Fatalf("leave %s no room: %v", stream, err)
+	}
+	state, _ := startWithOutbox(t, url)
+	refused := func() (count string) {
+		for line := range strings.Lines(string(state.met.Text("envoy_store_full_refusals_total"))) {
+			if strings.Contains(line, fmt.Sprintf("store=%q", stream)) && strings.Contains(line, `method="update"`) {
+				return strings.TrimSpace(line[strings.LastIndex(line, " "):])
+			}
+		}
+		return "no series"
+	}
+	if count := refused(); count != "0" {
+		t.Fatalf("before the first write the refusals of %s are %s, want 0", stream, count)
+	}
+	bucket, err := state.connectPrivateProjects()
+	if err != nil {
+		t.Fatalf("connect the writer: %v", err)
+	}
+	t.Cleanup(bucket.Close)
+	testwait.Eventually(t, "the writer to connect", bucket.Connected)
+	_, err = bucket.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
+		return map[string]envoybus.ProjectPrivacy{"ONE": {Explained: true, Newest: 1, NewestState: "committed"}}, nil
+	})
+	if count := refused(); err == nil || count != "1" {
+		t.Fatalf("after one write into the full bucket (%v) the refusals of %s are %s, want an error and 1", err, stream, count)
 	}
 }
 

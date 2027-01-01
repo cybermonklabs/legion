@@ -38,6 +38,9 @@ func passes(d reconcile.Difference) bool { return d.Owed != "" && d.Owing != rec
 // only where the report names it as owed, whatever the check itself finds it to wait for: one that the last
 // apply saw standing is lost. A hold leaves settings alone, so it owes no missing store.
 func (r owedReport) passes(d reconcile.Difference) bool {
+	if d.Lane != "" {
+		return false
+	}
 	if d.Field == "" {
 		return slices.ContainsFunc(r, func(entry owedEntry) bool {
 			return entry.Store == d.Stream && entry.Field == "" && entry.Reason != owedHold && (entry.Consumer == "" || entry.Consumer == d.Consumer)

@@ -110,7 +110,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 				start := time.Now()
 				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 				defer cancel()
-				changes, err := reconcile.Apply(ctx, conn, stores, reconcile.Options{})
+				changes, err := reconcile.Apply(ctx, conn, stores, reconcile.Options{MakeMissing: true})
 				if lost {
 					if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || reconcile.IsMomentary(err) ||
 						!strings.Contains(err.Error(), tc.prefix) || !strings.Contains(err.Error(), "may have been applied") ||
@@ -156,7 +156,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), deadline)
 			defer cancel()
 			start := time.Now()
-			changes, err := reconcile.Apply(ctx, conn, stores, reconcile.Options{})
+			changes, err := reconcile.Apply(ctx, conn, stores, reconcile.Options{MakeMissing: true})
 			if !sent || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), row.Name()) || len(changes) > 0 {
 				t.Fatalf("Apply with create unanswered: sent %v, changes %v, error %v; want deadline naming %s", sent, changes, err, row.Name())
 			}
@@ -201,7 +201,7 @@ func TestApplyReportsInterruptedWrites(t *testing.T) {
 				}
 				return reply, err
 			})
-			changes, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.Options{})
+			changes, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 			if !errors.Is(err, tc.want) || reconcile.IsMomentary(err) || len(changes) != 0 || creates != tc.creates ||
 				strings.Contains(err.Error(), "may have been applied") != (tc.creates == 1) {
 				t.Fatalf("Apply: changes %v, error %v, creates %d; want %v and %d creates", changes, err, creates, tc.want, tc.creates)
@@ -359,7 +359,7 @@ func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {
 					defer cancel()
 				}
 				began := time.Now()
-				_, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.Options{})
+				_, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 				var read *reconcile.UnansweredRead
 				if errors.As(err, &read) != tc.unanswered || reconcile.IsMomentary(err) != tc.unanswered || !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("Apply whose read ended by %s = %v, want deadline, unanswered and momentary: %v", tc.name, err, tc.unanswered)
