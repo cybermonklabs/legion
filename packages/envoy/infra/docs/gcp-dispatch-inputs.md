@@ -165,6 +165,8 @@ dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-list
 The app gets Dispatch's grant (`natsgrant.Dispatch`).
 The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
 Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
+Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>` alone, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
+Before you turn that setting on, read `publish.deny` under `dispatch-listener` in the `listener-grant.json` of the auth service's release: where it holds `notifications.dispatch.>`, NATS refuses each of these copies and the send answers `403`.
 Keep the machine id of the two the same, since the listener's durable consumer, its queue group and its delivery lease carry it.
 A `listener` entry does not fit this listener: it also grants the session consumers' calls and the role service's hand-overs, which it does not use.
 With `-` in place of `*` the auth service refuses the connection, since it cannot hold the grant to projects.

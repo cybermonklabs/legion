@@ -169,11 +169,9 @@ func TestAFaultOfTheMailLeavesThePresence(t *testing.T) {
 	mail := &native.HeartbeatMailRequest{MailboxID: "m1", AtHost: map[string]uint64{benchSession: 5}}
 
 	next <- func() (native.HeartbeatMail, error) {
-		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a test", GapsFull: true}
+		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a test"}
 	}
-	answer := b.beat(t, "c1", mail)
-	requireUnknownMail(t, answer, calls.RetryMin, calls.RetryMax)
-	require.True(t, answer.Mail.GapsFull)
+	requireUnknownMail(t, b.beat(t, "c1", mail), calls.RetryMin, calls.RetryMax)
 
 	next <- func() (native.HeartbeatMail, error) {
 		return native.HeartbeatMail{State: native.HeartbeatMailStateKnown, MailboxID: "no id"}, nil

@@ -100,8 +100,7 @@ func TestOutlastBeginsItsBoundOnceAndNeverAfterItsRelease(t *testing.T) {
 		{"start, then release", func(start, _, release func()) { start(); release() }, once, true},
 		{"release alone", func(_, _, release func()) { release() }, nil, true},
 		{"release, then the parent's end", func(_, end, release func()) { release(); end() }, nil, true},
-		// start is also what the parent's end runs, and release can overtake it there.
-		{"release, then start", func(start, _, release func()) { release(); start() }, nil, true},
+		{"release, then start, as where release overtakes the parent's end", func(start, _, release func()) { release(); start() }, nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
