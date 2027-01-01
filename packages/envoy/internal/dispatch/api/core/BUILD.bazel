@@ -166,6 +166,7 @@ go_library(
         "going_api_tool.go",
         "going_auto_review.go",
         "going_blocks.go",
+        "going_carry.go",
         "going_catalogue.go",
         "going_change.go",
         "going_decider.go",

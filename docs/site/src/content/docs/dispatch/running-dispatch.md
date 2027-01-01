@@ -515,6 +515,10 @@ The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PU
 The run ends stopped with the reason `STOPPED: its person stopped it`.
 When the person's next message replaces the run, the body is `{"state":"stopped","reason":"superseded"}` and the reason is `SUPERSEDED: its person's next message replaced it`.
 The stop releases the worker's lease before returning.
+A follow-up with the words of the run it continues is a Continue.
+Where that run ended with approved changes that did not run, the Continue's plan is those changes, copied with no model call and read again; those whose outcome is unknown come first.
+The plan waits for a new approval, or for Auto-review in that mode.
+A second Continue of the same run, from any tab, answers the run the first one made, with status 200.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
 The maintenance sweep removes a conversation seven days after its newest run starts.

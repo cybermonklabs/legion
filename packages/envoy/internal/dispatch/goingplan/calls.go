@@ -352,6 +352,15 @@ func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
 }
 
 func resolveCallCreates(row Row, created map[int]string) (Row, error) {
+	return rewriteCallRefs(row, func(index int) (string, error) {
+		if key := created[index]; key != "" {
+			return key, nil
+		}
+		return "", refusal("required change %d made no record", index)
+	})
+}
+
+func rewriteCallRefs(row Row, to func(int) (string, error)) (Row, error) {
 	call, err := parseCall(row.Arguments)
 	if err != nil {
 		return Row{}, err
@@ -362,10 +371,7 @@ func resolveCallCreates(row Row, created map[int]string) (Row, error) {
 		if !symbolic {
 			return value, nil
 		}
-		if key := created[index]; key != "" {
-			return key, nil
-		}
-		return nil, refusal("required change %d made no record", index)
+		return to(index)
 	}
 	segments := strings.Split(call.Path, "/")
 	for at, segment := range segments {

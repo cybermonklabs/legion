@@ -284,6 +284,9 @@ type ClaimedRun struct {
 	// RowsWait says that rows of the run's plan other than Rows wait for the person: once Rows are
 	// written, the run waits for them.
 	RowsWait bool `json:"rows_wait,omitempty"`
+	// Carry is the plan that this run carries on from the run it continues: the changes its person
+	// approved there that did not run. The run proposes it as its plan, with no model call.
+	Carry *PlanProposal `json:"carry,omitempty"`
 }
 
 // RunPage is the page the person had open when they asked: its path, the issue and project it

@@ -170,6 +170,9 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 	if w.run.Replied {
 		return agentwire.StateDone, nil
 	}
+	if w.run.Carry != nil {
+		return w.keep(ctx, changeplan.Outcome{Proposal: w.run.Carry})
+	}
 	if w.run.Kind == agentwire.RunNewIssue {
 		return w.file(ctx)
 	}

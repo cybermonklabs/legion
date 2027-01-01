@@ -1012,6 +1012,11 @@ function PlanRowItem({
                 Changed since the plan
               </span>
             ) : null}
+            {row.outcome_unknown === true && row.state === "waiting" ? (
+              <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+                {MARKS.unknown.words}
+              </span>
+            ) : null}
             {reversal === undefined && view.kept && row.state === "done" ? (
               <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
                 Sent, not undone
