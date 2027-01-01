@@ -39,18 +39,18 @@ test("an unexpected writer exit keeps the saved generation, reports failure, and
       retryMs: 0,
       spawn() {
         starts++;
-        const child = Bun.spawn({
-          cmd: [
-            process.execPath,
-            "-e",
-            starts === 1 ? "process.exit(17)" : "await Bun.stdin.text()",
-          ],
-          stdin: "pipe",
-          stdout: "ignore",
-          stderr: "ignore",
-        });
-        if (starts === 2) replacement.resolve();
-        return child;
+        // The supervisor sees only how a child ends, so a shell's exit stands in for the writer's
+        // crash. The replacement only has to exist until the row stops the supervisor.
+        if (starts === 1)
+          return Bun.spawn({
+            cmd: ["/bin/sh", "-c", "exit 17"],
+            stdin: "ignore",
+            stdout: "ignore",
+            stderr: "ignore",
+          });
+        replacement.resolve();
+        const ended = Promise.withResolvers<number>();
+        return { exited: ended.promise, kill: () => ended.resolve(143) };
       },
     },
     lifetime.signal
@@ -70,7 +70,9 @@ test("an unexpected writer exit keeps the saved generation, reports failure, and
 
 test("a writer that exits 0, as it does after a stop request, records no failure; a killed one does", async () => {
   // The supervisor sees only how each child ends, so a shell stands in for the writer: it starts in
-  // milliseconds, where a second Bun process takes most of a second on a loaded machine.
+  // milliseconds, where a second Bun process takes most of a second on a loaded machine. A shell's
+  // start and end still wait for a loaded machine, so only the first start of each case, whose end
+  // the row checks, is a process.
   const cases = [
     { command: "exit 0", recorded: false },
     { command: "kill -KILL $$", recorded: true },
@@ -89,14 +91,18 @@ test("a writer that exits 0, as it does after a stop request, records no failure
           retryMs: 0,
           spawn() {
             starts++;
-            // The service's stop arrives after the supervisor handled the first exit.
-            if (starts === 2) lifetime.abort();
-            return Bun.spawn({
-              cmd: ["/bin/sh", "-c", starts === 1 ? command : "exec cat"],
-              stdin: "pipe",
-              stdout: "ignore",
-              stderr: "ignore",
-            });
+            if (starts === 1)
+              return Bun.spawn({
+                cmd: ["/bin/sh", "-c", command],
+                stdin: "pipe",
+                stdout: "ignore",
+                stderr: "ignore",
+              });
+            // The service's stop arrives after the supervisor handled the first exit. The second
+            // writer only has to end when the supervisor asks, as a real one does on SIGTERM.
+            lifetime.abort();
+            const ended = Promise.withResolvers<number>();
+            return { exited: ended.promise, kill: () => ended.resolve(143) };
           },
           onStop: (reason) => stops.push(reason),
         },
