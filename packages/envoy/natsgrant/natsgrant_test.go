@@ -1101,6 +1101,18 @@ func TestNamesSystemSubject(t *testing.T) {
 	require.True(t, found, "the role storage grant without its deny passes")
 }
 
+// Not parallel: testing.AllocsPerRun counts each value that the process makes.
+func TestALoginThatNamesNoSystemSubjectBuildsNoOtherGrant(t *testing.T) {
+	session, err := natsgrant.Session("01a294ea-93f5-736f-bfff-c003ea7fcb8f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := float64(len(session.Publish) + len(session.Subscribe))
+	if made := testing.AllocsPerRun(100, func() { natsgrant.NamesSystemSubject(session) }); made > entries {
+		t.Errorf("the guard makes %.0f values for a session's %.0f rights; want one for each at most, since each sign-in passes it", made, entries)
+	}
+}
+
 var tableProjects = []string{"PRIV"}
 
 var storeWords = natslayout.StoreAccountWords()
