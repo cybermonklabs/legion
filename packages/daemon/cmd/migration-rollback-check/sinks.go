@@ -1591,7 +1591,7 @@ func (flow *goFlow) sink(info *types.Info, call *ast.CallExpr, fun ast.Expr, sta
 		for i := range params.Len() {
 			if isString(params.At(i).Type()) && i < len(call.Args) {
 				recv := fn.Type().(*types.Signature).Recv().Type()
-				flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: fmt.Sprintf("%s of the interface %s", name, types.TypeString(recv, types.RelativeTo(nil))), sql: []ast.Expr{call.Args[i]}})
+				flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: fmt.Sprintf("%s of the interface %s", name, types.TypeString(recv, types.RelativeTo(nil))), sql: []ast.Expr{call.Args[i]}, fn: enclosingFunc(stack)})
 				return
 			}
 		}
@@ -1621,7 +1621,7 @@ func (flow *goFlow) sink(info *types.Info, call *ast.CallExpr, fun ast.Expr, sta
 	if len(sql) == 0 && table == nil {
 		return
 	}
-	flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: name + " on a value whose type the check cannot resolve", sql: sql, table: table, handle: selector.X})
+	flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: name + " on a value whose type the check cannot resolve", sql: sql, table: table, handle: selector.X, fn: enclosingFunc(stack)})
 }
 
 // sqlArguments names the arguments of a call of a sink method that hold SQL, and the table
@@ -1735,8 +1735,9 @@ func (flow *goFlow) settle() {
 				sink.values, sink.psql = flow.execValues(sink)
 			} else {
 				values := originSet{}
+				budget := maxExpansions
 				for _, arg := range sink.sql {
-					values.add(flow.eval(arg, nil))
+					values.add(flow.sqlArg(arg, sink.fn, 0, &budget))
 				}
 				if sink.table != nil {
 					values.add(flow.copyTables(sink.table))
@@ -3198,6 +3199,48 @@ func (flow *goFlow) param(v *types.Var, site flowParam) originSet {
 		values.add(flow.argumentIn(call, site, nil))
 	}
 	return values
+}
+
+// sqlArg gives the values of the SQL a call that sends SQL to PostgreSQL takes. When that is a
+// parameter of the function that holds the call, it is the argument each call of the function gives,
+// read in that call's own function, through each wrapper in turn up to maxExecDepth: a parameter's
+// own values join every caller's, so a wrapper every query passes through would hold each string of
+// the release, past any bound one node keeps. It reads what param reads, call by call: a call that
+// gives the parameter no one argument, and each call past budget, gives what param takes from it.
+func (flow *goFlow) sqlArg(expr ast.Expr, fn ast.Node, depth int, budget *int) originSet {
+	v := flow.paramOf(expr, fn)
+	if v == nil || depth >= maxExecDepth {
+		return flow.eval(expr, nil)
+	}
+	site := flow.params[v]
+	calls, why := flow.callSites(site.fn)
+	if why != "" {
+		return unknownAt(why, v.Pos())
+	}
+	flow.wrappers[site.fn] = true
+	values := originSet{}
+	for _, call := range calls {
+		*budget--
+		arg, ok := flow.oneArgument(call, site)
+		if !ok || *budget < 0 {
+			values.add(flow.argumentIn(call, site, nil))
+			continue
+		}
+		values.add(flow.sqlArg(arg, flow.enclosing[call], depth+1, budget))
+	}
+	return values
+}
+
+// oneArgument gives the one expression a call gives a parameter that is neither a receiver nor
+// variadic, as argumentIn reads it; false when the call gives it no such expression.
+func (flow *goFlow) oneArgument(call *ast.CallExpr, site flowParam) (ast.Expr, bool) {
+	if site.index < 0 || site.variadic || site.index >= len(call.Args) {
+		return nil, false
+	}
+	if signature := flow.signature[site.fn]; signature != nil && len(call.Args) == 1 && signature.Params().Len() > 1 {
+		return nil, false
+	}
+	return call.Args[site.index], true
 }
 
 // callSites lists the calls of a function: a function literal's direct calls and those of the

@@ -1596,7 +1596,7 @@ func (flow *goFlow) sink(info *types.Info, call *ast.CallExpr, fun ast.Expr, sta
 		for i := range params.Len() {
 			if isString(params.At(i).Type()) && i < len(call.Args) {
 				recv := fn.Type().(*types.Signature).Recv().Type()
-				flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: fmt.Sprintf("%s of the interface %s", name, types.TypeString(recv, types.RelativeTo(nil))), sql: []ast.Expr{call.Args[i]}})
+				flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: fmt.Sprintf("%s of the interface %s", name, types.TypeString(recv, types.RelativeTo(nil))), sql: []ast.Expr{call.Args[i]}, fn: enclosingFunc(stack)})
 				return
 			}
 		}
@@ -1626,7 +1626,7 @@ func (flow *goFlow) sink(info *types.Info, call *ast.CallExpr, fun ast.Expr, sta
 	if len(sql) == 0 && table == nil {
 		return
 	}
-	flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: name + " on a value whose type the check cannot resolve", sql: sql, table: table, handle: selector.X})
+	flow.sinks = append(flow.sinks, &sinkCall{call: call, node: call, pos: call.Pos(), kind: name + " on a value whose type the check cannot resolve", sql: sql, table: table, handle: selector.X, fn: enclosingFunc(stack)})
 }
 
 // sqlArguments names the arguments of a call of a sink method that hold SQL, and the table
@@ -1741,8 +1741,9 @@ func (flow *goFlow) settle() {
 				sink.values, sink.psql = flow.execValues(sink)
 			} else {
 				values := originSet{}
+				budget := maxExpansions
 				for _, arg := range sink.sql {
-					values.add(flow.eval(arg, nil))
+					values.add(flow.sqlArg(arg, sink.fn, 0, &budget))
 				}
 				if sink.table != nil {
 					values.add(flow.copyTables(sink.table))
@@ -3219,6 +3220,48 @@ func (flow *goFlow) param(v *types.Var, site flowParam) originSet {
 	return values
 }
 
+// sqlArg gives the values of the SQL a call that sends SQL to PostgreSQL takes. When that is a
+// parameter of the function that holds the call, it is the argument each call of the function gives,
+// read in that call's own function, through each wrapper in turn up to maxExecDepth: a parameter's
+// own values join every caller's, so a wrapper every query passes through would hold each string of
+// the release, past any bound one node keeps. It reads what param reads, call by call: a call that
+// gives the parameter no one argument, and each call past budget, gives what param takes from it.
+func (flow *goFlow) sqlArg(expr ast.Expr, fn ast.Node, depth int, budget *int) originSet {
+	v := flow.paramOf(expr, fn)
+	if v == nil || depth >= maxExecDepth {
+		return flow.eval(expr, nil)
+	}
+	site := flow.params[v]
+	calls, why := flow.callSites(site.fn)
+	if why != "" {
+		return unknownAt(why, v.Pos())
+	}
+	flow.wrappers[site.fn] = true
+	values := originSet{}
+	for _, call := range calls {
+		*budget--
+		arg, ok := flow.oneArgument(call, site)
+		if !ok || *budget < 0 {
+			values.add(flow.argumentIn(call, site, nil))
+			continue
+		}
+		values.add(flow.sqlArg(arg, flow.enclosing[call], depth+1, budget))
+	}
+	return values
+}
+
+// oneArgument gives the one expression a call gives a parameter that is neither a receiver nor
+// variadic, as argumentIn reads it; false when the call gives it no such expression.
+func (flow *goFlow) oneArgument(call *ast.CallExpr, site flowParam) (ast.Expr, bool) {
+	if site.index < 0 || site.variadic || site.index >= len(call.Args) {
+		return nil, false
+	}
+	if signature := flow.signature[site.fn]; signature != nil && len(call.Args) == 1 && signature.Params().Len() > 1 {
+		return nil, false
+	}
+	return call.Args[site.index], true
+}
+
 // callSites lists the calls of a function: a function literal's direct calls and those of the
 // variable it is assigned to, and a declared function's calls by name; a method's also include
 // each call of a method of its name on an interface or on a value whose type the check cannot
@@ -3854,8 +3897,10 @@ func (flow *goFlow) callValues(fns originSet, call *ast.CallExpr, index int, env
 		case unknownOrigin:
 			values.put(o)
 		case outsideOrigin:
+			debugCalled[flow.program.position(pos)+" <- "+o.text+" @ "+flow.program.position(o.pos)]++
 			values.add(unknownAt(o.text, o.pos))
 		default:
+			debugCalled[flow.program.position(pos)+" <- no function, kind "+strconv.Itoa(int(o.kind))]++
 			values.add(unknownAt("a call of a value that is no function", pos))
 		}
 	}
@@ -5304,7 +5349,8 @@ func debugCensus(flow *goFlow, label string, heap bool) {
 			}
 		case strings.HasPrefix(line, "#\t"):
 			fields := strings.Fields(line)
-			if len(fields) < 4 || !strings.HasPrefix(fields[2], "main.") {
+			// A test binary names the package under test by its import path, not main.
+			if len(fields) < 4 || !(strings.HasPrefix(fields[2], "main.") || strings.Contains(fields[2], "/zz-growth.")) {
 				continue
 			}
 			file := fields[3]
@@ -5335,3 +5381,6 @@ func debugCensus(flow *goFlow, label string, heap bool) {
 		}
 	}
 }
+
+// debugCalled counts each outside value a call of a function value turned into an unknown.
+var debugCalled = map[string]int{}

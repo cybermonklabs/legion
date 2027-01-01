@@ -120,6 +120,7 @@ func TestPR1sParts2(t *testing.T) {
 	}
 	fmt.Printf("SCAN_DONE at %v\n", time.Since(debugStarted).Round(time.Second))
 	censusFlow(flow)
+	traceUnknowns(flow)
 	maxTexts, maxAt := 0, ""
 	for _, sink := range flow.sinks {
 		texts := 0
