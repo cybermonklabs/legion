@@ -1908,7 +1908,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  One read runs on a server's request pool: which events of a page the reader of a live socket may see, for a reader who does not see every row (`hiddenEvents`).
+  The events view and the two Legion views of a live socket read content on a server's request pool for a reader who does not see every row.
+  What decides about a row, and what all views share, stays with the owner.
+  The document socket reads all as the owner, because all sockets of a document share its text.
   Every other statement runs on the system pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   The two pools divide the shared pool between them (`store.divideShared`).
   Where the database has no role of requests that row security holds, a server starts without a request pool while row security is off and nobody is limited, and refuses to start in every other state (`openRequestStore`, `cmd/dispatch/startup_database.go`).
@@ -3680,7 +3682,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only `message.created`, `message.answered`, `message.edited` and `message.deleted` say what the message is; every other event of a message says what became of it and also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
   One that says what became of a delivery to a role (`contracts.DispatchReceiptEventTypes`) needs a reader who sees each project that the role's name gives (`access.ReadsDelivery`), because it tells whether anybody holds the role; the session that the delivery reached reads its own.
   A read that answers with something visible because of a message goes by the same rule: `GET /agents/{session_id}/answers?after=` names an item only for an event that the reader may read, and an agent's conversations stand in the order of the newest answer that they may read.
-  A person's mark on an agent goes by whether the reader sees the agent (`access.SessionClause`).
+  A person's mark on an agent goes, for a full member, by whether the reader sees the agent (`access.SessionClause`), and a limited member gets only their own, because the row policies give an event without a project to full members.
   The person who made a mark always gets it at their own sign-in, also for an agent that is hidden from them or does not exist, so that their own pages agree and the two cases look the same.
   An agent of that person gets the mark as every other reader does, whatever scope its credential holds.
   A limited member gets a person's mark on an issue or a thread (`user_state.updated`, `user_thread_state.updated`) only if it is their own, because it tells what that person reads.
@@ -3692,9 +3694,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One statement answers for all events of a page that need it (`hiddenEvents`, `internal/dispatch/api/access/live_events.go`), and a view that gets no answer ends, so no event is left out in silence.
   The one exception is a `plan.recorded` that does not decode: a reader who may not see every row does not get it, and only the server's log says so.
   The server cannot take out of such a plan what that reader may not see, and a view that ended there would meet the same event again each time its page subscribed again.
-  For a reader who does not see every row that statement runs on the request pool, where the row policies can leave an event out of the answer: an event without an answer there counts as hidden.
+
+- For a reader who does not see every row, an events view reads which events that reader may see, each event (`ReadEventRowsFor`) and what its events name (`ReadEventNames`) on the request pool, where the row policies can leave an event out: one without an answer there, or gone from the log, counts as hidden.
+  The events that arrive come from the relay, which all views share, so such a reader's view reads their content again, one page for all that wait.
+  A page's events come from one snapshot, with which event opened a question and whether a post was edited or deleted.
+  Other statements read whom `thread_logins` may name, the events that the server reads, which events the reader may see and what the events name.
+  A reader who sees every row gets the events as the relay and the log have them, with no statement on the request pool.
   On the system pool an event without an answer ends the view.
-  The replay and the catch-up read and count their events as the server, and leave out what the reader may not see only after that, so a hidden newest event costs a reader none of the older ones.
+  The replay and the catch-up take the positions of their events, and the events that change access, as the server, so a hidden event leaves no gap and a hidden newest event costs a reader none of the older ones.
+  The view keeps a few more answers of the server, because the policies would turn them round or take them from a reader who gets them:
+  the agents that the reader may not see (`HiddenAgents`), the issues that a recorded plan names, whom an event's `thread_logins` may name to a limited member, which event opened a question, whether a post was edited or deleted, a `github_repository.invalidated`, and a person's own mark on an agent.
+  A limited member's page gets the `thread_logins` that the lists of events give them (`filterEventThreadLogins`): only people whom an item of the event's project names.
   A reader read before a project was made does not have it, so the view reads its reader again at its start and at each `project.created`, or it would leave out a new public project.
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
 
@@ -3709,6 +3719,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A subscriber whose sight changed otherwise goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
   Where access has changed again since the hub asked, that subscriber waits for the next read of the view, as one that joins does: what the hub learned can be out of date.
   The log of the deliveries has the changes of every project, so a subscriber who misses one is told `0` for its position and no time for its last change.
+  For a reader who does not see every row, the build of a view reads its cards, titles and waits on the request pool, as that reader (`contentPool`).
+  Which issue keys a view may name, what places a card, how many facts an issue's runs have and the priority of an issue, which can come from a hidden one, are read as the tables' owner, because a hidden row would change these answers for a row that the reader sees.
+  A view of a reader who sees every row takes no connection of the request pool.
 
 - The reconcile's last error and the time of the last GitHub event can tell of any project, so `GET /api/v2/settings/delivery` gives a reader who misses a project a fixed sentence in place of the error's words, and no time.
 
@@ -3728,6 +3741,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An open document's socket reads every six seconds whether its credential still reads the document's project (`roomReadInterval`, `internal/dispatch/api/core/requestkit/server.go`), and waits three seconds for the answer.
   It closes on a refusal and on no answer, so it sends nothing more ten seconds after its reader lost the project, and a database that does not answer for three seconds closes documents that nobody lost; their pages connect again.
+  One statement reads the credential's access and judges the project by it (`socketProjectAccessSQL`, `internal/dispatch/api/documents/document_socket.go`), because no row policy holds the pool that it runs on.
 
 - Four of the merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/delivery/merge_bot_sight.go`); the fifth, `tree-checks`, holds numbers and heads alone.
   A link to a comment, a review or the files of a pull request counts as a link to it, there as in the GitHub proxy.

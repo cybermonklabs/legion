@@ -15,7 +15,7 @@ var (
 )
 
 var (
-	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest, "The assignee has not signed in to Dispatch or is not an available assignee on the project, or a project's default assignee is not a full member who has signed in.")
+	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest, "The assignee has not signed in to Dispatch, is not an available assignee on the project or cannot read the project that an ask is about, or a project's default assignee is not a full member who has signed in.")
 )
 
 var (
