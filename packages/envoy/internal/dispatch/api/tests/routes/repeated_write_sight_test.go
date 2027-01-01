@@ -125,6 +125,23 @@ var stepsKeepingTheirAnswer = map[string]string{
 	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
 }
 
+var keyedWritesOnTheSystemStore = map[string]string{
+	"DELETE /api/v2/comments/{id}":                         "comment_list_mark",
+	"DELETE /api/v2/projects/{key}/access/persons/{email}": "projects",
+	"PATCH /api/v2/asks/{id}":                              "comment_list_mark",
+	"PATCH /api/v2/comments/{id}":                          "comment_list_mark",
+	"PATCH /api/v2/issues/{key}":                           "delivery_rank_order_projects",
+	"POST /api/v2/artifacts/{id}/edits":                    "comment_list_mark",
+	"POST /api/v2/issues/{key}/status-writes":              "delivery_rank_order_projects",
+	"PUT /api/v2/asks/{id}/state":                          "comment_list_mark",
+	"PUT /api/v2/comments/{id}/body":                       "comment_list_mark",
+}
+
+func keyedWritesOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, handler http.Handler) http.Handler {
+	t.Helper()
+	return testserver.KeyedWritesOnRequests(t, database, served, handler, slices.Collect(maps.Keys(keyedWritesOnTheSystemStore))...)
+}
+
 var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
@@ -165,7 +182,7 @@ func repeatHiddenPart(t *testing.T) {
 		t.Fatalf("repeatHiddenParts does not list %s, so nothing says which steps it walks", t.Name())
 	}
 	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
-	tour.Handler = testserver.KeyedWritesOnRequests(t, tour.Database, tour.Served, tour.Handler)
+	tour.Handler = keyedWritesOnRequests(t, tour.Database, tour.Served, tour.Handler)
 	var walked []testserver.TourStep
 	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
 	for index, step := range testserver.TourSteps() {
@@ -381,7 +398,7 @@ func agentHolding(t *testing.T, rig *testserver.BrokerTokenRig, name string, sha
 func repeatRig(t *testing.T, serving testserver.TestServerOptions) *testserver.BrokerTokenRig {
 	t.Helper()
 	rig := testserver.NewBrokerTokenRigOn(t, serving)
-	rig.Handler = testserver.KeyedWritesOnRequests(t, rig.Database, rig.Served, rig.Handler)
+	rig.Handler = keyedWritesOnRequests(t, rig.Database, rig.Served, rig.Handler)
 	return rig
 }
 
@@ -488,7 +505,7 @@ func TestAKeptAnswerGoesOnlyToWhoSeesWhatItNames(t *testing.T) {
 			gets(person, hidden, byPerson)
 			gets(own, hidden, byOwn)
 			restarted, _, _, again := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules, Store: rig.Database})
-			restarted = testserver.KeyedWritesOnRequests(t, rig.Database, again, restarted)
+			restarted = keyedWritesOnRequests(t, rig.Database, again, restarted)
 			gets(personAtSignIn(restarted), hidden, byPerson)
 			if after := countWritten(t, rig.Database); after != written {
 				t.Errorf("the repeats wrote: %s, before them %s", after, written)
@@ -736,10 +753,12 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 	}
 }
 
+// TestARepeatReadsAsBeforeWhileNoProjectIsPrivate counts the statements of a repeat on the system store, with row security
+// off, as a server runs while nothing is private.
 func TestARepeatReadsAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
-	rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules, Tracer: trace})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules, Tracer: trace})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	of := testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	counted := personAtSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
