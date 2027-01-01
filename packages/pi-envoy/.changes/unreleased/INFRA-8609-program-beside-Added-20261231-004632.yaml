@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  With `ENVOY_INBOUND=off`, where Envoy's own program beside the agent delivers the messages, the extension accepts Legion's role claim instead of refusing it. That program claims the role, keeps it and gives it back, and the extension only remembers its name.
+  With `ENVOY_INBOUND=off`, where Envoy's own program beside the agent delivers the messages, the extension accepts Legion's role claim instead of refusing it. That program claims the role and keeps it. The extension only remembers its name, and at its stop it ends no registration and gives no role back.
   `envoy_role_set`, `envoy_subscribe`, `envoy_unsubscribe` and `envoy_inbox` ask that program at `ENVOY_AGENT_SOCKET`.
   Receiving that is off for a fault still refuses the claim.
 time: 2026-12-31T00:46:32Z

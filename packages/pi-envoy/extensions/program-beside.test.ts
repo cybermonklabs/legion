@@ -310,6 +310,34 @@ describe("beside Envoy's own program", () => {
     })
   );
 
+  // If this regresses, a topic that the agent left is followed again, by a request from before that waited.
+  test(
+    "a subscription that waits for the program is asked before the removal that came after it",
+    inRow(async () => {
+      listenerOfProgram();
+      const program = programAt("turns", [
+        Response.json({ added: ["team.infra.all"], already: [], refused: [], warnings: [] }),
+        Response.json({ removed: ["team.infra.all"], kept: [] }),
+      ]);
+      const agent = await startAgent("turns");
+      let tries = 0;
+      const listener = rowFetch();
+      globalThis.fetch = standInFetch((input, init) => {
+        tries += 1;
+        return listener(input, init);
+      });
+      const subscribed = agent.run("envoy_subscribe", { topics: ["team.infra.all"] });
+      await until("a try without the socket", () => tries > 0);
+      program.serve();
+      const removed = agent.run("envoy_unsubscribe", { topics: ["team.infra.all"] });
+      expect([(await subscribed).isError, (await removed).isError]).toEqual([undefined, undefined]);
+      expect(program.asked.map((request) => request.split(" ")[1])).toEqual([
+        "/subscribe",
+        "/unsubscribe",
+      ]);
+    })
+  );
+
   test(
     "without the program's socket the topics, the role and the inbox are refused",
     inRow(async () => {

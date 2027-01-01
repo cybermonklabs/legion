@@ -89,10 +89,17 @@ export function programBesideAt(socket: string): ProgramBeside {
     if (!ok) throw new Error(Fault.parse(said).error);
     return answer.parse(said);
   };
+  // A change that waits for the program would otherwise undo the one that the agent asked for after it.
+  let changes: Promise<unknown> = Promise.resolve();
+  const change: typeof ask = (...request) => {
+    const own = changes.then(() => ask(...request));
+    changes = own.catch(() => undefined);
+    return own;
+  };
   return {
-    subscribe: (topics, signal) => ask(Subscribed, "/subscribe", { topics }, signal),
-    unsubscribe: (topics, signal) => ask(Unsubscribed, "/unsubscribe", { topics }, signal),
-    takeRole: (role) => ask(Role, "/role", { role }),
+    subscribe: (topics, signal) => change(Subscribed, "/subscribe", { topics }, signal),
+    unsubscribe: (topics, signal) => change(Unsubscribed, "/unsubscribe", { topics }, signal),
+    takeRole: (role) => change(Role, "/role", { role }),
     following: async (signal) =>
       (await ask(Session, "/session", undefined, signal)).topics.map(({ topic }) => topic),
     inbox: async (signal) =>

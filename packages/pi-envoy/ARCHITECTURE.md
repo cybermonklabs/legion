@@ -154,7 +154,8 @@ claude-envoy is the same design for Claude Code.
   The notice of a message that the session could not be shown is a card with that message's identity, and the message counts as handled only once the card's line is saved, since a kill before that would lose the message and the word of its loss.
 
 - Beside Envoy's own program (`ENVOY_INBOUND=off`) the plugin receives nothing and registers nothing, because that program registers the session and delivers its messages.
-  The program also claims the role that Legion gave the agent, keeps it and gives it back, so the plugin only remembers its name: a claim of the plugin has another client instance, and each of the two would take the role from the other.
+  The program also claims the role that Legion gave the agent and keeps it, so the plugin only remembers its name: a claim of the plugin has another client instance, and each of the two would take the role from the other.
+  At its stop the plugin ends no registration and gives no role back, since both are the program's.
   The main conversation's topics, role and inbox, and the notices that Legion follows for the role, are asked of the program at `ENVOY_AGENT_SOCKET` (`src/program-beside.ts`): the program would register again a topic that ended at the listener alone.
   A task subagent follows no topics there, because the program writes to the main conversation.
   Receiving that is off for a fault still refuses the claim and the subscriptions.
