@@ -102,6 +102,7 @@ go_test(
         "router_nohooks_test.go",
         "router_roles_test.go",
         "router_test.go",
+        "rum_addresses_test.go",
         "rum_test.go",
         "served_origins_base_test.go",
         "served_origins_test.go",

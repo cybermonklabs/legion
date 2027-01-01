@@ -338,6 +338,7 @@ var sightKinds = map[string]string{
 	"GET /api/v1/search":                    "ask comment document issue message",
 	"GET /api/v1/search-records":            "ask document issue",
 	"GET /api/v2/search-records":            "ask document issue",
+	"GET /api/internal/search-records":      "ask document issue",
 	"GET /api/v2/search-results":            "ask comment document issue message",
 	"GET /api/v1/search/results":            "ask comment document issue message",
 }

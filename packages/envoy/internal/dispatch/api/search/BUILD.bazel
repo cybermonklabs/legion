@@ -13,6 +13,7 @@ go_library(
         "read_classes.go",
         "related_routes.go",
         "related_terms.go",
+        "route_api_internal_search-records+get.go",
         "route_api_v1_projects_{key}_related+get.go",
         "route_api_v1_projects_{key}_related+post.go",
         "route_api_v1_search+get.go",

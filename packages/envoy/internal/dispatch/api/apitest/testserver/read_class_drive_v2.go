@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -162,8 +163,10 @@ func init() {
 		Target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
 		FromMemory: "the drive rig has no conflict worker configured, so the read answers read=false without touching Postgres",
 	}
-	ReadRowDrives["GET /api/v2/openapi"] = apitest.RowDrive{
-		Target: "/api/v2/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
+	for _, document := range []string{api.OpenAPIV2Path, api.OpenAPIInternalPath} {
+		ReadRowDrives["GET "+document] = apitest.RowDrive{
+			Target: document, FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
+		}
 	}
 	referencedBy := "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment&session=$session"
 	read("/reference-rows", "/reference-rows"+referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`)
@@ -175,6 +178,11 @@ func init() {
 	} {
 		read(both.pattern, both.target, both.sql)
 		ReadRowDrives["GET /api/v1"+both.pattern] = apitest.RowDrive{Target: "/api/v1" + both.target, Statement: apitest.StatementOf(both.sql)}
+	}
+	for _, pattern := range []string{"/search-records", "/server-processes"} {
+		drive := ReadRowDrives["GET /api/v2"+pattern]
+		drive.Target = strings.Replace(drive.Target, "/api/v2", core.InternalPrefix, 1)
+		ReadRowDrives["GET "+core.InternalPrefix+pattern] = drive
 	}
 	ReadRowDrives["GET /api/v2/source-maps/{file}"] = apitest.RowDrive{
 		Target:     "/api/v2/source-maps/" + apitest.DriveSourceMap,

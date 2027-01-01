@@ -9,7 +9,7 @@ import type { ProxiedRequest } from "./round-robin-proxy";
 import { expect, test } from "./test";
 import { signIn } from "./users";
 
-const rumForwardPath = "/api/v2/rum/forward";
+const rumForwardPath = "/api/internal/rum/forward";
 
 type RumWindow = Window & { DD_RUM?: DatadogRum };
 

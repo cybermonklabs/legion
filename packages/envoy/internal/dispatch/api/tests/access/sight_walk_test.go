@@ -76,6 +76,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label: numbers and heads of pull requests, no issue and no title",
+	"GET /api/internal/openapi":                                "the description of the server's internal calls, no project's row",
 	"GET /api/v2/openapi":                                      "the description of the server's routes, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 	"GET /api/v2/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
@@ -96,6 +97,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/search/coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v1/server-processes":                             "the processes that serve Dispatch, no project's row",
 	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
+	"GET /api/internal/server-processes":                       "the processes that serve Dispatch and the build of the page of each, no project's row",
 	"GET /api/v2/settings/credential-broker":                   "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
@@ -296,6 +298,10 @@ func holdSightWalkPart(t *testing.T) {
 	logRowSecurity(t, tour)
 	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := api.ServerMountedRoutesForTest(f.Rig.Served)
+	if len(routes) != mounted {
+		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
+	}
+	routes = slices.DeleteFunc(routes, core.ApiRouteForTest.AtSecondAddress)
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = sightRouteName(route)
@@ -305,13 +311,10 @@ func holdSightWalkPart(t *testing.T) {
 	w.mine = mine
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		name := apptest.RouteName(route)
-		return (mine[name] || !slices.Contains(names, name)) &&
+		return !route.AtSecondAddress() && (mine[name] || !slices.Contains(names, name)) &&
 			(route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||
 				sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true))
 	})
-	if len(routes) != mounted {
-		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
-	}
 	dealt := sightWalkDeal(names, routes)
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
 		t.Fatalf("the deal of the %d rows the server lists to the %d parts: %s", len(names), sightWalkParts, strings.Join(problems, "; "))

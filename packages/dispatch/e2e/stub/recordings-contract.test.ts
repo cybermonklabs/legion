@@ -728,7 +728,7 @@ const onePath = (route: string) => route.replaceAll(/\{[^}]+\}/g, "one");
 
 const RUN_REPORT = "PUT /api/v2/issues/{key}/runs/{run}/reports";
 
-const RUM_FORWARD = "POST /api/v2/rum/forward";
+const RUM_FORWARDS = ["POST /api/v2/rum/forward", "POST /api/internal/rum/forward"];
 
 function secretRoutes(): string[] {
   const named = routesWhere(
@@ -742,7 +742,7 @@ function secretRoutes(): string[] {
 }
 
 function secretWrites(): { readonly method: string; readonly path: string }[] {
-  return [...secretRoutes(), RUM_FORWARD].map((route) => {
+  return [...secretRoutes(), ...RUM_FORWARDS].map((route) => {
     const [method = "", path = ""] = route.split(" ");
     return { method, path: onePath(path) };
   });
