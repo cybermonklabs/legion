@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -676,7 +676,7 @@ func TestContendedLegacyCheckWakeDoesNotBlockAnotherIssue(t *testing.T) {
 	var deliveryErr error
 	select {
 	case deliveryErr = <-finished:
-		if fault.SQLState(deliveryErr) != "55P03" {
+		if pgfault.SQLState(deliveryErr) != "55P03" {
 			t.Fatalf("legacy delivery = %v, want PostgreSQL lock_not_available (55P03)", deliveryErr)
 		}
 	case <-otherCtx.Done():

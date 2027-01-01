@@ -1,4 +1,7 @@
+# gazelle:exclude postgres_closure_test.go
+
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "fault",
@@ -7,7 +10,6 @@ go_library(
         "fault.go",
         "kubernetes.go",
         "nats.go",
-        "postgres.go",
         "proc.go",
         "provider.go",
     ],
@@ -19,8 +21,6 @@ go_library(
         "//packages/envoy/natsversion",
         "//packages/envoy/roleholder",
         "//packages/envoy/tlsalert",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@io_k8s_apimachinery//pkg/api/errors",
@@ -37,28 +37,56 @@ go_test(
         "fault_test.go",
         "kubernetes_test.go",
         "nats_test.go",
-        "postgres_test.go",
         "proc_test.go",
         "provider_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fault/fault_test.tsv",
     data = glob(["testdata/**"]),
-    services = ["postgres"],
     deps = [
         ":fault",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/testnats",
-        "//packages/daemon/internal/testpg/testdb",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@org_golang_x_sys//unix",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "postgres_closure_go_srcs",
+    deps = [
+        ":fault",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/registry",
+    ],
+)
+
+# keep
+go_test(
+    name = "postgres_closure_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["postgres_closure_test.go"],
+    data = [
+        ":postgres_closure_go_srcs",
+        "//:.github/go-release-targets.json",
+    ],
+    deadline = 55,
+    tools = [
+        "go_legion_release",
+        "source_tree",
+    ],
+    deps = [
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ],
 )

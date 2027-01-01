@@ -3575,10 +3575,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/fault:fault_test	go	["TestTheEnvoyPolicySortsEachListenerAnswer"]	300	-
 //packages/daemon/internal/fault:fault_test	go	["TestTheKubernetesPolicySortsEachStatusItsFixturesHold"]	300	-
 //packages/daemon/internal/fault:fault_test	go	["TestTheNATSPolicySortsEachErrorOfTheBus"]	300	-
-//packages/daemon/internal/fault:fault_test	go	["TestThePostgresPolicySortsEachErrorTheServerGives"]	300	-
 //packages/daemon/internal/fault:fault_test	go	["TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives"]	300	-
 //packages/daemon/internal/fault:fault_test	go	["TestTheProviderPolicySortsEachTurnStatus"]	300	-
-//packages/daemon/internal/fault:fault_test	go	["TestTheServerSQLStateSurvivesWrapping"]	300	-
 //packages/daemon/internal/fixturegit:fixturegit_test	go	["TestTheGitCacheConfigDriftCheckCanFail"]	300	-
 //packages/daemon/internal/fixturegit:fixturegit_test	go	["TestTheGitCacheFixtureServesTheCachesFiltersAlone"]	300	-
 //packages/daemon/internal/fixturegit:fixturegit_test	go	["TestTheGitCacheFixtureServesTheCachesUploadPackSettings"]	300	-

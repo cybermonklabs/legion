@@ -1,4 +1,4 @@
-package fault_test
+package pgfault_test
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -74,8 +75,8 @@ func testLivePostgresPolicy(t *testing.T) {
 			t.Fatalf("open returned %v, want a ConnectError", err)
 		}
 		checkSQLState(t, err, "28P01", "")
-		checkPostgres(t, fault.StoreOpen, err, fault.Permanent, "28P01")
-		checkPostgres(t, fault.ClaimWrite, err, fault.Transient, "28P01")
+		checkPostgres(t, pgfault.StoreOpen, err, fault.Permanent, "28P01")
+		checkPostgres(t, pgfault.ClaimWrite, err, fault.Transient, "28P01")
 	})
 
 	t.Run("terminated backend", func(t *testing.T) {
@@ -87,10 +88,10 @@ func testLivePostgresPolicy(t *testing.T) {
 		}
 		_, err := victim.Exec(ctx, "SELECT 1")
 		checkSQLState(t, err, "57P01", "")
-		checkPostgres(t, fault.StoreOpen, err, fault.Transient, "57P01")
-		checkPostgres(t, fault.Transact, err, fault.Transient, "57P01")
-		checkPostgres(t, fault.ClaimWrite, err, fault.Transient, "57P01")
-		checkPostgres(t, fault.SessionStoreRepair, err, fault.Permanent, "57P01")
+		checkPostgres(t, pgfault.StoreOpen, err, fault.Transient, "57P01")
+		checkPostgres(t, pgfault.Transact, err, fault.Transient, "57P01")
+		checkPostgres(t, pgfault.ClaimWrite, err, fault.Transient, "57P01")
+		checkPostgres(t, pgfault.SessionStoreRepair, err, fault.Permanent, "57P01")
 	})
 
 	t.Run("serialization conflict", func(t *testing.T) {
@@ -106,8 +107,8 @@ func testLivePostgresPolicy(t *testing.T) {
 		mustExec(connect(), "UPDATE boundary_rows SET n = n+1 WHERE id = 1")
 		_, err = tx.Exec(ctx, "UPDATE boundary_rows SET n = n+1 WHERE id = 1")
 		checkSQLState(t, err, "40001", "")
-		checkPostgres(t, fault.Transact, err, fault.Transient, "40001")
-		checkPostgres(t, fault.ClaimWrite, err, fault.Transient, "40001")
+		checkPostgres(t, pgfault.Transact, err, fault.Transient, "40001")
+		checkPostgres(t, pgfault.ClaimWrite, err, fault.Transient, "40001")
 	})
 
 	t.Run("read only transaction", func(t *testing.T) {
@@ -118,8 +119,8 @@ func testLivePostgresPolicy(t *testing.T) {
 		defer func() { _ = tx.Rollback(ctx) }()
 		_, err = tx.Exec(ctx, "UPDATE boundary_rows SET n = 5")
 		checkSQLState(t, err, "25006", "")
-		checkPostgres(t, fault.ClaimWrite, err, fault.Transient, "25006")
-		checkPostgres(t, fault.SessionStoreRepair, err, fault.Permanent, "25006")
+		checkPostgres(t, pgfault.ClaimWrite, err, fault.Transient, "25006")
+		checkPostgres(t, pgfault.SessionStoreRepair, err, fault.Permanent, "25006")
 	})
 
 	for _, row := range []struct{ name, sql, code, constraint string }{
@@ -140,15 +141,25 @@ func testLivePostgresPolicy(t *testing.T) {
 			}
 			_, err := conn.Exec(ctx, row.sql)
 			checkSQLState(t, err, row.code, row.constraint)
-			checkPostgres(t, fault.ClaimWrite, err, want, row.code)
-			if got := fault.ClaimWriteConstraint(err); got != row.constraint {
+			checkPostgres(t, pgfault.ClaimWrite, err, want, row.code)
+			if got := pgfault.ClaimWriteConstraint(err); got != row.constraint {
 				t.Errorf("classified write's constraint = %q, want %q", got, row.constraint)
 			}
 			if row.code == "42P01" {
-				checkPostgres(t, fault.SchemaProbe, err, fault.Gone, row.code)
-				checkPostgres(t, fault.SessionStoreRepair, err, fault.Gone, row.code)
+				checkPostgres(t, pgfault.SchemaProbe, err, fault.Gone, row.code)
+				checkPostgres(t, pgfault.SessionStoreRepair, err, fault.Gone, row.code)
 			}
 		})
+	}
+}
+
+func checkFault(t *testing.T, got *fault.Error, boundary fault.Boundary, op fault.Op, class fault.Class, code string, cause error) {
+	t.Helper()
+	if got == nil || got.Boundary != boundary || got.Op != op || got.Class != class || got.Code != code {
+		t.Fatalf("classification of %v = %+v, want %s/%s %s (%s)", cause, got, boundary, op, class, code)
+	}
+	if cause != nil && !errors.Is(got, cause) {
+		t.Errorf("%v does not unwrap to %v", got, cause)
 	}
 }
 
@@ -162,7 +173,7 @@ func checkSQLState(t *testing.T, err error, code, constraint string) {
 
 func checkPostgres(t *testing.T, op fault.Op, err error, class fault.Class, code string) {
 	t.Helper()
-	checkFault(t, fault.Postgres(op, err), fault.PostgresBoundary, op, class, code, err)
+	checkFault(t, pgfault.Postgres(op, err), pgfault.PostgresBoundary, op, class, code, err)
 }
 
 func startupRefusal(t *testing.T, code string) error {
@@ -235,35 +246,36 @@ func testPostgresCodes(t *testing.T) {
 	} {
 		t.Run(row.code, func(t *testing.T) {
 			err := &pgconn.PgError{Code: row.code, Severity: "ERROR"}
-			checkPostgres(t, fault.StoreOpen, err, row.open, row.code)
-			checkPostgres(t, fault.Transact, err, row.tx, row.code)
-			checkPostgres(t, fault.ClaimWrite, err, row.claim, row.code)
+			checkPostgres(t, pgfault.StoreOpen, err, row.open, row.code)
+			checkPostgres(t, pgfault.Transact, err, row.tx, row.code)
+			checkPostgres(t, pgfault.ClaimWrite, err, row.claim, row.code)
 		})
 	}
 	for _, code := range []string{"57P03", "28P01"} {
 		err := startupRefusal(t, code)
 		checkSQLState(t, err, code, "")
-		checkPostgres(t, fault.ClaimWrite, err, fault.Transient, code)
-		checkFault(t, fault.PostgresCode(fault.ClaimWrite, "row_rule", err),
-			fault.PostgresBoundary, fault.ClaimWrite, fault.Transient, code, err)
+		checkPostgres(t, pgfault.ClaimWrite, err, fault.Transient, code)
+		checkFault(t, pgfault.PostgresCode(pgfault.ClaimWrite, "row_rule", err),
+			pgfault.PostgresBoundary, pgfault.ClaimWrite, fault.Transient, code, err)
 	}
-	checkPostgres(t, fault.ClaimWrite, &pgconn.PgError{Code: "4"}, fault.Transient, fault.UnknownCode)
-	checkPostgres(t, fault.ClaimWrite, context.DeadlineExceeded, fault.Transient, "deadline_exceeded")
+	checkPostgres(t, pgfault.ClaimWrite, &pgconn.PgError{Code: "4"}, fault.Transient, fault.UnknownCode)
+	checkPostgres(t, pgfault.ClaimWrite, errors.New("the test's outside error"), fault.Transient, fault.UnknownCode)
+	checkPostgres(t, pgfault.ClaimWrite, context.DeadlineExceeded, fault.Transient, "deadline_exceeded")
 	refusal := errors.Join(context.DeadlineExceeded, &pgconn.PgError{Code: "23514"})
-	checkPostgres(t, fault.ClaimWrite, refusal, fault.Permanent, "23514")
+	checkPostgres(t, pgfault.ClaimWrite, refusal, fault.Permanent, "23514")
 	serialization := &pgconn.PgError{Code: "40001"}
-	checkFault(t, fault.PostgresCode(fault.Transact, fault.NestedAcquire, serialization),
-		fault.PostgresBoundary, fault.Transact, fault.Transient, "40001", serialization)
+	checkFault(t, pgfault.PostgresCode(pgfault.Transact, pgfault.NestedAcquire, serialization),
+		pgfault.PostgresBoundary, pgfault.Transact, fault.Transient, "40001", serialization)
 	for _, rule := range []string{"int4-fit", "bigint-fit", "other-delivery"} {
 		err := errors.New("the claim writer refused its row")
-		checkFault(t, fault.PostgresCode(fault.ClaimWrite, rule, err), fault.PostgresBoundary, fault.ClaimWrite, fault.CallerFault, rule, err)
+		checkFault(t, pgfault.PostgresCode(pgfault.ClaimWrite, rule, err), pgfault.PostgresBoundary, pgfault.ClaimWrite, fault.CallerFault, rule, err)
 	}
-	checkFault(t, fault.PostgresCode(fault.ClaimWrite, fault.WritesWait, io.EOF), fault.PostgresBoundary, fault.ClaimWrite, fault.Transient, fault.WritesWait, io.EOF)
-	checkPostgres(t, fault.SchemaProbe, &pgconn.PgError{Code: "42703"}, fault.Transient, fault.UnknownCode)
+	checkFault(t, pgfault.PostgresCode(pgfault.ClaimWrite, pgfault.WritesWait, io.EOF), pgfault.PostgresBoundary, pgfault.ClaimWrite, fault.Transient, pgfault.WritesWait, io.EOF)
+	checkPostgres(t, pgfault.SchemaProbe, &pgconn.PgError{Code: "42703"}, fault.Transient, fault.UnknownCode)
 
 	noState := &pgconn.PgError{}
-	checkPostgres(t, fault.StoreOpen, noState, fault.Permanent, "server_refused")
-	checkPostgres(t, fault.Transact, noState, fault.Permanent, "server_error")
+	checkPostgres(t, pgfault.StoreOpen, noState, fault.Permanent, "server_refused")
+	checkPostgres(t, pgfault.Transact, noState, fault.Permanent, "server_error")
 }
 
 func testPostgresOpenTransport(t *testing.T) {
@@ -283,8 +295,8 @@ func testPostgresOpenTransport(t *testing.T) {
 	if !errors.As(refused, &dial) || !errors.Is(refused, syscall.ECONNREFUSED) {
 		t.Fatalf("want connection refused, got %v", refused)
 	}
-	checkPostgres(t, fault.StoreOpen, refused, fault.Transient, "network")
-	checkPostgres(t, fault.ClaimWrite, refused, fault.Transient, "connect_error")
+	checkPostgres(t, pgfault.StoreOpen, refused, fault.Transient, "network")
+	checkPostgres(t, pgfault.ClaimWrite, refused, fault.Transient, "connect_error")
 
 	_, parseErr := pgconn.ParseConfig("postgres://test@127.0.0.1/test?sslmode=bogus")
 	remote := &net.OpError{Op: "remote error", Err: tls.AlertError(116)}
@@ -316,7 +328,7 @@ func testPostgresOpenTransport(t *testing.T) {
 		{"unrecognized open failure", errors.New("no recognized cause"), fault.Permanent, "open_refused"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			checkPostgres(t, fault.StoreOpen, fmt.Errorf("opening: %w", row.err), row.class, row.code)
+			checkPostgres(t, pgfault.StoreOpen, fmt.Errorf("opening: %w", row.err), row.class, row.code)
 		})
 	}
 }
@@ -330,31 +342,31 @@ func testPostgresCommitReply(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		err   error
-		reply fault.CommitReply
+		reply pgfault.CommitReply
 		class fault.Class
 		code  string
 	}{
-		{"ROLLBACK", pgx.ErrTxCommitRollback, fault.CommitAnswered, fault.Permanent, "commit_rollback"},
-		{"ERROR", &pgconn.PgError{Severity: "ERROR", Code: "23505"}, fault.CommitAnswered, fault.Permanent, "23505"},
-		{"wrapped ERROR", fmt.Errorf("commit: %w", &pgconn.PgError{Severity: "ERROR"}), fault.CommitAnswered, fault.Permanent, "ERROR"},
-		{"localized ERROR", &pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: "ERROR"}, fault.CommitAnswered, fault.Permanent, "ERROR"},
-		{"serialization failure", &pgconn.PgError{Severity: "ERROR", Code: "40001"}, fault.CommitAnswered, fault.Transient, "40001"},
-		{"FATAL", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "FATAL", Code: "57P01"}, fault.CommitAmbiguous, fault.Transient, "57P01"},
-		{"PANIC without a SQLSTATE", &pgconn.PgError{Severity: "PANIC"}, fault.CommitAmbiguous, fault.Permanent, "PANIC"},
-		{"unsent", unsentError{}, fault.CommitUnsent, fault.Transient, "safe_to_retry"},
-		{"lost connection", io.ErrUnexpectedEOF, fault.CommitAmbiguous, fault.CallerFault, fault.NotPostgres},
-		{"lost to deadline", fmt.Errorf("timeout: %w", context.DeadlineExceeded), fault.CommitAmbiguous, fault.CallerFault, fault.NotPostgres},
-		{"write's own error", errors.New("the write refused the input"), fault.CommitAmbiguous, fault.CallerFault, fault.NotPostgres},
+		{"ROLLBACK", pgx.ErrTxCommitRollback, pgfault.CommitAnswered, fault.Permanent, "commit_rollback"},
+		{"ERROR", &pgconn.PgError{Severity: "ERROR", Code: "23505"}, pgfault.CommitAnswered, fault.Permanent, "23505"},
+		{"wrapped ERROR", fmt.Errorf("commit: %w", &pgconn.PgError{Severity: "ERROR"}), pgfault.CommitAnswered, fault.Permanent, "ERROR"},
+		{"localized ERROR", &pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: "ERROR"}, pgfault.CommitAnswered, fault.Permanent, "ERROR"},
+		{"serialization failure", &pgconn.PgError{Severity: "ERROR", Code: "40001"}, pgfault.CommitAnswered, fault.Transient, "40001"},
+		{"FATAL", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "FATAL", Code: "57P01"}, pgfault.CommitAmbiguous, fault.Transient, "57P01"},
+		{"PANIC without a SQLSTATE", &pgconn.PgError{Severity: "PANIC"}, pgfault.CommitAmbiguous, fault.Permanent, "PANIC"},
+		{"unsent", unsentError{}, pgfault.CommitUnsent, fault.Transient, "safe_to_retry"},
+		{"lost connection", io.ErrUnexpectedEOF, pgfault.CommitAmbiguous, fault.CallerFault, pgfault.NotPostgres},
+		{"lost to deadline", fmt.Errorf("timeout: %w", context.DeadlineExceeded), pgfault.CommitAmbiguous, fault.CallerFault, pgfault.NotPostgres},
+		{"write's own error", errors.New("the write refused the input"), pgfault.CommitAmbiguous, fault.CallerFault, pgfault.NotPostgres},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := fault.TransactCommitReply(row.err); got != row.reply {
+			if got := pgfault.TransactCommitReply(row.err); got != row.reply {
 				t.Fatalf("commit reply = %v, want %v", got, row.reply)
 			}
-			checkPostgres(t, fault.Transact, row.err, row.class, row.code)
+			checkPostgres(t, pgfault.Transact, row.err, row.class, row.code)
 		})
 	}
-	checkFault(t, fault.PostgresCode(fault.Transact, fault.NotCommitted, io.ErrUnexpectedEOF), fault.PostgresBoundary, fault.Transact, fault.Transient, fault.NotCommitted, io.ErrUnexpectedEOF)
-	checkFault(t, fault.PostgresCode(fault.Transact, fault.NestedAcquire, io.ErrUnexpectedEOF), fault.PostgresBoundary, fault.Transact, fault.Permanent, fault.NestedAcquire, io.ErrUnexpectedEOF)
+	checkFault(t, pgfault.PostgresCode(pgfault.Transact, pgfault.NotCommitted, io.ErrUnexpectedEOF), pgfault.PostgresBoundary, pgfault.Transact, fault.Transient, pgfault.NotCommitted, io.ErrUnexpectedEOF)
+	checkFault(t, pgfault.PostgresCode(pgfault.Transact, pgfault.NestedAcquire, io.ErrUnexpectedEOF), pgfault.PostgresBoundary, pgfault.Transact, fault.Permanent, pgfault.NestedAcquire, io.ErrUnexpectedEOF)
 }
 
 func testSessionStoreRepair(t *testing.T) {
@@ -379,13 +391,13 @@ func testSessionStoreRepair(t *testing.T) {
 		{"ERROR", "", "57014", fault.Transient, "unknown"},
 	} {
 		err := fmt.Errorf("session work: %w", &pgconn.PgError{Severity: row.severity, SeverityUnlocalized: row.unlocalized, Code: row.state})
-		checkPostgres(t, fault.SessionStoreRepair, err, row.class, row.code)
-		if got := fault.SessionConnectionUnusable(err); got != (row.class == fault.Permanent) {
+		checkPostgres(t, pgfault.SessionStoreRepair, err, row.class, row.code)
+		if got := pgfault.SessionConnectionUnusable(err); got != (row.class == fault.Permanent) {
 			t.Errorf("SessionConnectionUnusable(%v) = %t", err, got)
 		}
 	}
 	for _, err := range []error{errors.New("step failed: SQLSTATE 42P01"), pgx.ErrNoRows, io.ErrUnexpectedEOF, context.Canceled} {
-		checkPostgres(t, fault.SessionStoreRepair, err, fault.Transient, fault.UnknownCode)
+		checkPostgres(t, pgfault.SessionStoreRepair, err, fault.Transient, fault.UnknownCode)
 	}
 	for _, row := range []struct {
 		err              error
@@ -401,7 +413,7 @@ func testSessionStoreRepair(t *testing.T) {
 		{&pgconn.PgError{Severity: "PANIC", Code: "XX000"}, false, false},
 		{io.ErrUnexpectedEOF, true, false},
 	} {
-		if got := fault.SessionCommitAnswered(row.err, row.closed); got != row.answered {
+		if got := pgfault.SessionCommitAnswered(row.err, row.closed); got != row.answered {
 			t.Errorf("SessionCommitAnswered(%v, %t) = %t, want %t", row.err, row.closed, got, row.answered)
 		}
 	}
@@ -420,10 +432,10 @@ func testTreeLockFallback(t *testing.T) {
 		{"LGT03", fault.Permanent, "unrecorded"},
 		{"25P02", fault.Permanent, "aborted"},
 	} {
-		checkPostgres(t, fault.TreeLockFallback, fmt.Errorf("apply fact: %w", &pgconn.PgError{Code: row.state}), row.class, row.code)
+		checkPostgres(t, pgfault.TreeLockFallback, fmt.Errorf("apply fact: %w", &pgconn.PgError{Code: row.state}), row.class, row.code)
 	}
 	for _, err := range []error{&pgconn.PgError{Code: "23505"}, &pgconn.PgError{Code: "57P01"}, errors.New("tree lock: LGT02"), io.ErrUnexpectedEOF} {
-		if got := fault.Postgres(fault.TreeLockFallback, err); got != nil {
+		if got := pgfault.Postgres(pgfault.TreeLockFallback, err); got != nil {
 			t.Errorf("Postgres(TreeLockFallback, %v) = %v, want no fallback", err, got)
 		}
 	}
@@ -442,10 +454,10 @@ func TestSessionLogAppendPolicy(t *testing.T) {
 		{"P1004", fault.Permanent, "result_exists"},
 		{"P1005", fault.Permanent, "cancelled"},
 	} {
-		checkPostgres(t, fault.SessionLogAppend, fmt.Errorf("append: %w", &pgconn.PgError{Code: row.state}), row.class, row.code)
+		checkPostgres(t, pgfault.SessionLogAppend, fmt.Errorf("append: %w", &pgconn.PgError{Code: row.state}), row.class, row.code)
 	}
 	for _, err := range []error{nil, &pgconn.PgError{Code: "23505"}, &pgconn.PgError{Code: "P1006"}, errors.New("append: P1005")} {
-		if got := fault.Postgres(fault.SessionLogAppend, err); got != nil {
+		if got := pgfault.Postgres(pgfault.SessionLogAppend, err); got != nil {
 			t.Errorf("Postgres(SessionLogAppend, %v) = %v, want no classification", err, got)
 		}
 	}
@@ -461,7 +473,7 @@ func TestTheServerSQLStateSurvivesWrapping(t *testing.T) {
 		{fmt.Errorf("commit: %w", server), "P0001"},
 		{errors.New("no server error, only text: SQLSTATE P0001"), ""},
 	} {
-		if got := fault.SQLState(row.err); got != row.want {
+		if got := pgfault.SQLState(row.err); got != row.want {
 			t.Errorf("SQLState(%v) = %q, want %q", row.err, got, row.want)
 		}
 	}

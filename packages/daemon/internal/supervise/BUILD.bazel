@@ -57,6 +57,7 @@ go_library(
         "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/core/workflow/session",
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/fault/pgfault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",

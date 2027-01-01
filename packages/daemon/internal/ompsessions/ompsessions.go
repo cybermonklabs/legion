@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -205,7 +206,7 @@ func bounded(err error) error {
 	what := fmt.Sprintf("the transaction failed on each of its %d tries, each on a connection the client then closed: ", pg.SessionStoreTries)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		return failed(what+"the last failed with SQLSTATE "+fault.SQLState(err), err, nil)
+		return failed(what+"the last failed with SQLSTATE "+pgfault.SQLState(err), err, nil)
 	}
 	return failed(what+"the server ended the last one's connection and gave no SQLSTATE", err, nil)
 }
@@ -215,8 +216,8 @@ func commitFailed(err error, closed bool) error {
 	case errors.Is(err, pgx.ErrTxCommitRollback):
 		return failed("the server refused COMMIT, answering it with ROLLBACK, so the transaction did not commit, "+
 			"and the client runs it no more", err, nil)
-	case fault.SessionCommitAnswered(err, closed):
-		return failed("the server refused COMMIT with SQLSTATE "+fault.SQLState(err)+", so the transaction did not commit, "+
+	case pgfault.SessionCommitAnswered(err, closed):
+		return failed("the server refused COMMIT with SQLSTATE "+pgfault.SQLState(err)+", so the transaction did not commit, "+
 			"and the client runs it no more", err, nil)
 	}
 	return failed("COMMIT was sent, and the connection ended or the server refused it, so whether the "+
@@ -379,7 +380,7 @@ func connectSessionURL(ctx context.Context, dsn string, closePolicy sessionClose
 const dsnFileSetting = "the database URL file"
 
 func tableMissing(err error) bool {
-	return err != nil && fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone
+	return err != nil && pgfault.Postgres(pgfault.SessionStoreRepair, err).Class == fault.Gone
 }
 
 func Written(ctx context.Context, conn *Conn, path string) (at time.Time, ok bool, err error) {

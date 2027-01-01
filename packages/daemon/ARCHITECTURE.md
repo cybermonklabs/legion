@@ -348,6 +348,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - `internal/claim` imports no Legion package but `fault` and Envoy's `listenerwire`, whose generated `LegionProjectToken` turns a project key into a claim's project token, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
 
+- `internal/fault` links no PostgreSQL driver: the PostgreSQL policy is in `internal/fault/pgfault`, so a package that needs only the other boundaries' policies, as `claim` does, links no `github.com/jackc` package.
+  A test of `go list` on each release platform holds `fault`, `claim`, `registry`, `procgroup` and `paneuser` to it (`internal/fault/postgres_closure_test.go`).
+
 - `internal/stateevent` holds the state event shape, since `record` and `api` both use it and `api` imports `record`, so `record` cannot take it from `api`.
 
 - The role-keyed claim state in the state lane is the claim selected by the whole-state projection, not the claim whose process wrote last.

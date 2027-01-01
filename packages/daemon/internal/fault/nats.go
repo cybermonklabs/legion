@@ -25,33 +25,33 @@ const (
 	NATSAckProgress    Op = "nats_ack_progress"
 )
 
-func busError(input string, class Class, target error) rule[error] {
-	return rule[error]{input: input, class: class, matches: func(err error) bool { return errors.Is(err, target) }}
+func busError(input string, class Class, target error) Rule[error] {
+	return Rule[error]{Input: input, Class: class, Matches: func(err error) bool { return errors.Is(err, target) }}
 }
 
 var natsConsumerGone = busError("consumer_not_found", Gone, jetstream.ErrConsumerNotFound)
 
-var natsPolicy = [...]ruleRow[error]{
-	{NATSConnect, Log, []rule[error]{
+var natsPolicy = [...]RuleRow[error]{
+	{NATSConnect, Log, []Rule[error]{
 		busError("permission_violation", Permanent, nats.ErrPermissionViolation),
 		busError("authorization_violation", Permanent, nats.ErrAuthorization),
-		{input: "tls_alert", class: Permanent, matches: tlsalert.In},
+		{Input: "tls_alert", Class: Permanent, Matches: tlsalert.In},
 		busError("no_servers", Transient, nats.ErrNoServers),
 		busError("reconnect_buffer_exceeded", Transient, nats.ErrReconnectBufExceeded),
 		busError("server_version_not_connected", Transient, natsversion.ErrNotConnected),
-		{input: "network_operation", class: Transient, matches: func(err error) bool {
+		{Input: "network_operation", Class: Transient, Matches: func(err error) bool {
 			var opErr *net.OpError
 			return errors.As(err, &opErr)
 		}},
 	}},
-	{NATSServiceAuth, Log, []rule[error]{busError("authorization_violation", Transient, nats.ErrAuthorization)}},
-	{NATSAsync, Log, []rule[error]{busError("permission_violation", Permanent, nats.ErrPermissionViolation)}},
-	{NATSStreamGet, Controller, []rule[error]{busError("stream_not_found", Gone, jetstream.ErrStreamNotFound)}},
-	{NATSConsumerGet, Controller, []rule[error]{natsConsumerGone}},
-	{NATSConsumerCreate, Controller, []rule[error]{busError("maximum_consumers_limit", Permanent, jetstream.ErrMaximumConsumersLimit)}},
-	{NATSConsumerDelete, Controller, []rule[error]{natsConsumerGone, busError("deadline_exceeded", Transient, context.DeadlineExceeded)}},
-	{NATSMessageGet, Controller, []rule[error]{busError("message_not_found", Gone, nats.ErrMsgNotFound)}},
-	{NATSAckProgress, Controller, []rule[error]{busError("message_already_acknowledged", Gone, jetstream.ErrMsgAlreadyAckd)}},
+	{NATSServiceAuth, Log, []Rule[error]{busError("authorization_violation", Transient, nats.ErrAuthorization)}},
+	{NATSAsync, Log, []Rule[error]{busError("permission_violation", Permanent, nats.ErrPermissionViolation)}},
+	{NATSStreamGet, Controller, []Rule[error]{busError("stream_not_found", Gone, jetstream.ErrStreamNotFound)}},
+	{NATSConsumerGet, Controller, []Rule[error]{natsConsumerGone}},
+	{NATSConsumerCreate, Controller, []Rule[error]{busError("maximum_consumers_limit", Permanent, jetstream.ErrMaximumConsumersLimit)}},
+	{NATSConsumerDelete, Controller, []Rule[error]{natsConsumerGone, busError("deadline_exceeded", Transient, context.DeadlineExceeded)}},
+	{NATSMessageGet, Controller, []Rule[error]{busError("message_not_found", Gone, nats.ErrMsgNotFound)}},
+	{NATSAckProgress, Controller, []Rule[error]{busError("message_already_acknowledged", Gone, jetstream.ErrMsgAlreadyAckd)}},
 }
 
 func NATS(op Op, err error) Error {
@@ -59,5 +59,5 @@ func NATS(op Op, err error) Error {
 }
 
 func natsOperations() []Operation {
-	return ruleOperations(NATSBoundary, natsPolicy[:])
+	return RuleOperations(NATSBoundary, natsPolicy[:])
 }

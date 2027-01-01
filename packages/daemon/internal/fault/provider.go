@@ -24,7 +24,7 @@ func ProviderTurn(status int, code string, err error) *Error {
 	if status != 0 && code != CostCap && code != NoRoute {
 		in.statusText = strconv.Itoa(status)
 	}
-	f := classifyRules(ProviderBoundary, Turn, err, providerRows[:], in)
+	f := ClassifyRules(ProviderBoundary, Turn, err, providerRows[:], in)
 	cause := "a provider error"
 	switch f.Code {
 	case CyberPolicy:
@@ -65,33 +65,33 @@ func providerHTTPCode(in providerInput) string {
 	return in.statusText
 }
 
-var providerRows = [...]ruleRow[providerInput]{
-	{Turn, Architect, []rule[providerInput]{
+var providerRows = [...]RuleRow[providerInput]{
+	{Turn, Architect, []Rule[providerInput]{
 		{
-			input: "cyber_policy, any status", class: Transient, code: CyberPolicy,
-			matches: func(in providerInput) bool { return in.code == CyberPolicy },
+			Input: "cyber_policy, any status", Class: Transient, Code: CyberPolicy,
+			Matches: func(in providerInput) bool { return in.code == CyberPolicy },
 		},
 		{
-			input: "401, 403, 408, 429, 500 and above (including 529)", class: Transient, codeFrom: providerHTTPCode,
-			matches: func(in providerInput) bool {
+			Input: "401, 403, 408, 429, 500 and above (including 529)", Class: Transient, CodeFrom: providerHTTPCode,
+			Matches: func(in providerInput) bool {
 				return httpoutage.Is(in.status) || in.status == http.StatusUnauthorized || in.status == http.StatusForbidden
 			},
 		},
 		{
-			input: "other 4xx, including cost_cap and no_route", class: Permanent, codeFrom: providerHTTPCode,
-			matches: func(in providerInput) bool { return in.status >= 400 && in.status <= 499 },
+			Input: "other 4xx, including cost_cap and no_route", Class: Permanent, CodeFrom: providerHTTPCode,
+			Matches: func(in providerInput) bool { return in.status >= 400 && in.status <= 499 },
 		},
 		{
-			input: "cost_cap without a permanent HTTP status", class: Transient, code: CostCap,
-			matches: func(in providerInput) bool { return in.code == CostCap },
+			Input: "cost_cap without a permanent HTTP status", Class: Transient, Code: CostCap,
+			Matches: func(in providerInput) bool { return in.code == CostCap },
 		},
 		{
-			input: "no_route without a permanent HTTP status", class: Transient, code: NoRoute,
-			matches: func(in providerInput) bool { return in.code == NoRoute },
+			Input: "no_route without a permanent HTTP status", Class: Transient, Code: NoRoute,
+			Matches: func(in providerInput) bool { return in.code == NoRoute },
 		},
 	}},
 }
 
 func providerOperations() []Operation {
-	return ruleOperations(ProviderBoundary, providerRows[:])
+	return RuleOperations(ProviderBoundary, providerRows[:])
 }

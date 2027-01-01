@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/puddle/v2"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -286,7 +286,7 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	case err == nil:
 		runHooks(hooks)
 		return nil
-	case fault.TransactCommitReply(err) != fault.CommitAmbiguous:
+	case pgfault.TransactCommitReply(err) != pgfault.CommitAmbiguous:
 		return err
 	default:
 		return settleLostReply(ctx, pool, xid, hooks, scope.unknown, err)

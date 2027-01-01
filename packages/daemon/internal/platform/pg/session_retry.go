@@ -1,6 +1,6 @@
 package pg
 
-import "github.com/sjawhar/legion/daemon/internal/fault"
+import "github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 
 type SessionStage int
 
@@ -58,7 +58,7 @@ func DecideSessionStep(s SessionStep) SessionVerdict {
 		return SessionRefuse
 	case s.At == SessionCommit:
 		return SessionCloseAndReturn
-	case s.At != SessionOpening && !s.Closed && !fault.SessionConnectionUnusable(s.Err):
+	case s.At != SessionOpening && !s.Closed && !pgfault.SessionConnectionUnusable(s.Err):
 		return SessionRollBack
 	}
 	return SessionTryAgain

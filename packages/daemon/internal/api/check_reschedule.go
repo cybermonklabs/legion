@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
@@ -62,7 +62,7 @@ func (s *server) rescheduleCheck(w http.ResponseWriter, r *http.Request, answer 
 		Issue: req.Issue, OpenedAt: req.OpenedAt.UTC(), Looks: *req.Looks, WakeAt: wake,
 	})
 	switch {
-	case fault.SQLState(err) == "55P03":
+	case pgfault.SQLState(err) == "55P03":
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_WAKE_BUSY",
 			"the check's scheduled wake is busy. Retry the same request shortly.")
 	case err != nil:

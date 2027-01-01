@@ -23,13 +23,12 @@ func checkFault(t *testing.T, got *fault.Error, boundary fault.Boundary, op faul
 func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("the test's outside error")
-	got := fault.Unknown(fault.PostgresBoundary, fault.ClaimWrite, cause)
-	checkFault(t, got, fault.PostgresBoundary, fault.ClaimWrite, fault.Transient, "unknown", cause)
+	got := fault.Unknown(fault.ProcBoundary, fault.ProcSignal, cause)
+	checkFault(t, got, fault.ProcBoundary, fault.ProcSignal, fault.Transient, "unknown", cause)
 	outer := fmt.Errorf("outer: %w", errors.Join(errors.New("another error"), got))
 	if !errors.Is(outer, cause) {
 		t.Fatalf("could not read the original cause from %v", outer)
 	}
-	checkPostgres(t, fault.ClaimWrite, cause, fault.Transient, "unknown")
 	checkFault(t, fault.ProcError(fault.ProcSignal, cause), fault.ProcBoundary, fault.ProcSignal, fault.Transient, "unknown", cause)
 	checkFault(t, fault.ProviderTurn(0, "unrecognized", cause), fault.ProviderBoundary, fault.Turn, fault.Transient, "unknown", cause)
 	for _, row := range []struct {

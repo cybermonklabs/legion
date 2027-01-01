@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 )
 
 type Kind uint8
@@ -332,7 +333,7 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if errors.Is(err, ErrNeedsExclusive) {
 		return Exclusive(), "needs exclusive", true
 	}
-	sorted := fault.Postgres(fault.TreeLockFallback, err)
+	sorted := pgfault.Postgres(pgfault.TreeLockFallback, err)
 	if sorted == nil {
 		return Scope{}, "", false
 	}

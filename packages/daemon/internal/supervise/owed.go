@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 )
 
 type owedClaimWrite struct {
@@ -256,13 +257,13 @@ func claimWriteFault(err error) *fault.Error {
 	switch {
 	case errors.As(err, &rowErr):
 		code = rowErr.Rule
-		if code == "" || code == fault.WritesWait {
+		if code == "" || code == pgfault.WritesWait {
 			code = "row_refused"
 		}
 	case errors.Is(err, errWritesWait):
-		code = fault.WritesWait
+		code = pgfault.WritesWait
 	}
-	return fault.PostgresCode(fault.ClaimWrite, code, err)
+	return pgfault.PostgresCode(pgfault.ClaimWrite, code, err)
 }
 
 func writeFailureOf(err error) WriteFailure {
@@ -286,5 +287,5 @@ func refusalOf(err error) (sqlstate, constraint string) {
 	if errors.Is(err, ErrOtherDelivery) {
 		return "", RuleOtherDelivery
 	}
-	return fault.SQLState(err), fault.ClaimWriteConstraint(err)
+	return pgfault.SQLState(err), pgfault.ClaimWriteConstraint(err)
 }

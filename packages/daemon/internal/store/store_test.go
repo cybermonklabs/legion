@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -227,7 +228,7 @@ func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
 			if !row.carries(err) {
 				t.Fatalf("Open failed with %q, which does not carry the error this row names", err)
 			}
-			if got := fault.Postgres(fault.StoreOpen, err).Class == fault.Transient; got != row.want {
+			if got := pgfault.Postgres(pgfault.StoreOpen, err).Class == fault.Transient; got != row.want {
 				t.Errorf("store-open policy reads %q as transient = %t, want %t", err, got, row.want)
 			}
 		})

@@ -47,6 +47,7 @@ go_library(
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/fault/pgfault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",

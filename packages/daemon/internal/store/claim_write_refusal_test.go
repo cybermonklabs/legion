@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -31,7 +32,7 @@ func wantRefusedRow(t *testing.T, err error, rule string) {
 	if refusal.Rule != rule {
 		t.Fatalf("the refusal carries rule %q, want %q: %v", refusal.Rule, rule, err)
 	}
-	if got := fault.PostgresCode(fault.ClaimWrite, refusal.Rule, err).Class; got != fault.CallerFault {
+	if got := pgfault.PostgresCode(pgfault.ClaimWrite, refusal.Rule, err).Class; got != fault.CallerFault {
 		t.Fatalf("the policy classifies the store's own refusal %v as %v, want %v", err, got, fault.CallerFault)
 	}
 }
@@ -243,7 +244,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			if answer.ConstraintName != tc.constraint {
 				t.Fatalf("the server's answer names constraint %q, want %q", answer.ConstraintName, tc.constraint)
 			}
-			if got := fault.Postgres(fault.ClaimWrite, err).Class; got != tc.class {
+			if got := pgfault.Postgres(pgfault.ClaimWrite, err).Class; got != tc.class {
 				t.Fatalf("the policy classifies %v as %v, want %v", err, got, tc.class)
 			}
 		})

@@ -24,7 +24,7 @@ const (
 
 func ProcScanClass(err error) Class {
 	if r := matchRule(ProcScan, procRows[:], procInput{err: err}); r != nil {
-		return r.class
+		return r.Class
 	}
 	return Transient
 }
@@ -82,7 +82,7 @@ func classifyProc(op Op, call procCall, err error) *Error {
 	if err == nil {
 		return nil
 	}
-	return classifyRules(ProcBoundary, op, err, procRows[:], procInput{err: err, call: call})
+	return ClassifyRules(ProcBoundary, op, err, procRows[:], procInput{err: err, call: call})
 }
 
 func ProcProbeExists(err error) bool {
@@ -136,7 +136,7 @@ func ProcReadError(dir string, err error, clock ProcReadClock) *Error {
 		return nil
 	}
 	evidence, stat, statErr := observeProcRead(dir, err, clock)
-	f := classifyRules(ProcBoundary, ProcRead, err, procRows[:], procInput{err: err, read: evidence})
+	f := ClassifyRules(ProcBoundary, ProcRead, err, procRows[:], procInput{err: err, read: evidence})
 	if f.Class == Permanent {
 		f.Err = procReadRefusal(dir, stat, statErr, err)
 	}
@@ -233,82 +233,82 @@ func procErrorIs(want error) func(procInput) bool {
 	return func(in procInput) bool { return errors.Is(in.err, want) }
 }
 
-var procRows = [...]ruleRow[procInput]{
-	{ProcRead, Log, []rule[procInput]{
+var procRows = [...]RuleRow[procInput]{
+	{ProcRead, Log, []Rule[procInput]{
 		{
-			input: "ENOENT on the read or missing process directory", class: Gone, code: "ENOENT",
-			matches: func(in procInput) bool { return in.read == procEntryMissing },
+			Input: "ENOENT on the read or missing process directory", Class: Gone, Code: "ENOENT",
+			Matches: func(in procInput) bool { return in.read == procEntryMissing },
 		},
 		{
-			input: "ESRCH on the read", class: Gone, code: "ESRCH",
-			matches: func(in procInput) bool { return in.read == procEntryESRCH },
+			Input: "ESRCH on the read", Class: Gone, Code: "ESRCH",
+			Matches: func(in procInput) bool { return in.read == procEntryESRCH },
 		},
 		{
-			input: "Z or X with one thread", class: Gone, code: "exited",
-			matches: func(in procInput) bool { return in.read == procSingleDeadThread },
+			Input: "Z or X with one thread", Class: Gone, Code: "exited",
+			Matches: func(in procInput) bool { return in.read == procSingleDeadThread },
 		},
-		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
-		{input: "EPERM", class: Permanent, matches: procErrorIs(syscall.EPERM)},
+		{Input: "EACCES", Class: Permanent, Matches: procErrorIs(syscall.EACCES)},
+		{Input: "EPERM", Class: Permanent, Matches: procErrorIs(syscall.EPERM)},
 		{
-			input: "other refused read without proof of exit", class: Permanent, code: "read_refused",
+			Input: "other refused read without proof of exit", Class: Permanent, Code: "read_refused",
 		},
 	}},
-	{ProcScan, Log, []rule[procInput]{
-		{input: "read error matching fs.ErrNotExist", class: Gone, matches: procErrorIs(fs.ErrNotExist), code: "ENOENT"},
+	{ProcScan, Log, []Rule[procInput]{
+		{Input: "read error matching fs.ErrNotExist", Class: Gone, Matches: procErrorIs(fs.ErrNotExist), Code: "ENOENT"},
 	}},
-	{ProcAlive, Log, []rule[procInput]{
+	{ProcAlive, Log, []Rule[procInput]{
 		{
-			input: "ENOENT on a /proc liveness read or namespace link open", class: Gone, code: "ENOENT",
-			matches: func(in procInput) bool {
+			Input: "ENOENT on a /proc liveness read or namespace link open", Class: Gone, Code: "ENOENT",
+			Matches: func(in procInput) bool {
 				return (in.call == procLiveness || in.call == procNamespaceLink) && errors.Is(in.err, fs.ErrNotExist)
 			},
 		},
 		{
-			input: "ECHILD on a wait", class: Gone, code: "ECHILD",
-			matches: func(in procInput) bool {
+			Input: "ECHILD on a wait", Class: Gone, Code: "ECHILD",
+			Matches: func(in procInput) bool {
 				return (in.call == procWait || in.call == procDescendantWait) && errors.Is(in.err, syscall.ECHILD)
 			},
 		},
 		{
-			input: "ESRCH except on a descendant wait", class: Gone, code: "ESRCH",
-			matches: func(in procInput) bool { return in.call != procDescendantWait && errors.Is(in.err, syscall.ESRCH) },
+			Input: "ESRCH except on a descendant wait", Class: Gone, Code: "ESRCH",
+			Matches: func(in procInput) bool { return in.call != procDescendantWait && errors.Is(in.err, syscall.ESRCH) },
 		},
 		{
-			input: "EINTR on a wait",
-			matches: func(in procInput) bool {
+			Input: "EINTR on a wait",
+			Matches: func(in procInput) bool {
 				return (in.call == procWait || in.call == procDescendantWait) && errors.Is(in.err, syscall.EINTR)
 			},
 		},
 		{
-			input: "ESRCH on a descendant wait", class: Transient, code: "ESRCH",
-			matches: func(in procInput) bool { return in.call == procDescendantWait && errors.Is(in.err, syscall.ESRCH) },
+			Input: "ESRCH on a descendant wait", Class: Transient, Code: "ESRCH",
+			Matches: func(in procInput) bool { return in.call == procDescendantWait && errors.Is(in.err, syscall.ESRCH) },
 		},
 		{
-			input:   "EPERM on a namespace parent read",
-			matches: func(in procInput) bool { return in.call == procNamespaceParent && errors.Is(in.err, syscall.EPERM) },
+			Input:   "EPERM on a namespace parent read",
+			Matches: func(in procInput) bool { return in.call == procNamespaceParent && errors.Is(in.err, syscall.EPERM) },
 		},
 		{
-			input:   "namespace link open matching fs.ErrPermission",
-			matches: func(in procInput) bool { return in.call == procNamespaceLink && errors.Is(in.err, fs.ErrPermission) },
+			Input:   "namespace link open matching fs.ErrPermission",
+			Matches: func(in procInput) bool { return in.call == procNamespaceLink && errors.Is(in.err, fs.ErrPermission) },
 		},
-		{input: "EPERM", class: Permanent, matches: procErrorIs(syscall.EPERM)},
-		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
+		{Input: "EPERM", Class: Permanent, Matches: procErrorIs(syscall.EPERM)},
+		{Input: "EACCES", Class: Permanent, Matches: procErrorIs(syscall.EACCES)},
 	}},
-	{ProcSignal, Log, []rule[procInput]{
+	{ProcSignal, Log, []Rule[procInput]{
 		{
-			input: "missing pidfd support", class: Permanent, code: ProcUnsupported,
-			matches: func(in procInput) bool { return in.call == procPidfd && errors.Is(in.err, errors.ErrUnsupported) },
+			Input: "missing pidfd support", Class: Permanent, Code: ProcUnsupported,
+			Matches: func(in procInput) bool { return in.call == procPidfd && errors.Is(in.err, errors.ErrUnsupported) },
 		},
 		{
-			input: "process handle done", class: Gone, code: "process_done",
-			matches: func(in procInput) bool { return in.call == procHandle && errors.Is(in.err, os.ErrProcessDone) },
+			Input: "process handle done", Class: Gone, Code: "process_done",
+			Matches: func(in procInput) bool { return in.call == procHandle && errors.Is(in.err, os.ErrProcessDone) },
 		},
-		{input: "ESRCH", class: Gone, matches: procErrorIs(syscall.ESRCH)},
-		{input: "EPERM", class: Permanent, matches: procErrorIs(syscall.EPERM)},
-		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
+		{Input: "ESRCH", Class: Gone, Matches: procErrorIs(syscall.ESRCH)},
+		{Input: "EPERM", Class: Permanent, Matches: procErrorIs(syscall.EPERM)},
+		{Input: "EACCES", Class: Permanent, Matches: procErrorIs(syscall.EACCES)},
 	}},
 }
 
 func procOperations() []Operation {
-	return ruleOperations(ProcBoundary, procRows[:])
+	return RuleOperations(ProcBoundary, procRows[:])
 }

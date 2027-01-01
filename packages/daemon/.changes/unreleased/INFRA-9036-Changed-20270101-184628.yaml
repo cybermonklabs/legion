@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The PostgreSQL failure policy moves from `internal/fault` to the new package
+  `internal/fault/pgfault`, so `internal/fault` and the packages that reached pgx only through it
+  (`claim`, `registry`, `procgroup` and `paneuser`) link no `github.com/jackc` package.
+  A test of each release platform's `go list` keeps it so. No classification changes.
+time: 2027-01-01T18:46:28Z
+custom:
+  Issue: INFRA-9036

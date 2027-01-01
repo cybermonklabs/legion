@@ -92,29 +92,33 @@ type Operation struct {
 	Known     []KnownError
 }
 
-type rule[T any] struct {
-	input    string
-	class    Class
-	matches  func(T) bool
-	code     string
-	codeFrom func(T) string
+// Rule is one rule of a boundary's policy for an operation.
+// A nil Matches takes every input, and a zero Class says the input is no failure.
+// The failure's code is CodeFrom's answer (UnknownCode where it is empty) where CodeFrom is set, else Code, else Input.
+type Rule[T any] struct {
+	Input    string
+	Class    Class
+	Matches  func(T) bool
+	Code     string
+	CodeFrom func(T) string
 }
 
-type ruleRow[T any] struct {
-	op        Op
-	recipient Recipient
-	rules     []rule[T]
+// RuleRow is a boundary's policy for one operation: the first of its rules that matches decides.
+type RuleRow[T any] struct {
+	Op        Op
+	Recipient Recipient
+	Rules     []Rule[T]
 }
 
-func matchRule[T any](op Op, rows []ruleRow[T], input T) *rule[T] {
+func matchRule[T any](op Op, rows []RuleRow[T], input T) *Rule[T] {
 	for i := range rows {
-		if rows[i].op != op {
+		if rows[i].Op != op {
 			continue
 		}
-		rules := rows[i].rules
+		rules := rows[i].Rules
 		for j := range rules {
 			r := &rules[j]
-			if r.matches == nil || r.matches(input) {
+			if r.Matches == nil || r.Matches(input) {
 				return r
 			}
 		}
@@ -123,7 +127,9 @@ func matchRule[T any](op Op, rows []ruleRow[T], input T) *rule[T] {
 	return nil
 }
 
-func classifyRules[T any](boundary Boundary, op Op, err error, rows []ruleRow[T], input T) *Error {
+// ClassifyRules classifies err for op by the first matching rule of op's row.
+// It returns nil where that rule has no class, and an Unknown error where no rule matches.
+func ClassifyRules[T any](boundary Boundary, op Op, err error, rows []RuleRow[T], input T) *Error {
 	failure := classifyRuleValue(boundary, op, err, matchRule(op, rows, input), input)
 	if failure.Class == 0 {
 		return nil
@@ -131,44 +137,45 @@ func classifyRules[T any](boundary Boundary, op Op, err error, rows []ruleRow[T]
 	return &failure
 }
 
-func classifyErrorValue[T any](boundary Boundary, op Op, err error, rows []ruleRow[T], input T) Error {
+func classifyErrorValue[T any](boundary Boundary, op Op, err error, rows []RuleRow[T], input T) Error {
 	if err == nil {
 		return Error{Boundary: boundary, Op: op}
 	}
 	return classifyRuleValue(boundary, op, err, matchRule(op, rows, input), input)
 }
 
-func classifyRuleValue[T any](boundary Boundary, op Op, err error, r *rule[T], input T) Error {
+func classifyRuleValue[T any](boundary Boundary, op Op, err error, r *Rule[T], input T) Error {
 	if r == nil {
 		return *Unknown(boundary, op, err)
 	}
-	if r.class == 0 {
+	if r.Class == 0 {
 		return Error{Boundary: boundary, Op: op}
 	}
-	code := cmp.Or(r.code, r.input)
-	if r.codeFrom != nil {
-		code = cmp.Or(r.codeFrom(input), UnknownCode)
+	code := cmp.Or(r.Code, r.Input)
+	if r.CodeFrom != nil {
+		code = cmp.Or(r.CodeFrom(input), UnknownCode)
 	}
-	return Error{boundary, op, r.class, code, err}
+	return Error{boundary, op, r.Class, code, err}
 }
 
-func ruleOperations[T any](boundary Boundary, rows []ruleRow[T]) []Operation {
+// RuleOperations lists each row's operation with the inputs its rules classify.
+func RuleOperations[T any](boundary Boundary, rows []RuleRow[T]) []Operation {
 	ops := make([]Operation, len(rows))
 	for i, row := range rows {
-		known := make([]KnownError, 0, len(row.rules))
-		for _, r := range row.rules {
-			if r.class != 0 {
-				known = append(known, KnownError{r.input, r.class})
+		known := make([]KnownError, 0, len(row.Rules))
+		for _, r := range row.Rules {
+			if r.Class != 0 {
+				known = append(known, KnownError{r.Input, r.Class})
 			}
 		}
-		ops[i] = Operation{boundary, row.op, row.recipient, known}
+		ops[i] = Operation{boundary, row.Op, row.Recipient, known}
 	}
 	return ops
 }
 
+// Operations lists the operations of each boundary this package classifies; pgfault.Operations lists PostgreSQL's.
 func Operations() []Operation {
 	return slices.Concat(
-		postgresOperations(),
 		procOperations(),
 		providerOperations(),
 		kubernetesOperations(),

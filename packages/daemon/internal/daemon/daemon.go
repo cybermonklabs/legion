@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -200,7 +201,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
 			st, err = store.OpenGated(attempt, cfg.PostgresDSN, gate, o.storeTracer)
-			openFault = fault.Postgres(fault.StoreOpen, err)
+			openFault = pgfault.Postgres(pgfault.StoreOpen, err)
 			return err
 		}, openAttempt, func(error) bool { return openFault.Class == fault.Transient }))
 	if err != nil {

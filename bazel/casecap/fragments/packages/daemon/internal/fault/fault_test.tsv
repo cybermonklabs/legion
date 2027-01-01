@@ -7,7 +7,5 @@
 ["TestTheEnvoyPolicySortsEachListenerAnswer"]	300
 ["TestTheKubernetesPolicySortsEachStatusItsFixturesHold"]	300
 ["TestTheNATSPolicySortsEachErrorOfTheBus"]	300
-["TestThePostgresPolicySortsEachErrorTheServerGives"]	300
 ["TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives"]	300
 ["TestTheProviderPolicySortsEachTurnStatus"]	300
-["TestTheServerSQLStateSurvivesWrapping"]	300

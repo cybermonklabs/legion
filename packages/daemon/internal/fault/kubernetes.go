@@ -51,44 +51,44 @@ const (
 )
 
 var (
-	kubeNotFound      = rule[error]{input: string(metav1.StatusReasonNotFound), class: Gone, matches: apierrors.IsNotFound}
-	kubeForbidden     = rule[error]{input: string(metav1.StatusReasonForbidden), class: Permanent, matches: apierrors.IsForbidden}
-	kubeAlreadyExists = rule[error]{input: string(metav1.StatusReasonAlreadyExists), class: Transient, matches: apierrors.IsAlreadyExists}
-	kubeConflict      = rule[error]{input: string(metav1.StatusReasonConflict), class: Transient, matches: apierrors.IsConflict}
-	kubeInvalid       = rule[error]{input: string(metav1.StatusReasonInvalid), class: CallerFault, matches: apierrors.IsInvalid}
-	kubeOrdinary      = []rule[error]{kubeNotFound, kubeForbidden, kubeInvalid}
-	kubeProbeRefusals = []rule[error]{
-		{input: string(metav1.StatusReasonBadRequest), class: Permanent, matches: apierrors.IsBadRequest},
-		{input: string(metav1.StatusReasonUnauthorized), class: Permanent, matches: apierrors.IsUnauthorized},
+	kubeNotFound      = Rule[error]{Input: string(metav1.StatusReasonNotFound), Class: Gone, Matches: apierrors.IsNotFound}
+	kubeForbidden     = Rule[error]{Input: string(metav1.StatusReasonForbidden), Class: Permanent, Matches: apierrors.IsForbidden}
+	kubeAlreadyExists = Rule[error]{Input: string(metav1.StatusReasonAlreadyExists), Class: Transient, Matches: apierrors.IsAlreadyExists}
+	kubeConflict      = Rule[error]{Input: string(metav1.StatusReasonConflict), Class: Transient, Matches: apierrors.IsConflict}
+	kubeInvalid       = Rule[error]{Input: string(metav1.StatusReasonInvalid), Class: CallerFault, Matches: apierrors.IsInvalid}
+	kubeOrdinary      = []Rule[error]{kubeNotFound, kubeForbidden, kubeInvalid}
+	kubeProbeRefusals = []Rule[error]{
+		{Input: string(metav1.StatusReasonBadRequest), Class: Permanent, Matches: apierrors.IsBadRequest},
+		{Input: string(metav1.StatusReasonUnauthorized), Class: Permanent, Matches: apierrors.IsUnauthorized},
 		kubeForbidden,
-		{input: string(metav1.StatusReasonInvalid), class: Permanent, matches: apierrors.IsInvalid},
+		{Input: string(metav1.StatusReasonInvalid), Class: Permanent, Matches: apierrors.IsInvalid},
 	}
 	// A 404 that is not the API server's own answer, as from a proxy, does not say that the pod or the Sandbox is gone.
-	kubeOwnNotFound = rule[error]{input: string(metav1.StatusReasonNotFound), class: Gone, matches: func(err error) bool {
+	kubeOwnNotFound = Rule[error]{Input: string(metav1.StatusReasonNotFound), Class: Gone, Matches: func(err error) bool {
 		return apierrors.IsNotFound(err) && !apierrors.IsUnexpectedServerError(err)
 	}}
 )
 
-var kubeOperations = [...]ruleRow[error]{
-	{KubeSandboxCreate, Architect, []rule[error]{kubeAlreadyExists, kubeForbidden, kubeInvalid}},
-	{KubeSandboxGet, Architect, []rule[error]{kubeOwnNotFound, kubeForbidden, kubeInvalid}},
+var kubeOperations = [...]RuleRow[error]{
+	{KubeSandboxCreate, Architect, []Rule[error]{kubeAlreadyExists, kubeForbidden, kubeInvalid}},
+	{KubeSandboxGet, Architect, []Rule[error]{kubeOwnNotFound, kubeForbidden, kubeInvalid}},
 	{KubeSandboxList, Controller, kubeOrdinary},
-	{KubeSandboxUpdate, Architect, []rule[error]{kubeConflict, kubeNotFound, kubeForbidden, kubeInvalid}},
-	{KubeSandboxDelete, Architect, []rule[error]{kubeNotFound, kubeConflict, kubeForbidden, kubeInvalid}},
-	{KubeSandboxPatch, Architect, []rule[error]{
-		{input: string(metav1.StatusReasonInvalid), class: Transient, matches: apierrors.IsInvalid},
+	{KubeSandboxUpdate, Architect, []Rule[error]{kubeConflict, kubeNotFound, kubeForbidden, kubeInvalid}},
+	{KubeSandboxDelete, Architect, []Rule[error]{kubeNotFound, kubeConflict, kubeForbidden, kubeInvalid}},
+	{KubeSandboxPatch, Architect, []Rule[error]{
+		{Input: string(metav1.StatusReasonInvalid), Class: Transient, Matches: apierrors.IsInvalid},
 		kubeNotFound, kubeForbidden,
 	}},
 	{KubePodCreate, Architect, kubeOrdinary},
-	{KubePodGet, Architect, []rule[error]{kubeOwnNotFound, kubeForbidden, kubeInvalid}},
+	{KubePodGet, Architect, []Rule[error]{kubeOwnNotFound, kubeForbidden, kubeInvalid}},
 	{KubePodList, Controller, kubeOrdinary},
 	{KubePodUpdate, Architect, kubeOrdinary},
 	{KubePodDelete, Architect, kubeOrdinary},
-	{KubeSecretCreate, Architect, []rule[error]{kubeAlreadyExists, kubeForbidden, kubeInvalid}},
+	{KubeSecretCreate, Architect, []Rule[error]{kubeAlreadyExists, kubeForbidden, kubeInvalid}},
 	{KubeSecretGet, Architect, kubeOrdinary},
-	{KubeSecretUpdate, Architect, []rule[error]{kubeConflict, kubeNotFound, kubeForbidden, kubeInvalid}},
+	{KubeSecretUpdate, Architect, []Rule[error]{kubeConflict, kubeNotFound, kubeForbidden, kubeInvalid}},
 	{KubeSecretDelete, Architect, kubeOrdinary},
-	{KubeSecretUpsert, Architect, []rule[error]{kubeAlreadyExists, kubeConflict, kubeForbidden, kubeInvalid}},
+	{KubeSecretUpsert, Architect, []Rule[error]{kubeAlreadyExists, kubeConflict, kubeForbidden, kubeInvalid}},
 	{KubeServiceCreate, Architect, kubeOrdinary},
 	{KubeServiceGet, Architect, kubeOrdinary},
 	{KubeServiceList, Controller, kubeOrdinary},
@@ -98,29 +98,29 @@ var kubeOperations = [...]ruleRow[error]{
 	{KubePVCGet, Architect, kubeOrdinary},
 	{KubePVCUpdate, Architect, kubeOrdinary},
 	{KubePVCDelete, Architect, kubeOrdinary},
-	{KubeWatch, Controller, []rule[error]{
-		{input: string(metav1.StatusReasonExpired), class: Transient, matches: apierrors.IsResourceExpired},
+	{KubeWatch, Controller, []Rule[error]{
+		{Input: string(metav1.StatusReasonExpired), Class: Transient, Matches: apierrors.IsResourceExpired},
 		kubeForbidden,
 	}},
-	{KubeGetCRD, Log, []rule[error]{kubeNotFound, kubeForbidden}},
-	{KubeGetControllerDeployment, Log, []rule[error]{kubeNotFound, kubeForbidden}},
-	{KubeProbeCreate, Log, slices.Concat(kubeProbeRefusals, []rule[error]{
-		{input: string(metav1.StatusReasonNotFound), class: Permanent, matches: apierrors.IsNotFound},
+	{KubeGetCRD, Log, []Rule[error]{kubeNotFound, kubeForbidden}},
+	{KubeGetControllerDeployment, Log, []Rule[error]{kubeNotFound, kubeForbidden}},
+	{KubeProbeCreate, Log, slices.Concat(kubeProbeRefusals, []Rule[error]{
+		{Input: string(metav1.StatusReasonNotFound), Class: Permanent, Matches: apierrors.IsNotFound},
 		kubeAlreadyExists,
 	})},
 	{KubeProbeGet, Log, kubeProbeRefusals},
-	{KubeProbeDelete, Log, slices.Concat(kubeProbeRefusals, []rule[error]{kubeNotFound, kubeConflict})},
+	{KubeProbeDelete, Log, slices.Concat(kubeProbeRefusals, []Rule[error]{kubeNotFound, kubeConflict})},
 	{KubeProbePodLog, Log, kubeProbeRefusals},
 }
 
-var kubeResendOperations = [...]ruleRow[metav1.Status]{
-	{KubeResend, Architect, []rule[metav1.Status]{
-		{input: "admission_denied", class: Permanent, matches: func(s metav1.Status) bool {
+var kubeResendOperations = [...]RuleRow[metav1.Status]{
+	{KubeResend, Architect, []Rule[metav1.Status]{
+		{Input: "admission_denied", Class: Permanent, Matches: func(s metav1.Status) bool {
 			return strings.Contains(s.Message, "denied the request")
 		}},
-		{input: "408, 429 or 500 and above without a reason", class: Transient, matches: func(s metav1.Status) bool {
+		{Input: "408, 429 or 500 and above without a reason", Class: Transient, Matches: func(s metav1.Status) bool {
 			return s.Reason == metav1.StatusReasonUnknown && httpoutage.Is(int(s.Code))
-		}, codeFrom: func(s metav1.Status) string { return strconv.Itoa(int(s.Code)) }},
+		}, CodeFrom: func(s metav1.Status) string { return strconv.Itoa(int(s.Code)) }},
 		kubeResendReason(metav1.StatusReasonTooManyRequests, Transient, 0),
 		kubeResendReason(metav1.StatusReasonInternalError, Transient, 0),
 		kubeResendReason(metav1.StatusReasonServerTimeout, Transient, 0),
@@ -134,14 +134,14 @@ var kubeResendOperations = [...]ruleRow[metav1.Status]{
 	}},
 }
 
-func kubeResendReason(reason metav1.StatusReason, class Class, fallback int32) rule[metav1.Status] {
+func kubeResendReason(reason metav1.StatusReason, class Class, fallback int32) Rule[metav1.Status] {
 	input := string(reason)
 	if fallback != 0 {
 		input = strconv.Itoa(int(fallback)) + " " + input
 	}
-	return rule[metav1.Status]{
-		input: input, class: class, code: string(reason),
-		matches: func(s metav1.Status) bool {
+	return Rule[metav1.Status]{
+		Input: input, Class: class, Code: string(reason),
+		Matches: func(s metav1.Status) bool {
 			return s.Reason == reason || (fallback != 0 && s.Reason == metav1.StatusReasonUnknown && s.Code == fallback)
 		},
 	}
@@ -166,5 +166,5 @@ func KubernetesCode(err error) int32 {
 }
 
 func kubernetesOperations() []Operation {
-	return append(ruleOperations(KubernetesBoundary, kubeOperations[:]), ruleOperations(KubernetesBoundary, kubeResendOperations[:])...)
+	return append(RuleOperations(KubernetesBoundary, kubeOperations[:]), RuleOperations(KubernetesBoundary, kubeResendOperations[:])...)
 }

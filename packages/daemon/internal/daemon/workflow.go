@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -728,7 +729,7 @@ func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger,
 }
 
 func transientStoreWrite(err error) bool {
-	return fault.Postgres(fault.Transact, err).Class == fault.Transient
+	return pgfault.Postgres(pgfault.Transact, err).Class == fault.Transient
 }
 
 func (w *workflowRuntime) oweRecoveryReclaim() {

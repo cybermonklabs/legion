@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 )
 
 func spilledDSN(password string) string {
@@ -50,7 +51,7 @@ func TestOpenOfAKeywordDSNPgxCannotParseNamesTheSettingAlone(t *testing.T) {
 		t.Fatalf("Open = %v, want %q", err, want)
 	}
 	var unparsed *pgconn.ParseConfigError
-	if !errors.As(err, &unparsed) || fault.Postgres(fault.StoreOpen, err).Class != fault.Permanent {
+	if !errors.As(err, &unparsed) || pgfault.Postgres(pgfault.StoreOpen, err).Class != fault.Permanent {
 		t.Errorf("Open = %v, want a *pgconn.ParseConfigError classified as permanent", err)
 	}
 }

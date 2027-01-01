@@ -49,7 +49,7 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 	r := matchRule(op, envoyStatusRows[:], status)
 	var answer EnvoyAnswer
 	if r != nil {
-		switch r.input {
+		switch r.Input {
 		case envoyNoContentRule:
 			answer = EnvoyNoContent
 		case envoyRoleRefusalRule:
@@ -73,7 +73,7 @@ func EnvoyRoleRefusalBody(op Op, body []byte, cut bool, readErr error) (listener
 }
 
 func EnvoyBootLookup(status int) *Error {
-	return classifyRules(EnvoyBoundary, EnvoyBootRoleLookup, nil, envoyStatusRows[:], status)
+	return ClassifyRules(EnvoyBoundary, EnvoyBootRoleLookup, nil, envoyStatusRows[:], status)
 }
 
 const (
@@ -105,7 +105,7 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 	case EnvoyPublishDeniedCode, EnvoyMessageRefusedCode, EnvoyMessageEndedCode:
 		result.Message = input.apiError.Error
 	}
-	result.Refused = slices.ContainsFunc(envoyPublishRows[:], func(row ruleRow[envoyPublishInput]) bool { return row.op == op }) &&
+	result.Refused = slices.ContainsFunc(envoyPublishRows[:], func(row RuleRow[envoyPublishInput]) bool { return row.Op == op }) &&
 		envoyRefusalStatus(status)
 	return result
 }
@@ -179,45 +179,45 @@ func EnvoyWorkerPublishFailure(err error) Error {
 	return classifyErrorValue(EnvoyBoundary, EnvoyWorkerPublish, err, envoyStateRows[:], err)
 }
 
-var envoyPublishRefusals = []rule[envoyPublishInput]{
-	{input: "404 holder unresponsive", class: Transient, code: EnvoyHolderUnresponsive, matches: func(in envoyPublishInput) bool {
+var envoyPublishRefusals = []Rule[envoyPublishInput]{
+	{Input: "404 holder unresponsive", Class: Transient, Code: EnvoyHolderUnresponsive, Matches: func(in envoyPublishInput) bool {
 		return in.roleRefusal != nil && in.roleRefusal.Reason == roleholder.HolderLapsed && in.roleRefusal.HolderState == EnvoyUnresponsive
 	}},
-	{input: "404 no holder", class: Gone, code: "no_holder", matches: func(in envoyPublishInput) bool {
+	{Input: "404 no holder", Class: Gone, Code: "no_holder", Matches: func(in envoyPublishInput) bool {
 		return in.roleRefusal != nil && roleholder.IsNoHolderReason(string(in.roleRefusal.Reason))
 	}},
-	{input: "504 receipt_timeout or delivery_failed", class: Transient, matches: func(in envoyPublishInput) bool {
+	{Input: "504 receipt_timeout or delivery_failed", Class: Transient, Matches: func(in envoyPublishInput) bool {
 		return in.sendFailure != nil && (in.sendFailure.Reason == EnvoyReceiptTimeout || in.sendFailure.Reason == EnvoyDeliveryFailed)
-	}, codeFrom: func(in envoyPublishInput) string { return in.sendFailure.Reason }},
-	{input: "403 holder capability", class: CallerFault, code: envoyHolderCapability, matches: envoyCapabilityRefused},
-	{input: "403 listener publish denied", class: Permanent, code: EnvoyPublishDeniedCode, matches: func(in envoyPublishInput) bool {
+	}, CodeFrom: func(in envoyPublishInput) string { return in.sendFailure.Reason }},
+	{Input: "403 holder capability", Class: CallerFault, Code: envoyHolderCapability, Matches: envoyCapabilityRefused},
+	{Input: "403 listener publish denied", Class: Permanent, Code: EnvoyPublishDeniedCode, Matches: func(in envoyPublishInput) bool {
 		return in.status == http.StatusForbidden && in.apiError != nil && strings.HasPrefix(in.apiError.Error, listenerwire.PublishDeniedPrefix)
 	}},
-	{input: "400 or 413 listener message refused", class: Permanent, code: EnvoyMessageRefusedCode, matches: func(in envoyPublishInput) bool {
+	{Input: "400 or 413 listener message refused", Class: Permanent, Code: EnvoyMessageRefusedCode, Matches: func(in envoyPublishInput) bool {
 		return (in.status == http.StatusBadRequest || in.status == http.StatusRequestEntityTooLarge) && in.apiError != nil && in.apiError.Error != ""
 	}},
-	{input: "410 message ended unread", class: Gone, code: EnvoyMessageEndedCode, matches: func(in envoyPublishInput) bool {
+	{Input: "410 message ended unread", Class: Gone, Code: EnvoyMessageEndedCode, Matches: func(in envoyPublishInput) bool {
 		return in.status == http.StatusGone && in.apiError != nil && in.apiError.Error != ""
 	}},
 }
 
-var envoyPublishRows = [...]ruleRow[envoyPublishInput]{
+var envoyPublishRows = [...]RuleRow[envoyPublishInput]{
 	{EnvoyPublish, Architect, envoyPublishRefusals},
 	{EnvoyPublishKept, Architect, envoyPublishRefusals},
 }
 
-var envoyLaneRefusals = []rule[error]{
-	{input: EnvoyPublishDeniedCode, class: Permanent, matches: func(err error) bool {
+var envoyLaneRefusals = []Rule[error]{
+	{Input: EnvoyPublishDeniedCode, Class: Permanent, Matches: func(err error) bool {
 		var denied EnvoyPublishDenied
 		return errors.As(err, &denied)
 	}},
-	{input: EnvoyMessageRefusedCode, class: Permanent, matches: func(err error) bool {
+	{Input: EnvoyMessageRefusedCode, Class: Permanent, Matches: func(err error) bool {
 		var refused EnvoyMessageRefused
 		return errors.As(err, &refused)
 	}},
 }
 
-var envoyStateRows = [...]ruleRow[error]{
+var envoyStateRows = [...]RuleRow[error]{
 	{EnvoyStatePublish, Controller, envoyLaneRefusals},
 	{EnvoyWorkerPublish, Controller, envoyLaneRefusals},
 }
@@ -228,47 +228,47 @@ const (
 	envoyRedirectRule    = "3xx not followed"
 )
 
-var envoyRegistrationGone = rule[int]{input: "404", class: Gone, matches: envoyStatusIs(http.StatusNotFound)}
+var envoyRegistrationGone = Rule[int]{Input: "404", Class: Gone, Matches: envoyStatusIs(http.StatusNotFound)}
 
-var envoyRoleRefusalStatus = rule[int]{
-	input: envoyRoleRefusalRule, class: Transient, code: "404", matches: envoyStatusIs(http.StatusNotFound),
+var envoyRoleRefusalStatus = Rule[int]{
+	Input: envoyRoleRefusalRule, Class: Transient, Code: "404", Matches: envoyStatusIs(http.StatusNotFound),
 }
 
-var envoyStatusRows = [...]ruleRow[int]{
-	{EnvoyRegistrationGet, Architect, []rule[int]{envoyRegistrationGone}},
-	{EnvoyRegistrationDelete, Architect, []rule[int]{
-		{input: envoyNoContentRule, matches: envoyStatusIs(http.StatusNoContent)},
+var envoyStatusRows = [...]RuleRow[int]{
+	{EnvoyRegistrationGet, Architect, []Rule[int]{envoyRegistrationGone}},
+	{EnvoyRegistrationDelete, Architect, []Rule[int]{
+		{Input: envoyNoContentRule, Matches: envoyStatusIs(http.StatusNoContent)},
 		envoyRegistrationGone,
 	}},
-	{EnvoyRoleLookup, Architect, []rule[int]{
+	{EnvoyRoleLookup, Architect, []Rule[int]{
 		envoyRoleRefusalStatus,
-		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
-		{input: "other refusal", class: Permanent, codeFrom: strconv.Itoa},
+		{Input: "listener outage", Class: Transient, Matches: listenerwire.Outage, CodeFrom: strconv.Itoa},
+		{Input: "other refusal", Class: Permanent, CodeFrom: strconv.Itoa},
 	}},
-	{EnvoyBootRoleLookup, Log, []rule[int]{
-		{input: "500, the listener's own fault after its credential check", matches: envoyStatusIs(listenerwire.FaultStatus)},
-		{input: "429, 502, 503 or 504", class: Transient, matches: func(status int) bool {
+	{EnvoyBootRoleLookup, Log, []Rule[int]{
+		{Input: "500, the listener's own fault after its credential check", Matches: envoyStatusIs(listenerwire.FaultStatus)},
+		{Input: "429, 502, 503 or 504", Class: Transient, Matches: func(status int) bool {
 			switch status {
 			case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 				return true
 			}
 			return false
-		}, codeFrom: strconv.Itoa},
-		{input: "other listener outage", class: Permanent, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
-		{input: "other refusal", class: Permanent, codeFrom: strconv.Itoa},
+		}, CodeFrom: strconv.Itoa},
+		{Input: "other listener outage", Class: Permanent, Matches: listenerwire.Outage, CodeFrom: strconv.Itoa},
+		{Input: "other refusal", Class: Permanent, CodeFrom: strconv.Itoa},
 	}},
-	{EnvoyControllerProbe, Controller, []rule[int]{
+	{EnvoyControllerProbe, Controller, []Rule[int]{
 		envoyRoleRefusalStatus,
-		{input: envoyRedirectRule, class: Transient, matches: func(status int) bool {
+		{Input: envoyRedirectRule, Class: Transient, Matches: func(status int) bool {
 			return status >= 300 && status < 400
-		}, codeFrom: strconv.Itoa},
+		}, CodeFrom: strconv.Itoa},
 	}},
-	{EnvoyMessageSend, Architect, []rule[int]{
-		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
-		{input: "other 4xx refusal", class: Permanent, matches: func(status int) bool {
+	{EnvoyMessageSend, Architect, []Rule[int]{
+		{Input: "listener outage", Class: Transient, Matches: listenerwire.Outage, CodeFrom: strconv.Itoa},
+		{Input: "other 4xx refusal", Class: Permanent, Matches: func(status int) bool {
 			return status >= 400 && status < 500
-		}, codeFrom: strconv.Itoa},
-		{input: "other answer", class: Transient, codeFrom: strconv.Itoa},
+		}, CodeFrom: strconv.Itoa},
+		{Input: "other answer", Class: Transient, CodeFrom: strconv.Itoa},
 	}},
 }
 
@@ -278,8 +278,8 @@ func envoyStatusIs(want int) func(int) bool {
 
 func envoyOperations() []Operation {
 	return slices.Concat(
-		ruleOperations(EnvoyBoundary, envoyPublishRows[:]),
-		ruleOperations(EnvoyBoundary, envoyStateRows[:]),
-		ruleOperations(EnvoyBoundary, envoyStatusRows[:]),
+		RuleOperations(EnvoyBoundary, envoyPublishRows[:]),
+		RuleOperations(EnvoyBoundary, envoyStateRows[:]),
+		RuleOperations(EnvoyBoundary, envoyStatusRows[:]),
 	)
 }

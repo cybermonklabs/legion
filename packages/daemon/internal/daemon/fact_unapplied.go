@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -97,7 +98,7 @@ func (u *unappliedFacts) leave(token claim.Token, kind, event string) (each, mor
 }
 
 func storeFailure(err error) bool {
-	if errors.Is(err, pg.ErrCommitOutcomeUnknown) || fault.PostgresCode(fault.Transact, "", err).Class == fault.Transient {
+	if errors.Is(err, pg.ErrCommitOutcomeUnknown) || pgfault.PostgresCode(pgfault.Transact, "", err).Class == fault.Transient {
 		return true
 	}
 	var connect *pgconn.ConnectError

@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -158,7 +158,7 @@ func (l *PG) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.
 		}
 	}
 	var answer *pgconn.PgError
-	if ctx.Err() == nil && (!errors.As(err, &answer) || fault.SessionConnectionUnusable(err)) {
+	if ctx.Err() == nil && (!errors.As(err, &answer) || pgfault.SessionConnectionUnusable(err)) {
 		var evs []event.Event
 		err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 			var err error

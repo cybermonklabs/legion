@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 )
 
 type RetryClass int
@@ -80,9 +81,9 @@ func transactFault(err error) *fault.Error {
 	code := ""
 	switch {
 	case errors.As(err, &notCommitted):
-		code = fault.NotCommitted
+		code = pgfault.NotCommitted
 	case errors.Is(err, poolguard.ErrNestedAcquire):
-		code = fault.NestedAcquire
+		code = pgfault.NestedAcquire
 	}
-	return fault.PostgresCode(fault.Transact, code, err)
+	return pgfault.PostgresCode(pgfault.Transact, code, err)
 }

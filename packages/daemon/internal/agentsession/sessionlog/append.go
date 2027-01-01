@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/pgfault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -568,7 +568,7 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 }
 
 func appendCallError(err error) error {
-	refusal := fault.Postgres(fault.SessionLogAppend, err)
+	refusal := pgfault.Postgres(pgfault.SessionLogAppend, err)
 	if refusal == nil {
 		return err
 	}
