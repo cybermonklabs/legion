@@ -116,31 +116,40 @@ func TestAStepGivesWayToEachWriteAndThenKeepsItsPlace(t *testing.T) {
 
 func TestTheStepsOfAPassLetTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
-	for name, firstTry := range map[string]time.Duration{
-		"the first step waits for its turn":              0,
-		"the first try takes the whole time to give way": quickTurns.GiveWay,
+	for _, test := range []struct {
+		name     string
+		firstTry time.Duration
+		owners   int
+	}{
+		{"the first step waits for its turn", 0, 1},
+		{"the first try takes the whole time to give way", quickTurns.GiveWay, 1},
+		{"the first try of several owners takes a whole round", quickTurns.Round, 2},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			database, issues := openTestStore(t), turnIssues(3)
+			database, issues := openTestStore(t), turnIssues(3*test.owners)
 			process := newTurnProcess(t, database, "step-pass", quickTurns)
 			pass := WithBackgroundPass(turnBackground(t))
 			var tries atomic.Int32
-			for index, issue := range issues {
-				holder := process.begin(turnRequestContext(t), "the holder", issue)
-				lock := lockAtMost([]Owner{issue})
+			for index := range 3 {
+				owners := issues[index*test.owners:][:test.owners]
+				holder := process.begin(turnRequestContext(t), "the holder", owners[0])
+				lock := lockAtMost(owners)
 				step := process.startStep(WithBackgroundPass(pass), BackgroundStep{
 					Name: "role-copies",
 					Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
 						if tries.Add(1) == 1 {
-							time.Sleep(firstTry)
+							time.Sleep(test.firstTry)
 						}
 						return lock(ctx, tx, most)
 					},
 					Work: noWork,
 				})
+				if test.owners > 1 {
+					testwait.Eventually(t, "the step to begin again with fewer owners", func() bool { return tries.Load() > 1 })
+				}
 				process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
-				if index == 0 {
+				if index == 0 && test.owners == 1 {
 					testwait.Eventually(t, "the first step to take its place", process.hasStepWithNumber)
 				} else if !process.hasStepWithNumber() {
 					t.Errorf("step %d of the pass lets the writes go first again", index+1)
