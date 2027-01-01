@@ -24,7 +24,7 @@ const (
 
 type SearchKeywordListDepths struct {
 	Rows, Scan, KindRows, KindScan int  `json:"-" dispatch:"private"`
-	Again                          bool `json:"-" dispatch:"private"`
+	Again, Counted                 bool `json:"-" dispatch:"private"`
 }
 
 func (d SearchKeywordListDepths) Deeper() SearchKeywordListDepths {
@@ -97,6 +97,7 @@ type SearchKeywordListSources struct {
 	OfKind        bool     `json:"-" dispatch:"private"`
 	Rows          int      `json:"-" dispatch:"private"`
 	Guesses       bool     `json:"-" dispatch:"private"`
+	Counted       bool     `json:"-" dispatch:"private"`
 }
 
 func (from SearchKeywordListSources) Among(row string) string {

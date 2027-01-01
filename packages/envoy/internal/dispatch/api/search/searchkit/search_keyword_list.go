@@ -15,11 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	searchKeywordListScan = searchTotalCap + 1
+	searchKeywordListScan   = searchTotalCap + 1
+	searchKeywordListShort  = core.SearchKeywordListRows + 50
+	searchKeywordListUnsure = 1000
 )
 
 var searchKeywordListProductionDepths = core.SearchKeywordListDepths{
@@ -27,6 +30,12 @@ var searchKeywordListProductionDepths = core.SearchKeywordListDepths{
 	Scan:     searchKeywordListScan,
 	KindRows: contracts.SearchKindDepth,
 	KindScan: contracts.SearchKindDepth,
+}
+
+var searchKeywordListCountedDepths = core.SearchKeywordListDepths{
+	Rows:    core.SearchKeywordListRows,
+	Scan:    searchKeywordListShort,
+	Counted: true,
 }
 
 func searchKeywordListKindIndex(kind string, path searchBM25Path, missing store.SearchIndexSet) (index string, own bool) {
@@ -120,7 +129,7 @@ func searchKeywordListHeld(kinds ...string) string {
 
 func searchKeywordListCandidates(from core.SearchKeywordListSources) string {
 	uncounted := ""
-	if !from.OfKind {
+	if !from.OfKind && !from.Counted {
 		uncounted = fmt.Sprintf("w.scanned <= %d or ", searchTotalCap)
 	}
 	candidates := fmt.Sprintf(`select w.*, case when w.known is null and w.alike > 1 then `+searchKeywordListWords()+` end as words,
@@ -211,7 +220,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
                          from search_items s
                         where s.kind = u.kind and s.id = u.id and ` + everyRow + `
                        offset 0) noted)`}
-	from := core.SearchKeywordListSources{OfKind: true, Rows: depths.KindRows, Guesses: path == searchBM25Wide}
+	from := core.SearchKeywordListSources{OfKind: true, Rows: depths.KindRows, Guesses: path == searchBM25Wide, Counted: depths.Counted}
 	if from.Guesses && kinds == 0 {
 		from.OfKind, from.Rows = false, depths.Rows
 		scan := searchKeywordListIndexScan{index: searchBM25Index, text: "(s.text || '')", rows: depths.Scan, unseen: core.SearchKeywordListUnseen(searchBM25ProbeName),
@@ -279,7 +288,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	if kinds != 0 {
 		among, rows = "partition by r.kind ", depths.KindRows
 	}
-	counts, projected, whole, projectedCount := searchKeywordListCounts(kinds, missing, path), "", "", ""
+	counts, projected, whole, projectedCount := searchKeywordListCounts(kinds, missing, path) && !depths.Counted, "", "", ""
 	if kinds&(1<<searchCommentKind) == 0 {
 		projected = "status_comments"
 		limit := rows
@@ -448,6 +457,58 @@ func (p SearchParameters) keywordListPath(ctx context.Context, tx pgx.Tx, projec
 	return searchBM25Narrow, nil
 }
 
+func searchTotalFilledSQL(projects searchProjectScope, seesEveryRow bool) string {
+	const viewer = "$3"
+	readable := func(column string) string {
+		return projects.of(column) + " and " + access.ProjectClause(column, viewer)
+	}
+	unsure := `select from search_items_queue
+            union all
+           select from artifact_deletions removed where removed.deleted_at is not null`
+	if !seesEveryRow {
+		unsure = `select from (select waiting.kind, waiting.item_id as id from search_items_queue waiting
+                           union all
+                          select 'document', removed.artifact_id::text from artifact_deletions removed where removed.deleted_at is not null
+                           union all
+                          select 'comment', c.id::text from public.comments c where ` + refs.ViewerHidesProjectsSQL(viewer) + ` and ` + refs.StatusCommentAuthorSQL("c.author") + `) named
+             join search_items s on s.kind = named.kind and s.id = named.id
+            where ` + readable("s.project_key")
+	}
+	return fmt.Sprintf(`with unsure as materialized (select count(*) as rows from (`+unsure+` limit %[1]d + 1) read)
+select coalesce(max(held.items), 0) > %[2]d + (select unsure.rows from unsure) and (select unsure.rows <= %[1]d from unsure)
+  from (select sum(kept.items) as items
+          from search_word_counts kept
+         where kept.word = any(tsvector_to_array(to_tsvector('english', $1)))
+           and `+readable("kept.project_key")+`
+         group by kept.word) held`, searchKeywordListUnsure, searchTotalCap)
+}
+
+var searchTotalFilled = func() (statements [searchSeveralProjects + 1][2]string) {
+	for projects := range statements {
+		statements[projects] = [2]string{searchTotalFilledSQL(searchProjectScope(projects), false), searchTotalFilledSQL(searchProjectScope(projects), true)}
+	}
+	return statements
+}()
+
+func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path) (statement string, err error) {
+	if p.lists != core.SearchOneKeywordList || engine.parts() != core.SearchWordsAlone || !searchKeywordListCounts(p.Kinds.candidateKinds(), p.missingIndexes, path) {
+		return "", nil
+	}
+	statements := searchTotalFilled[p.projectScope()]
+	read := statements[0]
+	if access.SeesEveryRow(p.Viewer) {
+		read = statements[1]
+	}
+	var filled bool
+	if err := tx.QueryRow(ctx, read, engine.ranked, p.projectArgument(), access.VisibilityArgument(p.Viewer)).Scan(&filled); err != nil {
+		return "", fmt.Errorf("read whether a word of the search fills its total: %w", err)
+	}
+	if !filled {
+		return "", nil
+	}
+	return p.statements().keywordListCounted[p.projectScope()], nil
+}
+
 func (s *Server) searchKeywordLists(ctx context.Context, read store.SearchRead, parameters SearchParameters) core.SearchKeywordLists {
 	switch {
 	case !s.Deps.SearchOneKeywordList || read.Builtin || read.Missing.Has(searchBM25Index):
@@ -478,6 +539,14 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 	arguments := searchBM25ReadArguments(parameters, read.engine, names)
 	depths := searchKeywordListProductionDepths
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
+	counted, err := parameters.keywordListCounted(ctx, tx, read.engine, path)
+	if err != nil {
+		return searchBM25Read{path: read.path}, err
+	}
+	if counted != "" {
+		statement, depths = counted, searchKeywordListCountedDepths
+		read.matched = new(int64(searchTotalCap + 1))
+	}
 	for {
 		rows, err := tx.Query(ctx, statement, arguments...)
 		if err != nil {
