@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -68,7 +69,7 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	}))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
 	work := dispatch.WorkflowTask{ID: unrelated, Role: "reviewer", Agent: agent, Needs: []string{"input"}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 6,
