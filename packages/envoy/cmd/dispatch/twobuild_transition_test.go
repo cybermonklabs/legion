@@ -297,6 +297,7 @@ func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItCo
 	var pages []openPage
 	for _, side := range append(sides, older) {
 		if side.page.creatable > sides[1].page.creatable {
+			t.Logf("the page of the %s creates more than this build, so it is left out", side.name)
 			continue
 		}
 		_, artifactID := createDocument(t, current, project, "A document that takes a linked picture under a page of the "+side.name, transitionRender)

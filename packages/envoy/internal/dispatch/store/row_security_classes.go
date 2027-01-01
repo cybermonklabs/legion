@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
-// RowSecurityClass says whose rows a relation of schema public holds, and so which row security it
+// RowSecurityClass says whose rows a relation of the database holds, and so which row security it
 // takes.
 type RowSecurityClass string
 
@@ -748,7 +748,7 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
-// RowSecurityClasses is the class of every table, partition and view of schema public, and where
+// RowSecurityClasses is the class of every table, partition and view of the database, and where
 // each table's rows take their project from. FillKeys and CopyKeys are made from it.
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.

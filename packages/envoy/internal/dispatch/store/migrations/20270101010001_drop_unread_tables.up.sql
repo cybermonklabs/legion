@@ -2,7 +2,7 @@
 -- the moves and the reads of pull requests that a removed pass owed, the mark of a start that searched without
 -- BM25, and the position of a pass over the questions about words that was never built.
 --
--- No .down.sql: no release at or above the rollback floor names these tables.
+-- No .down.sql: no release at or above the rollback floor reads or writes these tables.
 
 -- legion-envoy-v38.0.0 stopped using pull_request_attribution_moves.
 -- squawk-ignore ban-drop-table

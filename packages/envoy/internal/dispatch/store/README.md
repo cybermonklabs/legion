@@ -22,7 +22,7 @@ It keeps the sequence number of a graph fact in the comparison unless its predic
 
 **A migration that makes a table, a partition or a view gives it a class.**
 Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_security_classes.go): whose rows it holds, and which row gives each of them its project.
-`TestEveryTableIsClassedForRowSecurity` compares the list with the tables, partitions and views that a migrated database holds in `public` and no extension owns, and plans a join of each keyed table that is not a view to each parent and target that its entry names.
+`TestEveryTableIsClassedForRowSecurity` compares the list with the tables, partitions and views that a migrated database holds outside PostgreSQL's own schemas and no extension owns, and plans a join of each keyed table that is not a view to each parent and target that its entry names.
 `TestTheDatabaseHoldsWhatTheGeneratorRenders` compares each generated function, and each generated `create or replace trigger`, with the one that a migrated database holds.
 The triggers of a table are made from its entry.
 After a change of an entry, write them with `go test ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
@@ -914,6 +914,7 @@ Its migration takes these steps in one transaction and in this order:
 
 4. Make a trigger on each table, `after insert or update of <value columns> or delete`, that makes the same change in the other one.
    It does nothing if the other one has the change already.
+   PostgreSQL looks only at the columns that a statement names: where a `before` trigger of the table sets a value column, name also the columns whose update makes it do that.
 
 5. Make a trigger on new, before insert, that first takes the row in old: `insert into old … on conflict (key) do update set key = old.key`.
    That one statement makes the row or locks the one that exists.
@@ -960,7 +961,15 @@ Two rules come from the project keys of the rows, which Dispatch itself changes 
 **The second release comes once production cannot go back to a build that reads old.**
 The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch-build-pins.txt`](../../../scripts/dispatch-build-pins.txt).
 The migration compares the tables for the last time and moves each foreign key from old to new.
-Then it replaces the triggers with one that refuses an insert or an update of a value on old, `before insert or update of <value columns>`, and the function with one that always answers yes.
+Then it replaces the function with one that always answers yes, and the triggers with one that refuses every insert, every update of a value and every delete on old:
+
+```sql
+create trigger <name> before insert or update of <value columns> or delete on old
+  for each statement when (pg_trigger_depth() = 0) execute function <refuse>();
+```
+
+It runs for each statement, because a trigger for each row does not run where old has no such row, and the write would be lost in silence.
+Its condition lets a delete through that follows a foreign key when a parent row goes, so new has the same foreign keys with `on delete cascade` as old.
 From then on old falls behind, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
 The program does not touch old any more.
 It still locks the row in new before it reads a value from it, because the build of the first release runs beside it.
