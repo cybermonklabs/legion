@@ -1,0 +1,14 @@
+# nats-loss-no-such-project-locks-in-any-order: the answer that there is no such project locks the kept answers of its people as it finds them, so it and a loss of the project each wait for a row that the other holds.
+# package: ./internal/cipher/store/
+# must fail: TestALossAndANoSuchProjectNeverBlockEachOther
+--- a/packages/envoy/internal/cipher/store/project_standing.go
++++ b/packages/envoy/internal/cipher/store/project_standing.go
+@@ -20,7 +20,7 @@
+ // endOlderAnswersSQL locks the people's answers in the order in which a loss of the project locks them
+ // (oauthstore's hideLostProjects), so that the two never wait for each other.
+ const endOlderAnswersSQL = `with older as materialized (select person from project_standing
+-		where project = $1 and person <> '' and asked_at < $2 order by person for update)
++		where project = $1 and person <> '' and asked_at < $2 order by person desc for update)
+ 	delete from project_standing kept using older where kept.project = $1 and kept.person = older.person`
+ 
+ // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their

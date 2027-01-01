@@ -196,6 +196,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			waitOver := !fresh && (!toldBefore || m.frontAnswered(sessionID, gone))
 			expiry.ReportFront(m.permitsExpiry(sessionID), gone, waitOver, time.Time{})
 		}
+		expiry.Told = expiry.Told || fresh
 		if report == nil {
 			if ask.gone != nil && slices.ContainsFunc(expiry.Notices, func(held session.ExpiryKey) bool {
 				return held.StreamID == ask.gone.StreamID && held.Sequence >= ask.gone.Sequence
