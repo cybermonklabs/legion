@@ -276,9 +276,7 @@ func TestWhatAReaderLostSightOfStillHidesThePlanOrTheReply(t *testing.T) {
 			t.Fatalf("control: before the loss the run tells %s, without %q", said, reply)
 		}
 		w.LeaveVault(t, private)
-		if _, said := runTells(t, w, path, true); strings.Contains(said, reply) {
-			t.Errorf("after alice lost VAULT the run that read its issues still tells %q", reply)
-		}
+		requireRunGoneTo(t, w.Alice, path, true, "after alice lost VAULT, the run that read its issues", reply, "VAULT")
 	})
 }
 
@@ -303,7 +301,5 @@ func TestAProjectWordAfterALineBreakInWhatARunReadCountsAsRead(t *testing.T) {
 		t.Fatalf("control: before the loss the run tells %s, without %q", said, reply)
 	}
 	w.LeaveVault(t, private)
-	if _, said := runTells(t, w, path, true); strings.Contains(said, reply) {
-		t.Errorf("after alice lost VAULT the run that read %q still tells %q", comment, reply)
-	}
+	requireRunGoneTo(t, w.Alice, path, true, "after alice lost VAULT, the run that read a comment of "+issue+" with VAULT after a line break", reply, "VAULT")
 }

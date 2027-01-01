@@ -5,6 +5,7 @@ package going_test
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -139,22 +140,15 @@ func TestAnAnswerLeftOutOnceStaysOutForTheWholeConversation(t *testing.T) {
 	}
 	t.Logf("the second question keeps the notes:\n%s", notes())
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	const after = "The winter timetable is on its way."
+	before := apitest.CountRows(t, w.Db, `select count(*) from going_runs`)
 	for turn := 3; turn <= 11; turn++ {
-		input := c.Ask(t, "what is FERRY-1 about", after, deciding())
-		if calls, decisions := decisionInput(); calls == 0 || strings.Contains(decisions, apitest.HarbourCode) {
-			t.Fatalf("question %d made %d decision calls, and they were given what bob lost before question 3: %t\n%s",
-				turn, calls, strings.Contains(decisions, apitest.HarbourCode), decisions)
-		}
-		if kept := notes(); strings.Contains(kept, apitest.HarbourCode) {
-			t.Fatalf("question %d keeps notes that hold what bob lost before question 3:\n%s", turn, kept)
-		}
-		if strings.Contains(input, apitest.HarbourCode) {
-			t.Fatalf("question %d of the conversation was given what bob lost before question 3:\n%s", turn, input)
-		}
-		if turn > 3 && !strings.Contains(input, after) {
-			t.Fatalf("question %d was not given the answer to question %d, which bob may read whole:\n%s", turn, turn-1, input)
-		}
+		res := apitest.DispatchRequest(t, w.Bob, http.MethodPost, apitest.CommandBarRuns,
+			apiMoveGoing.GoingRunInputForTest{Words: "what is FERRY-1 about", Line: "ask", Continues: c.Last}, "")
+		requireRunNotFoundWithout(t, "question "+strconv.Itoa(turn)+" follows up a conversation that was given what bob lost before question 3", res,
+			apitest.HarbourCode, "VAULT", "Harbour code")
+	}
+	if after := apitest.CountRows(t, w.Db, `select count(*) from going_runs`); after != before {
+		t.Errorf("%d runs began as follow-ups of a conversation whose project bob lost", after-before)
 	}
 }
 
