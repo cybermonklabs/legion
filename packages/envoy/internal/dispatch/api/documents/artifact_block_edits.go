@@ -192,12 +192,12 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	if artifact.IssueKey != nil && status != nil {
 		advice = s.WriteAdvice(r.Context(), tx, route, *artifact.IssueKey, actor, core.AdviceAsks{}, *status, "", false)
 	}
+	s.PublishFirst(r.Context(), ledger, event)
 	if err := ledger.CommitReading(r.Context(), nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.Deps.Docs.ScheduleSettlement(artifact.ID)
-	s.Publish(r.Context(), core.AppendedEvents(event)...)
 	response := blockEditsResponse{Version: written.Version, Edits: make([]editedBlock, len(rewrite.Edits)),
 		Undo: blockEditsUndoBody{Version: written.Version.Number, Edits: undo, DeleteCount: input.DeleteCount}}
 	for index, edit := range rewrite.Edits {
