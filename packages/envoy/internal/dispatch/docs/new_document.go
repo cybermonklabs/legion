@@ -216,7 +216,11 @@ type WrittenText struct {
 	Changes  model.ReferenceChanges
 	Blocks   graphstore.Uncaused
 	Repaired bool
+	stands   *pmdoc.Node
 }
+
+// Token is the token of the document as the write left it, the marks on its text included.
+func (written WrittenText) Token() (string, error) { return nodeToken(written.stands) }
 
 // WriteDocumentText writes markdown as the whole text of the document artifactID and queues it as
 // the document's next version (Ledger.QueueVersion, which numbers it), crediting actor alone,
@@ -266,7 +270,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	}
 	return WrittenText{
 		Markdown: stored.Markdown, Version: version, ReadBack: ledger.ReadBackOf(artifactID, stored.Markdown),
-		Changes: changes, Blocks: blocks,
+		Changes: changes, Blocks: blocks, stands: stored.stands,
 		Repaired: ledger.repairedOf(artifactID, stored.Markdown),
 	}, nil
 }

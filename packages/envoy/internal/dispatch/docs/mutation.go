@@ -978,7 +978,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err := ledgerFrom(ctx).wroteWholeText(ctx, tx, artifactID, made.whole, seeded.tree); err != nil {
 		return Stored{}, err
 	}
-	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
+	return Stored{Markdown: seeded.markdown, Tree: seeded.tree, stands: seeded.tree}, nil
 }
 
 type seedSchemaKey struct{}
@@ -1020,6 +1020,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var orphans int
 	var whole wholeText
 	var roomRemovals map[string]map[string]heldRemoval
+	var replaced *pmdoc.Node
 	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, stamp: &whole.stamp, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, _ func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		unchanged, roomRemovals, orphans = false, nil, 0
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -1036,6 +1037,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if repairing {
 			current = nil
 		}
+		replaced = current
 		if repairing {
 			if precondition.ChecksContent() {
 				return ErrPreconditionUnavailable
@@ -1175,7 +1177,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	if err := ledger.wroteWholeText(ctx, tx, artifactID, whole, written.tree); err != nil {
 		return Stored{}, err
 	}
-	return Stored{Markdown: canonical, Tree: written.tree}, nil
+	stands := replaced
+	if !unchanged {
+		stands = ledger.writtenRendering(artifactID).tree
+	}
+	return Stored{Markdown: canonical, Tree: written.tree, stands: stands}, nil
 }
 
 func markedOnScratch(target *pmdoc.Node, mark func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error) (*pmdoc.Node, error) {
