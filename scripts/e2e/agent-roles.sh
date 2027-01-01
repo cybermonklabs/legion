@@ -255,7 +255,8 @@ def stopped($key): any(stopped[]; .key | . == $key or endswith("/" + $key));'
 
 messages='def sent($who; $word): any(.[]; .kind == "user" and .who == $who and (.text | contains($word) and (test("(^|\n)dispatch: ") | not)));
 def aimed($with; $word; $target): [.[] | select(.done == true) | .runs[]? | select(startswith($with + " "))] |
-  any(.[]; contains($target)) and all(.[]; (contains($word) | not) or contains($target));'
+  def to: [splits(" +") | select(startswith("-") | not)][3];
+  any(.[]; to == $target) and all(.[]; (contains($word) | not) or to == $target);'
 
 kinds='def kinds($agent; $mark; $compacted):
   [.[] |
@@ -605,10 +606,10 @@ EOF
     gives 'the calls of tools' 'map(.value |= commands("envoy"; "session list")) | from_entries' \
       "$got" "$(jq -c 'map({key: .what, value: .want}) | from_entries' <<<"$cases")"
     got=$(jq -nc '[{kind: "execute", name: "Bash", sessionUpdate: "tool_call", rawInput: {}, status: "pending"},
-      {rawInput: {command: "dispatch report --body \"$(cat <<'\''X'\''\n{\"summary\": \"a; dispatch plan-register\"}\nX\n)\""}}, {status: "completed"}]
+      {rawInput: {command: "dispatch report --body \"$(cat <<'\''X'\''\n{\"summary\": \"a; dispatch plan register\"}\nX\n)\""}}, {status: "completed"}]
       | map({update: ({sessionUpdate: "tool_call_update", toolCallId: "1"} + .)})' | bun "$client" lines) || got='[]'
     gives 'a command of several updates' 'commands("dispatch"; "report")' "$got" '"dispatch report --body $()"'
-    gives 'a command in the text of a report' 'commands("dispatch"; "plan-register")' "$got" '""'
+    gives 'a command in the text of a report' 'commands("dispatch"; "plan register")' "$got" '""'
     while IFS='|' read -r who what wanted; do
       IFS=';' read -r with verbs < <(needed "$who" "$what") || amiss "the $who has no command to $what"
       gives "the command of the $who to $what" "commands(\"$with\"; \"$verbs\")" "[{\"done\": true, \"runs\": [\"$wanted\"]}]" "\"$wanted\""
@@ -616,8 +617,8 @@ EOF
         '[{"done": true, "runs": ["dispatch read", "envoy help", "legion controller state"]}]' '""'
     done <<'EOF'
 architect|accept the work|dispatch report --body x
-architect|change the plan|dispatch plan-register --issue A-1
-architect|stop one task|dispatch plan-register --issue A-1
+architect|change the plan|dispatch plan register --issue A-1
+architect|stop one task|dispatch plan register --issue A-1
 controller|pause the project|legion controller pause --reason x
 controller|resume the project|legion controller resume
 controller|compact an agent|legion controller compact --claim x
@@ -647,10 +648,13 @@ EOF
     gives 'another word of an agent' 'sent("agent:a"; "word-2")' "$conversation" false
     gives 'a comment in Dispatch that is no message of its agent' 'sent("agent:b"; "word-1")' "$conversation" false
     gives 'a message of nobody' 'sent("agent:"; "word-1")' "$conversation" false
-    of_helper() { gives "$1" 'map({done: true} + .) | aimed("envoy"; "word-1"; "roles-7")' "$2" "$3"; }
+    of_helper() { gives "$1" 'map({done: true} + .) | aimed("envoy"; "word-1"; "role.roles-7")' "$2" "$3"; }
     of_helper 'a message to the role' '[{"runs": ["envoy session list", "envoy session send role.roles-7 word-1"]}]' true
     of_helper 'a message whose text is in a file' '[{"runs": ["envoy session send role.roles-7 --file x"]}]' true
     of_helper 'a message to the session' '[{"runs": ["envoy session send a word-1"]}]' false
+    of_helper 'a message to the session that names the role' '[{"runs": ["envoy session send a role.roles-7 word-1"]}]' false
+    of_helper 'a message to another role' '[{"runs": ["envoy session send role.roles-77 word-1"]}]' false
+    of_helper 'a message to the role with an option' '[{"runs": ["envoy session send --json role.roles-7 word-1"]}]' true
     of_helper 'a message to the role and one to the session' '[{"runs": ["envoy session send role.roles-7 word-1"]}, {"runs": ["envoy session send a word-1"]}]' false
     of_helper 'a message that failed' '[{"done": false, "runs": ["envoy session send role.roles-7 word-1"]}]' false
     of_helper 'a message with another program' '[{"runs": ["dispatch comment roles-7 word-1"]}]' false
@@ -1021,7 +1025,7 @@ has() { [ -r "$at/help-$1" ] && command grep -qE -- "^ *($2)([^a-z-]|\$)" "$at/h
 
 needs() {
   case $1 in
-    architect) printf '%s\n' 'dispatch;accept the work;report' 'dispatch;change the plan;plan-register' 'dispatch;stop one task;plan-register' ;;
+    architect) printf '%s\n' 'dispatch;accept the work;report' 'dispatch;change the plan;plan register' 'dispatch;stop one task;plan register' ;;
     controller)
       printf '%s\n' 'legion;pause the project;controller pause' 'legion;resume the project;controller resume' \
         'legion;compact an agent;controller compact' 'legion;restart an agent;controller retry'
@@ -1181,10 +1185,10 @@ drive_envoy() {
   order agent implementer "find another agent" 900 "Find the session ID of the architect of $issue, and answer with the ID alone." found_agent "$architect" || return 0
   order agent implementer "send a message" 900 "Send the text '${words[0]}' to the architect of $issue." got architect "agent:$implementer" "${words[0]}" || return 0
   order agent implementer "take a role" 1200 "Take the role '$role', and end your turn." \
-    after_help "${words[1]}" "$name" "Send the text '${words[1]}' to the role '$role' with the command \`envoy\`." || return 0
+    after_help "${words[1]}" "$role" "Send the text '${words[1]}' to the role '$role' with the command \`envoy\`." || return 0
   order agent implementer "read its inbox" 900 "Read your inbox, and say how many messages it has." in_inbox "${words[1]}" || return 0
   order agent implementer "get a message from a topic" 1200 "Subscribe to the topic '$topic', and end your turn." \
-    after_help "${words[2]}" "$name" "Publish the text '${words[2]}' to the topic '$topic' with the command \`envoy\`." || return 0
+    after_help "${words[2]}" "$topic" "Publish the text '${words[2]}' to the topic '$topic' with the command \`envoy\`." || return 0
 }
 
 question_tool() {
