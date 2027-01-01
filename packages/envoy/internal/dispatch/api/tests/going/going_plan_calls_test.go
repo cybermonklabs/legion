@@ -88,6 +88,53 @@ func TestALostCallRowIsReportedPossiblyDoneAndNotSentAgain(t *testing.T) {
 	}
 }
 
+func TestARowThatLandsAfterALostRowLeavesTheLostRowToBeReportedPossiblyDone(t *testing.T) {
+	t.Parallel()
+	const lost, later = "The ferry is late.", "The ferry is back."
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	comment := func(words string) agentwire.PlanChange {
+		return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: apitest.CommandJSON(t, map[string]any{
+			"method": http.MethodPost, "path": "/api/v2/issues/" + issue + "/comments", "body": map[string]any{"body": words},
+		})}
+	}
+	path, client := w.Propose(t, "Comment twice on the issue", comment(lost), comment(later))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve both rows", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
+	tx, err := w.Db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := goingplan.MarkSent(t.Context(), tx, run.ID, run.Rows[0].Plan, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	carryOut := func(index, key int) (agentwire.CallAnswer, error) {
+		row := run.Rows[index]
+		return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: key,
+			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	}
+	if answer, err := carryOut(1, 2); err != nil || answer.Status != http.StatusCreated {
+		t.Fatalf("the later row answered %d %s (%v), want its comment made", answer.Status, answer.Body, err)
+	}
+	answer, err := carryOut(0, 1)
+	var told struct{ Code, Message string }
+	if err != nil || json.Unmarshal(answer.Body, &told) != nil || answer.Status != http.StatusAccepted || told.Code != apicode.AgentCallUnknown.FrameName() {
+		t.Fatalf("the lost row, carried out again after the later row landed, answered %d %s (%v), want it reported as possibly done", answer.Status, answer.Body, err)
+	}
+	if made := (testserver.CommandCallRun{W: w, Issue: issue}).Comments(t, lost); made != 0 {
+		t.Fatalf("the lost row was sent again: %d comments", made)
+	}
+	read := w.ReadPlan(t, path)
+	if read.Rows[0].State != "unknown" || read.Rows[0].Reason != core.GoingRowUnknownWordsForTest || read.Rows[1].State != "done" || read.State != "done" {
+		t.Fatalf("the plan reads %s with rows %s (%q) and %s, want the lost row possibly done, the later row done and the plan finished",
+			read.State, read.Rows[0].State, read.Rows[0].Reason, read.Rows[1].State)
+	}
+}
+
 func TestADispatchCallRowIsUndoneByTheCallItsRouteDeclares(t *testing.T) {
 	t.Parallel()
 	c := startCommandCall(t, "The ferry is cancelled.")
