@@ -777,6 +777,9 @@ func BaseHeads(s Snapshot) map[string]string {
 	return heads
 }
 
+// VerdictAskPrefixKey carries the native prefix work recorder in the diagnostic.
+type VerdictAskPrefixKey struct{}
+
 func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) (Answers, bool) {
 	s := w.s
 	if s.Unread != "" {
@@ -903,7 +906,10 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	if complete {
 		memo.complete = groups
 	}
-	e.served(repo, s.BaseSHA, groups, answers, needed[:sentCount], sendStop || requestCut, complete)
+	positions, searches := e.served(repo, s.BaseSHA, groups, answers, needed[:sentCount], sendStop || requestCut, complete)
+	if sample, ok := ctx.Value(VerdictAskPrefixKey{}).(func(int, int, int, int)); ok && complete {
+		sample(len(needed), sentCount, positions, searches)
+	}
 	return answers, complete
 }
 
@@ -1021,7 +1027,7 @@ func (e *Evaluator) servedFromMemo(repo string, sets []subjectQuestions) {
 	}
 }
 
-func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, deadline, complete bool) {
+func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, deadline, complete bool) (positions, searches int) {
 	answerAt := func(q conflicts.Question) (conflicts.Answer, bool) {
 		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
 		return a, ok
@@ -1049,6 +1055,8 @@ func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers A
 		brought := st.planned[g.number]
 		// The sender starts a prefix of the plan. Positions before the prefix end were sent.
 		sentOf, _ := slices.BinarySearch(brought, len(sent))
+		positions += sentOf
+		searches++
 		var turn bool
 		switch {
 		case !st.turns[g.number]:
@@ -1072,6 +1080,7 @@ func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers A
 	if cut {
 		st.budget, st.paced = max(got, 1), true
 	}
+	return positions, searches
 }
 func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo string, s Snapshot) ([]string, error) {
 	if s.QueueCap == 0 {

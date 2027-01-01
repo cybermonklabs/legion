@@ -423,7 +423,20 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		held := clocktest.New(time.Now())
 		windowClock, worker.clock, r.h.Evaluator.Clock, leases.held = held, held, held, held
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx := context.Background()
+	var sentPrefix chan [4]int
+	if cold && open == verdictTimePRCount {
+		sentPrefix = make(chan [4]int, 1)
+		ctx = context.WithValue(ctx, mergewindow.VerdictAskPrefixKey{}, func(needed, sent, positions, searches int) {
+			if needed == open*(open-1)/2 {
+				select {
+				case sentPrefix <- [4]int{needed, sent, positions, searches}:
+				default:
+				}
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(ctx)
 	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: r.h.Store.Pool.Listener}
 	wake := hub.Wake(mergewindow.MergeWindowChannel)
 	journalChanged := hub.Wake("verdict_time_decided")
@@ -503,6 +516,21 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	if cold {
 		requireVerdictTimeStats(t, r, false)
+	}
+	if sentPrefix != nil {
+		select {
+		case sample := <-sentPrefix:
+			const allPairs = verdictTimePRCount * (verdictTimePRCount - 1) / 2
+			if sample[0] != allPairs || sample[1] != allPairs {
+				t.Fatalf("cold verdict requested and sent %d and %d questions, want %d each", sample[0], sample[1], allPairs)
+			}
+			t.Logf("cold verdict sent prefix: needed=%d sent=%d accounted=%d searches=%d", sample[0], sample[1], sample[2], sample[3])
+			if sample[2] != allPairs || sample[3] <= 0 || sample[3] > verdictTimePRCount {
+				t.Errorf("cold verdict accounted for %d out of %d sent questions in %d subject searches", sample[2], allPairs, sample[3])
+			}
+		default:
+			t.Fatal("the cold verdict did not record a completed all-pairs request")
+		}
 	}
 }
 
