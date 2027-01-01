@@ -257,12 +257,15 @@ function usePlanChart(issueKey: string, artifact: Artifact | undefined): PlanCha
   const timeline = useQuery(issueTimelineQuery(issueKey));
   const issue = client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey);
   const own = useMemo(() => ownDocumentRefs(issue, artifact), [artifact, issue]);
-  const shown = timeline.data === undefined ? timeline.isError : showsWork(timeline.data, own);
+  // A failed read with no data is pending again while it is read anew. Were the chart to go then,
+  // its own read would mount again, read again and fail again, without end.
+  const failed = timeline.data === undefined && (timeline.isError || timeline.errorUpdateCount > 0);
+  const shown = timeline.data === undefined ? failed : showsWork(timeline.data, own);
   const [drawn, setDrawn] = useState(false);
   const box = useCallback((element: HTMLDivElement | null) => {
     if (element !== null) setDrawn(true);
   }, []);
-  const pending = shown ? !drawn : timeline.data === undefined && !timeline.isError;
+  const pending = shown ? !drawn : timeline.data === undefined && !failed;
   return { box, pending, shown };
 }
 

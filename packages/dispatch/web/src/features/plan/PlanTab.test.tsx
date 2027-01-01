@@ -100,7 +100,7 @@ const blocks: ArtifactBlock[] = [
 interface TabOptions {
   readonly children?: ReactNode;
   readonly onOpenStep?: (stepId: string) => void;
-  readonly timeline?: IssueTimeline | Promise<IssueTimeline>;
+  readonly timeline?: IssueTimeline | Promise<IssueTimeline> | (() => Promise<IssueTimeline>);
 }
 
 function renderTab(
@@ -125,7 +125,7 @@ function renderTab(
     })),
   }));
   const getIssueTimeline = spyOn(api, "getIssueTimeline").mockImplementation(() =>
-    Promise.resolve(timeline)
+    typeof timeline === "function" ? timeline() : Promise.resolve(timeline)
   );
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1168,4 +1168,23 @@ test("a task address lands on its card again once the chart above it has drawn",
     scroll.mockRestore();
     listSteps.mockRestore();
   }
+});
+
+test("a failed timeline read shows Retry and stops reading the timeline", async () => {
+  const unavailable = () =>
+    new Promise<IssueTimeline>((_, reject) => {
+      setTimeout(() => reject(new ApiError(503, { error: "timeline unavailable" })), 0);
+    });
+  const { getIssueTimeline } = renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+    timeline: unavailable,
+  });
+  expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
+  const reads = async (): Promise<number> => {
+    await act(() => new Promise((settled) => setTimeout(settled, 50)));
+    return getIssueTimeline.mock.calls.length;
+  };
+  const first = await reads();
+  // The chart's own read mounts after the failure and reads once more.
+  expect(first).toBeLessThanOrEqual(2);
+  expect(await reads()).toBe(first);
 });
