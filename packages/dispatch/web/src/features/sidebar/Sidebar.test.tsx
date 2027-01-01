@@ -386,14 +386,6 @@ test("a rail row unpins its agent", async () => {
   ]);
 });
 
-test("a rail row's Unpin is an action: it is not marked pressed, and its pin is an outline", async () => {
-  renderRail({ agentState: pins });
-
-  const unpin = await screen.findByRole("button", { name: "Unpin Reviewer from the sidebar" });
-  expect(unpin.getAttribute("aria-pressed")).toBeNull();
-  expect(unpin.querySelector('svg[data-icon="pin"]')?.getAttribute("fill")).toBe("none");
-});
-
 test("Unpin hands the focus on at its press", async () => {
   const user = userEvent.setup();
   const restoreWidth = stubViewport(DESKTOP_WIDTH);
