@@ -226,7 +226,7 @@ So find these readers before you roll out a server build with the rule.
 | The line begins with | Meaning |
 | --- | --- |
 | `found, now:` | A store takes the subject now. |
-| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: the notification stream or a store of `envoy-infra topology list --json --set one`. |
+| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: a store of `envoy-infra topology list --json --set one --webhook-intake`, or the notification stream on a hub that has one. |
 
 Each line gives the account, the store, the subject, the reader, the stream that it reads and a server that knows it.
 A reader's name and its subject can hold the name of a project or a session, so keep the output out of public places.
@@ -246,8 +246,10 @@ It exits 0 when every server answered, also when it found readers.
 It exits 1 when the reading is not complete, names the reason and says nothing of the readers.
 Then correct the cause and run it again:
 
-- A server did not answer.
+- A server did not answer within 30 seconds, or answered with an error or with more than 64 MiB.
+- A server was not ready: it still starts, it ends, JetStream has no leader, or the server is behind its leader.
 - The cluster has more JetStream servers than `--server` names.
+  JetStream counts a server that has gone for good until `nats server cluster peer-remove <server>` takes it out.
 - Two names lead to one server.
 - JetStream is off on a server, or its answer has no accounts, streams, consumers or configuration.
 
@@ -259,7 +261,6 @@ It exits 2 for a flag that it cannot use.
   The command always asks for them.
   A program that gives its own answers to `natscensus.FindStoredReaders` must ask for them too: `direct-consumers=true` at `/jsz`, or `direct_consumer` in the request to the system account.
 - The reading is of one moment.
-  A server that still loads its stores reports only a part of them, so run the command when each server's `/healthz` is good.
 - On a hub with an account layout, a store that moves to another account is compared only where it is now.
   A store that no account has yet is compared in every account.
 

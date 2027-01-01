@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
 			"search_id its answer carried, if it answered), searched_at, source, the caller recorded for the search " +
 			"(caller_kind and caller_id; a broker token keeps its writer even when its access line names " +
-			"its proved session), its client (the User-Agent, and for an answerer search the asking " +
+			"its proved session, and the caller of a Legion daemon's own token is its session), its client (the User-Agent, and for an answerer search the asking " +
 			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
 			"words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, " +
 			"page_limit and page_offset, total " +

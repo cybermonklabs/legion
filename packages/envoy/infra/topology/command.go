@@ -54,7 +54,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   Beside those readers, apply and check act only on the selected rows.
   list prints the selected rows as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
-    more for Raft; an unbounded bucket adds nothing), each store's name, kind, owner, byte and
+    more for Raft; an unbounded bucket adds nothing), each store's name, kind, byte and
     message limits, age, copies, durables and subjects, and readers: for each stream the table does
     not declare and on which apply makes readers, its name and their durables.
   --webhook-intake includes KV_envoy_webhook_handled, the bucket for the webhook repeat guard.
