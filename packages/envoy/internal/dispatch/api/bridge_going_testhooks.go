@@ -46,8 +46,6 @@ func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused 
 	return &goingRunRefused{key: f.Key, login: f.Login}
 }
 
-func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
-
 func ServerAgentReadsForTest(v *server) *http.Handler { return &v.AgentReads }
 
 var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn

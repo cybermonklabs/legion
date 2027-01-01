@@ -32,8 +32,6 @@ func AnswerHoldingsVersionDocumentsForTest(v *answerHoldings) []string { return 
 
 func AnswerHoldingsVersionNumbersForTest(v *answerHoldings) []int64 { return v.versionNumbers }
 
-var AtCallStepForTest = atCallStep
-
 type AskKitFieldsForTest struct {
 	Server *server
 }
@@ -46,12 +44,6 @@ var BoundedTransactionForTest = core.BoundedTransaction
 
 type CallerWriterForTest = callerWriter
 
-var CliBindingStepsForTest = cliBindingSteps
-
-var CommandCallOfForTest = commandCallOf
-
-var CommandCallTextForTest = (*commandCall).text
-
 var CompressAnswersForTest = compressAnswers
 
 type CompressingWriterForTest = compressingWriter
@@ -59,10 +51,6 @@ type CompressingWriterForTest = compressingWriter
 var DecodeDelegatedBodyForTest = decodeDelegatedBody
 
 const SignInCommitAgeForTest = signInCommitAge
-
-var DeniedStepForTest = deniedStep
-
-var DispatchLinkForTest = dispatchLink
 
 type DrainedBodyFieldsForTest struct {
 	Ended bool
@@ -93,13 +81,7 @@ const InvocationStateInFlightForTest = invocationStateInFlight
 
 const InvocationStateRecoveredForTest = invocationStateRecovered
 
-func LayerJudgementAtCallForTest(v *layerJudgement) *core.RuleAtCall { return v.atCall }
-
 func LayerJudgementMarkedForTest(v *layerJudgement) context.Context { return v.marked }
-
-func LayerJudgementUnreadInHandlerForTest(v *layerJudgement) bool { return v.unreadInHandler }
-
-func LayerJudgementUnreadableForTest(v *layerJudgement) bool { return v.unreadable }
 
 var LiveSocketPathForTest = liveSocketPath
 
@@ -127,17 +109,11 @@ var OpenAPIDocumentForForTest = openAPIDocumentFor
 
 var PathObjectOfForTest = pathObjectOf
 
-func PlannedStepValuesForTest(v *plannedStep) core.StepPath { return v.values }
-
 func QueryKeyUnknownErrorDeclaredForTest(v *queryKeyUnknownError) []string { return v.declared }
 
 type QueryKeyUnknownErrorForTest = queryKeyUnknownError
 
 func QueryKeyUnknownErrorKeyForTest(v *queryKeyUnknownError) string { return v.key }
-
-const ReasonInputRefusedForTest = reasonInputRefused
-
-const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 
 type RequestPartForTest = core.RequestPart
 
@@ -316,16 +292,8 @@ func TestHookRoutesForTest(s *server, hook core.RouteDecl) []core.ApiRoute {
 
 type TypedWriterForTest = typedWriter
 
-var UnreadableTargetStepForTest = unreadableTargetStep
-
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
 
 var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
-
-const VerdictAllowedForTest = verdictAllowed
-
-const VerdictAtCallForTest = verdictAtCall
-
-const VerdictDeniedForTest = verdictDenied

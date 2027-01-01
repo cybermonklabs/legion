@@ -137,20 +137,14 @@ func (s *Server) planStatusChangeUnderLocks(
 	if err := LockIssueWriteOwners(ctx, tx, held); err != nil {
 		return StatusChangePlan{}, nil, err
 	}
-	return s.PlanStatusChangeOn(ctx, tx, key, change, writer, held, resumed, nil)
-}
-
-func (s *Server) PlanStatusChangeOn(
-	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, held []string, resumed *core.StatusChangeRecovery, readViewer *model.Viewer,
-) (StatusChangePlan, *core.StatusChangeRead, error) {
-	named, err := s.LoadStatusChangeIssue(ctx, q, key, change, writer, resumed)
+	named, err := s.LoadStatusChangeIssue(ctx, tx, key, change, writer, resumed)
 	if err != nil {
 		return StatusChangePlan{}, nil, err
 	}
 	if named.ClosedAt != nil && change.Status == "done" && !resumed.Holds(key) {
 		return StatusChangePlan{}, nil, core.Errorf(apicode.IssueClosed, "issue is closed")
 	}
-	again, err := core.ReadStatusChange(ctx, q, key, change)
+	again, err := core.ReadStatusChange(ctx, tx, key, change)
 	if err != nil {
 		return StatusChangePlan{}, nil, err
 	}
@@ -158,18 +152,11 @@ func (s *Server) PlanStatusChangeOn(
 	if !locksHeld(held, steps) {
 		return StatusChangePlan{}, &again, nil
 	}
-	steps, writes, err := VisibleStatusChangeSteps(ctx, q, writer, again, steps)
+	steps, writes, err := VisibleStatusChangeSteps(ctx, tx, writer, again, steps)
 	if err != nil {
 		return StatusChangePlan{}, nil, err
 	}
-	if readViewer != nil && !access.SeesEveryRow(*readViewer) {
-		for _, step := range steps {
-			if step.Key != key && !readViewer.Reads(step.Project) {
-				return StatusChangePlan{}, nil, core.ErrStepTargetUnreadable
-			}
-		}
-	}
-	plan, err := s.JudgeStatusChangePlan(ctx, q, named, change, writer, steps, writes, resumed)
+	plan, err := s.JudgeStatusChangePlan(ctx, tx, named, change, writer, steps, writes, resumed)
 	return plan, nil, err
 }
 

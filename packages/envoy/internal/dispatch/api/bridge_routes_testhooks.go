@@ -149,9 +149,13 @@ var ServerJudgeCallerRuleForTest = (*server).judgeCallerRule
 
 var ServerJudgeCallerRuleLateForTest = (*server).judgeCallerRuleLate
 
-var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
+func NewRouteCallForTest(route *core.ApiRoute, path string, values core.StepPath, body []byte) *routeCall {
+	return &routeCall{route: route, path: path, values: values, body: body}
+}
 
-var ServerJudgeRulesForTest = (*server).judgeRules
+var ServerLayersAdmitForTest = (*server).layersAdmit
+
+var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 

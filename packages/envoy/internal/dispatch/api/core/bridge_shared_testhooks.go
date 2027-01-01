@@ -241,8 +241,6 @@ const CallerUnscopedForTest = CallerUnscopedForAPI
 
 const CallerWorkflowWaitSessionForTest = CallerWorkflowWaitSessionForAPI
 
-type CapabilityStepAnswerForTest = CapabilityStepAnswer
-
 type CheckStateHeadFieldsForTest struct {
 	Checks       []displaymodel.CheckBlock
 	CiMap        cichecks.Map
@@ -642,10 +640,6 @@ type KeyedAnswerFieldsForTest struct {
 	W       http.ResponseWriter
 }
 
-func JudgedRouteJudgeOfForTest(v judgedRoute) CapabilityJudge { return v.Judge }
-
-var JudgedRoutesForTest = JudgedRoutes
-
 const KeyedAnswerKeptForTest = KeyedAnswerKept
 
 var KeyedBodyCloseForTest = (*KeyedBody).Close
@@ -793,8 +787,6 @@ type MountFieldsForTest struct {
 	Version ApiVersion
 }
 
-func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
-
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
 
 var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
@@ -908,7 +900,7 @@ func NewRuleCallerForTest(f RuleCallerFieldsForTest) *RuleCaller {
 }
 
 func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
-	return &RuleStep{Body: f.Body, Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
+	return &RuleStep{Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
@@ -1263,8 +1255,6 @@ type RouteScopeSetForTest = RouteScopeSet
 
 type RouteShapeForTest = RouteShape
 
-type RuleAtCallForTest = RuleAtCall
-
 func RuleCallerCredentialForTest(v *RuleCaller) *model.Credential { return v.Credential }
 
 type RuleCallerFieldsForTest struct {
@@ -1542,10 +1532,6 @@ type SpecScopeFieldsForTest struct {
 	Root  *string
 	Scope string
 }
-
-func StandInIdForTest(v *StandIn) string { return v.Id }
-
-func StandInNamesForTest(v *StandIn) *NamedTarget { return v.Names }
 
 type StateTargetFieldsForTest struct {
 	Address string

@@ -185,14 +185,14 @@ func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (b
 	if caller, err = caller.WithViewer(ctx, tx); err != nil {
 		return false, false, err
 	}
-	step := plannedStep{
+	call := routeCall{
 		route:  routeMountedAt(s.CapabilityRoutes, http.MethodPost, "/api/v2/issues/{key}/node-operations"),
 		path:   "/api/v2/issues/" + url.PathEscape(key) + "/node-operations",
 		values: core.StepPath{"key": key},
 		body:   conversationSettle,
 	}
-	verdict, err := s.judgeStep(ctx, tx, r, caller, step, judgesNoRuleOfItsOwn)
-	if err != nil || verdict.Verdict != verdictAllowed {
+	admitted, err := s.layersAdmit(ctx, tx, r, caller, call, routeLayerTable())
+	if err != nil || !admitted {
 		return false, false, err
 	}
 	return true, graphstore.MaySettleConversationNode(caller.Actor), nil

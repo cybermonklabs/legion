@@ -45,8 +45,6 @@ import (
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var AllowedStepForTest = allowedStep
-
 type AskRewriteRunForTest = askRewriteRun
 
 const AuthSecondsMetricForTest = authSecondsMetric
@@ -60,10 +58,6 @@ var CallerHeaderValueForTest = callerHeaderValue
 var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
-
-type CapabilityCheckAnswerForTest = capabilityCheckAnswer
-
-func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
 
 type CommentRelayFieldsForTest struct {
 	Actor   model.Actor
@@ -102,8 +96,6 @@ func GateReaderSForTest(v *apidelivery.GateReader) *server {
 	}(v.S)
 }
 
-var GoingStepsForTest = goingSteps
-
 func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
 
 type HandlerRefusalFieldsForTest struct {
@@ -127,8 +119,6 @@ type HubClockOfFieldsForTest struct {
 const KeyedBodyInMemoryForTest = keyedBodyInMemory
 
 type LayerJudgementForTest = layerJudgement
-
-func LayerJudgementInputRefusalForTest(v *layerJudgement) error { return v.inputRefusal }
 
 func LayerJudgementRefusalForTest(v *layerJudgement) error { return v.refusal }
 
@@ -179,10 +169,6 @@ func NewMessageRelayForTest(f MessageRelayFieldsForTest) *conversations.MessageR
 	return &conversations.MessageRelay{Actor: f.Actor, Intent: f.Intent, Message: f.Message, S: f.S.Server}
 }
 
-func NewPlannedStepForTest(f PlannedStepFieldsForTest) *plannedStep {
-	return &plannedStep{body: f.Body, path: f.Path, route: f.Route, values: f.Values}
-}
-
 func NewServerForTest(f core.ServerFieldsForTest) *server {
 	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerQuestionsState: core.ServerQuestionsState{QuestionMapSeal: f.ServerQuestionsState.QuestionMapSeal}, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
 }
@@ -195,22 +181,12 @@ var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
 
-func PlannedStepBodyForTest(v *plannedStep) *[]byte { return &v.body }
-
-func PlannedStepCallForTest(v *plannedStep) *commandCall { return &v.call }
-
 type PlannedStepFieldsForTest struct {
 	Body   []byte
 	Path   string
 	Route  *core.ApiRoute
 	Values core.StepPath
 }
-
-type PlannedStepForTest = plannedStep
-
-func PlannedStepPathForTest(v *plannedStep) *string { return &v.path }
-
-func PlannedStepRouteForTest(v *plannedStep) *core.ApiRoute { return v.route }
 
 var ReadClassRefusalsForTest = readClassRefusals
 
@@ -407,8 +383,6 @@ func ServerInboxStatementBoundForTest(v *server) *time.Duration { return &v.Inbo
 func ServerIssueMapWalkLimitForTest(v *server) *int { return &v.IssueMapWalkLimit }
 
 var ServerJudgeLimitedTokenForTest = (*server).judgeLimitedToken
-
-var ServerJudgeStepForTest = (*server).judgeStep
 
 var ServerKeepGoingReviewForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveTime.Duration, arg2 string, arg3 apiMoveModel.Actor, arg4 apiMoveCore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
@@ -612,8 +586,6 @@ var ServerWriteHandlerErrorForTest = (*server).WriteHandlerError
 
 var ServerWriteNeedsASignedInPersonForTest = (*server).writeNeedsASignedInPerson
 
-var StepAnswerOfForTest = stepAnswerOf
-
 const StoredProblemRepresentationForTest = storedProblemRepresentation
 
 const SuggestionOutcomePageForTest = suggestionOutcomePage
@@ -657,7 +629,5 @@ var WithDecodedV2ForTest = withDecodedV2
 var WithMountForTest = withMount
 
 var WithMountedRouteForTest = withMountedRoute
-
-var WithStepActorForTest = withStepActor
 
 var WriteRequestFieldsForTest = writeRequestFields

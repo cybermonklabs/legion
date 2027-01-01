@@ -6,25 +6,67 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"reflect"
+	"slices"
+	"strings"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 type layerJudge func(s *server, ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error)
 
+// layerJudgement is what one layer answers a call before it is made. undecided says that only the
+// call itself finds the answer, or that a row the call names is missing or unreadable to its caller.
 type layerJudgement struct {
-	refusal         error
-	inputRefusal    error
-	unreadable      bool
-	unreadInHandler bool
-	atCall          *core.RuleAtCall
-	marked          context.Context
+	refusal   error
+	undecided bool
+	marked    context.Context
+}
+
+type routeCall struct {
+	route  *core.ApiRoute
+	path   string
+	values core.StepPath
+	body   []byte
+}
+
+func routeMountedAt(routes []core.ApiRoute, method, pattern string) *core.ApiRoute {
+	for index := range routes {
+		if routes[index].Method == method && routes[index].Pattern == pattern {
+			return &routes[index]
+		}
+	}
+	panic("api: no mounted route " + method + " " + pattern)
+}
+
+// layersAdmit says whether every layer in front of the handler of call lets caller through. It
+// writes nothing and does not run the handler.
+func (s *server) layersAdmit(ctx context.Context, q core.Queryer, r *http.Request, caller core.RuleCaller, call routeCall, layers []routeLayer) (bool, error) {
+	step := &core.RuleStep{Route: call.route, Path: call.values, SentPath: call.path}
+	for _, layer := range slices.Backward(layers) {
+		if !layer.applies(*call.route) {
+			continue
+		}
+		judged, err := layer.judge(s, ctx, q, caller, step, call.body)
+		switch {
+		case err != nil:
+			return false, err
+		case judged.refusal != nil:
+			if s.handlerRefusalOf(r, judged.refusal).status >= http.StatusInternalServerError {
+				return false, judged.refusal
+			}
+			return false, nil
+		case judged.undecided:
+			return false, nil
+		case judged.marked != nil:
+			ctx = judged.marked
+		}
+	}
+	return true, nil
 }
 
 func routeUsesControllerRule(route core.ApiRoute) bool {
@@ -35,20 +77,9 @@ func (*server) judgesNothing(context.Context, core.Queryer, core.RuleCaller, *co
 	return layerJudgement{}, nil
 }
 
-func (s *server) judgeBodyDrain(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {
+func (s *server) judgeBodyDrain(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {
 	if limit, tooLarge := s.bodyBoundOf(step.Route); int64(len(body)) > limit {
-		judged, err := s.judgeLimitedToken(ctx, q, caller, step, body)
-		if err != nil {
-			return layerJudgement{}, err
-		}
-		var refusal *apicode.Refused
-		if errors.As(judged.refusal, &refusal) {
-			_, status, _, _ := apirefusal.RenderCode(step.Route.RefusalFormForAPI(), refusal.Code, refusal.StatusOverride)
-			if bodyBoundKeepsStatus(status) {
-				return judged, nil
-			}
-		}
-		return layerJudgement{inputRefusal: tooLarge}, nil
+		return layerJudgement{refusal: tooLarge}, nil
 	}
 	return layerJudgement{}, nil
 }
@@ -78,7 +109,7 @@ func (s *server) judgeCallerRule(_ context.Context, _ core.Queryer, caller core.
 	case core.CallerIssueCreatorForAPI:
 		refusal = core.IssueCreateScopeRefusal(core.IssueCreateNeitherScopeText)
 	default:
-		return layerJudgement{}, fmt.Errorf("the capability check judges no caller rule %s, which %s %s states", callerKindName(rule.Kind), step.Route.Method, step.Route.Pattern)
+		return layerJudgement{}, fmt.Errorf("no layer judges the caller rule %s, which %s %s states", callerKindName(rule.Kind), step.Route.Method, step.Route.Pattern)
 	}
 	if !core.CallerKindFactsOf(rule.Kind).Refuses(s.Server, nil, caller.Actor, caller.Human) {
 		return layerJudgement{}, nil
@@ -99,20 +130,11 @@ func (*server) judgeCallerRuleLate(ctx context.Context, q core.Queryer, caller c
 }
 
 func (s *server) judgeIDPrefixes(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
-	if err := s.findNamedTargets(ctx, q, caller.Viewer, step); err != nil {
-		return layerJudgement{}, err
-	}
 	readable, err := s.resolveStepPrefixes(ctx, q, caller, step)
-	var shared *refs.ErrPrefixAmbiguous
-	if errors.As(err, &shared) && step.Route.IDs.Kind == "ask" {
-		step.LeavePath(inputNotResolvedStep("ask",
-			"more than one ask has an id that starts so, and the command looks among the open asks of the session it runs in alone: give the ask's whole id"))
-		return layerJudgement{}, errStepReadsStandIn
-	}
 	if err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
-	return layerJudgement{unreadable: !readable}, nil
+	return layerJudgement{undecided: !readable}, nil
 }
 
 func (s *server) judgeSignIn(_ context.Context, _ core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
@@ -123,6 +145,33 @@ func (s *server) judgeSignIn(_ context.Context, _ core.Queryer, caller core.Rule
 		return layerJudgement{}, nil
 	}
 	return layerJudgement{refusal: core.SignInRefusal(caller.Actor, caller.Broker)}, nil
+}
+
+func (s *server) judgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
+	route := *step.Route
+	if !apiaccess.SightHoldsNoRow(route.Sight) {
+		ctx = core.WithHeldViewer(ctx, caller.Viewer)
+	}
+	if !apiaccess.HoldsEveryCaller(route) && caller.Project.Tied() {
+		apiaccess.HoldListedProject(ctx, caller.Actor.Credential, caller.Viewer, caller.Project.Key())
+		return layerJudgement{marked: ctx}, nil
+	}
+	if route.IDs != nil && route.IDs.Kind == "comment" {
+		if err := s.OwnerlessRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
+			return layerJudgement{refusal: err}, nil
+		}
+	}
+	if err := sightClassRefusal(route, caller.Viewer); err != nil {
+		return layerJudgement{refusal: err}, nil
+	}
+	if !sightReadsPathRow(route.Sight) || (&apiaccess.Server{Server: s.Server}).HeldByTheHiddenTargetCheck(route) || apiaccess.BrowserRefusedLater(route, caller.Human) {
+		return layerJudgement{marked: ctx}, nil
+	}
+	if (&apiaccess.Server{Server: s.Server}).SightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
+		return layerJudgement{marked: ctx}, nil
+	}
+	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Actor, caller.Viewer)
+	return layerJudgement{marked: ctx, undecided: refusal != nil}, err
 }
 
 func (s *server) judgeProjectScope(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
@@ -147,13 +196,12 @@ func (s *server) judgeDelegatedWrite(ctx context.Context, q core.Queryer, caller
 	decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.Project.Key(), caller.Actor.ID, route, step.Path, body)
 	switch {
 	case decodeErr != nil:
-		return layerJudgement{inputRefusal: decodeErr}, nil
+		return layerJudgement{refusal: decodeErr}, nil
 	case err != nil:
 		step.Decoded = decoded
 		return layerJudgement{refusal: err}, nil
 	case delivery != nil:
-		return layerJudgement{atCall: core.RuleAtCallOf(apicode.DelegationOnlyToken,
-			"the delivery names another session, and only the Envoy listener says whether this subject holds the message's role or replaced that session")}, nil
+		return layerJudgement{undecided: true}, nil
 	}
 	step.Decoded = decoded
 	return layerJudgement{}, nil
@@ -168,7 +216,7 @@ func (*server) judgeV2Body(_ context.Context, _ core.Queryer, _ core.RuleCaller,
 	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
 		decoded, err := mustV2Decoder(*step.Route).decodeBody(step.Path, body)
 		if err != nil {
-			return layerJudgement{inputRefusal: err}, nil
+			return layerJudgement{refusal: err}, nil
 		}
 		step.Decoded = decoded
 	}
@@ -214,7 +262,7 @@ func (s *server) judgeClosedOwner(ctx context.Context, q core.Queryer, caller co
 	if err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
-	return layerJudgement{unreadable: !readable}, nil
+	return layerJudgement{undecided: !readable}, nil
 }
 
 // judgeApproveOnlyAskAnswer judges a call with no Idempotency-Key as one with it: the handler then
@@ -225,7 +273,7 @@ func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, 
 	}
 	found, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathAskForAPI, step.Path, caller.Viewer)
 	if err != nil || !found || !sees {
-		return layerJudgement{unreadable: true}, err
+		return layerJudgement{undecided: true}, err
 	}
 	kind, err := askKind(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
@@ -238,46 +286,84 @@ func (*server) judgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCalle
 	if step.Route.Body.Kind != core.BodyUploadForAPI {
 		return layerJudgement{}, nil
 	}
-	if step.File {
-		decoded, err := decodeFileUpload(step.Route, body)
-		step.Decoded = decoded
-		return layerJudgement{inputRefusal: err}, nil
-	}
 	decoded, err := mustV2Decoder(*step.Route).decodeBody(step.Path, body)
 	if err != nil {
-		return layerJudgement{inputRefusal: err}, nil
+		return layerJudgement{refusal: err}, nil
 	}
 	step.Decoded = decoded
 	return layerJudgement{}, nil
 }
 
-// decodeFileUpload reads the members of a step whose call sends them as the fields of a multipart
-// form, beside its file.
-func decodeFileUpload(route *core.ApiRoute, data []byte) (*core.V2Request, error) {
-	decoded := &core.V2Request{BodyRead: true}
-	if err := json.Unmarshal(data, &decoded.Members); err != nil {
-		return nil, fmt.Errorf("read the members of an upload: %w", err)
-	}
-	fields := make(map[string][]string, len(decoded.Members))
-	for name, value := range decoded.Members {
-		text := string(value)
-		_ = json.Unmarshal(value, &text)
-		fields[name] = []string{text}
-	}
-	var err error
-	decoded.Body, err = decodeUploadForm(reflect.TypeOf(route.Body.Type), fields)
-	return decoded, err
+func (s *server) judgeStepTargets(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
+	readable, err := s.stepTargetsReadable(ctx, q, caller, step)
+	return layerJudgement{undecided: !readable}, err
 }
 
-func (s *server) judgeStepTargets(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
-	if core.JudgedRoutes[step.Route.Method+" "+step.Route.Pattern].ReadsTargets {
-		return layerJudgement{}, nil
+func (s *server) stepTargetsReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (bool, error) {
+	segments := strings.Split(step.Route.Pattern, "/")
+	for index := 1; index < len(segments); index++ {
+		of := pathObjectOf(segments[index-1], segments[index])
+		if of == core.ProjectPathNoneForAPI || of == core.ProjectPathSessionForAPI && step.Route.ProjectOf != core.ProjectPathSessionForAPI {
+			continue
+		}
+		found, sees, err := core.ReadCallerRow(ctx, q, of, step.Path, caller.Viewer)
+		if err != nil || !found || !sees {
+			return false, err
+		}
+		held, err := s.stepTargetHeld(ctx, q, of, step.Path.PathValue(strings.Trim(segments[index], "{}")))
+		if err != nil || !held {
+			return false, err
+		}
 	}
-	read, err := s.readStepTargets(ctx, q, caller, *step)
-	if err != nil {
-		return layerJudgement{}, err
+	return bodyProjectReadable(ctx, q, caller, step)
+}
+
+func bodyProjectReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (bool, error) {
+	if step.Route.Scope != core.ScopeProjectInBodyForAPI || step.Decoded == nil {
+		return true, nil
 	}
-	return layerJudgement{unreadable: read == core.TargetUnread, unreadInHandler: read == core.TargetUnreadInHandler}, nil
+	var body struct {
+		Project string `json:"project"`
+	}
+	if json.Unmarshal(step.Decoded.Raw, &body) != nil {
+		return true, nil
+	}
+	project := strings.TrimSpace(body.Project)
+	if project == "" {
+		return true, nil
+	}
+	found, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathProjectForAPI, core.StepPath{"key": project}, caller.Viewer)
+	return found && sees, err
+}
+
+func (s *server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.ProjectPathForAPI, value string) (bool, error) {
+	switch of {
+	case core.ProjectPathIssueForAPI:
+		return core.IssueHeld(ctx, q, value)
+	case core.ProjectPathProjectForAPI:
+		_, err := s.LoadProject(ctx, q, value)
+		return heldUnlessNotFound(err)
+	case core.ProjectPathArtifactForAPI:
+		_, err := core.LoadArtifactRowByID(ctx, q, value)
+		return heldUnlessNotFound(err)
+	case core.ProjectPathAskForAPI:
+		return s.AskReads().In(q).Held(ctx, value)
+	case core.ProjectPathCommentForAPI:
+		return core.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
+	case core.ProjectPathMessageForAPI:
+		return core.HeldV2(ctx, q, value, "message", core.MessageHeldSQL)
+	case core.ProjectPathResultForAPI:
+		return core.HeldV2(ctx, q, value, "check result", resultHeldSQL)
+	}
+	return true, nil
+}
+
+func heldUnlessNotFound(err error) (bool, error) {
+	var refusal *apicode.Refused
+	if errors.As(err, &refusal) && refusal.Code.Status() == http.StatusNotFound {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *server) judgeSeenTarget(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {

@@ -19,7 +19,7 @@ func asOfMemberReadsRows(name string) bool {
 
 func callerIntrospectionRoutes(name string) bool {
 	switch name {
-	case "GET " + OpenAPIV2Path, "POST /api/v2/me/capability-checks", "GET /api/v2/me/invocations/{id}":
+	case "GET " + OpenAPIV2Path, "GET /api/v2/me/invocations/{id}":
 		return true
 	}
 	return false

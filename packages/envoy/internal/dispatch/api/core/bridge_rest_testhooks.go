@@ -28,8 +28,6 @@ var ChooseGoingRouteForTest = ChooseGoingRoute
 
 type CliBindingForTest = CliBinding
 
-var CommandUUIDForTest = CommandUUID
-
 var CommentThreadPageQueryForTest = commentThreadPageQuery
 
 func CommitUnknownErrorErrForTest(v *CommitUnknownError) error { return v.Err }
@@ -71,10 +69,6 @@ func HeadCIRecordsReadErrForTest(v *HeadCIRecords) error { return v.ReadErr }
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var IsUniqueViolationForTest = IsUniqueViolation
-
-type JudgedRouteForTest = judgedRoute
-
-func JudgedRouteJudgeForTest(v *judgedRoute) CapabilityJudge { return v.Judge }
 
 var LensAddressForTest = LensAddress
 
@@ -125,8 +119,6 @@ func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenAppr
 }
 
 const NoRequirementsGapForTest = NoRequirementsGap
-
-var OneFileOfEachKindForTest = oneFileOfEachKind
 
 var OpenApprovalAsksAtCutStatementForTest = openApprovalAsksAtCutStatement
 
@@ -181,8 +173,6 @@ var RequestSessionForTest = RequestSession
 var ReviewerActorForTest = ReviewerActor
 
 var RouteRowPolicyForTest = RouteRow.policy
-
-var RuleAtCallOfForTest = RuleAtCallOf
 
 func RuleCallerViewerForTest(v *RuleCaller) model.Viewer { return v.Viewer }
 
