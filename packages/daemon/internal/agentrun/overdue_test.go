@@ -907,3 +907,103 @@ func TestAJobThatTheCancelEndedIsSaidBeforeTheNextPrompt(t *testing.T) {
 		})
 	}
 }
+
+type play func(r *rig, turn *agentruntest.Turn) agentruntest.Outcome
+
+func hungWorker(t *testing.T, plays ...play) *rig {
+	t.Helper()
+	r := limited(t, nil)
+	r.settings.Agent.Role = "implementer"
+	r.daemon.receipt = accepted
+	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		turn.Show()
+		if len(plays) == 0 {
+			return agentruntest.Outcome{}
+		}
+		now := plays[0]
+		plays = plays[1:]
+		return now(r, turn)
+	}
+	return r
+}
+
+func hangsInACall(_ *rig, turn *agentruntest.Turn) agentruntest.Outcome {
+	turn.Use("Bash", "make deploy", nil)
+	turn.Use("WebFetch", "the other page", nil)
+	return turn.Hold()
+}
+
+func startsAndHangs(r *rig, turn *agentruntest.Turn) agentruntest.Outcome {
+	r.startTask(firstLaunch)
+	return hangsInACall(r, turn)
+}
+
+func TestAWorkerIsAskedAboutItsTaskAfterTheTurnThatNamesTheCancelledCall(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := hungWorker(t, startsAndHangs)
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(2 * time.Hour)
+		wantReads(t, r.prompts(), "Do it.", words+workOn, asksReport)
+		wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)
+		wantSilent(t, r, firstLaunch)
+		for i, end := range r.daemon.ends() {
+			if (end.Overdue != nil) != (i == 0) || (end.Question != "") != (i == 1) || (end.Silent != nil) != (i == 2) {
+				t.Errorf("end %d is %+v, want the call in the first one, the question in the second one and the silence in the third one", i+1, end)
+			}
+		}
+		r.says("m2")
+		wantReads(t, r.prompts(), "Do it.", words+workOn, asksReport, "Do m2.")
+		wantSilent(t, r, firstLaunch, firstLaunch)
+	})
+}
+
+func TestAWorkerIsNotAskedAgainWhenTheTurnOfTheQuestionWasCancelled(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := hungWorker(t, func(r *rig, _ *agentruntest.Turn) agentruntest.Outcome {
+			r.startTask(firstLaunch)
+			return agentruntest.Outcome{}
+		}, hangsInACall)
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(2 * time.Hour)
+		wantReads(t, r.prompts(), "Do it.", asksReport, words+workOn)
+		wantReasons(t, r, launcherwire.EndReasonCompleted, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
+		wantSilent(t, r, firstLaunch)
+		if cancelled := r.daemon.ends()[1]; cancelled.Overdue == nil || cancelled.Silent != nil {
+			t.Errorf("the turn of the question ended with %+v, want the cancelled call and no word about silence", cancelled)
+		}
+		r.says("m2")
+		wantReads(t, r.prompts(), "Do it.", asksReport, words+workOn, "Do m2.")
+		wantSilent(t, r, firstLaunch, firstLaunch)
+	})
+}
+
+func TestAWorkerIsToldOnceToStartItsTaskAgainWhenTheLauncherDiedBeforeTheTurnThatNamesTheCancelledCall(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := hungWorker(t, startsAndHangs, func(r *rig, _ *agentruntest.Turn) agentruntest.Outcome {
+			r.startTask(firstLaunch)
+			r.save(report())
+			return agentruntest.Outcome{}
+		})
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		closeAdmission(t, r)
+		pass(2 * time.Hour)
+		wantReads(t, r.prompts(), "Do it.")
+		wantReasons(t, r, launcherwire.EndReasonInterrupted)
+		r.dies()
+		pass(time.Hour)
+		wantReads(t, r.prompts(), "Do it.", words+again)
+		r.says("m2")
+		wantReads(t, r.prompts(), "Do it.", words+again, "Do m2.")
+		if told := strings.Count(strings.Join(r.prompts(), "\n"), again); told != 1 {
+			t.Errorf("the worker is told %d times to start its task again, want once: %q", told, r.prompts())
+		}
+		wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)
+		wantSilent(t, r)
+	})
+}
