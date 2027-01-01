@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -332,7 +333,7 @@ func TestTheRowsThatWaitForABuildsOwnWorkAreNamedBeforeAnHourOfTheLoad(t *testin
 	}
 	mustExec(t, conn, `create table public.a_repair (completed_at timestamptz); insert into public.a_repair values (null), (now());
 		create table public.an_old_repair (note text); insert into public.an_old_repair values ('a planted word');
-		create table public.b_owed (id int); insert into public.b_owed values (1), (2);
+		create table public.b_owed (id int); insert into public.b_owed values (1), (2); create table public.an_empty_owed (id int);
 		create table public.c_block_state (owed_at timestamptz); insert into public.c_block_state values (null), (now()), (now()), (now())`)
 	if said, want := named(), []onesource.Waiting{{Table: "a_repair", Rows: 1}, {Table: "b_owed", Rows: 2}, {Table: "c_block_state", Rows: 3}}; !slices.Equal(said, want) {
 		t.Errorf("%+v wait; want %+v", said, want)
@@ -549,5 +550,24 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(err.Error()+out.String(), "planted") {
 			t.Errorf("%s: %v; want %q and no value of a file", c.name, err, c.says)
 		}
+	}
+}
+
+func TestTheCommandHandsItsInputsToTheRun(t *testing.T) {
+	t.Parallel()
+	got, err := onesource.OptionsOf("-dir", "x", "-half", "2", "-line", "i10253-1", "-warm", "10m", "-hour", "50m", "-skip-deletion", "-head", "fill", "-step-hours", "b=2",
+		"-judge-control-by-pages", "-every-limit-missed", "-first-counts", "-second-clone-by", "2027-01-15T00:00:00Z", "-faults-go-on", "-give-up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := onesource.Options{
+		Runs: [2]onesource.Word{"i10253-11", "i10253-12"}, Half: 2, LoadHours: 1, SkipDeletion: true, Head: onesource.Fill, JudgeByPages: true, NoLimits: true,
+		FirstCounts: true, SecondBy: time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC), FaultsGoOn: true, GiveUp: true, Beat: got.Beat,
+	}
+	if hours := got.Expected["b"]; hours != 2 || got.Beat <= 0 {
+		t.Errorf("step b takes %v hours, and the run shows each %s that it lives", hours, got.Beat)
+	}
+	if got.Expected = nil; !reflect.DeepEqual(got, want) {
+		t.Errorf("the run gets %+v; want %+v", got, want)
 	}
 }

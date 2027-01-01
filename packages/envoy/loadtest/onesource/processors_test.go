@@ -313,3 +313,20 @@ func TestTheProcessorsAreNotJudgedWithoutALogThatComesToTheEndOfPartTwo(t *testi
 		}
 	}
 }
+
+func TestTheWorkOfTheProcessesIsKnownOnlyWhereEachHourHasIt(t *testing.T) {
+	t.Parallel()
+	hour := func(seconds float64) onesource.Hour {
+		return onesource.Hour{Worked: &seconds, Fixed: &[2]float64{1000, 1000}}
+	}
+	if used, known := onesource.WorkedIn([]onesource.Hour{hour(3), hour(5), hour(4)}); !known || used.Seconds != 4 || used.Fixed != 4 {
+		t.Errorf("three hours give %+v, known %v; want the middle one", used, known)
+	}
+	for name, hours := range map[string][]onesource.Hour{
+		"no hour": nil, "one without the time": {hour(3), {Fixed: &[2]float64{1000, 1000}}, hour(4)}, "one without the calculation": {hour(3), {Worked: new(float64)}, hour(4)},
+	} {
+		if used, known := onesource.WorkedIn(hours); known {
+			t.Errorf("%s: the work is %+v", name, used)
+		}
+	}
+}

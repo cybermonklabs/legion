@@ -1,9 +1,12 @@
 package onesource_test
 
 import (
+	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
@@ -66,6 +69,50 @@ func TestTheShareOfErrorsMayBeATenthOverThatOfAnOriginalBuildThatMissesItsLimit(
 	}
 	if got := onesource.JudgeErrors(of(0), of(0)[:2]); len(got) != 1 || got[0].Pass {
 		t.Errorf("a run without a share of errors: %+v", got)
+	}
+	broken := of(0)
+	broken[1].Broken = "the load ended early"
+	if got := onesource.JudgeErrors(of(0), broken); len(got) != 1 || got[0].Pass {
+		t.Errorf("a broken run gives its share of errors: %+v", got)
+	}
+}
+
+func TestStoredHoursAreNoPassWithoutANumberAndKeepTheirOwnLimits(t *testing.T) {
+	t.Parallel()
+	log := onesource.NewLog(io.Discard, time.Now)
+	status := func(original, head []onesource.Hour, noLimits bool) onesource.Status {
+		var unmet onesource.Unmet
+		if err := onesource.JudgeStored(log, original, head, noLimits); err != nil && !errors.As(err, &unmet) {
+			t.Fatal(err)
+		}
+		return onesource.Status(unmet.Status)
+	}
+	wrong := hoursOf(200, 200, 200)
+	for i := range wrong {
+		wrong[i].Errors = []onesource.Number{{Name: "the share of answers 5xx of every route", Limit: 0.001, Value: 0.01}}
+	}
+	fine := hoursOf(200, 200, 200)
+	for i := range fine {
+		fine[i].Errors = []onesource.Number{{Name: "the share of answers 5xx of every route", Limit: 0.001}}
+	}
+	for name, c := range map[string]struct {
+		original, head []onesource.Hour
+		want           onesource.Status
+	}{
+		"each number keeps its limit":                {fine, fine, 0},
+		"the head gives more errors":                 {fine, wrong, onesource.PartFailed},
+		"no hour has a number":                       {make([]onesource.Hour, 3), make([]onesource.Hour, 3), onesource.NotJudged},
+		"the head has two hours":                     {fine, fine[:2], onesource.NotJudged},
+		"the original build has two hours":           {fine[:2], fine, onesource.NotJudged},
+		"the original has two, and the head is over": {hoursOf(200, 200), hoursOf(900, 900, 900), onesource.NotJudged},
+	} {
+		if got := status(c.original, c.head, false); got != c.want {
+			t.Errorf("%s: the status %d; want %d", name, got, c.want)
+		}
+	}
+	limit := fine[0].Numbers[0].Limit
+	if status(fine, fine, true); limit == 0 || fine[0].Numbers[0].Limit != limit {
+		t.Errorf("after a judging without limits the stored hour has the limit %v; want %v", fine[0].Numbers[0].Limit, limit)
 	}
 }
 

@@ -97,11 +97,8 @@ func (j *Judged) whole() error {
 			return Refuse("the judge gives the times of a family or a route and no share of its errors")
 		}
 	}
-	if !slices.ContainsFunc(j.Errors, func(one Number) bool { return one.Subject == everyRoute }) {
-		return Refuse("the judge gives no share of the errors of all routes")
-	}
 	if j.Sent == 0 {
-		return Refuse("the judge does not say how many requests the load sent")
+		return Refuse("the judge gives no share of the errors of all routes, or not of how many requests")
 	}
 	return nil
 }

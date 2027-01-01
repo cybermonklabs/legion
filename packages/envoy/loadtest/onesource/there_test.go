@@ -669,6 +669,7 @@ func TestTheFileThatRepairsRowsRunsWholeOrNotAtAll(t *testing.T) {
 		{"a block changes rows that no answer counts", "-- rows public.spoiled=1\ndo $$ begin delete from public.spoiled where id > 3; end $$", nil, 5, "other rows than"},
 		{"each statement succeeds", "-- rows public.spoiled=4 public.beside=3\nselect count(*) from public.spoiled; update public.spoiled set word = 'repaired' where id < 4; delete from public.spoiled where id = 5;", map[string]int64{"public.spoiled": 4, "public.beside": 3}, 1, ""},
 		{"a second run finds nothing to do", "-- rows public.spoiled=4 public.beside=3\nupdate public.spoiled set word = 'repaired' where id < 4 and word <> 'repaired'", map[string]int64{"public.spoiled": 0, "public.beside": 0}, 1, ""},
+		{"it finds nothing to do and a trigger fills its table all the same", "-- rows public.spoiled=4 public.beside=any\ninsert into public.beside values (1)", map[string]int64{"public.spoiled": 0, "public.beside": 1}, 1, ""},
 	} {
 		changed, err := c.Repair(ctx, one.file)
 		var left int
@@ -677,6 +678,9 @@ func TestTheFileThatRepairsRowsRunsWholeOrNotAtAll(t *testing.T) {
 		}
 		if !maps.Equal(changed, one.changed) || left != one.left || (err == nil) != (one.says == "") || err != nil && (strings.Contains(err.Error(), "planted") || !strings.Contains(err.Error(), one.says)) {
 			t.Errorf("%s: it changed %v, %v, and %d rows are as before; want %v, %q and %d", one.name, changed, err, left, one.changed, one.says, one.left)
+		}
+		if err != nil && !onesource.CanBeAnswered(err) {
+			t.Errorf("%s: no other file can repair the rows after %v", one.name, err)
 		}
 	}
 }

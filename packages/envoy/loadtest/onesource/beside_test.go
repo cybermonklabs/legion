@@ -71,7 +71,7 @@ func TestAnHourGivesTheTimesOfEachRequestThatFellDueInIt(t *testing.T) {
 	b.Paces = append(b.Paces, onesource.Pace{Name: "never", Every: 2 * time.Second, Limits: onesource.Limits{P95: 300, P99: 1000}, Ready: func(context.Context) (onesource.Timed, error) {
 		return nil, onesource.ErrLeftOut
 	}})
-	b.Journal = &journal
+	b.Journal, b.Passes = &journal, []string{pass}
 	marks := 0
 	b.Mark = func(context.Context) error { marks++; return nil }
 	synctest.Test(t, func(t *testing.T) {
@@ -93,6 +93,9 @@ func TestAnHourGivesTheTimesOfEachRequestThatFellDueInIt(t *testing.T) {
 		}
 		if slices.ContainsFunc(hour.Numbers, func(n onesource.Number) bool { return n.Subject == "never" }) || !slices.Equal(hour.Unread, []string{"p95 of never", "p99 of never"}) {
 			t.Errorf("a list that no request of the hour read has to stand among those without a number, and there are %q", hour.Unread)
+		}
+		if !slices.Equal(hour.Unshared, []string{pass}) || !strings.Contains(log.String(), "a background pass did not run in this hour") {
+			t.Errorf("the pass %s never ran, and named are %q", pass, hour.Unshared)
 		}
 		if marks != 2 || len(hour.Fives["p95 of even"]) != 2 {
 			t.Errorf("%d marks and %d records; want 2 of each, the last one with the minute that is left", marks, len(hour.Fives["p95 of even"]))
@@ -303,8 +306,12 @@ func TestTheTimeOfPostgresOwnProcessesHoldsThatOfOneThatHasEnded(t *testing.T) {
 			break
 		}
 	}
-	if ended := onesource.Worked(ctx, conn); ended == nil || *ended <= *began {
-		t.Errorf("the processes had used %v before a connection worked for %.2f s and ended, and %v after it", *began, took, ended)
+	var gone float64
+	if err := conn.QueryRow(ctx, `select (f[14]::float8 + f[15]::float8) / 100 from (select string_to_array(regexp_replace(pg_read_file('/proc/' || split_part(pg_read_file('postmaster.pid'), E'\n', 1) || '/stat'), '^.*\) ', ''), ' ') as f) x`).Scan(&gone); err != nil {
+		t.Fatal(err)
+	}
+	if ended := onesource.Worked(ctx, conn); ended == nil || *ended <= *began || *ended < gone {
+		t.Errorf("the processes had used %v before a connection worked for %.2f s and ended, and %v after it, of which %v by those that ended", *began, took, ended, gone)
 	}
 }
 

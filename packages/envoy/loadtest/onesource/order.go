@@ -685,8 +685,7 @@ func (r *run) step(ctx context.Context, n int, h *Half, letter Word, name string
 		if errors.Is(err, ErrNotPublic) {
 			return stop{err, true}
 		}
-		var not notBegun
-		if errors.As(err, &end) || errors.As(err, &not) {
+		if errors.As(err, &end) {
 			return err
 		}
 		if gone := r.rig.Stands(ctx, n); errors.Is(gone, ErrGone) {

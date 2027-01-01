@@ -234,7 +234,7 @@ func limited(log *Log, hours []Hour, no bool) []Hour {
 func JudgeStored(log *Log, original, head []Hour, noLimits bool) error {
 	verdicts := append(JudgeRuns(limited(log, original, noLimits), limited(log, head, noLimits)), JudgeErrors(original, head)...)
 	log.verdicts(verdicts)
-	whole := len(original) == countedRuns && len(head) == countedRuns
+	whole := len(original) == countedRuns && len(head) == countedRuns && len(judged(verdicts)) > 0
 	log.Say("the stored hours are judged", Yes("pass", whole && passed(verdicts)), Count("hours_of_the_original", len(original)), Count("hours_of_the_head", len(head)), Count("numbers", len(judged(verdicts))))
 	switch {
 	case failed(verdicts):

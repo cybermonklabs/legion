@@ -292,8 +292,9 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*
 	if chosen.Times, err = ReadTimes(ctx, db, now); err != nil {
 		return nil, err
 	}
-	for _, list := range Lists(chosen.Reader) {
-		if list.Ranked == ofRuns || list.Without(chosen.Times, now) != "" {
+	can, _ := parted(chosen.Reader, chosen.Times, now)
+	for _, list := range can {
+		if list.Ranked == ofRuns {
 			continue
 		}
 		if list.Ranked == delivered {
@@ -359,16 +360,27 @@ func (o *opened) direct(ctx context.Context, chosen *Chosen) (*Direct, error) {
 	return o.Tap.Direct(ctx, o.like)
 }
 
-func (s *Station) comparable() (asked []Asked, without []Item) {
+func parted(reader string, times Times, now time.Time) (can []List, without []Item) {
+	for _, list := range Lists(reader) {
+		if why := list.Without(times, now); why != "" {
+			without = append(without, Item{Subject: string(list.Name), None: why})
+			continue
+		}
+		can = append(can, list)
+	}
+	return can, without
+}
+
+func (s *Station) comparable(only ...Word) (asked []Asked, without []Item) {
 	if s.chosen == nil {
 		return nil, nil
 	}
-	asked = slices.Clone(s.chosen.Asked)
-	for _, list := range Lists(s.chosen.Reader) {
-		if why := list.Without(s.chosen.Times, s.Now()); why != "" {
-			without = append(without, Item{Subject: string(list.Name), None: why})
-			asked = slices.DeleteFunc(asked, func(one Asked) bool { return one.List.Name == list.Name })
-		}
+	_, without = parted(s.chosen.Reader, s.chosen.Times, s.Now())
+	asked = slices.DeleteFunc(slices.Clone(s.chosen.Asked), func(one Asked) bool {
+		return slices.ContainsFunc(without, func(none Item) bool { return none.Subject == string(one.List.Name) })
+	})
+	if len(only) > 0 {
+		without = nil
 	}
 	return asked, without
 }
@@ -390,7 +402,7 @@ func (s *Station) Alone(ctx context.Context, build Build, only ...Word) (items [
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, o.close(ctx)) }()
-	can, without := s.comparable()
+	can, items := s.comparable(only...)
 	asked, err := o.withRuns(ctx, can)
 	if err != nil {
 		return nil, err
@@ -412,7 +424,6 @@ func (s *Station) Alone(ctx context.Context, build Build, only ...Word) (items [
 	if len(only) > 0 {
 		return items, nil
 	}
-	items = append(items, without...)
 	inner, err := s.inner(ctx, build, o)
 	if err != nil {
 		return nil, err

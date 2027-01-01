@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,7 @@ type world struct {
 	behind     [][]onesource.Waiting
 	due        [][]onesource.Due
 	since      []string
+	nows       int
 	recounts   map[string]float64
 	answers    map[onesource.Build][]int64
 	uses       []string
@@ -147,7 +149,10 @@ func (w *world) Behind(context.Context) ([]onesource.Waiting, error) {
 	return now, w.act("behind", 0)
 }
 
-func (w *world) Now(context.Context) (string, error) { return "77", w.quiet("now") }
+func (w *world) Now(context.Context) (string, error) {
+	w.nows++
+	return strconv.Itoa(76 + w.nows), w.quiet("now")
+}
 
 func (w *world) Due(_ context.Context, since string) (now []onesource.Due, err error) {
 	w.since = append(w.since, since)
@@ -588,6 +593,18 @@ func TestTheFilesThatRepairRowsRunFirstOnEachClone(t *testing.T) {
 			t.Errorf("without a file for the comments the comparison reads %v of a hundred", w.percents)
 		}
 	}
+
+	w = newWorld()
+	w.dies = "alone original"
+	if _, _, lost := w.run(t, one); !lost {
+		t.Fatal("the pod did not die")
+	}
+	w.acts = nil
+	one.Half, one.Answers = 1, answered(onesource.Answers{Repairs: []string{"asks", "comments"}})
+	if w.run(t, one); slices.ContainsFunc(w.acts, func(act string) bool { return act == "faults" || strings.HasPrefix(act, "repair ") }) {
+		t.Errorf("after our first server a new pod repairs or compares the rows of the clone again: %q", w.acts)
+	}
+	one.Half, one.Answers = 0, answered(onesource.Answers{Repairs: []string{"asks"}})
 
 	w = newWorld()
 	w.fails["repair asks"] = 1
@@ -1107,6 +1124,19 @@ func TestAListWithFewerRowsHasToPassByWhatItTakesForEachRow(t *testing.T) {
 	w.rows[onesource.Graph], w.rows[onesource.Deletes] = 90, 90
 	if w.passes(t, usual()); len(w.result().PartTwo) != 1 {
 		t.Errorf("a list with a tenth fewer rows is judged by its rows: %+v", w.result().PartTwo)
+	}
+}
+
+func TestARowMayTakeATenthMorePagesAndATenthMoreTime(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		pages, work, rows float64
+		pass              bool
+	}{{80, 80, 80, true}, {87.9, 87.9, 80, true}, {88.1, 80, 80, false}, {80, 88.1, 80, false}, {80, 80, 0, false}} {
+		got := onesource.EachRow(onesource.Request{PagesOriginal: 100, PagesHead: c.pages, WorkOriginalMs: 100, WorkHeadMs: c.work}, 100, c.rows)
+		if got.Pass != c.pass || c.rows > 0 && (got.PagesOriginal != 1 || got.PagesHead != c.pages/c.rows) {
+			t.Errorf("%v pages and %v ms for %v rows: %+v; want pass %v", c.pages, c.work, c.rows, got, c.pass)
+		}
 	}
 }
 

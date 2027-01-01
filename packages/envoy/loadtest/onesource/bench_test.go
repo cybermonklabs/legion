@@ -165,24 +165,7 @@ func TestAListIsMeasuredByWhatItsFirstRequestReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	bench, server := opened(t, 2)
-	ticking, stop := context.WithCancel(ctx)
-	ticked := make(chan error, 1)
-	go func() {
-		for ticking.Err() == nil {
-			if err := server.tick(ctx); err != nil {
-				ticked <- err
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		ticked <- nil
-	}()
-	err := bench.Listen(ctx, 200*time.Millisecond)
-	stop()
-	if err := <-ticked; err != nil {
-		t.Fatal(err)
-	}
-	if err != nil {
+	if err := onesource.ListenWhile(bench, func() error { return errors.Join(server.tick(ctx), server.tick(ctx)) }); err != nil {
 		t.Fatal(err)
 	}
 	seen, err := bench.See(ctx, []onesource.Asked{notes("notes")})
@@ -209,6 +192,15 @@ func TestAListIsMeasuredByWhatItsFirstRequestReads(t *testing.T) {
 	}
 	if !whole {
 		t.Errorf("no plan of the item gives the 9,999 rows of the first request: %+v", item)
+	}
+}
+
+func TestTheRequestsPagesAreThoseOfAllItsStatements(t *testing.T) {
+	t.Parallel()
+	before := map[string]onesource.Use{"1": {Calls: 4, Pages: 10}, "2": {Calls: 1, Pages: 5}, "not asked": {Calls: 9, Pages: 90}, "a look": {Calls: 1, Pages: 1}}
+	now := map[string]onesource.Use{"1": {Calls: 5, Pages: 30}, "2": {Calls: 3, Pages: 12}, "new": {Calls: 1, Pages: 3}, "not asked": {Calls: 9, Pages: 90}, "a look": {Calls: 2, Pages: 999}}
+	if pages := onesource.PagesSince(before, now, map[string]onesource.Plan{"a look": {}}); pages != 30 {
+		t.Errorf("the request read %v pages; want 20 and 7 and 3", pages)
 	}
 }
 
@@ -312,9 +304,7 @@ func TestAStatementThatTheServerSendsByItselfFindsTheSettingsOfItsTransaction(t 
 			return err
 		})
 	}
-	sent := make(chan error, 1)
-	time.AfterFunc(50*time.Millisecond, func() { sent <- errors.Join(turns(true), turns(false)) })
-	if err := errors.Join(bench.Listen(ctx, 500*time.Millisecond), <-sent); err != nil {
+	if err := onesource.ListenWhile(bench, func() error { return errors.Join(turns(true), turns(false)) }); err != nil {
 		t.Fatal(err)
 	}
 	quiet, err := onesource.QuietOf(ctx, bench)
@@ -333,9 +323,9 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
 	mustExec(t, bench.DB, `alter table notes drop constraint notes_pkey`)
 	server.bursts = 5
-	ticked := make(chan error, 1)
-	time.AfterFunc(50*time.Millisecond, func() { ticked <- server.tick(ctx) })
-	if err := errors.Join(bench.Listen(ctx, 300*time.Millisecond), <-ticked); err != nil {
+	mustExec(t, bench.DB, `create function read_once() returns trigger language plpgsql as $$ begin if (select count(*) from light) = 4 then perform count(filler) from notes; end if; return null; end $$`)
+	mustExec(t, bench.DB, `create trigger the_first_that_counts after insert on light for each row execute function read_once()`)
+	if err := onesource.ListenWhile(bench, func() error { return server.tick(ctx) }); err != nil {
 		t.Fatal(err)
 	}
 	var pages float64
@@ -369,6 +359,34 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	}
 }
 
+func TestWhatTheServerSendsWhileNobodyAsksIsNoPartOfARequest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bench, server := opened(t, 0)
+	if err := onesource.Named(ctx, bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	if err := onesource.ListenWhile(bench, func() error { return server.tick(ctx) }); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := bench.Takes(ctx, func(ctx context.Context) error {
+		_, err := bench.Client.Do(ctx, onesource.Call{Method: http.MethodPost, Path: "/light"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ticks, writes string
+	if err := bench.DB.QueryRow(ctx, `select max(queryid::text) filter (where query like 'select count(*) from notes where id < %'), max(queryid::text) filter (where query like 'insert into light %')
+		from pg_stat_statements where toplevel and dbid = (select oid from pg_database where datname = current_database())`).Scan(&ticks, &writes); err != nil {
+		t.Fatal(err)
+	}
+	if _, counts := taken.Calls[ticks]; counts || taken.Calls[writes] != 1 {
+		t.Errorf("one request sends %v; want the write %s once, and not %s, which the server sends by itself", taken.Calls, writes, ticks)
+	}
+}
+
 func TestATriggerAtTheEndOfATransactionMakesARequestDearer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -378,7 +396,7 @@ func TestATriggerAtTheEndOfATransactionMakesARequestDearer(t *testing.T) {
 	}
 	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
 	mustExec(t, bench.DB, `alter table notes drop constraint notes_pkey`)
-	if err := bench.Listen(ctx, 300*time.Millisecond); err != nil {
+	if err := bench.Listen(ctx, time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	hours := func() []onesource.Hour {

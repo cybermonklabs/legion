@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -275,6 +276,40 @@ func TestAListWithoutEnoughAnswersOrWithTooOldAStartHasNoComparison(t *testing.T
 			if why := list.Without(times, now); why != "" && list.Name != "an agent's answers" {
 				t.Errorf("%s: %s has no comparison: %s", c.name, list.Name, why)
 			}
+		}
+	}
+}
+
+func TestAListWithoutAComparisonIsNamedAndNotMeasured(t *testing.T) {
+	t.Parallel()
+	now, old := time.Date(2027, 1, 13, 12, 0, 0, 0, time.UTC), answersList(t)
+	fine := onesource.Times{Newest: now.Add(-30 * time.Hour), Since: now.Add(-102 * time.Hour)}
+	refused := onesource.Times{Newest: now.Add(-30 * time.Hour), Since: now.Add(-168 * time.Hour)}
+	left := []onesource.Item{{Subject: string(old.Name), None: "its start is so long ago that the server refuses it"}}
+	every := onesource.Lists("somebody")
+	var all []onesource.Asked
+	for _, list := range every {
+		all = append(all, onesource.Asked{List: list, Target: onesource.Target{ID: "one"}})
+	}
+	for name, c := range map[string]struct {
+		times   onesource.Times
+		only    []onesource.Word
+		lists   int
+		without []onesource.Item
+	}{
+		"each list has one":           {fine, nil, len(every), nil},
+		"one has none":                {refused, nil, len(every) - 1, left},
+		"some lists alone are wanted": {refused, []onesource.Word{old.Name, "another"}, len(every) - 1, nil},
+	} {
+		can, without := onesource.Parted("somebody", c.times, now)
+		if len(can) != c.lists || len(c.only) == 0 && !reflect.DeepEqual(without, c.without) || slices.ContainsFunc(can, func(l onesource.List) bool { return l.Name == old.Name }) != (c.lists == len(every)) {
+			t.Errorf("%s: %d lists to choose for, and without a comparison %+v; want %d and %+v", name, len(can), without, c.lists, c.without)
+		}
+		station := &onesource.Station{Now: func() time.Time { return now }}
+		onesource.ChooseAt(station, "somebody", c.times, all)
+		asked, without := onesource.Comparable(station, c.only...)
+		if len(asked) != c.lists || !reflect.DeepEqual(without, c.without) || slices.ContainsFunc(asked, func(one onesource.Asked) bool { return one.List.Name == old.Name }) != (c.lists == len(every)) {
+			t.Errorf("%s: %d lists are measured, and %+v named; want %d and %+v", name, len(asked), without, c.lists, c.without)
 		}
 	}
 }

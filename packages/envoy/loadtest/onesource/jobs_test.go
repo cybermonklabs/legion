@@ -111,8 +111,8 @@ func TestOldWorkOfTheServersInACountedHourIsNamed(t *testing.T) {
 		if marked := strings.Count(out, `"old_work":true`); marked != len(c.old) {
 			t.Errorf("%s: %d hours are marked for the judging of the processors; want %d", name, marked, len(c.old))
 		}
-		if slices.ContainsFunc(w.since, func(since string) bool { return since != "77" }) || len(w.since) != 12 {
-			t.Errorf("%s: it looks since %q; want the transaction before the first server, six times on each clone", name, w.since)
+		if want := append(slices.Repeat([]string{"77"}, 6), slices.Repeat([]string{"78"}, 6)...); !slices.Equal(w.since, want) {
+			t.Errorf("%s: it looks since %q; want the transaction before the first server of each clone, six times", name, w.since)
 		}
 	}
 }

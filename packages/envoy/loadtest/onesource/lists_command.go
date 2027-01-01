@@ -499,6 +499,14 @@ type Also struct {
 	StillPublic func(ctx context.Context, address, list string, until time.Time) error
 }
 
+func (in *listsInputs) options(expected map[Word]float64) Options {
+	return Options{
+		Runs: [2]Word{Word(in.line + "1"), Word(in.line + "2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
+		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, NoLimits: in.noLimits, Expected: expected,
+		FirstCounts: in.first, SecondBy: in.plan.secondBy, FaultsGoOn: in.goOn, GiveUp: in.giveUp, Beat: beatEvery,
+	}
+}
+
 // RunLists is loadgen one-source-lists.
 func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, []string) error, also Also, args []string, out io.Writer) (err error) {
 	log := NewLog(out, time.Now)
@@ -529,11 +537,7 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 		station.Family = also.Family
 		return (&Attendant{Station: station, Files: Folder(in.attend), Pacing: in.pacing(), Writing: in.writing, Within: in.ready}).Attend(ctx)
 	}
-	options := Options{
-		Runs: [2]Word{Word(in.line + "1"), Word(in.line + "2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
-		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, NoLimits: in.noLimits, Expected: expected,
-		FirstCounts: in.first, SecondBy: in.plan.secondBy, FaultsGoOn: in.goOn, GiveUp: in.giveUp, Beat: beatEvery,
-	}
+	options := in.options(expected)
 	if in.answers != "" {
 		if _, err := os.ReadDir(in.answers); err != nil {
 			return Fail("the directory of -answers", err)

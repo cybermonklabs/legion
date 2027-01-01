@@ -198,6 +198,12 @@ func TestTheWritesGoToTheLargestPlacesThatNoListTakes(t *testing.T) {
 	if _, err := onesource.Stocked(t.Context(), conn, []string{"ONE-1", "ONE-2", "ONE-4"}); err == nil || !strings.Contains(err.Error(), "no open issue for the writes") {
 		t.Errorf("with no issue left: %v", err)
 	}
+	mustExec(t, conn, `insert into public.artifacts (id, project_key, name) select ('00000000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, 'ONE', 'small ' || n from generate_series(1, 12) n;
+		insert into public.comments (artifact_id) select id from public.artifacts where name like 'small %'`)
+	stock, err := onesource.Stocked(t.Context(), conn, nil)
+	if err != nil || len(stock.Documents.IDs) != 10 || !slices.Equal(stock.Documents.IDs[:2], []string{loose, another}) {
+		t.Errorf("of 14 documents it takes %q, %v; want ten, and the two largest first", stock.Documents.IDs, err)
+	}
 }
 
 func TestEachBuildWritesToTheSamePlaces(t *testing.T) {

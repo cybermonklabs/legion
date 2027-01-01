@@ -244,9 +244,52 @@ func TestAFamilyIsJudgedByTheRequestThatItsRoutesMakeTogether(t *testing.T) {
 	}
 }
 
+func TestWhatAnotherFamilySendsOnlyWithTheHeadIsSharedForBothBuilds(t *testing.T) {
+	t.Parallel()
+	of := func(another bool) []onesource.Hour {
+		hours := familyRuns(map[string]int64{"GET /issue": 100}, map[string]float64{"issue of GET /issue": 10})
+		for i := range hours {
+			list := hours[i].Requests["issue"]
+			list.Alone = map[string]onesource.Cost{"issue": {Pages: 70, WorkMs: 70}}
+			hours[i].Requests["issue"] = list
+			if another {
+				hours[i].Requests["another list"].Calls["issue"] = 1
+			}
+		}
+		return hours
+	}
+	for name, c := range map[string]struct {
+		original, head []onesource.Hour
+		pages          float64
+	}{
+		"one family sends it":         {of(false), of(false), 10},
+		"with the head a second does": {of(false), of(true), 70},
+		"only before a second did":    {of(true), of(false), 70},
+	} {
+		got := onesource.JudgeRuns(c.original, c.head)[0]
+		if !got.Pass || len(got.Requests) != 1 || got.Requests[0].PagesOriginal != c.pages || got.Requests[0].PagesHead != c.pages {
+			t.Errorf("%s: %+v; want %v pages with both builds", name, got, c.pages)
+		}
+	}
+}
+
+func TestAListThatOnlyTheHeadHasSpeaksForNoPartOfItsFamily(t *testing.T) {
+	t.Parallel()
+	asked := map[string]int64{"GET /issue": 80, "GET /events": 20}
+	before := familyRuns(asked, map[string]float64{"issue of GET /issue": 10})
+	after := familyRuns(asked, map[string]float64{"issue of GET /issue": 10, "events of GET /events": 10})
+	got := onesource.JudgeRuns(before, after)[0]
+	if len(got.Requests) != 2 || got.Requests[0].Share != 0.8 || got.Requests[0].PagesHead != 8 || got.Requests[1].Of != "every statement of the database" {
+		t.Errorf("%+v; want one request for 80 of 100 and then every statement", got)
+	}
+}
+
 func TestListsOfOneRouteShareItsPartOfTheFamily(t *testing.T) {
 	t.Parallel()
-	hours := familyRuns(map[string]int64{"GET /issue": 100}, map[string]float64{"small of GET /issue": 10, "large of GET /issue": 30})
+	hours := familyRuns(map[string]int64{"GET /issue": 100, "GET /other": 300}, map[string]float64{"small of GET /issue": 10, "large of GET /issue": 30})
+	for i := range hours {
+		hours[i].Families["GET /other"] = "asks, read"
+	}
 	if got := onesource.JudgeRuns(hours, hours)[0]; !got.Pass || len(got.Requests) != 1 || got.Requests[0].PagesHead != 20 || got.Requests[0].Share != 1 {
 		t.Errorf("two lists of one route: %+v; want one request of 20 pages for the whole family", got)
 	}

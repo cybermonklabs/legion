@@ -38,9 +38,13 @@ const (
 // with each statement whole and in its order, since a statement can read a setting that an earlier one of
 // its transaction made.
 func (b *Bench) Listen(ctx context.Context, window time.Duration) error {
+	return b.listen(func() error { return pause(ctx, window) })
+}
+
+func (b *Bench) listen(during func() error) error {
 	type turn struct{ line, turn int }
 	var err error
-	sent, last, kept := b.Tap.During(func() { err = pause(ctx, window) }), map[string]turn{}, map[turn]bool{}
+	sent, last, kept := b.Tap.During(func() { err = during() }), map[string]turn{}, map[turn]bool{}
 	for _, one := range sent {
 		last[one.text] = turn{one.line, one.turn}
 	}

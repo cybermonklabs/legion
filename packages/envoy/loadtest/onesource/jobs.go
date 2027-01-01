@@ -18,10 +18,6 @@ type job struct {
 	fed       bool
 }
 
-// The servers start each of these jobs because a row is old enough, and the requests of the load feed
-// some of them. $1 is the transaction before our first server: where a job soon finds rows that our own
-// load wrote, only those from before it count. A compaction writes the oldest update of a document
-// again and leaves the document on the list where newer ones follow.
 var jobs = []job{
 	{"request_keys", `request_keys k`, `k.created_at < now() - interval '24 hours' and not exists (select from issues i where i.key = k.recovery ->> 'admission_issue' and i.status = 'in_progress' and i.closed_at is null)`, false},
 	{"request_invocations", `request_invocations`, `created_at < now() - interval '24 hours'`, false},
@@ -96,8 +92,6 @@ const (
 
 const searchRecount = "the count of the search upkeep"
 
-// recounting is how the server begins to count the search upkeep again, which it does at a random time
-// of its first day. Each batch of that upkeep locks the same tables, but waits for them.
 const recounting = `lock table issues, artifacts, artifact_versions, embeddings,%in access share mode nowait`
 
 // Recounts says how often a server began to count the search upkeep again in the hour of these
@@ -130,8 +124,6 @@ func (r *run) due(ctx context.Context, h *Half, when string) (err error) {
 	return nil
 }
 
-// old names the work of the servers in a counted hour that the load did not bring: each job that had
-// less to do after the hour than before it, and the count of the search upkeep.
 func (h *Half) old(build Build, place int) (jobs []string) {
 	next := loadOf(build, place+1)
 	if place == countedRuns {

@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,11 @@ func TestAStatementGetsThePlanThatItHasWithoutItsValues(t *testing.T) {
 	}
 }
 
+func ran(ctx context.Context, db *pgx.Conn, statement string) error {
+	_, err := db.Exec(ctx, statement)
+	return err
+}
+
 func TestAnHourCountsEveryStatementOfItsOwnTimeAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,21 +77,23 @@ func TestAnHourCountsEveryStatementOfItsOwnTimeAlone(t *testing.T) {
 		return id
 	}
 	mustExec(t, db, within)
-	ran := make(chan error, 2)
-	time.AfterFunc(500*time.Millisecond, func() { _, err := db.Exec(ctx, early); ran <- err })
+	warmed, first := false, true
+	b.Paces = []onesource.Pace{{Name: "the warm-up", Every: time.Hour, Ready: func(ctx context.Context) (onesource.Timed, error) {
+		warmed = true
+		return nil, errors.Join(onesource.ErrLeftOut, ran(ctx, db, early))
+	}}}
+	b.Five = time.Second
+	b.Mark = func(ctx context.Context) error {
+		if !first {
+			return nil
+		}
+		first = false
+		return errors.Join(ran(ctx, db, within), ran(ctx, db, within))
+	}
 	from := time.Now().Add(2 * time.Second)
-	time.AfterFunc(3*time.Second, func() {
-		_, err := db.Exec(ctx, within)
-		if err == nil {
-			_, err = db.Exec(ctx, within)
-		}
-		ran <- err
-	})
 	hour, err := b.Run(ctx, from, from.Add(2*time.Second))
-	for range 2 {
-		if err := <-ran; err != nil {
-			t.Fatal(err)
-		}
+	if !warmed || first {
+		t.Fatalf("the warm-up ran: %v, and the first part of the hour ended: %v", warmed, !first)
 	}
 	if err != nil || hour.Broken != "" {
 		t.Fatalf("the hour ends with %v, broken %q", err, hour.Broken)

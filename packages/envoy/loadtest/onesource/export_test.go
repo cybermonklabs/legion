@@ -2,6 +2,8 @@ package onesource
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"slices"
 	"time"
 
@@ -19,6 +21,22 @@ func EveryStatement(ctx context.Context, db *pgx.Conn) (map[string]Statement, er
 		all[id] = Statement{Use: use}
 	}
 	return all, err
+}
+
+// OptionsOf gives what loadgen one-source-lists hands to its run.
+func OptionsOf(args ...string) (Options, error) {
+	var in listsInputs
+	fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)
+	in.flags(fs)
+	if err := fs.Parse(args); err != nil {
+		return Options{}, err
+	}
+	expected, err := stepHours(in.steps)
+	if err != nil {
+		return Options{}, err
+	}
+	err = in.checked()
+	return in.options(expected), err
 }
 
 // LongFor is how long the load of an hour lasts.
@@ -39,6 +57,12 @@ func Choose(s *Station, reader string, asked []Asked) {
 func ChooseAt(s *Station, reader string, times Times, asked []Asked) {
 	s.chosen = &Chosen{Reader: reader, Times: times, Asked: asked}
 }
+
+// Parted are the lists that can be compared at this moment, and those that cannot.
+var Parted = parted
+
+// Comparable are the items that a station measures at this moment, and the lists that it leaves out.
+func Comparable(s *Station, only ...Word) ([]Asked, []Item) { return s.comparable(only...) }
 
 // AnswersOf gives a station the sessions whose answers it counts.
 func AnswersOf(s *Station, times Times, sessions ...string) {
@@ -87,6 +111,27 @@ func Worked(ctx context.Context, db *pgx.Conn) *float64 { return worked(ctx, db)
 
 // Unanswered is a fault that another answer can end.
 func Unanswered(err error) error { return unanswered{err} }
+
+// CanBeAnswered says whether another answer can end this fault.
+func CanBeAnswered(err error) bool { return errors.As(err, new(unanswered)) }
+
+// ListenWhile listens for as long as during runs, and so to everything that it sends.
+func ListenWhile(b *Bench, during func() error) error { return b.listen(during) }
+
+// EachRow is what one request takes for each row that it returns.
+func EachRow(r Request, before, after float64) Request { return r.each(before, after) }
+
+// WorkedIn is the time of PostgreSQL's own processes in these hours.
+var WorkedIn = workedIn
+
+// PagesSince are the pages that every statement of one request read, without what runs while nobody asks.
+var PagesSince = pagesSince
+
+// OfAnother gives the values of a statement of one run as the same statement of another run sends them.
+func OfAnother(was, id string, values ...[]byte) (names bool, others [][]byte) {
+	sent := Sent{values: values}
+	return sent.names(was), sent.instead(was, id).values
+}
 
 // Apart names the facts that are not the same in both.
 func Apart(a, b map[string]string, without ...string) []string { return apart(a, b, without) }

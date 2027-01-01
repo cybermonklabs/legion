@@ -14,6 +14,22 @@ import (
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
 
+func looks(t *testing.T, db *pgx.Conn) func(more int) {
+	return func(more int) {
+		t.Helper()
+		for last := ""; more >= 0; time.Sleep(5 * time.Millisecond) {
+			var at string
+			if err := db.QueryRow(t.Context(), `select coalesce(max(query_start)::text, '') from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid() and query like '%pg_blocking_pids%'`).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			if at != "" && at != last {
+				last, more = at, more-1
+			}
+		}
+	}
+}
+
 func TestTheWatchSeesTheStrongestLockOfTheMigrationAndWhoWaitsBehindIt(t *testing.T) {
 	t.Parallel()
 	config := storetest.Open(t).Pool.Config().ConnConfig.Copy()
@@ -30,6 +46,7 @@ func TestTheWatchSeesTheStrongestLockOfTheMigrationAndWhoWaitsBehindIt(t *testin
 		return conn
 	}
 	migration, writer, other := open("values-kept-migrate and more"), open("a server"), open("another")
+	looked := looks(t, open("a reader"))
 	watched, err := onesource.Watch(ctx, config)
 	if err != nil {
 		t.Fatal(err)
@@ -41,20 +58,20 @@ func TestTheWatchSeesTheStrongestLockOfTheMigrationAndWhoWaitsBehindIt(t *testin
 		_, err := writer.Exec(ctx, "begin; lock table comments in row exclusive mode; commit")
 		waiting <- err
 	}()
-	time.Sleep(700 * time.Millisecond)
+	looked(7)
 	mustExec(t, migration, "commit; insert into schema_migrations (version) values (99990101000000)")
 	if err := <-waiting; err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	looked(3)
 	mustExec(t, migration, "begin; lock table comments in access exclusive mode; insert into schema_migrations (version) values (99990101000001)")
-	time.Sleep(300 * time.Millisecond)
+	looked(3)
 	mustExec(t, migration, "commit")
-	time.Sleep(300 * time.Millisecond)
+	looked(3)
 	mustExec(t, migration, "insert into schema_migrations (version) values (99980101000000)")
-	time.Sleep(300 * time.Millisecond)
+	looked(3)
 	mustExec(t, migration, "begin; lock table asks in share mode")
-	time.Sleep(300 * time.Millisecond)
+	looked(3)
 	seen, err := watched()
 	if err != nil {
 		t.Fatal(err)

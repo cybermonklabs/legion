@@ -4,15 +4,35 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
+
+func TestAStatementOfARunIsSentForAnotherRunInTheSameForm(t *testing.T) {
+	t.Parallel()
+	was, id, other := uuid.New(), uuid.New(), uuid.New()
+	for name, c := range map[string]struct {
+		names        bool
+		values, want [][]byte
+	}{
+		"as text":        {true, [][]byte{[]byte("5"), []byte(was.String())}, [][]byte{[]byte("5"), []byte(id.String())}},
+		"as its bytes":   {true, [][]byte{was[:], nil}, [][]byte{id[:], nil}},
+		"of another run": {false, [][]byte{other[:], []byte(other.String())}, [][]byte{other[:], []byte(other.String())}},
+	} {
+		names, got := onesource.OfAnother(was.String(), id.String(), c.values...)
+		if names != c.names || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: names the run: %v, and the other one gets %q; want %v and %q", name, names, got, c.names, c.want)
+		}
+	}
+}
 
 func TestACapturedRequestReplaysWithItsValuesItsRoleAndItsSettings(t *testing.T) {
 	t.Parallel()
