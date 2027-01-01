@@ -289,7 +289,7 @@ func (p *hides) Shows(conversation string, sent []string) (agentrun.Shown, error
 	return p.Program.Shows(conversation, sent)
 }
 
-func TestANoteThatTheConversationDoesNotShowIsSavedOnceATurnHadIt(t *testing.T) {
+func TestANoteThatTheConversationDoesNotShowGoesOutOnceWhenATurnHadIt(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r, hidden := withJobs(t), &hides{}
@@ -299,22 +299,26 @@ func TestANoteThatTheConversationDoesNotShowIsSavedOnceATurnHadIt(t *testing.T) 
 			return hidden
 		}
 		r.launch()
-		v := r.view("watch")
+		r.starts("Two")
 		r.stoppedTurn()
 		r.jobEnds("job:call_1", result)
+		r.dies()
+		v := r.view("watch")
 		pass(time.Minute)
 		v.wantStates("job:One")
 		hidden.prompts.Store(true)
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Say("Done.")
-			return agentruntest.Outcome{}
-		}
 		r.turn("m-2", "Go on.")
 		pass(time.Minute)
 		wantHeld(t, r)
+		hidden.prompts.Store(false)
+		r.turn("m-3", "Once more.").next()
+		pass(time.Minute)
+		got := r.prompts()
+		if len(got) != 4 || !strings.Contains(got[2], "The stop ended your background subagent One") || !strings.Contains(got[2], ran+"\n- job Two") || !strings.Contains(got[2], agentrun.UnreadNote+result) || got[3] != "Once more." {
+			t.Fatalf("the prompts are %q, want the words about the three jobs in the third one alone", got)
+		}
 		v.wantStates("job:One", "saved")
 		v.wantStates("job:call_1", "saved")
-		wantPrompts(t, r, "Do it.", "Go on.")
 	})
 }
 
