@@ -51,7 +51,10 @@ test.each([
   ...lateEndings.map(([ending, { stopped }]) => [ending, stopped, ["Retry", "Discard"]] as const),
   [
     "Dispatch refused for good after a try under another key",
-    leftOpenBy(new ApiError(400, { code: "MESSAGE_REFUSED", error: "No such agent" }), "elsewhere"),
+    leftOpenBy(
+      new ApiError(413, { code: "CAP_EXCEEDED", error: "The message is too long" }),
+      "elsewhere"
+    ),
     ["Discard"],
   ],
 ] as const)(

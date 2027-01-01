@@ -208,7 +208,7 @@ test.each(
   (
     [
       ["reply under the root", ROOT.id, "your reply", "posted"],
-      ["message at the foot", "foot", "your message", "delivered"],
+      ["reply at the foot of the thread", "foot", "your reply", "posted"],
     ] as const
   ).flatMap(([sent, which, what, made]) =>
     lateEndings.map(([ending, { stopped }]) => [sent, ending, which, what, made, stopped] as const)

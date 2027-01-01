@@ -162,13 +162,13 @@ test("a pick that may have been saved keeps its doubt under each new key, and of
     ]);
 
     patchIssue.mockRejectedValue(
-      new ApiError(422, { code: "ASSIGNEE_NOT_ALLOWED", error: "No such person" })
+      new ApiError(413, { code: "CAP_EXCEEDED", error: "The change is too long" })
     );
     await retryIt();
     expect(hook.result.current).toMatchObject({
       error:
         "Dispatch has not confirmed the assignee of CORE-1: it may have been saved. " +
-        'Dispatch\'s last answer: "No such person".',
+        'Dispatch\'s last answer: "The change is too long".',
       retry: undefined,
     });
   } finally {
@@ -198,8 +198,8 @@ test("a pick that may have been saved, with a newer pick behind it, says that th
         anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
         stopped: refusedBeforeKey(),
       }),
+      pending: true,
       retry: undefined,
-      shown: "bob",
     });
   } finally {
     hook.unmount();

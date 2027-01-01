@@ -11,6 +11,7 @@ import { lateEndings } from "../../__tests__/late-endings";
 import { ApiError, api } from "../../api/client";
 import type { AuthenticatedUser } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 
 const alice: AuthenticatedUser = {
@@ -160,8 +161,10 @@ test.each(lateEndings)(
         .setup()
         .click(await screen.findByRole("button", { name: "Disconnect GitHub" }));
       expect((await screen.findByRole("alert")).textContent).toBe(
-        "Dispatch has not confirmed the disconnect: it may have been made. Pressing Disconnect " +
-          "GitHub again sends a new disconnect, so check first which account is connected now."
+        stoppedWriteNote("the disconnect", "made", {
+          anew: "Pressing Disconnect GitHub again sends a new disconnect, so check first which account is connected now.",
+          stopped,
+        })
       );
     } finally {
       page.done();

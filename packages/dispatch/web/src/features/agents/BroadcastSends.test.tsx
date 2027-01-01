@@ -35,7 +35,10 @@ test.each([
   ),
   [
     "Dispatch refused for good after a try under another key",
-    leftOpenBy(new ApiError(400, { code: "MESSAGE_REFUSED", error: "No such agent" }), "elsewhere"),
+    leftOpenBy(
+      new ApiError(413, { code: "CAP_EXCEEDED", error: "The message is too long" }),
+      "elsewhere"
+    ),
     ["Restore draft", "Discard"],
   ],
 ] as const)(
@@ -55,8 +58,12 @@ test.each([
     );
     try {
       const row = within(screen.getByRole("region", { name: "Sends" }));
-      expect(row.getByText(/^Stopped sending to 1 agent: /).textContent).toBe(
-        `Stopped sending to 1 agent: ${stoppedNote({ error, method: "POST" }, "your message", "delivered")}`
+      const lead =
+        error instanceof SendStoppedError
+          ? "Stopped sending to 1 agent: "
+          : "Sending to 1 agent ended: ";
+      expect(row.getByText(lead, { exact: false }).textContent).toBe(
+        `${lead}${stoppedNote({ error, method: "POST" }, "your message", "delivered")}`
       );
       expect(row.getAllByRole("button").map((button) => button.textContent)).toEqual([...presses]);
     } finally {

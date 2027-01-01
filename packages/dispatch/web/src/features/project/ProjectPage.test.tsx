@@ -1047,7 +1047,7 @@ test("an access change that lost its answer and was then refused before Dispatch
       .setup()
       .click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
     const doubt = stoppedWriteNote("the access change", "saved", {
-      method: "DELETE",
+      anew: "Making the change again is a new write, so check first that nobody has made a newer change.",
       stopped: refusedBeforeKey(),
     });
     expect(
@@ -1190,7 +1190,7 @@ test.each([
   }
 );
 
-test("a Remove whose answer was lost and whose repeat finds no project says so, and the person stays listed", async () => {
+test("a Remove whose answer was lost and whose repeat finds no project says the doubt and that answer, and the person stays listed", async () => {
   const keys: (string | null)[] = [];
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
@@ -1211,7 +1211,9 @@ test("a Remove whose answer was lost and whose repeat finds no project says so, 
     await waitFor(() => expect(keys).toHaveLength(2), { timeout: 5_000 });
     await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
     expect(screen.queryAllByRole("alert").map(({ textContent }) => textContent)).toEqual([
-      "Remove guest@example.com from CORE access: no project CORE",
+      "Remove guest@example.com from CORE access: Dispatch has not confirmed the access change: " +
+        'it may have been saved. Dispatch\'s last answer: "no project CORE". Making the change ' +
+        "again is a new write, so check first that nobody has made a newer change.",
     ]);
     expect(onTheList()).toEqual(["guest@example.com"]);
     expect(keys).toEqual([expect.any(String), keys[0] ?? null]);

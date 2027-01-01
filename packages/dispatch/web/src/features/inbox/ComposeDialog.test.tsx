@@ -712,9 +712,9 @@ test("a broadcast refused after a try that got no answer says that it may have b
     await userOnFakeClock().keyboard("{Enter}");
     await tick(2_000);
     expect(createBroadcast).toHaveBeenCalledTimes(2);
-    expect(screen.getByText(/^Couldn't send/).textContent).toBe(
-      "Couldn't send — not yours. Dispatch has not confirmed your message: it may have been " +
-        "delivered. With a Retry, it can be delivered twice."
+    expect(screen.getByText(/^Dispatch has not confirmed/).textContent).toBe(
+      "Dispatch has not confirmed your message: it may have been delivered. " +
+        'Dispatch\'s last answer: "not yours". With a Retry, it can be delivered twice.'
     );
   } finally {
     realClock();
