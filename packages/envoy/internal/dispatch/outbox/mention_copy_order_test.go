@@ -53,9 +53,10 @@ func TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy(t *testing.T) {
 	const failure = `publish owner topic "notifications.dispatch.issue.T-1.message.created": no responders`
 	const current = `owed_seq = (select last_seq from issues where key = 'T-1')`
 	for _, row := range []struct {
-		name  string
-		state string
-		holds bool
+		name    string
+		state   string
+		pending bool
+		holds   bool
 	}{
 		{name: "never recorded (null)", state: `owed_keys = null`, holds: true},
 		{name: "never recorded (null) beside an owed_seq as of the owner's last event", state: `owed_keys = null, ` + current, holds: true},
@@ -67,16 +68,20 @@ func TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy(t *testing.T) {
 		{name: "owes s1's own subject", state: `owed_keys = array['` + s1 + `'], ` + current, holds: true},
 		{name: "a recipient read failed", state: `owed_keys = array['` + model.OwedAnySession + `'], ` + current, holds: true},
 		{name: "control: published, never recorded", state: `owed_keys = null, published_at = now()`},
-		{name: "control: a pending subscription command", state: `owed_keys = null, payload = payload || '{"pending": true}'`},
+		{name: "control: a pending subscription command", state: `owed_keys = null`, pending: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, `
-				update events set owed_keys = null, owed_seq = null, published_at = null, payload = payload - 'pending', publish_error = $2
-				where id = $1
+				update events set payload = case when $2 then payload || '{"pending": true}' else payload - 'pending' end where id = $1
+			`, earlier.ID, row.pending); err != nil {
+				t.Fatalf("set whether the earlier event is pending: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				update event_delivery_state set owed_keys = null, owed_seq = null, published_at = null, publish_error = $2 where id = $1
 			`, earlier.ID, failure); err != nil {
 				t.Fatalf("reset the earlier event: %v", err)
 			}
-			if _, err := database.Pool.Exec(ctx, `update events set `+row.state+` where id = $1`, earlier.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set `+row.state+` where id = $1`, earlier.ID); err != nil {
 				t.Fatalf("set the earlier event %s: %v", row.state, err)
 			}
 			by, err := copyrule.Holder(ctx, database.Pool, comment.ID, s1, nil)
@@ -134,7 +139,7 @@ func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 				comment.Type, comment.Actor, comment.Payload = "comment.created", alice, model.CommentEventPayload{Comment: model.Comment{Body: "@s1 look"}}
 				comment = appendEvent(t, database, broker, comment)
 				if _, err := database.Pool.Exec(ctx, `
-					update events set owed_keys = '{}', owed_seq = (`+lastSeq+`) - $2 where id = $1
+					update event_delivery_state set owed_keys = '{}', owed_seq = (`+lastSeq+`) - $2 where id = $1
 				`, earlier.ID, row.behind); err != nil {
 					t.Fatalf("record the earlier event: %v", err)
 				}
@@ -202,7 +207,7 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 			broker := events.NewBroker()
 			earlier, comment, _ := earlierEventAndComment(t, database, broker)
 			if _, err := database.Pool.Exec(ctx, `
-				update events set owed_keys = '{}', owed_seq = (select last_seq from issues where key = 'T-1') where id = $1
+				update event_delivery_state set owed_keys = '{}', owed_seq = (select last_seq from issues where key = 'T-1') where id = $1
 			`, earlier.ID); err != nil {
 				t.Fatalf("record the earlier event as of the comment: %v", err)
 			}
@@ -210,7 +215,7 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 			newest.IssueKey = new("T-1")
 			newest = appendEvent(t, database, broker, newest)
 			if tc.published {
-				if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, newest.ID); err != nil {
+				if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, newest.ID); err != nil {
 					t.Fatalf("publish the newest event: %v", err)
 				}
 			}

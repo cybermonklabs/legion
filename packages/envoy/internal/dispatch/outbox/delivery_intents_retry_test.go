@@ -81,7 +81,7 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 		t.Fatalf("the mention's attempt reads %s with error %v, want failed with the listener's words", attempt.state, attempt.failure)
 	}
 
-	if _, err := rig.database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1 and published_at is null`, later.ID); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = $1 and published_at is null`, later.ID); err != nil {
 		t.Fatalf("make the later message due: %v", err)
 	}
 	awaitFiring(t, timers, "the later message on "+session+"'s subject once the mention gave its key up", func() bool {
@@ -138,7 +138,7 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 			if row.published {
 				created := eventOfPost(t, rig.database, "comment.created", comment)
 				if _, err := rig.database.Pool.Exec(ctx, `
-					update events set published_at = now(), next_attempt_at = null where id = $1
+					update event_delivery_state set published_at = now(), next_attempt_at = null where id = $1
 				`, created); err != nil {
 					t.Fatalf("publish the comment's event as an older build's outbox records it: %v", err)
 				}
@@ -253,7 +253,7 @@ func TestADeliveredRetryLeavesTheLaterPostsFree(t *testing.T) {
 				with held as (
 					update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1 returning event_id
 				)
-				update events set next_attempt_at = now() + interval '1 hour'
+				update event_delivery_state set next_attempt_at = now() + interval '1 hour'
 				where id = (select event_id from held) and published_at is null
 			`, first.ID); err != nil {
 				t.Fatalf("back attempt 1 and its event off for an hour: %v", err)
@@ -459,7 +459,7 @@ func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T
 	}
 
 	listener.answer(former, answersStored)
-	ageIntent(t, rig.database, second.ID, model.IntentMaxRetryAge)
+	ageIntent(t, rig.database, second.ID, model.RoleMaxTryAge)
 	dueIntent(t, rig.database, second.ID)
 	awaitFiring(t, timers, "the Retry given up", func() bool {
 		return intentByID(t, rig.database, second.ID).State == model.IntentFailed

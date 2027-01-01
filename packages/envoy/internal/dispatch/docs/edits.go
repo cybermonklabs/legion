@@ -627,15 +627,6 @@ var unquotedRemovals = map[string]unquotedRemoval{
 
 func fromNamedBlock(_ *batchTree, op model.EditOp) (string, bool) { return op.Block, true }
 
-// RemovesByBlock reports whether an operation names the block that it removes text from, which
-// model.RemovalNeedsToken can refuse without a token.
-func RemovesByBlock(ops []model.EditOp) bool {
-	return slices.ContainsFunc(ops, func(op model.EditOp) bool {
-		_, removes := unquotedRemovals[op.Op]
-		return removes && op.Block != ""
-	})
-}
-
 func refuseUnquotedRemoval(document *pmdoc.Node) operationValidator {
 	return func(tree *batchTree, op model.EditOp) error {
 		removal, can := unquotedRemovals[op.Op]

@@ -145,8 +145,8 @@ func TestAnEditThatRemovesTextItDoesNotQuoteNeedsAToken(t *testing.T) {
 			for name, rest := range map[string]map[string]any{"no precondition": nil, "a count of deletes alone": {"delete_count": 0}} {
 				response := edit(t, "/api/v2", document, op, rest)
 				code, says := testserver.RefusalOf(t, response)
-				if response.Code != http.StatusPreconditionRequired || code != apicode.EditPreconditionRequired.Name() {
-					t.Fatalf("%s: status=%d body=%s, want 428 %s", name, response.Code, response.Body.String(), apicode.EditPreconditionRequired.Name())
+				if response.Code != http.StatusPreconditionRequired || code != apicode.PreconditionRequired.Name() {
+					t.Fatalf("%s: status=%d body=%s, want 428 %s", name, response.Code, response.Body.String(), apicode.PreconditionRequired.Name())
 				}
 				names := []string{"operation 0: a " + op["op"].(string), "dispatch doc-read", "GET /api/v2/artifacts/{id}?include=text", "precondition.document"}
 				if block, named := op["block"].(string); named {
@@ -225,9 +225,9 @@ func TestAnEditThatRemovesTextItDoesNotQuoteNeedsAToken(t *testing.T) {
 			{"op": "delete", "block": "n1"},
 		}}, "alice")
 		code, says := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusPreconditionRequired || code != apicode.EditPreconditionRequired.Name() ||
+		if response.Code != http.StatusPreconditionRequired || code != apicode.PreconditionRequired.Name() ||
 			!strings.Contains(says, `operation 1: a delete that picks the list item "- Other" by its marker`) {
-			t.Fatalf("status=%d body=%s, want 428 %s for operation 1", response.Code, response.Body.String(), apicode.EditPreconditionRequired.Name())
+			t.Fatalf("status=%d body=%s, want 428 %s for operation 1", response.Code, response.Body.String(), apicode.PreconditionRequired.Name())
 		}
 		if got := apitest.ReadDocumentPrecondition(t, handler, document).Markdown; got != before {
 			t.Fatalf("the document after the refused batch = %q, want %q", got, before)

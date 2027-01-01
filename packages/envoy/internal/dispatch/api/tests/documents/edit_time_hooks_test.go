@@ -437,7 +437,7 @@ func TestAnEditsRemovalIsJudgedAgainstWhatAPageTypedSinceItsLoad(t *testing.T) {
 					}
 					return
 				}
-				if want := fmt.Sprintf("answered %d %s:", apicode.EditPreconditionRequired.Status(), apicode.EditPreconditionRequired.Name()); err == nil || !strings.Contains(err.Error(), want) {
+				if want := fmt.Sprintf("answered %d %s:", apicode.PreconditionRequired.Status(), apicode.PreconditionRequired.Name()); err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("the edit that removes the page's title without a token: %v, want it %s", err, want)
 				}
 				if !strings.Contains(text, typed) || strings.Contains(text, `kind="warning"`) {

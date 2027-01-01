@@ -45,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
-			{Condition: apicode.HandoffBodyPastCap, Code: apicode.CapExceededTooLarge},
+			{Condition: apicode.ValuePastBound, Code: apicode.CapExceededTooLarge},
 		},
 		RefusalForm: routing.RefusalProblem,
 	}

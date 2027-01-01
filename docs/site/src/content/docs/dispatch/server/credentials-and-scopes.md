@@ -40,7 +40,7 @@ On a broker that serves the approve capability with the credential-request route
 A machine token that names no person and is of no job, deploy or personless-account grant cannot write, because nobody stands behind the write.
 Dispatch checks that before it compares the session or the project, so that such a caller learns that it can make no write at all.
 
-A decision's Keep (`PUT /api/v2/artifacts/{id}/decisions/{block_id}/state` and `PUT /api/v2/issues/{key}/decisions/{block_id}/state`, both with `kept`, and `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
+A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
 The token of a person's pod cannot answer, decline or hand over an ask, because the pod's agent acts for the person but is not the person deciding.
 It can change the issue's assignee, which moves each ask that names no person.
 
@@ -129,6 +129,7 @@ A write to a project's object by a broker token of project scope `named`, or of 
 A token that acts for a person is refused the same way where its target is in a private project that the person does not see, although the token names that project.
 A results token writes for the project, so this check does not ask what the person of its entry sees.
 A Legion daemon's own token sees the project that it names in every read and every write, whoever the person of its entry is, and no other private project.
+A route that refuses a restricted member refuses the daemon whose entry names that member too.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
 A `named` token that lost its one project stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects at most.
 A lost project is one that the broker's answer names in `issued_projects` and leaves out of `projects`.

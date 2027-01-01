@@ -415,7 +415,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var missingPrecondition *docs.ErrPreconditionMissing
 	if errors.As(err, &missingPrecondition) {
-		WriteError(w, r, apicode.EditPreconditionRequired, missingPreconditionText(missingPrecondition))
+		WriteError(w, r, apicode.PreconditionRequired, missingPreconditionText(missingPrecondition))
 		return
 	}
 	var turn *store.TurnRefusedError

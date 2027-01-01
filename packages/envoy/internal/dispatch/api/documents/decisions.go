@@ -7,31 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type keepDecisionInput struct {
 	TextSHA256 string `json:"text_sha256" required:"true"`
-}
-
-func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.putDecisionStateV2) {
-		return
-	}
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	issuekit.Of(s.Server).KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, error) {
-		document, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
-		if err != nil {
-			return model.Artifact{}, displaymodel.Decision{}, err
-		}
-		decision, err := issuekit.Of(s.Server).KeptDecision(r.Context(), actor, document, r.PathValue("block_id"))
-		return document, decision, err
-	})
 }
 
 func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +44,9 @@ func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor 
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if document.IssueKey != nil {
+		core.SuccessorValue(r, "key", *document.IssueKey)
 	}
 	blockID := r.PathValue("block_id")
 	decision, err := issuekit.Of(s.Server).KeptDecision(r.Context(), actor, document, blockID)
