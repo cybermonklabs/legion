@@ -171,7 +171,6 @@ go_library(
         "legion_board.go",
         "legion_board_cards.go",
         "legion_issue_live.go",
-        "legion_observations_privacy.go",
         "legion_outage.go",
         "legion_rig.go",
         "lens_artifact_id.go",

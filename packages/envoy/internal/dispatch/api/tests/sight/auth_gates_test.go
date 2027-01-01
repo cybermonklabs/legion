@@ -332,8 +332,6 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "which questions and documents they may cite", Gate: "core.(*Server).readableIDs", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events?exclude_types="+model.CheckStateChangedEventType, nil)},
 		{What: "a person's read of what an issue waits on", Gate: "sightkit.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/issues/"+own.Issue+"?include=legion", nil)},
 		{What: "a person's read of the Legion board", Gate: "sightkit.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/board", nil)},
-		{What: "a person's read of what a Legion daemon reported", Gate: "legion.repeatedObservations", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/observations?from="+
-			url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))+"&to="+url.QueryEscape(time.Now().Add(time.Hour).UTC().Format(time.RFC3339)), nil)},
 		{What: "a person's read of every project's admission block", Gate: "sightkit.MissesProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/legion/admission-blocks", nil)},
 		{What: "a person's read of an ask", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/asks/"+own.Ask, nil)},
 		{What: "a person's list of asks without a source", Gate: "access.Resolve", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/asks", nil)},

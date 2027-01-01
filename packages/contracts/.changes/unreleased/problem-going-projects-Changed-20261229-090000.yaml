@@ -6,7 +6,7 @@ body: |-
   `application/problem+json`, and each success status but 204 of such a keyed operation also lists
   `Problem`. Their `x-refusal-codes` name 403 `READ_ONLY_TOKEN`, which the limited-token gate answers
   the Legion full-suite publisher's credential on any route, and the codes their handlers answer.
-  The Legion board, daemon and observations operations of a project keep `ErrorBody` under
+  The Legion board and daemon operations of a project keep `ErrorBody` under
   `application/json`.
 time: 2026-12-29T09:00:00Z
 custom:

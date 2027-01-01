@@ -794,7 +794,6 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestAnOlderBuildServesOverANewerStoreSchema",
-            "TestLegionObservationsProcess",
         ],
         rule = dict(
             name = "dispatch_checkout_builds_test",
@@ -805,7 +804,6 @@ _DISPATCH_TEST_PARTS = [
                 ":checkout_builds",
                 ":dispatch",
                 ":dispatch_test_plain",
-                "//packages/contracts:files_schemas_dispatch_openapiany_all",
                 "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
             ],
             deadline = 60,
@@ -1299,7 +1297,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
-        "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/search/searchkit",
@@ -1416,7 +1413,6 @@ go_test(
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
-        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
@@ -1475,7 +1471,6 @@ go_test(
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
-        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_stretchr_testify//require",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sys//unix",
