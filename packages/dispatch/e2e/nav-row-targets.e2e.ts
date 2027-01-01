@@ -237,6 +237,14 @@ test("by touch at 1440 px, Unpin is square, and it and both links of an account 
     .getByRole("navigation", { name: "Navigation" })
     .getByRole("button", { name: /^Unpin .* from the sidebar$/u });
   await expect(unpin).toBeVisible();
+  await page.goto("/settings");
+  const peek = page.getByRole("button", { name: "Peek at the inbox without leaving this page" });
+  await expect(peek).toBeVisible();
+  expect(
+    await peek.evaluate((node) => node.checkVisibility({ opacityProperty: true })),
+    "by touch Peek shows with no hover"
+  ).toBe(true);
+  expect(await pressFace(peek)).toEqual({ height: 28, misses: [], square: false });
   const profile = await openAccountLinks(page, "alice");
   const measured = [];
   for (const control of [unpin, profile, page.getByRole("button", { name: "Sign out" })]) {

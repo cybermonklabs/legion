@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,11 +27,9 @@ func writerFactsDiffer(message, comment string) string {
 		"recipient_project": "recipient_decided", "recipient_person": "recipient_decided",
 	}
 	var differ []string
-	for _, column := range rowSecurityStoredColumns(RowSecurityClasses, "messages") {
-		if writerFact(column.Name) {
-			differ = append(differ, fmt.Sprintf("%[2]s.%[3]s is distinct from %[1]s.%[3]s and (%[1]s.%[4]s is not null or not (%[5]s))",
-				message, comment, column.Name, cmp.Or(lookedUp[column.Name], column.Name), RowSecurityClasses.unfilledRow("messages", message)))
-		}
+	for _, column := range slices.Concat(writerColumns, recipientDecisionColumns) {
+		differ = append(differ, fmt.Sprintf("%[2]s.%[3]s is distinct from %[1]s.%[3]s and (%[1]s.%[4]s is not null or not (%[5]s))",
+			message, comment, column.Name, cmp.Or(lookedUp[column.Name], column.Name), RowSecurityClasses.unfilledRow("messages", message)))
 	}
 	return "(" + strings.Join(differ, " or ") + ")"
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -547,13 +549,6 @@ func TestAnOpenReleasePassIsNamedAmongWhatTheKeyFillLacks(t *testing.T) {
 			t.Errorf("%s the key fill lacks %q, want %d reason that names the release pass", state.name, named, state.named)
 		}
 	}
-}
-
-// endStepsBeforeDirectPosts lets the last step of the direct posts run by itself.
-func endStepsBeforeDirectPosts(t *testing.T, database *Store) {
-	t.Helper()
-	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
-		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, append(RowSecurityClasses.stepsBeforeDirectPosts(), MovedPostWritersStep))
 }
 
 func requireDirectPostsStep(t *testing.T, database *Store, when string, done bool) {
