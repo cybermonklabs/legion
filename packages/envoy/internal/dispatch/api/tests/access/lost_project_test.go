@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -140,7 +141,10 @@ type gateWalk struct {
 
 func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 	t.Helper()
+	phase := time.Now()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	t.Logf("access-phase %s rig %d", t.Name(), time.Since(phase).Nanoseconds())
+	phase = time.Now()
 	walk := &gateWalk{rig: rig}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		switch route.Version {
@@ -175,16 +179,21 @@ func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 		}
 		walk.targets = append(walk.targets, target)
 	}
+	t.Logf("access-phase %s fixtures %d", t.Name(), time.Since(phase).Nanoseconds())
+	phase = time.Now()
 	seedLossMembers(t, rig.Database, rig.Deps, apitest.BrokerTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, lossLimitedMember, "restricted", keptProject)
 	for _, project := range []string{veiledProject, keptProject, secretProject} {
 		testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, project)
 	}
+	t.Logf("access-phase %s lost_projects %d", t.Name(), time.Since(phase).Nanoseconds())
 	return walk
 }
 
 func (walk *gateWalk) each(t *testing.T, visit func(route core.ApiRouteForTest, target gateTarget, send func(token string) gateAnswer)) {
 	t.Helper()
+	phase := time.Now()
+	defer func() { t.Logf("access-phase %s route_sweep %d", t.Name(), time.Since(phase).Nanoseconds()) }()
 	for _, route := range walk.routes {
 		name := route.Method + " " + route.Pattern
 		route.Handler = func(w http.ResponseWriter, _ *http.Request) {

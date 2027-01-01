@@ -117,12 +117,15 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 
 func TestATokensRequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
+	phase := time.Now()
 	rig := newPrivateAskRig(t)
+	t.Logf("access-phase %s rig %d", t.Name(), time.Since(phase).Nanoseconds())
 	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, rig.AskCallers(t)[1:])
 }
 
 func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserver.PrivateProjectRig, callers []apitest.AskCaller) {
 	t.Helper()
+	phase := time.Now()
 	writes := askWrites()
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.Table(false) {
@@ -156,7 +159,12 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 				controlBy: caller.Control})
 		}
 	}
+	t.Logf("access-phase %s fixtures %d", t.Name(), time.Since(phase).Nanoseconds())
+	phase = time.Now()
 	rig.MakePrivate(t)
+	t.Logf("access-phase %s lost_projects %d", t.Name(), time.Since(phase).Nanoseconds())
+	phase = time.Now()
+	defer func() { t.Logf("access-phase %s route_sweep %d", t.Name(), time.Since(phase).Nanoseconds()) }()
 	for index, c := range cases {
 		name := c.write.Name() + ", " + c.caller.Name
 		method, _, _ := strings.Cut(c.write.Route, " ")

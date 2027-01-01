@@ -341,8 +341,11 @@ func requireEventOrigins(t *testing.T, what string, answer any, names, hidden []
 
 func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	t.Parallel()
+	phase := time.Now()
 	rig := newOriginRig(t, testserver.TestServerOptions{})
 	readers, reads := rig.readers(), rig.reads()
+	t.Logf("access-phase %s fixtures %d", t.Name(), time.Since(phase).Nanoseconds())
+	phase = time.Now()
 	public := map[string]*httptest.ResponseRecorder{}
 	for _, reader := range readers {
 		for _, read := range reads {
@@ -356,6 +359,8 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 			public[what] = response
 		}
 	}
+	t.Logf("access-phase %s public_reads %d", t.Name(), time.Since(phase).Nanoseconds())
+	phase = time.Now()
 	for _, read := range reads {
 		with, without := rig.pastTheOrigins(t, read.path)
 		if with.Code != http.StatusOK || without.Code != with.Code || !maps.EqualFunc(with.Header(), without.Header(), slices.Equal) ||
@@ -365,7 +370,11 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 		}
 	}
 
+	t.Logf("access-phase %s public_controls %d", t.Name(), time.Since(phase).Nanoseconds())
+	phase = time.Now()
 	rig.MakePrivate(t)
+	t.Logf("access-phase %s lost_projects %d", t.Name(), time.Since(phase).Nanoseconds())
+	phase = time.Now()
 	for _, reader := range readers {
 		for _, read := range reads {
 			what := reader.name + " reads " + read.path
@@ -407,6 +416,8 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 		}
 	}
 
+	t.Logf("access-phase %s private_reads %d", t.Name(), time.Since(phase).Nanoseconds())
+	phase = time.Now()
 	rig.failing.Passes = 0
 	everyone := slices.Sorted(maps.Keys(originTitles))
 	comments := "/api/v1/issues/" + rig.issue + "/comments"
@@ -420,6 +431,7 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 				what, response.Header().Get("ETag"), response.Body, hidden)
 		}
 	}
+	t.Logf("access-phase %s failed_origin_reads %d", t.Name(), time.Since(phase).Nanoseconds())
 	if failed := rig.failing.Failed.Load(); int(failed) != len(readers) {
 		t.Errorf("%d questions for the agents failed, want one for each of the %d answers", failed, len(readers))
 	}
