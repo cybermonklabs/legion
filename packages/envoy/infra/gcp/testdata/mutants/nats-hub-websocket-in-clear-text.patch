@@ -1,0 +1,14 @@
+# nats-hub-websocket-in-clear-text: the WebSocket listener of the hub takes connections in clear text, so no server presents the certificate.
+# package: ./infra/gcp/
+# must fail: TestHubFileCertificate
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -576,7 +576,7 @@
+ 	}
+ 	return pulumi.Map{
+ 		"enabled": pulumi.Bool(true), "port": pulumi.Int(clusteredHubWebsocketPort),
+-		"tls":   pulumi.Map{"enabled": pulumi.Bool(true), "secretName": pulumi.String(s.websocket.TLSSecretName)},
++		"tls":   pulumi.Map{"enabled": pulumi.Bool(false), "secretName": pulumi.String(s.websocket.TLSSecretName)},
+ 		"merge": merge,
+ 	}
+ }

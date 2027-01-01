@@ -1,0 +1,17 @@
+# nats-hub-file-old-place-loses-its-text: the deploy that brings the accounts takes auth.conf out of the old place, and a server that still reads it there cannot start again.
+# package: ./infra/gcp/
+# must fail: TestHubFileAccounts
+# must fail: TestHubFileLeavesTheSharedConfigMapAsItIs
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -118,9 +118,7 @@
+ 
+ func sharedConfigMapOptions(s clusteredHubSettings, opts pulumi.ResourceOptions) pulumi.ResourceOptions {
+ 	opts.RetainOnDelete = true
+-	if s.fileConfigMap != "" && !s.dropSharedAuthConf {
+-		opts.IgnoreChanges = append(slices.Clone(opts.IgnoreChanges), "data")
+-	}
++	opts.IgnoreChanges = slices.Clone(opts.IgnoreChanges)
+ 	return opts
+ }
+ 

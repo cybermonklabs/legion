@@ -1,0 +1,17 @@
+# nats-hub-reloader-reopens-the-log: the reloader sends the servers the signal that reopens their log, so none takes a changed file or a renewed certificate in.
+# package: ./infra/gcp/
+# must fail: TestHubFileCertificate
+# must fail: TestHubFileReload
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -547,6 +547,10 @@
+ 		"reloader": pulumi.Map{
+ 			"image": pulumi.Map{"fullImageName": pulumi.String(s.images.reloader)},
+ 			"merge": pulumi.Map{"resources": chartResources(clusteredHubReloaderCPU, clusteredHubReloaderMemory)},
++			"patch": pulumi.Array{
++				pulumi.Map{"op": pulumi.String("add"), "path": pulumi.String("/args/-"), "value": pulumi.String("-signal")},
++				pulumi.Map{"op": pulumi.String("add"), "path": pulumi.String("/args/-"), "value": pulumi.String("10")},
++			},
+ 		},
+ 		"promExporter": pulumi.Map{
+ 			"enabled":    pulumi.Bool(true),

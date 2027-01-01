@@ -2,6 +2,8 @@
 # package: ./infra/gcp/
 # must fail: TestHubFileLeavesTheSharedConfigMapAsItIs
 # must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
+# must fail: TestHubFileAccounts
+# must fail: TestHubFileReload
 --- a/packages/envoy/infra/gcp/clusteredhub_file.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_file.go
 @@ -110,7 +110,7 @@
