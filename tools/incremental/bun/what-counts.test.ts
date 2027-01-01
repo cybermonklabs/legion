@@ -23,17 +23,17 @@ function factsOf(files: Files): Map<string, ModuleFacts> {
   return new Map(Object.entries(files).flatMap(([path, source]) => (path.startsWith("node_modules/") ? [] : [[path, readModule(path, source)]])));
 }
 
-function keyOf(files: Files, { ran, places }: Ran): string {
+function keyOf(files: Files, { ran, places }: Ran, entries = ["main.ts"]): string {
   const whole = new WhatCounts(factsOf(files), (from, specifier) => {
     if (!specifier.startsWith(".")) return null;
     const base = normalize(join(dirname(from), specifier));
     return [base, `${base}.tsx`, `${base}.ts`].find((path) => path in files) ?? null;
-  });
-  return whole.key(["main.ts"], ran, places).key;
+  }, (_, specifier) => Object.keys(files).find((path) => path.startsWith(`node_modules/${specifier}/`)) ?? "no file");
+  return whole.key(entries, ran, places).key;
 }
 
 /** Runs the program, with its marks or as it is: what it printed, and what ran. */
-function run(files: Files, isMarked = true): Ran & { said: string } {
+function run(files: Files, isMarked = true, entries = ["main.ts"]): Ran & { said: string } {
   const at = mkdtempSync(join(scratch, "run-"));
   const facts = factsOf(files);
   const paths = Object.keys(files);
@@ -50,7 +50,7 @@ function run(files: Files, isMarked = true): Ran & { said: string } {
      globalThis.${MARKS_GLOBAL} = Array.from({ length: ${paths.length} }, () => []);
      process.on("exit", () => console.log("\\n@" + JSON.stringify({ places, loaded: Object.keys(require.cache), ran: globalThis.${MARKS_GLOBAL}.map((of) => Object.keys(of).map(Number)) })));`
   );
-  const got = Bun.spawnSync([process.execPath, "--preload", "./begin.ts", "main.ts"], { cwd: at, env: { PATH: process.env.PATH ?? "" } });
+  const got = Bun.spawnSync([process.execPath, ...["begin.ts", ...entries.slice(0, -1)].flatMap((one) => ["--preload", `./${one}`]), entries.at(-1)!], { cwd: at, env: { PATH: process.env.PATH ?? "" } });
   const text = `${got.stdout}`;
   const split = text.lastIndexOf("\n@");
   const { places, loaded, ran: marks }: { places: boolean; loaded: string[]; ran: number[][] } = JSON.parse(text.slice(split + 2));
@@ -449,4 +449,55 @@ test("the functions that ran are the ones that ran", () => {
     "effects.ts": [],
     "note.ts": ["/note~0"],
   });
+});
+
+const PRELOADED: Files = {
+  "pre.ts": 'import "./shared";\nconsole.log("pre");\n',
+  "then.ts": 'console.log("then");\n',
+  "shared.ts": 'console.log("shared");\nexport const shared = 1;\n',
+  "first.ts": 'console.log("first");\nexport const first = 1;\n',
+  "main.ts": 'import "./first";\nimport "./shared";\nconsole.log("main");\n',
+};
+const AFTER_BOTH = ["pre.ts", "then.ts", "main.ts"];
+test("the key stays where a module loads earlier what a preload loaded already", () => {
+  const after = edited(PRELOADED, [["first.ts", "", 'import "./shared";\n']]);
+  const ran = run(PRELOADED, true, AFTER_BOTH);
+  expect(run(after, false, AFTER_BOTH).said).toBe(run(PRELOADED, false, AFTER_BOTH).said);
+  expect(keyOf(after, ran, AFTER_BOTH)).toBe(keyOf(PRELOADED, ran, AFTER_BOTH));
+  // Without the preload it is another program.
+  expect(keyOf(after, ran)).not.toBe(keyOf(PRELOADED, ran));
+});
+test("the order of the preloads counts", () => {
+  const swapped = ["then.ts", "pre.ts", "main.ts"];
+  const ran = run(PRELOADED, true, AFTER_BOTH);
+  expect(run(PRELOADED, false, swapped).said).not.toBe(run(PRELOADED, false, AFTER_BOTH).said);
+  expect(keyOf(PRELOADED, ran, swapped)).not.toBe(keyOf(PRELOADED, ran, AFTER_BOTH));
+});
+test.each([
+  ["a preload itself", 'await import("./lazy");\n', {}],
+  ["a module that a preload loads by import()", 'await import("./between");\n', { "between.ts": 'await import("./lazy");\nexport {};\n' }],
+  ["a module that a preload loads by a computed name", 'const name = "between";\nawait import(`./${name}`);\n', { "between.ts": 'await import("./lazy");\nexport {};\n' }],
+])("what import() loads before the next preload counts from nothing where %s asks for it", (_, asks, more: Files) => {
+  const before: Files = {
+    ...more,
+    "pre.ts": asks,
+    "next.ts": 'import "./late";\nconsole.log("next");\n',
+    "lazy.ts": 'console.log("lazy");\nexport const lazy = 1;\n',
+    "late.ts": 'console.log("late");\nexport const late = 1;\n',
+    "main.ts": `${"between.ts" in more ? 'import "./between";\n' : ""}console.log("main");\nexport {};\n`,
+  };
+  const entries = ["pre.ts", "next.ts", "main.ts"];
+  const after = edited(before, [["lazy.ts", "", 'import "./late";\n']]);
+  const ran = run(before, true, entries);
+  expect(run(after, false, entries).said).not.toBe(run(before, false, entries).said);
+  expect(keyOf(after, ran, entries)).not.toBe(keyOf(before, ran, entries));
+});
+test("where a package leads counts for code that uses it", () => {
+  const before: Files = {
+    "main.ts": 'import { name } from "pack";\nconsole.log(name);\n',
+    "node_modules/pack/index.js": 'export const name = "pack";\n',
+  };
+  const ran = run(before);
+  const key = (leads: string) => new WhatCounts(factsOf(before), () => null, () => leads).key(["main.ts"], ran.ran, false).key;
+  expect(key("node_modules/pack/index.js")).not.toBe(key("web/node_modules/pack/index.js"));
 });

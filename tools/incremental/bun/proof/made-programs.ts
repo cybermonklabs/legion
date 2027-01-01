@@ -507,6 +507,12 @@ Bun.plugin({
   },
 });
 type Ran = { text: string; ran: Map<string, string[]>; places: boolean };
+/** The modules that are loaded, one after the other: in a third of the programs one or two others come before the first module, as preloads do. */
+function entriesOf(seed: number, modules: Program): string[] {
+  const r = new Chance(seed * 7 + 3);
+  const before = r.is(0.35) ? [r.of(modules.slice(1)).path, ...(r.is(0.5) ? [r.of(modules.slice(1)).path] : [])] : [];
+  return [...new Set([...before, "m0.ts"])];
+}
 /** Writes the program to a directory of its own, each module as `of` gives it, and lets files come and go there. */
 function layOut(modules: Program, { come, go }: Files = { come: [], go: [] }, of: (module: Module, i: number) => string = textOf): string {
   const at = join(scratch, `${turn++}`);
@@ -523,7 +529,7 @@ function layOut(modules: Program, { come, go }: Files = { come: [], go: [] }, of
   return at;
 }
 /** Runs it, with marks or as it is. */
-async function run(modules: Program, facts: Map<string, ModuleFacts> | null, files?: Files): Promise<Ran> {
+async function run(modules: Program, entries: string[], facts: Map<string, ModuleFacts> | null, files?: Files): Promise<Ran> {
   const marks: Record<number, number>[] = modules.map(() => ({}));
   Reflect.set(globalThis, MARKS_GLOBAL, marks);
   const at = layOut(modules, files, (module, i) => (facts ? withMarks(textOf(module), facts.get(module.path)!, i) : textOf(module)));
@@ -532,7 +538,7 @@ async function run(modules: Program, facts: Map<string, ModuleFacts> | null, fil
   places = false;
   asked.clear();
   try {
-    await import(join(at, "m0.ts"));
+    for (const entry of entries) await import(join(at, entry));
   } catch (error) {
     said.push(`ends with ${error instanceof Error ? `${error.name}: ${error.message}` : show(error)}`);
   }
@@ -554,20 +560,20 @@ async function run(modules: Program, facts: Map<string, ModuleFacts> | null, fil
 }
 
 const factsOf = (modules: Program) => new Map(modules.map((module) => [module.path, readModule(module.path, textOf(module))]));
-const keyOf = (facts: Map<string, ModuleFacts>, { ran, places }: { ran: Map<string, string[]>; places: boolean }) =>
-  new WhatCounts(facts, (_, name) => (name.startsWith("./") && facts.has(name.slice(2)) ? name.slice(2) : null)).key(["m0.ts"], ran, places).key;
+const keyOf = (entries: string[], facts: Map<string, ModuleFacts>, { ran, places }: { ran: Map<string, string[]>; places: boolean }) =>
+  new WhatCounts(facts, (_, name) => (name.startsWith("./") && facts.has(name.slice(2)) ? name.slice(2) : null), () => "elsewhere").key(entries, ran, places).key;
 /** The control that leaves out what other code mentions. */
 const bare = (facts: Map<string, ModuleFacts>) =>
   new Map([...facts].map(([path, one]) => [path, { ...one, functions: one.functions.map((part) => ({ ...part, mentions: [] })), statements: one.statements.map((part) => ({ ...part, mentions: [] })) }]));
 
 /** The key as the plug-in makes it from what stands in a directory. The control takes it that imports lead where they led before. */
-function keyOfFiles(modules: Program, files: Files | undefined, { ran, places }: Ran): { key: string; control: string } {
+function keyOfFiles(modules: Program, entries: string[], files: Files | undefined, { ran, places }: Ran): { key: string; control: string } {
   const at = layOut(modules, files);
-  const project = new Project(at, [], null);
+  const project = new Project(at, entries.slice(0, -1), null);
   project.look(["m0.ts"]);
   const { answer } = project.key("m0.ts", { ran: [...ran].sort(([a], [b]) => (a < b ? -1 : 1)), places });
   const facts = new Map(modules.filter(({ path }) => existsSync(join(at, path))).map(({ path }) => [path, readModule(path, readFileSync(join(at, path), "utf8"))]));
-  const control = new WhatCounts(facts, (_, name) => (/^\.\/m\d$/.test(name) ? `${name.slice(2)}.ts` : null)).key(["m0.ts"], ran, places).key;
+  const control = new WhatCounts(facts, (_, name) => (/^\.\/m\d$/.test(name) ? `${name.slice(2)}.ts` : null), () => "elsewhere").key(entries, ran, places).key;
   rmSync(at, { recursive: true, force: true });
   return { key: answer, control };
 }
@@ -578,18 +584,21 @@ async function comeAndGo(first: number, count: number, each: number, isShown: bo
   const sum = { programs: 0, edits: 0, "another output": 0, kept: 0, "ran though nothing was another": 0, "wrong keeps": 0, "wrong keeps of the control": 0, "marks that changed the output": 0 };
   for (let seed = first; seed < first + count; seed++) {
     const base = program(new Chance(seed));
-    const before = await run(base, factsOf(base));
-    const plain = await run(base, null);
+    const entries = entriesOf(seed, base);
+    const before = await run(base, entries, factsOf(base));
+    const plain = await run(base, entries, null);
     sum.programs++;
     if (plain.text !== before.text) {
       sum["marks that changed the output"]++;
       continue;
     }
-    const was = keyOfFiles(base, undefined, before);
+    const was = keyOfFiles(base, entries, undefined, before);
     for (let n = 0; n < each; n++) {
       const { did, files } = editFiles(new Chance(seed * 1000 + n), base);
-      const after = await run(base, null, files);
-      const now = keyOfFiles(base, files, before);
+      // Bun does not begin where a preload is missing.
+      if (files.go.some(([path]) => entries.slice(0, -1).includes(path))) continue;
+      const after = await run(base, entries, null, files);
+      const now = keyOfFiles(base, entries, files, before);
       const isSame = after.text === before.text;
       sum.edits++;
       if (!isSame) sum["another output"]++;
@@ -600,7 +609,7 @@ async function comeAndGo(first: number, count: number, each: number, isShown: bo
       if (isShown && n === each - 1) {
         for (const module of base) console.log(`--- ${module.path}\n${textOf(module)}`);
         for (const [path, text] of files.come) console.log(`--- ${path} comes\n${text}`);
-        console.log(`=== ${did}; key ${now.key === was.key ? "stays" : "changes"}; ran ${JSON.stringify(Object.fromEntries(before.ran))}\n--- said before\n${before.text}\n--- said after\n${after.text}`);
+        console.log(`=== ${did}; loads ${entries.join(", ")}; key ${now.key === was.key ? "stays" : "changes"}; ran ${JSON.stringify(Object.fromEntries(before.ran))}\n--- said before\n${before.text}\n--- said after\n${after.text}`);
       }
     }
   }
@@ -622,30 +631,31 @@ const wrongBy: Record<string, number> = {};
 for (let seed = first; seed < first + count; seed++) {
   const base = program(new Chance(seed, seed % 8 === 7));
   const facts = factsOf(base);
-  const before = await run(base, facts);
+  const entries = entriesOf(seed, base);
+  const before = await run(base, entries, facts);
   sum.programs++;
-  const plain = await run(base, null);
+  const plain = await run(base, entries, null);
   if (plain.text !== before.text) {
     if (isShown) console.log(`--- said without marks\n${plain.text}`);
     sum["marks that changed the output"]++;
     if (sum["marks that changed the output"] <= 3) console.log(`MARKS change what seed ${seed} says`);
   }
-  const key = keyOf(facts, before);
-  const control = keyOf(bare(facts), before);
+  const key = keyOf(entries, facts, before);
+  const control = keyOf(entries, bare(facts), before);
   for (let n = 0; n < each; n++) {
     const next: Program = structuredClone(base);
     const did = edit(new Chance(seed * 1000 + n), next);
     if (!did) continue;
     const factsNow = factsOf(next);
-    const after = await run(next, null);
+    const after = await run(next, entries, null);
     const isSame = after.text === before.text;
-    const isKept = keyOf(factsNow, before) === key;
+    const isKept = keyOf(entries, factsNow, before) === key;
     sum.edits++;
     if ([...factsNow.values()].some(({ broken }) => broken)) sum["refused by the parser"]++;
     if (!isSame) sum["another output"]++;
     if (isKept) sum.kept++;
     if (isSame && !isKept) sum["ran though nothing was another"]++;
-    if (!isSame && keyOf(bare(factsNow), before) === control) sum["wrong keeps of the control"]++;
+    if (!isSame && keyOf(entries, bare(factsNow), before) === control) sum["wrong keeps of the control"]++;
     // There the run with marks did something else than the plain one, so the functions that ran are not those of the plain run.
     if (!isSame && isKept && plain.text !== before.text) sum["wrong keeps where marks changed the output"]++;
     else if (!isSame && isKept) {
@@ -659,7 +669,7 @@ for (let seed = first; seed < first + count; seed++) {
         const [was, is] = [textOf(module), textOf(next[i]!)];
         console.log(`--- ${module.path}${was === is ? "" : " before"}\n${was}${was === is ? "" : `--- ${module.path} after\n${is}`}`);
       }
-      console.log(`=== ${did}; key ${isKept ? "stays" : "changes"}; ran ${JSON.stringify(Object.fromEntries(before.ran))}\n--- said before\n${before.text}\n--- said after\n${after.text}`);
+      console.log(`=== ${did}; loads ${entries.join(", ")}; key ${isKept ? "stays" : "changes"}; ran ${JSON.stringify(Object.fromEntries(before.ran))}\n--- said before\n${before.text}\n--- said after\n${after.text}`);
     }
   }
 }

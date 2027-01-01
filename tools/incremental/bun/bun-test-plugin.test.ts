@@ -131,6 +131,10 @@ const EDITS: Record<string, Edit> = {
   "a function that only one test file runs": { to: changed("lib/src/index.ts", "x * 10", "x * 5 * 2"), runs: ["a"] },
   "a function that only one test file runs, so that it fails": { to: changed("lib/src/index.ts", "x * 10", "x * 11"), runs: ["a"], fails: ["a"] },
   "a function that nobody runs": { to: changed("lib/src/index.ts", "x - 1", "x - 2"), runs: [] },
+  "one more import in a module that two test files load, for a function that nobody runs": {
+    to: changed("app/src/a.ts", "export function aOther", 'import { shallow } from "@/deep/deep";\nexport const more = () => shallow();\nexport function aOther'),
+    runs: [],
+  },
   "another function of a module that two test files load": { to: changed("app/src/a.ts", '"other"', '"othen"'), runs: ["other"], fails: ["other"] },
   "what a module does when it loads": { to: changed("app/src/deep/deep.ts", "export", "globalThis.fromDeep = 1; export"), runs: ["a", "other"] },
   "a JSON file that a module imports": { to: { "app/src/data.json": '{"value": 4}' }, runs: ["b", "program"], fails: ["b"] },
@@ -182,7 +186,8 @@ describe("on a small project", () => {
     } finally {
       back(to);
     }
-    expect(project.run(), "everything is as it was").toMatchObject({ ran: [], kept: ALL });
+    const again = project.run();
+    expect(again, `everything is as it was\n${again.said}`).toMatchObject({ ran: [], kept: ALL });
   }, 60_000);
 
   test("a variable that a test reads", () => {
@@ -311,7 +316,8 @@ describe("files that come and go", () => {
     } finally {
       for (const path of Object.keys(to)) project.write(path, WITH_PLACES[path] ?? null);
     }
-    expect(project.status(), "everything is as it was").toMatchObject({ holds: twice(Object.keys(TESTS)) });
+    const back = project.status();
+    expect(back.holds, `everything is as it was\n${back.said}`).toEqual(twice(Object.keys(TESTS)));
   }, 60_000);
 });
 

@@ -11,8 +11,8 @@ export const CONTROLS: Record<string, Edit[]> = {
   mentions: [
     [
       "project.ts",
-      "[path, facts])), this.leadsTo)",
-      "[path, { ...facts, functions: facts.functions.map((one) => ({ ...one, mentions: [] })), statements: facts.statements.map((one) => ({ ...one, mentions: [] })) }])), this.leadsTo)",
+      "[path, facts])), this.leadsTo, this.#leadsOut)",
+      "[path, { ...facts, functions: facts.functions.map((one) => ({ ...one, mentions: [] })), statements: facts.statements.map((one) => ({ ...one, mentions: [] })) }])), this.leadsTo, this.#leadsOut)",
     ],
   ],
   /** What was read and is no module doesn't count. */

@@ -39,8 +39,6 @@ export class Project {
   #outside = new Map<string, string>();
   #whole: WhatCounts | null = null;
   #isWhole = new Map<string, boolean>();
-  /** Where all imports of a module lead, as one text. */
-  #leads = new Map<string, string>();
   /** The modules that no import shows, and what they load, by their paths: a project of its own for each list of them. */
   #hidden = new Map<string, Project>();
   /** What stands where imports can lead, at the first look and at the last one. Bun keeps what it found first as long as this process lives. */
@@ -66,7 +64,6 @@ export class Project {
     this.#modules = new Map();
     this.#isWhole.clear();
     this.#hidden.clear();
-    this.#leads.clear();
     this.#places.clear();
     this.#outside.clear();
     this.#whole = null;
@@ -175,36 +172,27 @@ export class Project {
     return to;
   };
 
+  /** Where a name leads that leads to no module of the project. A file or a package that is new can lead it elsewhere though no module changed.
+   *  Bun keeps where it found a module for the next test file of the process, so the recorder sees it look only for the first one. */
+  #leadsOut = (from: string, name: string): string => this.leadsTo(from, name) ?? this.#outside.get(placeOf(from, name))!;
+
   has(path: string): boolean {
     return this.#modules.has(path);
   }
 
   /** What counts for a test file, as one text. It rests on the project alone, but where the run loaded modules that no import shows. */
   key(unit: string, { ran, places }: Used): { answer: string; isOfProject: boolean } {
-    this.#whole ??= new WhatCounts(new Map([...this.#modules].map(([path, { facts }]) => [path, facts])), this.leadsTo);
+    this.#whole ??= new WhatCounts(new Map([...this.#modules].map(([path, { facts }]) => [path, facts])), this.leadsTo, this.#leadsOut);
     // Nobody saw which functions of a module without marks ran, or whether its code read a stack.
     const named = new Map(ran.map(([path, names]) => [path, names ?? this.#modules.get(path)?.facts.functions.map(({ name }) => name) ?? []]));
     const reads = ran.some(([path, names]) => names === null && this.#modules.get(path)?.facts.readsStack);
     const { key, isAnyTaken } = this.#whole.key([...this.#preloads, unit], named, places || reads);
     const hash = new Bun.CryptoHasher("sha256").update(key);
-    // A file or a package that is new can lead an import elsewhere though no module changed. Bun keeps where it found a module for the next
-    // test file of the process, so the recorder sees it look only for the first one.
-    for (const [path] of ran) hash.update(this.#leadsOf(path));
     // Code that makes a name in the run can ask for any file, also for one that is not there yet.
     if (isAnyTaken) hash.update(`\n${this.#around?.last}`);
     const hidden = this.#hiddenAmong(ran.map(([path]) => path).filter((path) => !this.#modules.has(path)));
     if (hidden) hash.update(`\n${hidden.digest()}`);
     return { answer: hash.digest("hex"), isOfProject: !hidden };
-  }
-
-  #leadsOf(path: string): string {
-    const known = this.#leads.get(path);
-    if (known !== undefined) return known;
-    const module = this.#modules.get(path);
-    const names = module ? namesIn(module.facts) : [];
-    const leads = `\n${path}${names.map((name) => `\n ${name} ${this.leadsTo(path, name) ?? this.#outside.get(placeOf(path, name))}`).join("")}`;
-    this.#leads.set(path, leads);
-    return leads;
   }
 
   /** What these modules are and load, each by its whole text: no import shows them, as where code makes their names in the run. */

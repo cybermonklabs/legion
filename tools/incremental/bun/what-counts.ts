@@ -12,8 +12,11 @@ import { type ModuleFacts, PLACES, type Target } from "./module-facts";
 export type LeadsTo = (from: string, specifier: string) => string | null;
 type Part = { module: number; name: string; digest: string; mentions: string[] };
 type Counted = { order: Set<string>; parts: Set<number>; isAnyTaken: boolean };
-/** What loading one module does where nothing is loaded yet: what runs, in this order, and every module that is loaded by it. */
+/** What loading one module does after some others: what runs, in this order, and every module that is loaded by it. */
 type Load = { order: Set<string>; acting: number[]; modules: number[] };
+
+/** The entries whose loads are through before another one begins, and what they loaded. */
+type Before = { entries: string[]; modules: Set<number> };
 
 /** Everything that any mention can lead to. */
 const EVERYTHING = "import()";
@@ -23,6 +26,8 @@ export class WhatCounts {
   readonly #numbers = new Map<string, number>();
   readonly #facts: ModuleFacts[];
   readonly #leadsTo: LeadsTo;
+  /** Where a name leads that leads to no module here. */
+  readonly #leadsOut: (from: string, specifier: string) => string;
   readonly #parts: Part[] = [];
   readonly #functions: Map<string, number>[] = [];
   readonly #statements: number[][] = [];
@@ -36,15 +41,19 @@ export class WhatCounts {
   readonly #circles: Int32Array;
   readonly #sizes = new Map<number, number>();
   readonly #acting: (number[] | undefined)[] = [];
-  readonly #loading: (Load | undefined)[] = [];
+  /** By the modules that are loaded before, and the one that is loaded. */
+  readonly #loading = new Map<string, Load>();
+  /** By the entries before the last one. */
+  readonly #reached = new Map<string, Set<number>>();
   /** Names that change after their declaration, each with its module. */
   readonly #changing: Set<string>;
 
-  constructor(modules: Map<string, ModuleFacts>, leadsTo: LeadsTo) {
+  constructor(modules: Map<string, ModuleFacts>, leadsTo: LeadsTo, leadsOut: (from: string, specifier: string) => string) {
     // In the order of their paths, so that parts side by side belong to one module and the same facts give the same key.
     this.#paths = [...modules.keys()].sort();
     this.#facts = this.#paths.map((path) => modules.get(path)!);
     this.#leadsTo = leadsTo;
+    this.#leadsOut = leadsOut;
     this.#paths.forEach((path, module) => this.#numbers.set(path, module));
     this.#facts.forEach((facts, module) => {
       const byName = new Map<string, number>();
@@ -76,18 +85,24 @@ export class WhatCounts {
     const loaded = new Set<number>();
     // The order of each load by itself is enough: what it finds loaded already follows from the loads before it.
     const order = new Set<string>();
-    const load = (module: number) => {
-      const { order: own, acting, modules } = this.#loadOf(module);
+    const nothing: Before = { entries: [], modules: new Set() };
+    const load = (module: number, before = nothing) => {
+      const { order: own, acting, modules } = this.#loadOf(module, before);
       order.add(`${this.#paths[module]}: ${[...own].join(", ")}`);
       for (const one of modules) loaded.add(one);
       for (const part of acting) count(part);
     };
-    const loadPath = (path: string) => {
+    const loadPath = (path: string, before?: Before) => {
       const module = this.#numbers.get(path);
       if (module === undefined) order.add(path);
-      else load(module);
+      else load(module, before);
     };
-    for (const entry of entries) loadPath(entry);
+    let before = nothing;
+    for (const [i, entry] of entries.entries()) {
+      before = { entries: entries.slice(0, i), modules: new Set(loaded) };
+      loadPath(entry, before);
+    }
+    const early = this.#everReached(before);
     const ranParts = new Set<number>();
     for (const [path, names] of ran) {
       const module = this.#numbers.get(path);
@@ -115,7 +130,7 @@ export class WhatCounts {
           else if (mention === EVERYTHING) isAnyTaken = true;
           else if (mention.startsWith("import(")) {
             const to = this.#leadsTo(this.#paths[module]!, mention.slice(7, -1));
-            if (to !== null) loadPath(to);
+            if (to !== null) loadPath(to, early.has(module) ? nothing : before);
           }
         }
       }
@@ -147,7 +162,9 @@ export class WhatCounts {
   key(entries: string[], ran: Map<string, string[]>, places: boolean): { key: string; isAnyTaken: boolean } {
     const { order, parts: counted, isAnyTaken } = this.#count(entries, ran, places);
     const hash = new Bun.CryptoHasher("sha256");
-    for (const one of order) hash.update(`${one}\n`);
+    hash.update(`${entries.join("\n")}\n\n`);
+    // Which load comes first follows from code that counts, and from the entries.
+    for (const one of [...order].sort()) hash.update(`${one}\n`);
     let last = -2;
     for (const part of [...counted].sort((a, b) => a - b)) {
       const { module } = this.#parts[part]!;
@@ -184,8 +201,25 @@ export class WhatCounts {
     return made;
   }
 
-  #loadOf(first: number): Load {
-    const known = this.#loading[first];
+  /** What the code of these modules can load at some time, with them: what runs there can run before the last entry is loaded. */
+  #everReached({ entries, modules }: Before): Set<number> {
+    const key = entries.join("\n");
+    const known = this.#reached.get(key);
+    if (known) return known;
+    const found = new Set(modules);
+    this.#reached.set(key, found);
+    for (const module of found) {
+      const parts = [...this.#statements[module]!, ...this.#functions[module]!.values()].flatMap((part) => this.#parts[part]!.mentions);
+      if (parts.includes(EVERYTHING)) for (const any of this.#facts.keys()) found.add(any);
+      const later = parts.filter((mention) => mention.startsWith("import(")).map((mention) => this.#own(module, mention.slice(7, -1)) ?? -1);
+      for (const to of [...this.#loadsOf(module).own, ...later]) if (to >= 0) found.add(to);
+    }
+    return found;
+  }
+
+  #loadOf(first: number, before: Before): Load {
+    const key = [...before.entries, first].join("\n");
+    const known = this.#loading.get(key);
     if (known) return known;
     const found: Load = { order: new Set(), acting: [], modules: [] };
     const entered = new Set<number>();
@@ -194,7 +228,7 @@ export class WhatCounts {
     // Modules run in the order in which a walk over their imports leaves them.
     const way: { module: number; next: number; circles: number[] }[] = [];
     const enter = (module: number, around: number[]) => {
-      if (entered.has(module)) return;
+      if (entered.has(module) || before.modules.has(module)) return;
       entered.add(module);
       found.modules.push(module);
       const circle = this.#circles[module]!;
@@ -220,15 +254,16 @@ export class WhatCounts {
       if (acting.length) begun.add(this.#circles[at.module]!);
       found.acting.push(...acting);
     }
-    return (this.#loading[first] = found);
+    this.#loading.set(key, found);
+    return found;
   }
 
   #loadsOf(module: number): { own: number[]; all: string[] } {
     const known = this.#loads[module];
     if (known) return known;
-    const all = this.#facts[module]!.loads;
-    const own = all.map((specifier) => this.#numbers.get(this.#leadsTo(this.#paths[module]!, specifier) ?? "") ?? -1);
-    return (this.#loads[module] = { own, all });
+    const { loads } = this.#facts[module]!;
+    const own = loads.map((specifier) => this.#numbers.get(this.#leadsTo(this.#paths[module]!, specifier) ?? "") ?? -1);
+    return (this.#loads[module] = { own, all: loads.map((specifier, i) => (own[i]! < 0 ? this.#outOf(module, specifier) : specifier)) });
   }
 
   /** What loading this module does by itself. */
@@ -251,6 +286,11 @@ export class WhatCounts {
       if (origins.size !== 1) found.push(this.#other(`${this.#paths[to]} gives ${given.name} from ${[...origins].sort().join(" and ") || "nowhere"}`));
     }
     return (this.#acting[module] = found);
+  }
+
+  /** A name that leads to no module here, and where it leads: a new package can come before the one that it found. */
+  #outOf(from: number, specifier: string): string {
+    return `${specifier} at ${this.#leadsOut(this.#paths[from]!, specifier)}`;
   }
 
   #own(from: number, specifier: string): number | null {
@@ -301,7 +341,7 @@ export class WhatCounts {
 
   #exported(from: number, { from: specifier, name }: Target, depth = 0): number[] {
     const module = this.#own(from, specifier);
-    if (module === null) return [this.#other(`of ${specifier}: ${name}`)];
+    if (module === null) return [this.#other(`of ${this.#outOf(from, specifier)}: ${name}`)];
     if (depth > 30) return [this.#other(`deep ${name}`)];
     if (name === "*") return this.#everyName(module, depth);
     const { exports, stars } = this.#facts[module]!;
