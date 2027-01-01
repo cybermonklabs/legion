@@ -1233,6 +1233,34 @@ func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {
 		f.pass()
 		f.requests(1)
 	})
+	// An ended membership stops the push by itself, where the device's sign-in still stands: the
+	// membership can end by its other confirmations (its passkey's, say) while the session generation
+	// the device was stored under is unchanged, so no deletion of ended sessions removes the device
+	// first. The delivery waits for a later confirmation, with no claim to send it.
+	t.Run("a membership that ended while the device's sign-in stands sends nothing and keeps the device", func(t *testing.T) {
+		f := newSenderTest(t)
+		f.device(canonical, 0)
+		f.pass()
+		cfg := f.config()
+		calls := 0
+		cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
+			calls++
+			return time.Time{}, ErrMembershipEnded
+		}
+		f.sender = NewSender(cfg)
+		f.ask("Does an ended membership carry the push?")
+		f.pass()
+		f.requests(0)
+		if calls != 1 {
+			t.Fatalf("confirmations = %d, want 1", calls)
+		}
+		if n := f.number(`select count(*) from push_subscriptions`); n != 1 {
+			t.Fatalf("subscriptions left = %d, want the one device of the standing sign-in", n)
+		}
+		if n := f.number(`select count(*) from push_deliveries where sent_at is null and attempts = 1 and next_attempt_at > $1`, f.clock.Now()); n != 1 {
+			t.Fatalf("deliveries waiting on a membership retry = %d, want 1: the pass claimed the delivery to send it", n)
+		}
+	})
 	t.Run("without a confirmer, last request must be within 30 days", func(t *testing.T) {
 		f := newSenderTest(t)
 		f.device(canonical, 0)

@@ -47,14 +47,6 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 	return left, err
 }
 
-// ConfirmPasskey answers for a session that a passkey signed in. It reads the passkey's own
-// confirmation alone: a Google confirmation of the same address says nothing of the passkey's
-// invitation.
-func (m *Membership) ConfirmPasskey(ctx context.Context, email string) (time.Duration, error) {
-	_, left, err := m.confirm(ctx, email, false, true)
-	return left, err
-}
-
 // ConfirmUntilCanceled stops waiting at the caller's deadline without canceling the shared refresh,
 // and confirms as Confirm does. It answers the moment the membership's confirmation ends, on the
 // Membership's Clock, so that a caller who waited on it counts none of the wait twice.

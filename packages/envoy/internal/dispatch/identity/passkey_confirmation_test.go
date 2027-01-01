@@ -746,6 +746,75 @@ func TestNoSlowRecheckCarriesTheOtherConfirmationPastItsEnd(t *testing.T) {
 	}
 }
 
+// slowGenerationReads answers as its testSessionStore does, and advances clock by wait on the
+// generation read numbered slow.
+type slowGenerationReads struct {
+	*testSessionStore
+	clock *clocktest.Fake
+	slow  int
+	wait  time.Duration
+	reads int
+}
+
+func (s *slowGenerationReads) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
+	if s.reads++; s.reads == s.slow {
+		s.clock.Advance(s.wait)
+	}
+	return s.testSessionStore.CurrentSessionGeneration(ctx, login)
+}
+
+// A cookie is admitted on a confirmation only while that confirmation stands after the cookie's
+// generation is read again (CookieIdentity.confirmSession). The generation here stays unchanged, and
+// the read after the confirmation is the slow one: a read that answers past the passkey
+// confirmation's end confirms again, which rechecks the passkey, and refuses where its invitation
+// went. Both a Google cookie and a passkey cookie answer so.
+func TestAGenerationReadPastTheConfirmationsEndConfirmsAgain(t *testing.T) {
+	t.Parallel()
+	const left = 100 * time.Millisecond
+	for _, row := range []struct {
+		name          string
+		readTakes     time.Duration
+		recheck       error
+		refused       error
+		checks, reads int
+	}{
+		{name: "a_read_within_the_end_admits", readTakes: left / 2, reads: 2},
+		{name: "a_read_past_the_end_rechecks_the_passkey", readTakes: 3 * left / 2, checks: 1, reads: 3},
+		{name: "a_read_past_the_end_refuses_a_gone_invitation", readTakes: 3 * left / 2, recheck: ErrNoIdentity, refused: ErrNoIdentity, checks: 1, reads: 2},
+	} {
+		for _, cookie := range []struct {
+			name  string
+			issue func(string, int64, auth.SigningKeys, bool) string
+		}{
+			{"google_cookie", auth.IssueSessionCookie},
+			{"passkey_cookie", auth.IssuePasskeySessionCookie},
+		} {
+			t.Run(row.name+"/"+cookie.name, func(t *testing.T) {
+				t.Parallel()
+				start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+				fake := clocktest.New(start)
+				people := &agingPeople{now: fake.Now, googleAt: start, passkeyAt: start.Add(left - MembershipMaxAge)}
+				checks := 0
+				membership := &Membership{People: people, Rule: DomainRule{Domain: memberDomain}, Clock: fake,
+					Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
+						checks++
+						if row.recheck == nil {
+							people.renewPasskey()
+						}
+						return row.recheck
+					}),
+				}
+				sessions := &slowGenerationReads{testSessionStore: &testSessionStore{generations: map[string]int64{memberEmail: 0}}, clock: fake, slow: 2, wait: row.readTakes}
+				login := CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: membership}
+				_, err := login.Login(sessionCookieRequest(t, cookie.issue(memberEmail, 0, testSigningKey, true)))
+				if !errors.Is(err, row.refused) || checks != row.checks || sessions.reads != row.reads {
+					t.Fatalf("error %v, passkey checks %d, generation reads %d; want %v, %d and %d", err, checks, sessions.reads, row.refused, row.checks, row.reads)
+				}
+			})
+		}
+	}
+}
+
 func TestWorkspacePasskeyAddressesComeOnlyFromTheDomainRule(t *testing.T) {
 	t.Parallel()
 	rule := DomainRule{Domain: "workspace.example"}

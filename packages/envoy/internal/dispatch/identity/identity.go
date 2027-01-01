@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -81,19 +82,8 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 	}
 	stands := IdentityCacheTTL
 	if i.Membership != nil {
-		confirm := i.Membership.Confirm
-		if session.Passkey {
-			confirm = i.Membership.ConfirmPasskey
-		}
 		var err error
-		if stands, err = confirm(ctx, session.Login); err != nil {
-			return err
-		}
-		// A confirmation can wait on the issuer or on a passkey recheck, and an end of the session in
-		// that time (the end of the address's passkey account, a sign-out) moves its generation. An
-		// answer that another confirmation of the address still stands says nothing of this cookie, so
-		// the generation is read again before the cookie is admitted or kept.
-		if err := i.sessionStands(ctx, session); err != nil {
+		if stands, err = i.confirmSession(ctx, session); err != nil {
 			return err
 		}
 	} else if i.RecordRequest != nil {
@@ -115,6 +105,31 @@ func (i CookieIdentity) sessionStands(ctx context.Context, session auth.Session)
 		return ErrNoIdentity
 	}
 	return nil
+}
+
+// confirmSession confirms the membership of session's address and answers how much of the
+// confirmation is left. A session that a passkey signed in is confirmed by the passkey's own
+// confirmation alone: a Google confirmation of the same address says nothing of the passkey's
+// invitation. A confirmation can wait on the issuer or on a passkey recheck, and an end of the
+// session in that time (the end of the address's passkey account, a sign-out) moves its generation:
+// an answer that the address's membership still stands says nothing of this cookie, so the
+// generation is read again after it. That read waits on the database, so the confirmation's end is
+// measured after it, on the Membership's clock: where the end came during the read, the session is
+// confirmed and read once more, and refused where the confirmation ended again.
+func (i CookieIdentity) confirmSession(ctx context.Context, session auth.Session) (time.Duration, error) {
+	for range 2 {
+		until, _, err := i.Membership.confirm(ctx, session.Login, false, session.Passkey)
+		if err != nil {
+			return 0, err
+		}
+		if err := i.sessionStands(ctx, session); err != nil {
+			return 0, err
+		}
+		if left := until.Sub(i.Membership.now()); left > 0 {
+			return left, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: the membership's confirmation ended before the session's generation was read", ErrSignInUnavailable)
 }
 
 func (i CookieIdentity) SessionMatchesGeneration(r *http.Request, login string, generation int64) bool {
