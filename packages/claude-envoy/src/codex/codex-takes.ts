@@ -67,7 +67,7 @@ export interface CodexTakes {
   entry(held: InboxEntry, current: string): Promise<EntryAnswer>
   whereIsEntry(held: InboxEntry): Promise<Whereabouts>
   isLost(thread: string, identity: HandledIdentity, signal: AbortSignal): Promise<boolean>
-  takeBack(thread: string, identity: HandledIdentity): Promise<boolean>
+  takeBack(thread: string, identity: HandledIdentity, cameLate: () => void): Promise<boolean>
   mayHaveSeen(thread: string, identity: HandledIdentity): Promise<boolean>
 }
 
@@ -591,7 +591,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
         }
       })
     },
-    async takeBack(thread, identity) {
+    async takeBack(thread, identity, cameLate) {
       const signal = AbortSignal.any([ends, AbortSignal.timeout(TAKE_BACK_MAX_MS)])
       const take = async (): Promise<boolean> => {
         for (;;) {
@@ -609,7 +609,18 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
           await untilAborted(added, signal)
         }
       }
-      return await untilAborted(looking(take), signal)
+      const out = looking(take)
+      try {
+        return await untilAborted(out, signal)
+      } catch (error) {
+        out.then(
+          (isOut) => {
+            void isOut
+          },
+          () => undefined,
+        )
+        throw error
+      }
     },
     async mayHaveSeen(thread, identity) {
       const where = await looking(() => whereabouts.whereIs(identity, thread))
