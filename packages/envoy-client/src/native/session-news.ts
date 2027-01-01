@@ -31,6 +31,7 @@ export interface ListAt {
 }
 
 export type SessionWord =
+  | { readonly kind: "project-lost"; readonly project: string; readonly since: number }
   | {
       readonly kind: "project-back";
       readonly project: string;
