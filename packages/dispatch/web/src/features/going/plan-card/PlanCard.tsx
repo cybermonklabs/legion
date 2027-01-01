@@ -88,6 +88,7 @@ import {
   endsSomething,
   fieldLabel,
   isMessage,
+  lastingWarns,
   lastingWords,
   type Part,
   partsText,
@@ -98,6 +99,7 @@ import {
   reviewWaitWords,
   rowView,
   specLead,
+  undelivered,
   type ValueChange,
   type ValueView,
 } from "./plan-rows";
@@ -902,6 +904,7 @@ type MarkKind =
   | "rejected"
   | "running"
   | "skipped"
+  | "undelivered"
   | "undone"
   | "unknown"
   | "waiting";
@@ -917,6 +920,7 @@ const MARKS: Readonly<
   rejected: { glyph: "dash", tone: textMutedOnSurface, words: "Not made" },
   running: { glyph: "spinner", tone: textSecondaryOnSurface, words: "Making" },
   skipped: { glyph: "dash", tone: textMutedOnSurface, words: "Skipped" },
+  undelivered: { glyph: "done", tone: inlineWarningText, words: "Not delivered" },
   undone: { glyph: "undone", tone: textMutedOnSurface, words: "Undone" },
   unknown: { glyph: "waiting", tone: inlineWarningText, words: "May have been made" },
   waiting: { glyph: "waiting", tone: textMutedOnSurface, words: "Waiting" },
@@ -942,6 +946,7 @@ function markOf(
   reversal: Reversal
 ): MarkKind {
   if (reversal === "undone") return "undone";
+  if (row.state === "done" && undelivered(row)) return "undelivered";
   switch (row.state) {
     case "approved":
       if (model.ended) return "not-done";
@@ -1074,18 +1079,24 @@ function PlanRowItem({
         </span>
       ) : null}
       {reversal === undefined && view.kept && row.state === "done" ? (
-        <span
-          className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
-          data-plan-lasting=""
-        >
-          {lastingWords(row, "done")}
-        </span>
+        lastingWarns(row, "done") ? (
+          <span
+            className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
+            data-plan-lasting="warn"
+          >
+            {lastingWords(row, "done")}
+          </span>
+        ) : (
+          <span className={`ml-2 ${QUIET_CHIP}`} data-plan-lasting="plain">
+            {lastingWords(row, "done")}
+          </span>
+        )
       ) : null}
       {reversal === "undone" ? <span className={`ml-2 ${QUIET_CHIP}`}>Undone</span> : null}
       {reversal === "kept" ? (
         <span
           className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
-          data-plan-lasting=""
+          data-plan-lasting="warn"
         >
           {lastingWords(row, "kept")}
         </span>
