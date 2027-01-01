@@ -371,7 +371,7 @@ def check_out(commit, tree, deadline):
             folders.add(path[:end + 1])
             end = path.rfind(b"/", 0, end)
     # check-attr -z prints a path, an attribute and its state for each pair; archive acts on "set" alone.
-    states = run("check-attr", "--cached", "-z", "--stdin", "export-ignore", "export-subst",
+    states = run("check-attr", "--cached", "-z", "--stdin", "export-subst",
                  data=b"".join(path + b"\0" for path in [*paths, *sorted(folders)])).split(b"\0")[2::3]
     if b"set" not in states:
         return False
