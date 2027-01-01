@@ -104,7 +104,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
 	if _, err := api.ServerRunSearchForTest(served, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{
-		Text: "lighthouse keeper", Project: "CALLERS", Limit: searchkit.SearchDefaultLimitForTest, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
+		Text: "lighthouse keeper", Project: "CALLERS", Limit: searchkit.SearchDefaultLimit, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
 		Viewer: apitest.EveryProjectViewer,
 	})); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
@@ -148,7 +148,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			expectation := want[id]
 			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
 			lessEmbed := stored.TotalUS
-			if wait := slices.IndexFunc(stored.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepEmbedWaitForTest }); wait >= 0 {
+			if wait := slices.IndexFunc(stored.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedWait }); wait >= 0 {
 				lessEmbed -= stored.Steps[wait].US
 			} else if stored.EmbedUS != nil {
 				lessEmbed -= *stored.EmbedUS

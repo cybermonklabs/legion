@@ -1141,6 +1141,11 @@ func newTestRouter(t testing.TB) (http.Handler, *AppContext) {
 // built.
 func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.Handler, *AppContext) {
 	t.Helper()
+	return newTestRouterOn(t, api.Register, configure)
+}
+
+func newTestRouterOn(t testing.TB, mount APIMount, configure func(*AppContextOptions)) (http.Handler, *AppContext) {
+	t.Helper()
 	people := newMemoryPeople()
 	options := AppContextOptions{
 		SigningKey: testSigningKey,
@@ -1154,7 +1159,7 @@ func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.H
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx, api.Register, roles.All)
+	handler, background := New(ctx, mount, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, ctx
 }
