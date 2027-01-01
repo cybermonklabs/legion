@@ -1220,9 +1220,12 @@ What each part is for:
   `NATS_DAEMON_SERVICE_TOKEN_FILE`, `scoped_nats_intake: true`, a `daemon/-/-` entry of the broker,
   and the daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`. Set it only on a daemon
   image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more: the label says that the
-  image's daemon was tested against the role service itself. The daemon asks one question at its start:
-  a missing row ends the start with an error that names that setting, and no answer keeps the daemon
-  waiting and not ready.
+  image's daemon was tested against the role service itself. Its release also has to hold the migration
+  whose name ends in `readmitted_approval_step_key`: without it, the daemon can lose an approval.
+  The daemon asks one question at its start: a missing row ends the start with an error that names
+  that setting, and no answer keeps the daemon waiting and not ready.
+  [Sending role messages through the role service](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/sending-role-messages-through-the-role-service.md#sending-role-messages-through-the-role-service)
+  has the steps and the alerts.
 - **`consumer_names`** (optional) accepts only `fixed`, the default.
   The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
   With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
@@ -1447,12 +1450,12 @@ What each part is for:
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
 
-  The runtime stages a settings file for each Oh My Pi issue role launch and lists it last, after the operator, role, experiment and memory overlays.
-  It sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding earlier values.
-  This also applies in a kept pod.
-  The controller keeps its configured settings.
+  The daemon stages a settings file of its own for each launch on Oh My Pi, the controller's included, and lists it before the operator, role, experiment and memory overlays, so each of those wins over it.
+  It turns on `tools.intentTracing`, with which Dispatch's live view titles a tool call in the agent's own words.
+  It turns off `task.crossInstance`, with which one agent could read another's output and start a turn in it, and `tools.textToolCalls`.
 
-  Oh My Pi returns a job ID when it backgrounds a managed Bash command or Python cell, then delivers the output under that ID when the job completes.
+  Oh My Pi backgrounds a managed Bash command or Python cell once it has run for 60 seconds, or 1 second before its own time limit if that comes first, in every role and with no setting for it.
+  It returns a job ID, then delivers the output under that ID when the job completes.
   A Bash call's own timeout still applies.
   Tools that run outside Oh My Pi's job manager can stay in the foreground.
 
