@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -168,6 +169,14 @@ func (s *Server) tryIntent(
 			})
 		}
 		if err != nil {
+			if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
+				return model.IntentOutcome{}, undoErr
+			}
+			return model.IntentOutcome{}, err
+		}
+	}
+	if state.anyPrivate {
+		if prepared.private, err = access.ProjectIsPrivate(ctx, s.Deps.Store.Pool, prepared.project); err != nil {
 			if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 				return model.IntentOutcome{}, undoErr
 			}
