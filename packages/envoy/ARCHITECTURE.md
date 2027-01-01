@@ -779,9 +779,10 @@ The four share one module, which pins their dependency versions, and one image; 
   `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
   A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
 
-- `internal/dispatch/asks` alone writes an ask, and hands every other package what it reads of one.
+- `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
   `asks.SettleAtOnce`, through which a seed of a test database writes, takes no such proof.
+  The row security triggers and the key fill write that column, as they write the access columns of a search item (the item on the search word counts, below).
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
   Who follows an ask, and whom it waits on, are read from the tables.
   It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it, but for the two changes below.
@@ -1064,6 +1065,18 @@ The four share one module, which pins their dependency versions, and one image; 
   A trigger writes the comment's id into the row (`comment_id`), so that a build that does not know the column writes it too.
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
   A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
+
+- `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
+  A kind that a migration writes in SQL is outside these declarations.
+  Code of another package can name a declaration but cannot make one: a Go string is no `LinkKind` and no `NodeType`, and a write that asserts a link of an empty kind, or a node of an empty type, is refused.
+  A withdrawal states nothing, so its kind is not checked.
+  `DeclaredLink` and `DeclaredType` find the declaration of a text that a request or a row holds, and give every other text the empty value.
+  Another package gives a write text that no declaration names in two cases alone.
+  `WithdrawnLink` names a stored link that the write withdraws, because a newer build can have stored a link whose kind this build does not declare.
+  `SchemaLink` names a link of a field of the installed block schema, because the store can hold a newer block schema than the build that serves it, and a save of a document that uses such a field must pass.
+  `TestEachCallerThatNamesAnUndeclaredKindIsListed` (`checks/graph-kinds`) lists each call of these two, with its function and the source of its text, and each place in `graphstore` that makes a kind or a type outside `kinds.go`.
+  Where `graphstore` reads a stored node, it takes the node's type from the row with no lookup, and a write gives the row that type again, so that a newer build's type stays.
+  The attribute of a tuple that states a value stays text.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
@@ -1530,6 +1543,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A transaction appending events for several owners takes all their locks with `store.LockOwners` or `events.Broker.LockOwners` before it changes or locks a row, so concurrent writers take locks in the same order and no other write waits for a row behind a busy owner.
   A command plan and its approval resolve claim holders outside their transactions and check that the holders still match when they build the plan again.
   A plan's grant check measures a membership confirmation's age at the read, not at the transaction's start, so a wait cannot keep an expired confirmation valid.
+  The records of a deploy, of a merge bot group and of a changed stack lending take the lock of each project that names the repository before they change or lock a row (`events.Broker.LockRepositoryProjects`).
+  A plan that names a merged pull request also locks each issue that waits for an issue whose own pull request merged through that one, and answers `409` when after its locks it has to tell an issue that it did not lock.
   Once a write is stored, the questions to Envoy that name its recipients in the answer share one deadline of one second, which begins at the first of them; the database reads between them keep the request's context.
 
 - The run of an approved row of a command plan resolves claim holders outside its transactions, as the plan and its approval do, and checks that the holders still match when it reads the plan again.
@@ -1898,7 +1913,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  One read runs on a server's request pool: which events of a page the reader of a live socket may see, for a reader who does not see every row (`hiddenEvents`).
+  The events view and the two Legion views of a live socket read content on a server's request pool for a reader who does not see every row.
+  What decides about a row, and what all views share, stays with the owner.
+  The document socket reads all as the owner, because all sockets of a document share its text.
   Every other statement runs on the system pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   The two pools divide the shared pool between them (`store.divideShared`).
   Where the database has no role of requests that row security holds, a server starts without a request pool while row security is off and nobody is limited, and refuses to start in every other state (`openRequestStore`, `cmd/dispatch/startup_database.go`).
@@ -2573,6 +2590,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A write gives one feed to each project it touches whose controller a daemon has published: an issue created or closed, a change of an issue's own or inherited priority or of the priorities it serves, and a rename, move or deletion of a priority that an open issue serves.
   An issue below that already serves the priority some other way does not count as touched.
   A feed names only its own project's issues, and names the writer of another project's issue as the feed's system actor.
+  A feed names no strategic priority, whoever gets it: for a change of one, or of those that an issue serves, it names the issues of its project that the change touches.
+  It names the 20 with the lowest numbers and says how many more there are, and the controller reads the priorities from Dispatch.
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
   A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
@@ -2931,6 +2950,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
   The record of a graph's first try waits for at most 1 s, since its pass keeps the session that leads the builds of graphs, and a later pass builds the graph.
   The settle of an issue's check states gives way once, before its first part, and takes its place at once for each later part and round, since the issues behind it wait for its end.
+  The write of a repository's default branch (`repository-branch`) may keep its locks for 15 s, since one batch corrects up to 500 finished pull requests.
   A sweep of deliveries still ends at its cutoff after one minute, a pass of tester notices after one minute, and a pass of the repair of asks after five.
   A step holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.
   That is the usual case in production, where these steps run in the `worker` process and people's writes in the `api` process.
@@ -3659,7 +3679,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only `message.created`, `message.answered`, `message.edited` and `message.deleted` say what the message is; every other event of a message says what became of it and also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
   One that says what became of a delivery to a role (`contracts.DispatchReceiptEventTypes`) needs a reader who sees each project that the role's name gives (`access.ReadsDelivery`), because it tells whether anybody holds the role; the session that the delivery reached reads its own.
   A read that answers with something visible because of a message goes by the same rule: `GET /agents/{session_id}/answers?after=` names an item only for an event that the reader may read, and an agent's conversations stand in the order of the newest answer that they may read.
-  A person's mark on an agent goes by whether the reader sees the agent (`access.SessionClause`).
+  A person's mark on an agent goes, for a full member, by whether the reader sees the agent (`access.SessionClause`), and a limited member gets only their own, because the row policies give an event without a project to full members.
   The person who made a mark always gets it at their own sign-in, also for an agent that is hidden from them or does not exist, so that their own pages agree and the two cases look the same.
   An agent of that person gets the mark as every other reader does, whatever scope its credential holds.
   A limited member gets a person's mark on an issue or a thread (`user_state.updated`, `user_thread_state.updated`) only if it is their own, because it tells what that person reads.
@@ -3671,9 +3691,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One statement answers for all events of a page that need it (`hiddenEvents`, `internal/dispatch/api/access/live_events.go`), and a view that gets no answer ends, so no event is left out in silence.
   The one exception is a `plan.recorded` that does not decode: a reader who may not see every row does not get it, and only the server's log says so.
   The server cannot take out of such a plan what that reader may not see, and a view that ended there would meet the same event again each time its page subscribed again.
-  For a reader who does not see every row that statement runs on the request pool, where the row policies can leave an event out of the answer: an event without an answer there counts as hidden.
+
+- For a reader who does not see every row, an events view reads which events that reader may see, each event (`ReadEventRowsFor`) and what its events name (`ReadEventNames`) on the request pool, where the row policies can leave an event out: one without an answer there, or gone from the log, counts as hidden.
+  The events that arrive come from the relay, which all views share, so such a reader's view reads their content again, one page for all that wait.
+  A page's events come from one snapshot, with which event opened a question and whether a post was edited or deleted.
+  Other statements read whom `thread_logins` may name, the events that the server reads, which events the reader may see and what the events name.
+  A reader who sees every row gets the events as the relay and the log have them, with no statement on the request pool.
   On the system pool an event without an answer ends the view.
-  The replay and the catch-up read and count their events as the server, and leave out what the reader may not see only after that, so a hidden newest event costs a reader none of the older ones.
+  The replay and the catch-up take the positions of their events, and the events that change access, as the server, so a hidden event leaves no gap and a hidden newest event costs a reader none of the older ones.
+  The view keeps a few more answers of the server, because the policies would turn them round or take them from a reader who gets them:
+  the agents that the reader may not see (`HiddenAgents`), the issues that a recorded plan names, whom an event's `thread_logins` may name to a limited member, which event opened a question, whether a post was edited or deleted, a `github_repository.invalidated`, and a person's own mark on an agent.
+  A limited member's page gets the `thread_logins` that the lists of events give them (`filterEventThreadLogins`): only people whom an item of the event's project names.
   A reader read before a project was made does not have it, so the view reads its reader again at its start and at each `project.created`, or it would leave out a new public project.
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
 
@@ -3688,6 +3716,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A subscriber whose sight changed otherwise goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
   Where access has changed again since the hub asked, that subscriber waits for the next read of the view, as one that joins does: what the hub learned can be out of date.
   The log of the deliveries has the changes of every project, so a subscriber who misses one is told `0` for its position and no time for its last change.
+  For a reader who does not see every row, the build of a view reads its cards, titles and waits on the request pool, as that reader (`contentPool`).
+  Which issue keys a view may name, what places a card, how many facts an issue's runs have and the priority of an issue, which can come from a hidden one, are read as the tables' owner, because a hidden row would change these answers for a row that the reader sees.
+  A view of a reader who sees every row takes no connection of the request pool.
 
 - The reconcile's last error and the time of the last GitHub event can tell of any project, so `GET /api/v2/settings/delivery` gives a reader who misses a project a fixed sentence in place of the error's words, and no time.
 
@@ -3707,6 +3738,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An open document's socket reads every six seconds whether its credential still reads the document's project (`roomReadInterval`, `internal/dispatch/api/core/requestkit/server.go`), and waits three seconds for the answer.
   It closes on a refusal and on no answer, so it sends nothing more ten seconds after its reader lost the project, and a database that does not answer for three seconds closes documents that nobody lost; their pages connect again.
+  One statement reads the credential's access and judges the project by it (`socketProjectAccessSQL`, `internal/dispatch/api/documents/document_socket.go`), because no row policy holds the pool that it runs on.
 
 - Four of the merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/delivery/merge_bot_sight.go`); the fifth, `tree-checks`, holds numbers and heads alone.
   A link to a comment, a review or the files of a pull request counts as a link to it, there as in the GitHub proxy.
@@ -4085,6 +4117,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each service login draws its own length evenly between 70 and 100 percent of the smaller of its maximum, which is `natsgrant.MailLoginLife` for a login that hands out mail, and the rest of its token, so two copies that sign in together need not end together.
   With less than two minutes left it gets all that is left, without a draw; `operator` and `topology`, sessions and ClickHouse get no draw.
   Every wait for an old grant to end counts from the maximum, never a draw.
+
+- One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`cmd/cipherd/nats_sets.go`).
+  Only today's servers decide whether a copy is ready, because the same copy gives out every secret, and a fault of the new servers must not hold up its release.
+  Each set answers only servers of its own layout, because an address can lead to a server of the other set by a second name, and the rules for the new servers read no stop of today's.
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
   The Legion daemon and the auth service each compile the table of the daemon's consumers (`natsgrant.DaemonConsumers`) and deploy apart, so a release of the auth service with a new row comes before the daemon that opens it.
@@ -5217,6 +5253,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session on `native` has one list of projects at a time (`internal/cipher/sessionlist`), since its mail is copied by that list: with two at once, one program would get mail that it may not see.
   The hub's login alone stores the list, in the statement that also decides between two first logins; a token request compares and tells.
   Another list gets in once the last login by the first one is over, or sooner once a look has found no connection of the session: a refused login asks for one, and each named server has to say two times that it holds none.
+  While there are servers where no look asks ([Two sets of servers](infra/docs/nats-hub.md#two-sets-of-servers)), it always waits for that end.
   A finished look only permits.
   The login that brings the other list uses it up in its own statement, where the look's stamp has to be that of the row it has locked.
   The database gives the row another stamp at each login by the first list, so one at an auth process of an older release counts too, and so does one that changes neither the list's id nor its end.
@@ -5303,6 +5340,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The deletes of the login's expired rows keep no plan, for the same reason.
 
 - These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, a token, a credential or a person's sign-in that is revoked, a machine login that a new one replaces included, and the tokens of the instances that a session's move left.
+  A connection on servers where no look asks ([Two sets of servers](infra/docs/nats-hub.md#two-sets-of-servers)) stays until its login ends, 15 minutes at most.
   A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
   A token and a credential get their row from the next look, since they stand in the broker's own database and the rows in the login's.
@@ -5316,6 +5354,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A path's row also names the session: a path can have had several links, and a move has ended it only once the connections by each of them are gone.
   Its age counts from the first look that finds it, which is after the commit, and never from its write: a transaction can commit long after it wrote, and a sign-in can be let in between the two.
   It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
+  While there are servers where no look asks, those answers finish nothing, and the row is finished 16 minutes after its find.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
 

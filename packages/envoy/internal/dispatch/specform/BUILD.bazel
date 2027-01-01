@@ -67,6 +67,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":specform"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -98,7 +99,7 @@ go_test(
 go_srcs(
     name = "counted_go_srcs",
     testonly = True,
-    deps = [":specform_test"],
+    deps = [":specform_test_shard_1"],
 )
 
 # keep

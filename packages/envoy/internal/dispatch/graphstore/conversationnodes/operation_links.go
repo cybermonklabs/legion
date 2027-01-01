@@ -56,11 +56,11 @@ func (b *batch) servesChanges(ctx context.Context, key nodeKey, addresses []stri
 			kept = append(kept, was.ToID)
 			continue
 		}
-		changes = append(changes, b.tuple(key, graphstore.TupleServes, was.ToKind, was.ToID, false))
+		changes = append(changes, b.link(key, graphstore.LinkServes, was.ToKind, was.ToID, false))
 	}
 	for _, requirement := range wanted {
 		if !slices.Contains(kept, requirement) {
-			changes = append(changes, b.tuple(key, graphstore.TupleServes, graphstore.KindRequirement, requirement, true))
+			changes = append(changes, b.link(key, graphstore.LinkServes, graphstore.KindRequirement, requirement, true))
 		}
 	}
 	return changes, nil
@@ -161,11 +161,11 @@ func (b *batch) informedByChanges(ctx context.Context, key nodeKey, addresses []
 			kept = append(kept, source)
 			continue
 		}
-		changes = append(changes, b.tuple(key, graphstore.TupleInformedBy, was.ToKind, was.ToID, false))
+		changes = append(changes, b.link(key, graphstore.LinkInformedBy, was.ToKind, was.ToID, false))
 	}
 	for _, source := range wanted {
 		if !slices.Contains(kept, source) {
-			changes = append(changes, b.tuple(key, graphstore.TupleInformedBy, source.kind, source.id, true))
+			changes = append(changes, b.link(key, graphstore.LinkInformedBy, source.kind, source.id, true))
 		}
 	}
 	return changes, nil

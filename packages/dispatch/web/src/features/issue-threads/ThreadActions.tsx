@@ -1,3 +1,4 @@
+import type { Comment, CommentWithTrees, MyReplyRow } from "@legion/contracts";
 import { Button, SegmentedControl } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,10 +13,8 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { Comment, CommentWithTrees, MyReplyRow } from "../../api/types";
 import { focusOwnStop, useFocusLossOwner } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
