@@ -38,7 +38,7 @@ func TestAnEventThatAnOlderBuildHalfSentIsFinished(t *testing.T) {
 				Payload: model.IssueEventPayload{Issue: model.Issue{Project: "TT"}},
 			})
 			if _, err := database.Pool.Exec(ctx,
-				`update events set attempt_count = 1, published_destinations = array[$2::text] where id = $1`, event.ID, row.recorded); err != nil {
+				`update event_delivery_state set attempt_count = 1, published_destinations = array[$2::text] where id = $1`, event.ID, row.recorded); err != nil {
 				t.Fatalf("record the older build's half of the event: %v", err)
 			}
 			holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(ctx, unfenced{})

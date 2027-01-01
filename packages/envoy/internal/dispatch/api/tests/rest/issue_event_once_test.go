@@ -51,7 +51,8 @@ func TestAnIssueEventReachesEachFollowerOnce(t *testing.T) {
 	testwait.Until(t, "the outbox to publish the comment", func() (string, bool) {
 		var published bool
 		err := database.Pool.QueryRow(t.Context(), `
-			select id, published_at is not null from events where issue_key = $1 and type = $2
+			select e.id, d.published_at is not null from events e join event_delivery d on d.id = e.id
+			where e.issue_key = $1 and e.type = $2
 		`, issue.Key, comments).Scan(&event, &published)
 		return fmt.Sprintf("event %d published %t (%v)", event, published, err), err == nil && published
 	})
