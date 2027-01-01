@@ -40,6 +40,7 @@ if replay:
 else:
     assert subprocess.check_output(['git', 'show', '-s', '--format=%P', head], text=True).strip() == base
     assert Path('head.txt').read_text() == 'change'
+    Path(os.environ['RUNNER_TEMP'], 'record-args.json').write_text(json.dumps(args))
     label = '//pkg:go_test_shard_2'
     if variant == 'dirty-squash':
         Path('input.txt').write_text('green')
@@ -304,8 +305,8 @@ class TrainMediumPRTest(unittest.TestCase):
     def git(cls, *args):
         return subprocess.check_output(['git', *args], cwd=cls.repo, text=True).strip()
 
-    def run_pr(self, variant, verdict, code):
-        result = subprocess.run([sys.executable, self.command, '123', self.head, self.base],
+    def run_pr(self, variant, verdict, code, *, flags=()):
+        result = subprocess.run([sys.executable, self.command, *flags, '123', self.head, self.base],
                                 cwd=self.repo, env=self.env | {'FIXTURE': variant}, capture_output=True, text=True)
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
         record = json.loads(result.stdout)
@@ -324,6 +325,15 @@ class TrainMediumPRTest(unittest.TestCase):
         self.assertEqual(row['verdict'], 'BLOCK')
         self.assertEqual(row['failing_tests'], [CASE])
         self.assertEqual(row['also_failing_on_main'], [])
+
+    def test_the_reverse_dependents_flag_reaches_the_squash_selection_alone(self):
+        # The fake runner asserts that main's replay gets exactly the selected label, so the flag cannot reach it.
+        for flags in ((), ('--reverse-dependents',)):
+            with self.subTest(flags=flags):
+                record = self.run_pr('regression', 'BLOCK', 1, flags=flags)
+                self.assertEqual(record['selected_labels'], [LABEL])
+                self.assertEqual(json.loads(Path(self.env['RUNNER_TEMP'], 'record-args.json').read_text()),
+                                 list(flags))
 
     def test_a_failing_label_never_passes(self):
         # A failure that main already has can hide a test that the pull request changed. The moved subtest sits
