@@ -141,6 +141,25 @@ func TestAWorkerIsAskedOnceAboutATaskThatItLeavesOpen(t *testing.T) {
 	}
 }
 
+// A command that the program answers itself, such as /context, asks the model nothing, so it is no turn that the worker
+// ends of itself: nobody asks it about the task that it has, whose wait a turn before it declared.
+func TestACommandThatAsksTheModelNothingAsksNothingAboutTheTask(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var r *rig
+		r = worker(t, does(func() { r.startTask(firstLaunch); r.save(waitUntil(firstLaunch, time.Now().Add(time.Hour))) }))
+		r.agent.Commands, r.agent.Local = []string{"context"}, []string{"context"}
+		r.daemon.receipt = accepted
+		r.launch()
+		r.says("m1")
+		wantPrompts(t, r, "Do m1.")
+		r.turn("m2", "/context").next()
+		pass(time.Minute)
+		wantPrompts(t, r, "Do m1.", "/context")
+		wantSilent(t, r)
+	})
+}
+
 func TestAWorkerThatAnswersTheQuestionIsNotSilent(t *testing.T) {
 	t.Parallel()
 	for name, answer := range map[string]func(r *rig){
