@@ -141,11 +141,7 @@ The boot then starts each claim the release stopped that still carries the mark,
 
 - a claim whose turn the bound cut is sent the task of that turn again, which it kept;
 
-- the role of an open production-check look gets that look's start again, which gives the look's own id and no new task, so the look's task it kept, which gives the same id, is sent at that start; a start of that look already queued with that id is its one start;
-
 - the agent of an issue's open retro after its close gets that retro's start again, with no new task: the retro's task it kept is sent at that start where no turn had taken that task before the release or where the release cut the turn that held it, and a task a turn took and ended is not sent again;
-
-- a claim that is both the role of an open production-check look and the agent of its issue's open retro after its close gets both of those starts, each unless one of its own is already queued, so it is still started where the look ends before the look's start runs; the boot's own starts carry no task, so one of them that runs second finds the claim already started and gives it nothing, while a start the release held keeps its own task and delivers it when it runs, first or second;
 
 - the architect of a closed tree's root, while its tree takes a retro's wake (a retro after a close in the tree is open, or the last one ended within the hour), gets that wake's start again, with no new task;
 

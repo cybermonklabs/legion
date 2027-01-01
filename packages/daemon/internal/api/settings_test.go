@@ -187,8 +187,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if got, want := settings.Projects["WIDGETS"].DefaultSteps, []string{"implementer", "reviewer"}; !slices.Equal(got, want) {
 		t.Errorf("projects.WIDGETS.default_steps = %q, want the file's %q", got, want)
 	}
-	if settings.ProductionCheckHours != 240 {
-		t.Errorf("production_check_hours = %v, want the file's 240", settings.ProductionCheckHours)
+	if settings.ProductionCheckHours != 336 {
+		t.Errorf("production_check_hours = %v, want the default 336: legion.yaml sets it for nothing", settings.ProductionCheckHours)
 	}
 	if want := map[string]string{"tester": "omp"}; !maps.Equal(settings.WorkerBackends, want) {
 		t.Errorf("worker_backends = %q, want %q", settings.WorkerBackends, want)
