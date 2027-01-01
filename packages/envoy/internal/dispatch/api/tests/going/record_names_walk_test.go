@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -29,9 +31,14 @@ var namedAlone = map[string]string{
 
 type walkedWorld struct {
 	catalogue goingapi.Catalogue
+	mu        sync.Mutex
+	asked     []string
 }
 
 func (w *walkedWorld) get(_ context.Context, target string) (int, json.RawMessage, string, error) {
+	w.mu.Lock()
+	w.asked = append(w.asked, target)
+	w.mu.Unlock()
 	path, _, _ := strings.Cut(target, "?")
 	read, values, held := w.catalogue.Match(http.MethodGet, path, nil)
 	var schema map[string]any
@@ -291,4 +298,74 @@ func TestEveryWriteRowNamesEachRecordItNamesAndShowsNoBareID(t *testing.T) {
 	for _, one := range unwalked {
 		t.Logf("not built: %s", one)
 	}
+}
+
+func TestNoWriteRowReadsAnAddressMadeOfTheWordsThatItWrites(t *testing.T) {
+	t.Parallel()
+	catalogue, err := api.BuildGoingAPI()
+	if err != nil {
+		t.Fatalf("build the catalogue of the served /api/v2 table: %v", err)
+	}
+	world := &walkedWorld{catalogue: catalogue}
+	lookups := goingplan.Lookups{
+		Person: goingplan.Holder{Kind: "user", ID: "sam@d.example"}, Catalogue: &catalogue, Get: world.get, Read: world.read,
+	}
+	const marker = "Marker sentence of the"
+	filled, rows := 0, 0
+	var leaked []string
+	for _, operation := range catalogue.Operations() {
+		var schema map[string]any
+		if !operation.Writes() || len(operation.Body) == 0 || json.Unmarshal(operation.Body, &schema) != nil {
+			continue
+		}
+		call, err := world.call(operation)
+		if err != nil {
+			continue
+		}
+		if call.Body == nil {
+			call.Body = map[string]any{}
+		}
+		properties, _ := catalogue.Schema(schema)["properties"].(map[string]any)
+		var free []string
+		for member, inner := range properties {
+			inner, _ := inner.(map[string]any)
+			inner = catalogue.Schema(inner)
+			_, fixed := operation.Picks[member]
+			_, named := operation.Records[member]
+			if inner == nil || fixed || named || inner["format"] != nil || inner["enum"] != nil || inner["const"] != nil || !slices.Contains(walkedTypes(inner), "string") {
+				continue
+			}
+			call.Body[member] = marker + " " + strings.ReplaceAll(member, "_", " ") + "."
+			free = append(free, member)
+		}
+		if len(free) == 0 {
+			continue
+		}
+		filled++
+		arguments, err := call.Raw()
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.mu.Lock()
+		world.asked = nil
+		world.mu.Unlock()
+		if _, err := goingplan.Observe(context.Background(), lookups, goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments}); err != nil {
+			continue
+		}
+		rows++
+		world.mu.Lock()
+		for _, target := range world.asked {
+			if read, err := url.QueryUnescape(target); strings.Contains(target, "Marker") || err == nil && strings.Contains(read, marker) {
+				leaked = append(leaked, operation.Name+" read "+target)
+			}
+		}
+		world.mu.Unlock()
+	}
+	for _, read := range leaked {
+		t.Errorf("a row read an address made of the words its write sends: %s", read)
+	}
+	if filled == 0 || rows == 0 {
+		t.Fatalf("the walk filled %d writes and built %d rows: it read nothing", filled, rows)
+	}
+	t.Logf("filled the free text of %d writes, built %d rows", filled, rows)
 }

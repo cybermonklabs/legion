@@ -220,12 +220,13 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 		return ""
 	}
 	named, sent := goingapi.RecordRead(operation.Records[value.Name])
-	lists := slices.SortedStableFunc(slices.Values(lookups.Catalogue.ListsOf(operation.Words[value.Name])), func(a, b goingapi.Operation) int {
-		return strings.Count(a.Pattern, "{") - strings.Count(b.Pattern, "{")
-	})
+	var lists []goingapi.Operation
 	if list, declared := lookups.Catalogue.Named(named); declared {
 		lists = []goingapi.Operation{list}
 	} else if segments := strings.Split(operation.Pattern, "/"); value.In == "path" {
+		lists = slices.SortedStableFunc(slices.Values(lookups.Catalogue.ListsOf(operation.Words[value.Name])), func(a, b goingapi.Operation) int {
+			return strings.Count(a.Pattern, "{") - strings.Count(b.Pattern, "{")
+		})
 		if at := slices.Index(segments, "{"+value.Name+"}"); at > 0 && len(lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))) != 0 {
 			lists = lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))
 		}
