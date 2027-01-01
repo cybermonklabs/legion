@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -416,7 +417,7 @@ func TestALandingChecksGitAgainAfterA405(t *testing.T) {
 
 func TestALandingWaitsForAValidGitWorkerAnswer(t *testing.T) {
 	for name, answer := range map[string]conflicts.StageAnswer{
-		"empty tree":           {},
+		"empty tree":         {},
 		"unrelated conflict": {Conflict: &conflicts.StageConflict{Number: 99, Files: []string{"another-member"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -443,8 +444,11 @@ func TestALandingWaitsForAValidGitWorkerAnswer(t *testing.T) {
 
 func TestALandingReadsStackChangedFilesOnceBeforePreflight(t *testing.T) {
 	w := newWaitingLanding(t, 2, 1, 2)
+	var mu sync.Mutex
 	reads := map[int]int{}
 	w.b.StagingGitHub = changeHook{landingGitHub: w.g, onChanges: func(number int) error {
+		mu.Lock()
+		defer mu.Unlock()
 		reads[number]++
 		return nil
 	}}

@@ -26,6 +26,43 @@ type waitingLanding struct {
 	now     time.Time
 }
 
+type timedLandingStore struct {
+	landingStore
+	elapsed  func() time.Duration
+	intents  map[int64]time.Duration
+	refusals map[int64]time.Duration
+}
+
+func (s timedLandingStore) InFlightStaging(ctx context.Context, repo string) (mergebot.Staging, time.Time, bool, error) {
+	staging, now, ok, err := s.landingStore.InFlightStaging(ctx, repo)
+	return staging, now.Add(s.elapsed()), ok, err
+}
+
+func (s timedLandingStore) IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main string) (int64, error) {
+	id, err := s.landingStore.IntendMerge(ctx, repo, staging, unit, main)
+	if _, found := s.intents[id]; err == nil && !found {
+		s.intents[id] = s.elapsed()
+	}
+	return id, err
+}
+
+func (s timedLandingStore) RefuseMerge(ctx context.Context, id int64, kind, reason string) error {
+	err := s.landingStore.RefuseMerge(ctx, id, kind, reason)
+	if _, found := s.refusals[id]; err == nil && !found {
+		s.refusals[id] = s.elapsed()
+	}
+	return err
+}
+
+func (s timedLandingStore) Merges(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.MergeAction, error) {
+	merges, err := s.landingStore.Merges(ctx, repo, staging)
+	for i, action := range merges {
+		merges[i].IntendedAt = action.IntendedAt.Add(s.intents[action.ID])
+		merges[i].RefusedAt = action.RefusedAt.Add(s.refusals[action.ID])
+	}
+	return merges, err
+}
+
 func newWaitingLanding(t *testing.T, size int, layers ...int) *waitingLanding {
 	t.Helper()
 	r, g := newLandingRigWithSize(t, size, layers...)
@@ -37,6 +74,13 @@ func waitingLandingOn(t *testing.T, r *stagingRig, g *landingGitHub) *waitingLan
 	w := &waitingLanding{stagingRig: r, g: g, now: time.Now().UTC()}
 	w.staging = w.first(t).ID
 	w.b.Now = func() time.Time { return w.now }
+	start := w.now
+	w.b.Stagings = timedLandingStore{
+		landingStore: r.b.Stagings.(landingStore),
+		elapsed:      func() time.Duration { return w.now.Sub(start) },
+		intents:      map[int64]time.Duration{},
+		refusals:     map[int64]time.Duration{},
+	}
 	return w
 }
 
@@ -478,7 +522,8 @@ func TestALandingDoesNotUsePodClockSkewToRetryAnUnansweredCall(t *testing.T) {
 	w.step(t)
 	w.requireMerges(t, "after the first call", "merge #1 head-1")
 	mergebot.RestartForTest(w.b)
-	w.stepAfter(t, 91*time.Second)
+	w.b.Now = func() time.Time { return w.now.Add(91 * time.Second) }
+	w.step(t)
 	w.requireMerges(t, "immediately after restart with the pod clock ahead", "merge #1 head-1")
 }
 

@@ -16,9 +16,8 @@ import (
 
 // LandingWaitLimit is how long a landing goes on without a merge or a departure, from the first
 // step after its staging passed, before the bot warns of what it waits for, and again each time that
-// long passes. The landing then stays open, since its members are tested. Each member that it waits
-// for leaves where the bot's next group goes on without that member, or where GitHub gives a fact for
-// another member and has not given it for that one for as long, all in one step.
+// long passes. A member with an unread GitHub fact leaves after that limit when GitHub answers
+// for another member. Other member waits can end in departure when the next group goes without it.
 const LandingWaitLimit = 10 * time.Minute
 
 // MergeCallWait is how long a landing waits for GitHub's conflict result of the unit it merges next.
@@ -105,12 +104,25 @@ func (l *landing) readFailed(m Member, fact gitHubFact, err error) error {
 }
 
 func (l *landing) unitChangesWorkflows(ctx context.Context, unit []Member) (bool, error) {
-	for _, m := range unit {
-		workflows, err := l.b.membersChangeWorkflows(ctx, l.s.Repo, []Member{m})
-		if err != nil {
-			return false, l.readFailed(m, factChangedFiles, err)
+	type result struct {
+		workflows bool
+		err       error
+	}
+	changes := make([]result, len(unit))
+	var reads errgroup.Group
+	reads.SetLimit(storedFactsAtOnce)
+	for i := range unit {
+		reads.Go(func() error {
+			changes[i].workflows, changes[i].err = l.b.membersChangeWorkflows(ctx, l.s.Repo, unit[i:i+1])
+			return nil
+		})
+	}
+	_ = reads.Wait()
+	for i, change := range changes {
+		if change.err != nil {
+			return false, l.readFailed(unit[i], factChangedFiles, change.err)
 		}
-		if workflows {
+		if change.workflows {
 			return true, nil
 		}
 	}
@@ -118,15 +130,19 @@ func (l *landing) unitChangesWorkflows(ctx context.Context, unit []Member) (bool
 }
 
 type landingClock struct {
-	staging uuid.UUID
-	settled int
-	failing bool
-	at      time.Time
-	warned  time.Time
-	notDone time.Time
-	answers gitHubAnswers
-	shown   LandingHold
-	written bool
+	staging      uuid.UUID
+	settled      int
+	failing      bool
+	at           time.Time
+	warned       time.Time
+	pausedAt     time.Time
+	paused       *landWait
+	sentDirect   int64
+	sentAt       time.Time
+	unknownSince map[int]time.Time
+	answers      gitHubAnswers
+	shown        LandingHold
+	written      bool
 }
 
 type gitHubAnswers struct {
@@ -225,11 +241,12 @@ func (l *landing) restart(clock *landingClock) {
 }
 
 func (l *landing) hold(ctx context.Context, clock *landingClock, err error) error {
-	wait, waits := err.(*landWait)
-	if waits {
-		err = wait.cause
-	} else {
+	wait, waits := errors.AsType[*landWait](err)
+	switch {
+	case !waits:
 		wait = &landWait{reason: "a step of the landing fails each time, with an error that the merge bot's log holds", cause: err}
+	case err == wait:
+		err = wait.cause
 	}
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
@@ -237,7 +254,7 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 	now := l.b.now()
 	known := clock.answers
 	clock.answers = gitHubAnswers{}
-	if wait.fact != "" {
+	if wait.fact != "" && wait.member != nil {
 		var askErr error
 		if clock.answers, askErr = l.askGitHub(ctx, known, *wait.member, wait.fact, now); askErr != nil {
 			return errors.Join(err, askErr)
@@ -264,12 +281,15 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 		return err
 	}
 	if m := wait.member; m != nil && !wait.stays && l.failure == "" {
-		without, readErr := l.nextGroupGoesWithout(ctx, *m)
-		if !without && wait.fact != "" && clock.answers.any {
-			without = now.Sub(clock.answers.silent[m.Number]) >= LandingWaitLimit
-		}
-		if readErr != nil {
-			return errors.Join(err, readErr)
+		var without bool
+		if wait.fact == "" {
+			var readErr error
+			without, readErr = l.nextGroupGoesWithout(ctx, *m)
+			if readErr != nil {
+				return errors.Join(err, readErr)
+			}
+		} else if since, silent := clock.answers.silent[m.Number]; silent && clock.answers.any {
+			without = now.Sub(since) >= LandingWaitLimit
 		}
 		if without {
 			merges, journalErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
@@ -309,11 +329,18 @@ func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Me
 			return kept, nil
 		}
 	}
-	members, err := l.askedMembers(ctx, awaited, fact != factStored)
+	members, merged, err := l.askedMembers(ctx, awaited)
 	if err != nil {
 		return kept, err
 	}
-	gives := l.askEach(ctx, fact, members)
+	probe := fact
+	switch {
+	case fact != factStored:
+		members = append(members, merged...)
+	case len(members) == 0:
+		members, probe = merged, factPullRequest
+	}
+	gives := l.askEach(ctx, probe, members)
 	if ctx.Err() != nil {
 		return kept, nil
 	}
@@ -334,8 +361,6 @@ func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Me
 }
 
 func (l *landing) askEach(ctx context.Context, fact gitHubFact, members []Member) []gitHubGives {
-	ctx, cancel := context.WithTimeout(ctx, GitHubAskLimit)
-	defer cancel()
 	gives := make([]gitHubGives, len(members))
 	var asks errgroup.Group
 	if fact == factStored {
@@ -343,6 +368,8 @@ func (l *landing) askEach(ctx context.Context, fact gitHubFact, members []Member
 	}
 	for i, m := range members {
 		asks.Go(func() error {
+			ctx, cancel := context.WithTimeout(ctx, GitHubAskLimit)
+			defer cancel()
 			gives[i] = l.askFact(ctx, fact, m)
 			return nil
 		})
@@ -351,25 +378,28 @@ func (l *landing) askEach(ctx context.Context, fact gitHubFact, members []Member
 	return gives
 }
 
-func (l *landing) askedMembers(ctx context.Context, awaited Member, merged bool) ([]Member, error) {
+func (l *landing) askedMembers(ctx context.Context, awaited Member) (open, merged []Member, err error) {
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	members, err := l.remainingMembers(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var asked []Member
 	for _, unit := range StagingUnits(members) {
 		_, confirmed := confirmedIn(merges, unit)
 		for _, m := range unit {
-			if m.Number != awaited.Number && (confirmed && merged || !confirmed && m.Head == l.memberHead(m.Number)) {
-				asked = append(asked, m)
+			switch {
+			case m.Number == awaited.Number:
+			case confirmed:
+				merged = append(merged, m)
+			case m.Head == l.memberHead(m.Number):
+				open = append(open, m)
 			}
 		}
 	}
-	return asked, nil
+	return open, merged, nil
 }
 
 func (l *landing) askFact(ctx context.Context, fact gitHubFact, m Member) gitHubGives {
@@ -399,7 +429,7 @@ func (l *landing) askFact(ctx context.Context, fact gitHubFact, m Member) gitHub
 	if err == nil {
 		return givesFact
 	}
-	if wait, waits := err.(*landWait); waits && wait.fact != "" {
+	if wait, waits := errors.AsType[*landWait](err); waits && wait.fact != "" {
 		return givesNoFact
 	}
 	return givesOther
@@ -442,7 +472,31 @@ func (l *landing) nextGroupGoesWithout(ctx context.Context, m Member) (bool, err
 	return !takes, nil
 }
 
-func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult int) error {
+func (l *landing) conflictResultWait(unit []Member, prs map[int]mergewindow.PullRequest) *landWait {
+	now := l.b.now()
+	var wait *landWait
+	for _, m := range unit {
+		if !awaitsConflictResult(prs[m.Number]) {
+			delete(l.clock.unknownSince, m.Number)
+			continue
+		}
+		since, seen := l.clock.unknownSince[m.Number]
+		if !seen {
+			if l.clock.unknownSince == nil {
+				l.clock.unknownSince = make(map[int]time.Time, len(unit))
+			}
+			since = now
+			l.clock.unknownSince[m.Number] = since
+		}
+		if wait == nil && now.Sub(since) < MergeCallWait {
+			wait = memberWait(m, fmt.Sprintf("GitHub gives no conflict result for #%d", m.Number), nil)
+			wait.stays = true
+		}
+	}
+	return wait
+}
+
+func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, conflictWait *landWait) error {
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
 		return err
@@ -452,26 +506,26 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 		return l.leaveNotReady(ctx, unit[0], unit[0].Head, last.refusal(), nil)
 	}
 	now, top := l.b.now(), unit[len(unit)-1]
-	if calls, sent := unansweredCalls(merges, unit); calls > 0 && now.Sub(sent) < MergeCallWait<<min(calls-1, 3) {
-		return mergeNotAnswered(top, calls, nil)
-	}
-	if refusals > 0 && l.clock.notDone.IsZero() {
-		l.clock.notDone = now
-		if last.RefusedAt.Before(now) {
-			l.clock.notDone = last.RefusedAt
+	if calls, sent := unansweredCalls(merges, unit); calls > 0 {
+		elapsed := l.dbNow.Sub(sent.IntendedAt)
+		if l.clock.sentDirect == sent.ID {
+			elapsed = now.Sub(l.clock.sentAt)
+		}
+		if elapsed < MergeCallWait<<min(calls-1, 3) {
+			return mergeNotAnswered(top, calls, nil)
 		}
 	}
-	switch {
-	case l.clock.notDone.IsZero():
-		if noResult >= 0 && now.Sub(l.clock.at) < MergeCallWait {
-			return memberWait(unit[noResult], fmt.Sprintf("GitHub gives no conflict result for #%d", unit[noResult].Number), nil)
-		}
-	case refusals == 0:
-		if now.Sub(l.clock.notDone) < MergeCallWait {
-			return mergeCallNotSent(top, nil)
-		}
-	case now.Sub(l.clock.notDone) < MergeCallWait:
+	if refusals > 0 && l.dbNow.Sub(last.RefusedAt) < MergeCallWait {
 		return mergeRefused(top, last)
+	}
+	if l.clock.paused != nil {
+		if now.Sub(l.clock.pausedAt) < MergeCallWait {
+			return l.clock.paused
+		}
+		return nil
+	}
+	if refusals == 0 && conflictWait != nil {
+		return conflictWait
 	}
 	return nil
 }
@@ -494,11 +548,12 @@ func refusalsOf(merges []MergeAction, unit []Member) (int, MergeAction) {
 	return refusals, last
 }
 
-func unansweredCalls(merges []MergeAction, unit []Member) (int, time.Time) {
-	calls, sent := 0, time.Time{}
+func unansweredCalls(merges []MergeAction, unit []Member) (int, MergeAction) {
+	var sent MergeAction
+	calls := 0
 	for _, a := range merges {
 		if a.of(unit) && a.directPending() && a.Action == MergeFailurePosted && a.Refused == "" {
-			calls, sent = calls+1, a.IntendedAt
+			calls, sent = calls+1, a
 		}
 	}
 	return calls, sent
