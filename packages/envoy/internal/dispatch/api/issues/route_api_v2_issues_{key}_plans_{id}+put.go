@@ -64,7 +64,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			DependencyConflictText +
 			"For a positional record, the actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
-			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before " +
+			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise, or " +
+			"403 ACTOR_SESSION_MISMATCH where the token proves another session). Before " +
 			"the airlock a bearer caller names its own session, so a caller whose credential proves no session and " +
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +

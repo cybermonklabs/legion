@@ -23,7 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"person records accepts, which it names here; the daemon's write takes none, and the commits write " +
 			"sets a run's commits. " +
 			"The actor must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of " +
-			"another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). " +
+			"another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise, or " +
+			"403 ACTOR_SESSION_MISMATCH where the token proves another session). " +
 			"Before the airlock a bearer caller names its own session, so a caller whose credential proves no session " +
 			"and acts for no person, such as the shared token, can name the session of the issue's project's daemon. " +
 			stepAssigneeText + "A broker token that proves the session of the issue's " +

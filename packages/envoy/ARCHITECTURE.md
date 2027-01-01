@@ -1505,7 +1505,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A route that no limited member needs, because neither the web page nor the `dispatch` command calls it, sets `FullMembersOnly` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
   A limited member, also with a personal token, gets `403 RESTRICTED_MEMBER` there before any layer reads a row, so the answer is the same whether or not the row exists (`HoldToFullMembers`, `internal/dispatch/api/access/sight.go`).
-  The route's caller rule stands before it, so a route for a Legion daemon alone goes on answering a limited member with that rule's refusal.
+  A caller rule that is judged early (`GateCallerRule`), as the one for a Legion daemon is, stands before it, so there a limited member gets that rule's refusal.
+  A caller rule that is judged late (`GateCallerRuleLate`) stands behind it, so there they get `RESTRICTED_MEMBER`, also where the rule admits no person.
   Everyone else meets the route's own class.
   Before the page or the command calls such a route, it loses the mark and answers a limited member with what they may see.
 
