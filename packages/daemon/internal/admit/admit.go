@@ -2918,7 +2918,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineQueuedRoot:
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
-				writeInProgress := issue.Status == "todo"
+				writeInProgress := true
 				if writeInProgress {
 					issue.Status = "in_progress"
 				}
