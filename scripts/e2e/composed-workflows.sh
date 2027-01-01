@@ -238,11 +238,15 @@ if [[ -n "$upgrade_case" ]]; then
       fi
       # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+      cache=$scratch/$release-bun-runtime-cache
+      mkdir -p "$cache"
+      export BUN_RUNTIME_TRANSPILER_CACHE_PATH="$cache"
       live_daemon_proof "$release task workflow upgrade" upgrade \
         TestTaskWorkflowImportContinuesAReleasedWriterLive "$proof_evidence" 30m '' "$stamp"
       grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$proof_evidence/proof.log" ||
         refuse_input "$release did not supply the fixture through its released writer"
       jq -e '.complete == true' "$proof_evidence/task-import-complete.json" >/dev/null
+      find "$cache" -type f | wc -l >"$proof_evidence/bun-runtime-cache-files.txt"
     ) &
     pids+=("$!")
   done
