@@ -675,7 +675,7 @@ func (r *deliveryModelReplay) start() error {
 	if r.pass != nil {
 		return nil
 	}
-	if _, err := r.database.Pool.Exec(r.t.Context(), `update events set next_attempt_at = now() where published_at is null`); err != nil {
+	if _, err := r.database.Pool.Exec(r.t.Context(), `update event_delivery_state set next_attempt_at = now() where published_at is null`); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(r.t.Context())

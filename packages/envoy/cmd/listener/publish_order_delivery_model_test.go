@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	drainReplayCopies = "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote"
+	drainReplayCopies = "testdata/dispatch-kept-copies/TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote.json"
 	drainReplayIssue  = "T-1"
 	drainReplayRole   = "kept-past-the-drains-cursor"
 	drainReplayHolder = "ses_kept_drain_model"
@@ -145,14 +145,10 @@ type drainReplay struct {
 
 func newDrainReplay(t *testing.T, seen map[string]int) *drainReplay {
 	t.Helper()
-	kept, err := readDispatchKeptCopies()
-	if err != nil {
-		t.Fatalf("read %s: %v", dispatchKeptCopiesFile, err)
-	}
 	harness := newListenerDeliveryHarness(t)
 	r := &drainReplay{
 		t: t, harness: harness, cfg: harness.config,
-		recorded: kept[drainReplayCopies].Copies,
+		recorded: readDispatchKeptCopies(t, drainReplayCopies, 2).Copies,
 		written:  map[int]recordedDispatchEvent{}, seen: seen,
 	}
 	forward := r.cfg.forwardRole
@@ -201,7 +197,7 @@ func (r *drainReplay) step(state modelreplay.State) error {
 
 func (r *drainReplay) commit(event int, now drainReplayState) error {
 	if event > len(r.recorded) {
-		return fmt.Errorf("%s holds %d copies under %s, want one of event %d", dispatchKeptCopiesFile, len(r.recorded), drainReplayCopies, event)
+		return fmt.Errorf("%s holds %d copies, want one of event %d", drainReplayCopies, len(r.recorded), event)
 	}
 	item := r.recorded[event-1]
 	written, err := readRecordedDispatchEvent(item)
