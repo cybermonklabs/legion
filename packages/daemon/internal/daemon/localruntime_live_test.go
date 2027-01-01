@@ -74,6 +74,7 @@ type localRuntime struct {
 	paneLogs                       string
 	secretFiles                    func(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile
 	stateHome                      func(stateDir string, token claim.Token) string
+	signaled                       func(pid int, sig syscall.Signal)
 
 	mu      sync.Mutex
 	panes   map[claim.Token]*localPane
@@ -532,15 +533,22 @@ func (r *localRuntime) stop(ctx context.Context, loc runtime.Locator) error {
 	if waitGone(pane, localStopGrace) {
 		return nil
 	}
-	_ = syscall.Kill(-pane.pid, syscall.SIGTERM)
+	_ = r.kill(-pane.pid, syscall.SIGTERM)
 	if waitGone(pane, localStopGrace) {
 		return nil
 	}
-	_ = syscall.Kill(-pane.pid, syscall.SIGKILL)
+	_ = r.kill(-pane.pid, syscall.SIGKILL)
 	if waitGone(pane, localStopGrace) {
 		return nil
 	}
 	return fmt.Errorf("stop %s: pid %d is still running after SIGKILL", loc.Claim, pane.pid)
+}
+
+func (r *localRuntime) kill(pid int, sig syscall.Signal) error {
+	if r.signaled != nil {
+		r.signaled(pid, sig)
+	}
+	return syscall.Kill(pid, sig)
 }
 
 func (r *localRuntime) awaitGone(ctx context.Context, prev runtime.Locator) error {
@@ -750,4 +758,136 @@ func startTicks(pid int) (ticks uint64, running bool, err error) {
 func alive(pid int) bool {
 	_, running, err := startTicks(pid)
 	return err == nil && running
+}
+
+type stopProofShutdown struct {
+	claim claim.Token
+	at    time.Time
+}
+
+type stopProofSignal struct {
+	pid int
+	sig syscall.Signal
+	at  time.Time
+}
+
+type stopProofRecorder struct {
+	mu        sync.Mutex
+	shutdowns []stopProofShutdown
+	signals   []stopProofSignal
+}
+
+func (c *stopProofRecorder) Conn(token claim.Token) (runtime.Conn, bool) {
+	return stopProofConn{recorder: c, token: token}, true
+}
+
+func (c *stopProofRecorder) signaled(pid int, sig syscall.Signal) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.signals = append(c.signals, stopProofSignal{pid: pid, sig: sig, at: time.Now()})
+}
+
+func (c *stopProofRecorder) recorded() ([]stopProofShutdown, []stopProofSignal) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.shutdowns), slices.Clone(c.signals)
+}
+
+type stopProofConn struct {
+	runtime.Conn
+	recorder *stopProofRecorder
+	token    claim.Token
+}
+
+func (c stopProofConn) Shutdown(context.Context) error {
+	c.recorder.mu.Lock()
+	defer c.recorder.mu.Unlock()
+	c.recorder.shutdowns = append(c.recorder.shutdowns, stopProofShutdown{claim: c.token, at: time.Now()})
+	return nil
+}
+
+func newStopProofRuntime(t *testing.T) (r *localRuntime, recorder *stopProofRecorder, dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	r = newLocalRuntime(t, filepath.Join(dir, "state"), "", "", filepath.Join(dir, "home"), "")
+	recorder = &stopProofRecorder{}
+	r.conns, r.signaled = recorder, recorder.signaled
+	return r, recorder, dir
+}
+
+func spawnStopProofPane(t *testing.T, r *localRuntime, dir, issue string) (runtime.Locator, *localPane) {
+	t.Helper()
+	prompt := filepath.Join(dir, "architect.md")
+	if err := os.WriteFile(prompt, []byte("An architect of the stop proof.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	loc, err := r.Spawn(t.Context(), runtime.SpawnSpec{Claim: token, Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RoleArchitect, Generation: 1, BootToken: "boot", Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}}})
+	if err != nil {
+		t.Fatalf("spawn %s: %v", token, err)
+	}
+	pane, ok := r.pane(loc)
+	if !ok {
+		t.Fatalf("the runtime holds no pane for %s after its spawn", token)
+	}
+	if !pane.running() {
+		t.Fatalf("the pane of %s ended before its stop; its log is %s", token, pane.log)
+	}
+	return loc, pane
+}
+
+func stopProofSIGTERM(t *testing.T, loc runtime.Locator, pane *localPane, recorder *stopProofRecorder) time.Duration {
+	t.Helper()
+	shutdowns, signals := recorder.recorded()
+	if len(shutdowns) != 1 || shutdowns[0].claim != loc.Claim {
+		t.Fatalf("the stop sent the shutdown requests %+v; want one, to %s", shutdowns, loc.Claim)
+	}
+	if len(signals) != 1 || signals[0].pid != -pane.pid || signals[0].sig != syscall.SIGTERM {
+		t.Fatalf("the stop sent the signals %+v; want one SIGTERM, to the process group %d; the pane ended with %v; its log is %s",
+			signals, -pane.pid, pane.cmd.ProcessState, pane.log)
+	}
+	if status, ok := pane.cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGTERM {
+		t.Fatalf("the pane of %s (pid %d) ended with %v; want an end on SIGTERM", loc.Claim, pane.pid, pane.cmd.ProcessState)
+	}
+	return signals[0].at.Sub(shutdowns[0].at)
+}
+
+// TestTheLocalRuntimeGivesAStandInNoStopGrace proves a stop of a stand-in sends the shutdown
+// request and then SIGTERM without the wait of localStopGrace: standInCommand only sleeps, so no
+// shutdown request ends it.
+func TestTheLocalRuntimeGivesAStandInNoStopGrace(t *testing.T) {
+	t.Parallel()
+	r, recorder, dir := newStopProofRuntime(t)
+	r.standsIn = func(claim.Token) bool { return true }
+	loc, pane := spawnStopProofPane(t, r, dir, "LEGION-1")
+
+	if err := r.Stop(t.Context(), loc); err != nil {
+		t.Fatalf("stop the stand-in: %v", err)
+	}
+	if gap := stopProofSIGTERM(t, loc, pane, recorder); gap < 0 || gap >= time.Second {
+		t.Fatalf("the stop sent the stand-in %s SIGTERM %s after its shutdown request; want it at once, as %v never exits on that request",
+			loc.Claim, gap.Round(time.Millisecond), standInCommand)
+	}
+}
+
+// TestTheLocalRuntimeGivesAnAgentItsStopGrace proves a stop of a pane that is not a stand-in sends
+// the shutdown request and sends SIGTERM only when localStopGrace has passed since that request.
+func TestTheLocalRuntimeGivesAnAgentItsStopGrace(t *testing.T) {
+	t.Parallel()
+	r, recorder, dir := newStopProofRuntime(t)
+	agent := filepath.Join(dir, "agent")
+	if err := os.WriteFile(agent, []byte("#!/bin/sh\nexec sleep 86400\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.legion = agent
+	loc, pane := spawnStopProofPane(t, r, dir, "LEGION-2")
+
+	if err := r.Stop(t.Context(), loc); err != nil {
+		t.Fatalf("stop the agent: %v", err)
+	}
+	if gap := stopProofSIGTERM(t, loc, pane, recorder); gap < localStopGrace {
+		t.Fatalf("the stop sent the agent %s SIGTERM %s after its shutdown request, before its stop grace of %s ended",
+			loc.Claim, gap.Round(time.Millisecond), localStopGrace)
+	}
 }
