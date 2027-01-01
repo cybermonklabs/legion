@@ -5,7 +5,7 @@ kit_sources=(go.work go.work.sum packages/daemon packages/envoy bazel/go)
 
 take_kit() {
   local from=$1 name info revision
-  for name in legion legiond envoy-listener envoy-dispatch fixturebuckets nats-server; do
+  for name in legion legiond envoy-listener envoy-dispatch fixturebuckets loopbackhost nats-server; do
     [ -x "$from/$name" ] || fail "--kit $from holds no program $name: scripts/e2e/lib/claude-backend-kit.sh DIR makes a kit"
     cp -- "$from/$name" "$work/$name"
   done

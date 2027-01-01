@@ -15,6 +15,7 @@ go build -o "$out/legiond" ./cmd/legiond
 cd "$root/packages/envoy"
 go build -o "$out/envoy-listener" ./cmd/listener
 go build -tags testhooks -o "$out/envoy-dispatch" ./cmd/dispatch
+go build -o "$out/loopbackhost" ./internal/testnats/cmd/loopbackhost
 # shellcheck disable=SC2046 # the stamp is two arguments without spaces of their own
 go build $(scripts/nats-server-stamp.sh) -o "$out/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 nats_version=$(GOWORK=off go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)

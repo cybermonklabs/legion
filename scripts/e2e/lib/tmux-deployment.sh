@@ -50,8 +50,9 @@ start_postgres() {
 }
 
 start_nats() {
-  local nats_version
-  claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
+  local nats_version given=''
+  [ ! -x "$work/loopbackhost" ] || given=$work/loopbackhost
+  claim_nats_host "$work" "$given" || fail "no loopback address could be claimed for NATS (above)"
   if [ -x "$work/nats-server" ]; then
     nats_version=$("$work/nats-server" --version) || fail "$work/nats-server does not run"
     nats_version=v${nats_version##*v}
