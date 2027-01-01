@@ -131,6 +131,20 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   snippet_tree: "the snippet tree of each ask hit whose wording a restore changed",
   snippet_tree_task_comments:
     "the task-comment drawing context of each ask hit whose wording a restore changed",
+  "/holders": "the sessions that hold the issue's roles",
+  "/holders_revision": "the revision of the sessions that hold the issue's roles",
+  "runs/*/agent": "the agent of each run",
+  "runs/*/model": "the model of each run",
+  "runs/*/session": "the session of each run",
+  "runs/*/type": "the type of each run",
+  "runs/*/repo": "the repository of each run",
+  "runs/*/start_commit": "the commit that each run started from",
+  "runs/*/end_commit": "the commit that each run ended at",
+  "runs/*/ended_at": "when each run ended",
+  "runs/*/result": "the result of each run",
+  "runs/*/report": "the report of each run",
+  "runs/*/rating": "the rating that each run gave its plan",
+  "runs/*/rating_reason": "the reason for the rating that each run gave its plan",
 };
 
 export function absentFieldWords(pointer: string): string {
