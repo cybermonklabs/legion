@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,10 +84,13 @@ func (rig inputsCloseRig) refusedPending(t *testing.T, check string) int {
 // new request. That new request closes the issue, so the write did remove the last hold.
 func (rig inputsCloseRig) wantWoken(t *testing.T, revision int, input string) {
 	t.Helper()
+	rig.settles(t)
 	moved, events := rig.Revision(t), rig.Events(t, closeInputsChanged)
-	if moved == revision || events != 1 {
-		t.Errorf("the %s write left %s at revision %d (refused at %d) with %d %s events, want one event at a later revision, so the daemon asks again",
-			input, rig.Issue, moved, revision, events, closeInputsChanged)
+	if moved == revision {
+		t.Errorf("after the %s write and the check-states settler, %s stays at revision %d, where its close was refused: no issue event wakes the daemon's pass", input, rig.Issue, revision)
+	}
+	if events != 1 {
+		t.Errorf("the %s write left %d %s events on %s, want one", input, events, closeInputsChanged, rig.Issue)
 	}
 	testserver.WantClosed(t, rig.Close(t, rig.Daemon, rig.daemonRequest(moved), moved), core.CloseOutcomeClosedForTest)
 }
@@ -142,6 +146,7 @@ func TestTheRequestAfterAWakeIsJudgedAndNotAnsweredFromItsRefusal(t *testing.T) 
 	refused := rig.Close(t, person, rig.daemonRequest(revision), revision)
 	testserver.WantCloseRefused(t, refused, apicode.CloseCheckPending, "k1")
 	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	rig.settles(t)
 	unreadable := testserver.ReadingServer(t, rig.Database, apitest.FailingLoadStore{VersionedStore: docs.NewPgVersioned(rig.Database)}, nil)
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
 	send := func(id string, at int) *httptest.ResponseRecorder {
@@ -225,6 +230,7 @@ func TestTheSameBranchAnswerAgainWakesNoIssue(t *testing.T) {
 	rig.agesBranchAnswers(t)
 	apitest.ReadResults(t, rig.Handler, rig.Issue)
 	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), revision), apicode.CloseCheckPending, "d1")
+	rig.settles(t)
 	if moved, events := rig.Revision(t), rig.Events(t, closeInputsChanged); moved != revision || events != 0 {
 		t.Errorf("the same no again left %s at revision %d (was %d) with %d %s events, want no event", rig.Issue, moved, revision, events, closeInputsChanged)
 	}
@@ -237,4 +243,21 @@ func (rig inputsCloseRig) agesBranchAnswers(t *testing.T) {
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	apitest.SeedExec(t, rig.Database, "the stored branch answers are old", `update branch_commits set checked_at = now() - interval '1 hour'`)
 	(*api.ServerBranchesForTest(rig.Served)) = delivery.Branches{}
+}
+
+// settles runs the check-states settler of the rig's server until it leaves no mark due, as the
+// settler's loop does after a write owes marks.
+func (rig inputsCloseRig) settles(t *testing.T) {
+	t.Helper()
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	leases, err := rig.Database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the lease pool: %v", err)
+	}
+	callers, err := leases.For("close inputs settler")
+	if err != nil {
+		t.Fatalf("reserve a lease connection for the settler: %v", err)
+	}
+	settler := apidelivery.NewCheckStatesSettlerForTest(*api.ServerDepsForTest(rig.Served), callers, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	testserver.SettleOwedBy(t, rig.Database, settler)
 }
