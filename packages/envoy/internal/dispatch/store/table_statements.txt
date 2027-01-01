@@ -81,7 +81,7 @@ ci_check_runs observation | each run of a check at GitHub, as GitHub last report
 ci_check_suites observation | each suite of checks at GitHub, as GitHub last reported it
 ci_commit_statuses observation | the newest status under each name that a program set on a commit at GitHub
 ci_event_gaps duty | the stretches of Envoy's stream that went missing before a reader got to them
-ci_event_held duty | the deliveries whose effect one handler still has in hand
+ci_event_held duty | the deliveries whose effect one handler still has in hand | until no running release asks it, then INFRA-7179 deletes it
 ci_event_parked duty | the events that a reader of GitHub's events could not apply, set aside with the reason
 ci_event_positions duty | how far each reader of GitHub's events is in Envoy's stream
 ci_event_projections duty | for each kind of GitHub event, the newest version of its handlers that has run
@@ -91,7 +91,7 @@ ci_lane_covers duty | the commits whose CI was read whole after the tables that 
 ci_lane_head_holds duty | the commits whose CI is not yet trusted after the tables that CI events fill were switched on, and why
 ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build names it, then INFRA-10507 deletes it
 ci_loss_recovery duty | each search for reports that were lost in a gap, and how far it is
-ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until no running release reads or writes it, then INFRA-10506 deletes it | into ci_check_runs
+ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until no running release reads or writes it, then INFRA-10506 deletes it
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_reconcile_passes event | each pass that reads at GitHub the CI of pull requests that the record of Envoy's listener lacks, with its cost and its end
 ci_workflow_jobs observation | each job of a workflow run at GitHub, as GitHub last reported it
@@ -100,7 +100,7 @@ comment_block_refs link | the links that each block of a comment contains | unti
 comment_block_state duty | which text of a comment its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
 comment_block_texts text | the full text of each block of a comment at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 comment_blocks text | the blocks into which a comment's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
-comment_deliveries delivery | each sending of a comment to a session or role, and how it ended | until one table holds every delivery of a post, then INFRA-10505 deletes it
+comment_deliveries delivery | each sending of a comment to a session or role, and how it ended
 comment_fallback_copies delivery | the second copies of a comment that an older build sent to a session or a role | until production holds no row of it, then INFRA-10507 deletes it
 comment_list_marks duty | for each comment of an issue or a document, the number that the comment list had when the comment last changed
 comment_mentions link | the sessions and roles that a comment names
@@ -139,7 +139,7 @@ design_gate_changes event | each change of an issue's gates, in order, for the m
 design_gate_publications observation | whether the daemon last said that an issue's gate is open
 design_gates observation | the document that the daemon recorded for each design step of an issue, and whether the gate still holds the work on it
 doc_ask_block_authors actor | who wrote each question block of a document, until the block is stored as a question
-doc_checkpoints duty | the change back to which a document is being cut, and the document's state at it, until every later change is deleted
+doc_checkpoints duty | the change back to which a document is being cut, and the document's state at it, until every later change is deleted | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 doc_closed_edit_sources actor | who last edited a document of a closed issue, kept for when the issue opens again
 doc_compaction_owed duty | the documents whose stored changes still have to be joined into one
 doc_conditional_edit_queue duty | how many edits of a document waited for their turn in each server process | until no running build names it, then INFRA-10507 deletes it
@@ -149,8 +149,8 @@ doc_refused_clients judgement | the open pages whose further changes to a docume
 doc_retired_clients duty | the pages whose edits stood in the history of a document before the server replaced it, so that none brings that history back
 doc_room_state duty | for each document that was edited: its newest change, how often its history was replaced, the process that may replace it, and whether the document was removed
 doc_settlements_pending duty | the documents that were edited and whose text still has to become a version
-doc_snapshots text | the state of a document at one of its changes, kept under a name
-doc_updates text | the stored changes to a document, in the form in which editors send them, the oldest of which can join all the earlier ones
+doc_snapshots text | the state of a document at one of its changes, kept under a name | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
+doc_updates text | the stored changes to a document, in the form in which editors send them, the oldest of which can join all the earlier ones | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_block_texts text | the full text of each block of a document at each version that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 document_block_versions duty | which version of a document its blocks were last made from, and what is owed on them | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_blocks text | the blocks into which a document's newest text divides, each with a name that a link can use | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
@@ -172,7 +172,7 @@ embeddings observation | the numbers by which the model compares the meaning of 
 embeddings_rate_limit duty | how much more may be asked at this moment of the model that makes the meaning numbers
 embeddings_write_counts event | how many rows each write of meaning numbers added, changed, left as they were or deleted, for a measurement
 event_horizon duty | the newest event up to which no earlier one can still appear
-event_recipients link | the addressees of each event, and why each gets it | until one table holds every delivery of a post, then INFRA-10505 deletes it
+event_recipients link | the addressees of each event, and why each gets it
 event_recipients_catch_up duty | how far the addressees of older events are filled in | until that filling is done in every database, then INFRA-10507 deletes it
 event_recipients_written duty | the events whose addressees are written | until one table holds every delivery of a post, then INFRA-10505 deletes it
 event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until request_keys answers the repeats, then INFRA-10507 deletes it | into request_keys
@@ -268,7 +268,7 @@ merge_bot_staging_prefixes view | the first pull requests of each test commit, t
 merge_bot_staging_pushes event | each push of a test commit to GitHub
 merge_bot_stagings event | each commit that the merge bot built from a group to test it, and how the test ended
 merge_bot_tells event | that the merge bot told an issue why its pull request left a test commit, or why the test gave no decision
-merge_bot_tree_checks judgement | whether the files of a commit were tested already, so that its checks may pass without a new run
+merge_bot_tree_checks judgement | whether the files of a commit were tested already, so that its checks may pass without a new run | until no running release reads it, then INFRA-10507 deletes it
 merge_bot_tree_claims duty | when the merge bot last looked for tested files, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer
 merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled
@@ -307,13 +307,13 @@ messages text | the messages to sessions and on issues, written before they beco
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one: refused, forced, warned, passed or not checked, with the issues that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
-outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then | until one table holds every delivery of a post, then INFRA-10505 deletes it
+outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then
 outbox_role_undelivered_notes delivery | each event of an issue that an older build could not bring to a role, and the message on the issue that told of it | until production holds no row of it, then INFRA-10507 deletes it
 people actor | the people who have signed in: address, name, last sign-in and membership
 person_answers view | each answer and each reply that a person gave to a question, with the time, for the list of a person's answers | from events, asks, comments, artifacts, issues
 podview_metric_cache observation | the last spend and the last turn of each session, as BigQuery answered them for the pod view
 podview_metric_refreshes duty | when BigQuery was last asked for each kind of number, the spend and the turns, and until when not to ask again
-post_body_history text | the earlier texts of an edited comment or message
+post_body_history text | the earlier texts of an edited comment or message | until text_editions holds its rows, then INFRA-10504 deletes it
 priority_members view | every issue that belongs to a priority, by its own link or through an issue above it | from priority_tuples, issues
 priority_nodes node | the priorities, which are goals of the company, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
 priority_tuples link | which issue advances which priority, and each value that a priority was given, as links of the graph | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
@@ -420,7 +420,7 @@ session_projects_filled duty | that the first filling of session_projects is don
 session_reached_projects link | the projects whose content a session can still hold, because its person lost the project or the listener named it while it was private
 session_titles view | the newest title of a session | from events
 session_tuple_marks duty | the sessions named by more than 200 links whose links still wait for the session's projects, and how far each is
-spec_check_results observation | the results of tests that CI reported for the checks of a repository's specification | until check_results holds its rows, then INFRA-10506 deletes it | into check_results
+spec_check_results observation | the results of tests that CI reported for the checks of a repository's specification
 spec_check_run_reads event | each CI run that was read for results of the specification's checks, and how the reading ended | until no running release reads it, then INFRA-10507 deletes it
 spec_sources setting | the repositories whose specification is read | until no running build reads it, then INFRA-10507 deletes it
 suggestion_outcome_cursor duty | how far in the event log it is judged whether authors took their hints
@@ -467,7 +467,7 @@ workflow_task_pull_requests link | the pull requests that belong to a task
 workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness
 workflow_task_readiness_repositories setting | the repositories for which Dispatch works out the readiness of tasks itself
 workflow_task_slots node | the place that a task of a plan holds on an issue, and its present attempt
-workflow_task_take_requests event | the answer that a repeated request to take a task gets again | until workflow_task_attempts holds its values, then INFRA-10507 deletes it | into workflow_task_attempts
+workflow_task_take_requests event | each request to take a task, and the grant that its repeat gets again | nearest request_keys: it forgets an answer after 24 hours unless the issue is in progress
 workflow_task_waits event | each statement of an agent about what it waits for and when it looks again, and when that wait ended
 workflow_tuples link | the links from a run or a plan to its issue and from a run to its handoff, and each value that they were given | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
 write_suggestions event | each similar item or earlier decision that Dispatch offered when somebody filed an issue or a question, and whether its author then acted on it
