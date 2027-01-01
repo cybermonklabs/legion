@@ -56,7 +56,7 @@ func TestALatePauseLaunchOfAnOverClaimQueuesNothing(t *testing.T) {
 				}
 				late, err = QueueLatePauseLaunchTx(ctx, tx, ended, token, func(p Pause, owed PauseLaunch) (PauseRow, error) {
 					return pauseStopRow(p, PauseStopClaim{Claim: owed.Claim, Tree: owed.Tree, Issue: owed.Issue, Role: owed.Role, Generation: owed.Generation})
-				})
+				}, pausedAt.Add(2*time.Minute))
 				return err
 			})
 			queued := pauseCount(t, st, `select count(*) from outbox where issue = $1`, issue) - before
