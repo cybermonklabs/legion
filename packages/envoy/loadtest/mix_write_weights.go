@@ -166,7 +166,7 @@ func mixLookUp(table, alias, where string) string {
 }
 
 func (l *mixWeighedLoad) targets(ctx context.Context, kind *mixWeighedKind, spec mixTargetSpec) error {
-	spec.noRefusal = true
+	spec.noRefusal, spec.writeKind = true, kind.name
 	pool, err := loadMixTargetPool(ctx, l.conn, l.pools, l.setup, l.entry, spec, max(1, mixPoolLimit/max(1, l.setup.copy.Multiple)))
 	if err != nil {
 		return fmt.Errorf("the targets of its %s: %w", kind.name, err)
@@ -194,6 +194,7 @@ func loadMixWriteWeights(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mi
 		l := &mixWeighedLoad{conn: conn, pools: p, weights: w, setup: s, entry: e, from: from, to: to}
 		var kinds mixKindDraw
 		var err error
+		done := s.listing("the kinds of a day's " + mount)
 		switch mount {
 		case mixCommentRoute:
 			kinds, err = l.comments(ctx)
@@ -213,6 +214,7 @@ func loadMixWriteWeights(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mi
 		if err != nil {
 			return fmt.Errorf("%s: %w", mount, err)
 		}
+		done(len(kinds))
 		if len(kinds) > 0 {
 			w.kinds[mount] = kinds
 		}

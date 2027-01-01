@@ -186,10 +186,10 @@ func nextPriority(t mixTarget, uses int, _ int64) mixTarget {
 }
 
 func (l *mixWeighedLoad) rankChanges(ctx context.Context, kind *mixWeighedKind) error {
-	rows, err := l.conn.Query(ctx, `with open as (select i.project_key, i.key, i.rank, i.created_at, row_number() over (partition by i.project_key order by md5(i.key)) as o
+	rows, err := l.conn.Query(ctx, l.setup.listText.of(`with open as (select i.project_key, i.key, i.rank, i.created_at, row_number() over (partition by i.project_key order by md5(i.key)) as o
 			from public.issues i where i.closed_at is null and `+mixSharedTokenIssue+`)
 		select i.project_key, i.key from open i where i.o <= $1 and not exists (select 1 from public.issues f where f.rank = i.rank
-			and (f.created_at, f.key collate "C") < (i.created_at, i.key collate "C")) order by i.project_key, i.o`, mixNeighboursOf)
+			and (f.created_at, f.key collate "C") < (i.created_at, i.key collate "C")) order by i.project_key, i.o`), mixNeighboursOf)
 	if err != nil {
 		return fmt.Errorf("the issues a rank change goes before: %w", err)
 	}

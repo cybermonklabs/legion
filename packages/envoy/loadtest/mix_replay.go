@@ -321,6 +321,8 @@ type mixSetup struct {
 	issueRead        *mixHoleDraw
 	createTargets    map[string][]copyWriteTarget
 	pools            mixPools
+	listText         mixListText
+	listed           func(name string, rows int, took time.Duration)
 	questionFallback []mixSourceRef
 	pin              int
 	credentials      mixCredentials

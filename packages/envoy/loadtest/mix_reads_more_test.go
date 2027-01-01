@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -185,6 +187,19 @@ func TestTheReplaysReadsNameItemsTheCopyHolds(t *testing.T) {
 		v1, v2 := d.s.pools.itemQueries["GET /api/v1/"+route], d.s.pools.itemQueries["GET /api/v2/"+route]
 		if len(v1) == 0 || len(v2) == 0 || &v1[0] != &v2[0] {
 			t.Errorf("the two versions of %s draw from lists of %d and %d, want one list made once", route, len(v1), len(v2))
+		}
+	}
+	servers := &mixSetup{listText: serversClauses(t)}
+	for name, list := range map[string]struct {
+		load func(context.Context, *pgx.Conn, *mixSetup) ([]string, error)
+		got  []string
+	}{
+		"the block links":           {loadMixBlockLinks, d.s.pools.itemQueries["GET /api/v1/block-links"]},
+		"the reference reads":       {loadMixReferenceReads, d.s.pools.itemQueries["GET /api/v1/reference-reads"]},
+		"the people with a comment": {loadMixCommenters, d.s.pools.commenters},
+	} {
+		if want, err := list.load(ctx, conn.Conn(), servers); err != nil || len(want) == 0 || !slices.Equal(list.got, want) {
+			t.Errorf("%s are %v, and by the server's clauses %v (%v)", name, list.got, want, err)
 		}
 	}
 
