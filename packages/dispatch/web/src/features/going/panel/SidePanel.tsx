@@ -16,7 +16,7 @@ import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { BarBox, BoxFoot } from "../../search/BarBox";
-import { HISTORY_PATH } from "../history/history-route";
+import { HISTORY_PATH, HISTORY_TITLE } from "../history/history-route";
 import { askOpenRun, panelHandsBack } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
 import { QueuedWords } from "../plan-card/QueuedWords";
@@ -63,9 +63,9 @@ function usePanel() {
 }
 
 function headOf(taking: PanelTakeOver | undefined, title: string | undefined): string {
-  if (title !== undefined && title !== "") return title;
+  if (title !== undefined) return title;
   if (taking?.kind === "ask") return taking.words;
-  return "Command bar";
+  return HISTORY_TITLE;
 }
 
 export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
@@ -159,7 +159,7 @@ function PanelBody({
 
   const wide = state.width === "wide";
   const covers = usePanelCovers();
-  const title = headOf(taking, changeBar.head?.first ?? changeBar.head?.title);
+  const title = headOf(taking, changeBar.head?.title);
   const box = changeBar.box;
   const starts = box === undefined && taking === undefined;
   const boxValue = box?.value ?? firstDraft;
