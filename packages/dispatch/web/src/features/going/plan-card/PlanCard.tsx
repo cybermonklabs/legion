@@ -162,6 +162,7 @@ export interface RunModel {
   readonly answer: string | undefined;
   readonly blocks: readonly GoingBlockData[];
   readonly reply: string | undefined;
+  readonly replaced?: boolean;
   readonly spoken?: string;
   readonly running: readonly RunningStep[];
   readonly status: string;
@@ -1025,7 +1026,7 @@ function PlanRowItem({
   readonly running: number | undefined;
 }): ReactNode {
   const view = rowView(row, plan, model.edits, model.values);
-  const reviewing = model.phase === "review" && inReview(row);
+  const reviewing = model.phase === "review" && model.replaced !== true && inReview(row);
   const reversal = reversalOf(row, plan, model.undo);
   const kind = markOf(row, model, running, reversal);
   const failed = row.state === "failed";
@@ -1418,7 +1419,8 @@ export function PlanList({
     }
   };
   const { asked, made } = madeCounts(rows);
-  const reviewing = model.phase === "review";
+  const replaced = model.replaced === true;
+  const reviewing = model.phase === "review" || replaced;
   const title = planTitle(rows);
   const summary = plan.summary.trim();
   const summaryShown = reviewing && summary !== "" && !sameWords(summary, title);
@@ -1447,7 +1449,7 @@ export function PlanList({
           >
             {title}
           </span>
-          <ApprovalLink mode={plan.mode} />
+          {replaced ? null : <ApprovalLink mode={plan.mode} />}
         </header>
       ) : (
         <header
@@ -1474,7 +1476,7 @@ export function PlanList({
           <PlanRowItem key={row.row} model={model} plan={plan} row={row} running={running} />
         ))}
       </ol>
-      <PlanFoot model={model} plan={plan} rows={rows} />
+      {replaced ? null : <PlanFoot model={model} plan={plan} rows={rows} />}
     </section>
   );
 }
@@ -1783,17 +1785,24 @@ export function TurnView({
   readonly turn: string;
 }): ReactNode {
   const said = saidNow(model);
+  const replaced = model.replaced === true;
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-plan-earlier={turn} tabIndex={-1}>
+    <div
+      className={`flex min-w-0 flex-col gap-3 ${replaced ? "opacity-60" : ""}`}
+      data-plan-earlier={turn}
+      data-plan-replaced={replaced ? "" : undefined}
+      tabIndex={-1}
+    >
       <RequestHeading corrections={model.corrections} words={model.words} />
+      {replaced ? <p className={`self-start ${QUIET_CHIP}`}>Replaced</p> : null}
       <Steps model={model} />
       <RunBlocks blocks={model.blocks} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {said === undefined ? null : <RunWords model={model} words={said} />}
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
       {hiddenShown(model) ? <HiddenPlan model={model} /> : null}
-      <RunFoot model={model} />
-      {model.note === undefined ? null : (
+      {replaced ? null : <RunFoot model={model} />}
+      {replaced || model.note === undefined ? null : (
         <p className={`min-w-0 text-sm ${dangerText}`}>{model.note}</p>
       )}
       <p aria-live="polite" className="sr-only" role="status">
