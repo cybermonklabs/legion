@@ -168,7 +168,7 @@ export function MoreMenu({
           size={size}
         />
       )}
-      <PaletteScope name={null}>{menu}</PaletteScope>
+      <PaletteScope name={place === "head" ? "page" : null}>{menu}</PaletteScope>
     </>
   );
 }
