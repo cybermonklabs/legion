@@ -27,6 +27,7 @@ type goingRunWithPlan struct {
 	Reply     string                   `json:"reply,omitempty"`
 	Plan      *goingplan.Plan          `json:"plan,omitempty"`
 	Undoable  bool                     `json:"undoable"`
+	NoUndo    string                   `json:"no_undo,omitempty"`
 	Reversals []goingplan.UndoLine     `json:"reversals,omitempty"`
 }
 
