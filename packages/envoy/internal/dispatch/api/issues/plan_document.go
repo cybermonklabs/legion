@@ -45,11 +45,6 @@ func (s *Server) requireAuthoredCancellation(ctx context.Context, q core.Queryer
 	if err != nil {
 		return err
 	}
-	for _, block := range blocks {
-		if block.Type == "plan_task" {
-			return core.Errorf(apicode.PlanInput, "task %s must be removed from the new plan document before selecting an empty plan", block.ID)
-		}
-	}
 	return nil
 }
 

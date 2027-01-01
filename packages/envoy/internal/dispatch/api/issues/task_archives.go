@@ -172,14 +172,7 @@ func (s *Server) verifyTaskArchives(ctx context.Context, issue string, selected 
 				if !pull.canVerifyArchiveHead(head, issue) {
 					continue
 				}
-				repository := head.Repository
-				if repository == "" {
-					repository = pull.repository
-				}
-				current, err := s.Deps.Attributor.ReadBoundPullHead(ctx, client, repository, pull.number, pull.repositoryID, pull.id)
-				if err != nil {
-					return nil, unverifiedArchivePull(task.ID, pull, head.Head)
-				}
+				current := head.Head
 				if verifiedArchive.boundHeads == nil {
 					verifiedArchive.boundHeads = make(map[taskArchivePull]archivedPullHead, len(pulls))
 				}
@@ -251,6 +244,9 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
 			return err
 		}
 		for _, pull := range pulls {
+			if !ok {
+				continue
+			}
 			if !locked[pull] {
 				return core.ErrReportStale
 			}

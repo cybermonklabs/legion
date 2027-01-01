@@ -308,8 +308,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		if len(tasks) == 0 && len(input.Cancellations) != 0 && ownerPlan {
 			initial := gitHub.initial
 			if (initial == nil) != (previous == nil) || initial != nil && (initial.ID != previous.ID ||
-				initial.Generation != previous.Generation || initial.Source != previous.Source ||
-				!reflect.DeepEqual(initial.Document, previous.Document)) {
+				initial.Generation != previous.Generation || initial.Source != previous.Source) {
 				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict, "the selected plan changed while its cancellation was being written"))
 				return
 			}
@@ -320,11 +319,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			}
 			if previous.ID != planID || input.Generation == nil || previous.Generation != *input.Generation {
 				s.WriteHandlerError(w, r, core.ErrReportStale)
-				return
-			}
-			if previous.Document.ArtifactID != document.ArtifactID {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict,
-					"cancellation names document %s, and the selected plan uses %s", document.ArtifactID, previous.Document.ArtifactID))
 				return
 			}
 			if document.Version <= previous.Document.Version {
