@@ -329,58 +329,6 @@ func CompareTasks(held, next Plan, keepsHeld func(slug string) bool) (Plan, Task
 	return next, TaskChanges{Changed: changed, present: after, replaced: replaced}
 }
 
-func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal {
-	before, after := writersOf(held), writersOf(next)
-	var refusals []Refusal
-	for _, id := range changed {
-		heldWriter, inHeld := before[id]
-		writer, inNext := after[id]
-		switch {
-		case !inNext && removedWithItsTask(heldWriter, before, after):
-		case inHeld && heldWriter != giver:
-			refusals = append(refusals, ownershipRefusal(id, heldWriter, giver))
-		case inNext && writer != giver:
-			refusals = append(refusals, ownershipRefusal(id, writer, giver))
-		}
-	}
-	return refusals
-}
-
-func writersOf(p Plan) map[string]Giver {
-	writers := make(map[string]Giver, len(p.Tasks))
-	for _, task := range p.Tasks {
-		writers[task.ID] = Giver(task.PartOf)
-	}
-	return writers
-}
-
-func ownershipRefusal(task string, writer, giver Giver) Refusal {
-	if writer == "" {
-		return Refusal{Task: task, Reason: fmt.Sprintf("task %s is a task of the top level, and only the owner of the issue changes it. "+
-			"The sub-owner of task %s changes only the parts of %s.", task, giver, giver)}
-	}
-	reason := fmt.Sprintf("task %s is a part of task %s, and only the sub-owner of task %s changes the parts of %s.", task, writer, writer, writer)
-	if giver == "" {
-		reason += fmt.Sprintf(" Leave the parts of %s to its sub-owner, which writes them, or write this work as tasks of your own, with needs, outside task %s.",
-			writer, writer)
-	}
-	return Refusal{Task: task, Reason: reason}
-}
-
-func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
-	seen := map[string]bool{}
-	for above := string(partOf); above != "" && !seen[above]; above = string(before[above]) {
-		seen[above] = true
-		if _, held := before[above]; !held {
-			return false
-		}
-		if _, kept := after[above]; !kept {
-			return true
-		}
-	}
-	return false
-}
-
 func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }

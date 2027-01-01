@@ -105,7 +105,6 @@ const (
 
 var readsWithoutASource = map[string]string{
 	"/api/v2/ci-reconcile-passes":                          "the CI reconciler's passes, their counts and states, which hold no words of any record",
-	"/api/v2/credential-requests":                          "the deployment's pending credential requests, which belong to no project and which every full member reads (open); a project or issue their words name is recorded by its name",
 	"/api/v2/lenses":                                       "the lenses of one node: the on or chain query and every address of the answer is a dispatch:// address that names the node's issue or project, which the read records by its name",
 	"/api/v2/members":                                      readOfPeople,
 	"/api/v2/users":                                        readOfPeople,
@@ -113,6 +112,7 @@ var readsWithoutASource = map[string]string{
 	"/api/v2/merge-bot/tree-checks":                        readOfRepositories,
 	"/api/v2/merge-window/decisions":                       readOfRepositories,
 	"/api/v2/merge-window/labels":                          readOfRepositories,
+	"/api/v2/merge-window/tail":                            readOfRepositories,
 	"/api/v2/repositories/{owner}/{repo}/forward-merge":    readOfRepositories,
 	"/api/v2/repositories/{owner}/{repo}/app-installation": "whether the GitHub App is installed on one repository: " + readOfCounts,
 	"/api/v2/projects":                                     "the list of projects, which the read's offer judges: it records each listed project its reader saw",

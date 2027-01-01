@@ -661,7 +661,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	direct := testserver.DirectServer(deps)
 	ctx := context.Background()
 
-	liveness, err := api.ServerFetchHolderLivenessForTest(direct, ctx, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}})
+	liveness, err := api.ServerFetchHolderLivenessForTest(direct, ctx, deps.Store.Pool, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}}, model.Viewer{})
 	if err != nil {
 		t.Fatalf("read the holder's liveness: %v", err)
 	}

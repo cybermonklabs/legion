@@ -358,11 +358,18 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 		name     string
 		listings []listing
 		retitled bool
+		// unproven is a first listing that proves no move: it records Dispatch's todo at its own
+		// sequence, after the person's todo.
+		unproven bool
+		// parent is the parent a person gave the root after its todo, which that listing records.
+		parent string
 	}{
 		{name: "control: no listing, the todo then a retitle", retitled: true},
 		{name: "a listing at the todo's own sequence", listings: []listing{{}}},
 		{name: "a listing at a later retitle's sequence", listings: []listing{{past: 1, mover: true}}, retitled: true},
 		{name: "a second listing before the events", listings: []listing{{past: 1, mover: true}, {past: 1}}, retitled: true},
+		{name: "a first listing at a later retitle's sequence that proves no move", listings: []listing{{past: 1}}, retitled: true, unproven: true},
+		{name: "a first listing at a later reparent's sequence that proves no move", listings: []listing{{past: 1}}, unproven: true, parent: "LEGION-900"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -375,9 +382,17 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 			}
 			seq := stopped.LastDispatchSeq + 1
 			beforeStarts := len(startsOf(t, rig.pool, ownerRoot))
+			title := stopped.Title
+			if tc.unproven {
+				title = "Retitled"
+			}
 			for _, l := range tc.listings {
-				listed := intake.ListedIssue(dispatch.IssueSummary{Key: ownerRoot, Title: stopped.Title, Status: "todo", Rank: stopped.Rank,
-					HandedOver: true, LastSeq: seq + l.past, ResolvedRepo: stopped.Repo})
+				summary := dispatch.IssueSummary{Key: ownerRoot, Title: title, Status: "todo", Rank: stopped.Rank,
+					HandedOver: true, LastSeq: seq + l.past, ResolvedRepo: stopped.Repo}
+				if tc.parent != "" {
+					summary.Parent = &tc.parent
+				}
+				listed := intake.ListedIssue(summary)
 				if l.mover {
 					listed.StatusMoveSeq, listed.PersonActor = seq, "smoke"
 				}
@@ -385,17 +400,29 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 			}
 			if len(tc.listings) > 0 {
 				listed := issue(t, rig.pool, ownerRoot)
-				if listed.DispatchStatus != "todo" || listed.LastDispatchSeq != seq {
-					t.Errorf("the listing left Dispatch showing %s at %d, want todo at the todo's own %d", listed.DispatchStatus, listed.LastDispatchSeq, seq)
+				want := seq
+				if tc.unproven {
+					want = seq + 1
+				}
+				if listed.DispatchStatus != "todo" || listed.LastDispatchSeq != want {
+					t.Errorf("the listing left Dispatch showing %s at %d, want todo at %d", listed.DispatchStatus, listed.LastDispatchSeq, want)
 				}
 				if listed.Status != stopped.Status || listed.Phase != stopped.Phase || listed.Generation != stopped.Generation ||
 					listed.StoppedBy != ownerRoot || len(startsOf(t, rig.pool, ownerRoot)) != beforeStarts {
 					t.Fatalf("the listing moved %s to %s/%s generation %d stopped by %q; want the stopped run unchanged and no new start",
 						ownerRoot, listed.Phase, listed.Status, listed.Generation, listed.StoppedBy)
 				}
+				if tc.parent != "" && intake.ParentKey(listed.Parent) != tc.parent {
+					t.Fatalf("premise: the listing recorded %s under %q, want under %s", ownerRoot, intake.ParentKey(listed.Parent), tc.parent)
+				}
 			}
 			rig.applyEvent("the-persons-todo", intake.DispatchIssue{Key: ownerRoot, Seq: seq, Type: "issue.updated", Status: "todo",
 				Title: stopped.Title, Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke", StatusChanged: true})
+			if resumed := issue(t, rig.pool, ownerRoot); tc.unproven && (resumed.Title != "Retitled" || resumed.LastDispatchSeq != seq+1 ||
+				intake.ParentKey(resumed.Parent) != tc.parent) {
+				t.Fatalf("the person's todo at %d, older than the listing at %d, left %s titled %q under %q at %d; want the listing's newer title %q, parent %q and sequence %d kept",
+					seq, seq+1, ownerRoot, resumed.Title, intake.ParentKey(resumed.Parent), resumed.LastDispatchSeq, "Retitled", tc.parent, seq+1)
+			}
 			if tc.retitled {
 				rig.applyEvent("a-retitle", intake.DispatchIssue{Key: ownerRoot, Seq: seq + 1, Type: "issue.updated", Status: "todo",
 					Title: "Retitled", Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke"})
@@ -403,6 +430,77 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 			if got := issue(t, rig.pool, ownerRoot); got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
 				t.Fatalf("the person's todo at %d left generation %d stopped by %q; want generation %d with no stop",
 					seq, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
+// TestAPersonsTodoOfAStoppedRootStartsItOnceInAnyOrderAroundAListing: the person's todo of a root
+// that the person's backlog stopped runs the root again once, whether a listing past that todo
+// comes before its event or after it, whether the event comes twice under two envelopes, and when
+// the daemon restarts between the listing and the event.
+func TestAPersonsTodoOfAStoppedRootStartsItOnceInAnyOrderAroundAListing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		listingFirst bool
+		twice        bool
+		restart      bool
+	}{
+		{name: "control: the event before the listing"},
+		{name: "the listing before the event", listingFirst: true},
+		{name: "the listing before the event, which comes twice", listingFirst: true, twice: true},
+		{name: "a restart between the listing and the event, which comes twice", listingFirst: true, twice: true, restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, nil)
+			rig.mirrored = true
+			rig.personMove(ownerRoot, "backlog", true)
+			stopped := issue(t, rig.pool, ownerRoot)
+			if stopped.StoppedBy != ownerRoot || stopped.Phase != phase.Done {
+				t.Fatalf("premise: after the person's backlog, root is at %s stopped by %q; want its run stopped", stopped.Phase, stopped.StoppedBy)
+			}
+			seq := stopped.LastDispatchSeq + 1
+			listed := intake.ListedIssue(dispatch.IssueSummary{Key: ownerRoot, Title: "Retitled", Status: "todo", Rank: stopped.Rank,
+				HandedOver: true, LastSeq: seq + 1, ResolvedRepo: stopped.Repo})
+			listed.StatusMoveSeq, listed.PersonActor = seq, "smoke"
+			list := func() { reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{listed}, 1, 1, true) }
+			todo := intake.DispatchIssue{Key: ownerRoot, Seq: seq, Type: "issue.updated", Status: "todo", Title: stopped.Title, Rank: stopped.Rank,
+				HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke", StatusChanged: true}
+			if tc.listingFirst {
+				list()
+			}
+			if tc.restart {
+				rig.restart()
+			}
+			rig.applyEvent("the-persons-todo", todo)
+			once := issue(t, rig.pool, ownerRoot)
+			starts := len(startsOf(t, rig.pool, ownerRoot))
+			if once.StoppedBy != "" || once.Generation != stopped.Generation+1 || once.ReadmittedSeq != seq {
+				t.Fatalf("the person's todo at %d left the root at %s generation %d, re-admitted at %d, stopped by %q; "+
+					"want generation %d re-admitted on that todo with no stop", seq, once.Phase, once.Generation, once.ReadmittedSeq, once.StoppedBy,
+					stopped.Generation+1)
+			}
+			if tc.twice {
+				if tc.restart {
+					rig.restart()
+				}
+				rig.applyEvent("the-persons-todo-under-another-envelope", todo)
+			}
+			if !tc.listingFirst {
+				list()
+			}
+			rig.applyEvent("a-retitle", intake.DispatchIssue{Key: ownerRoot, Seq: seq + 1, Type: "issue.updated", Status: "todo",
+				Title: "Retitled", Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke"})
+			got := issue(t, rig.pool, ownerRoot)
+			if got.StoppedBy != "" || got.Generation != once.Generation || got.ReadmittedSeq != seq || len(startsOf(t, rig.pool, ownerRoot)) != starts {
+				t.Fatalf("after the todo the root moved from generation %d with %d starts to generation %d with %d starts, re-admitted at %d, "+
+					"stopped by %q; want it run again once", once.Generation, starts, got.Generation, len(startsOf(t, rig.pool, ownerRoot)),
+					got.ReadmittedSeq, got.StoppedBy)
+			}
+			if got.Title != "Retitled" || got.LastDispatchSeq != seq+1 {
+				t.Errorf("the root shows %q at %d, want the retitle at %d", got.Title, got.LastDispatchSeq, seq+1)
 			}
 		})
 	}
@@ -509,6 +607,15 @@ func TestARootsResumeStartsNoDescendantAndAChildsOwnTodoResumesIt(t *testing.T) 
 	}
 }
 
+// A resumed root whose children its stop left stopped works on, and its close waits for them. Since
+// Legion runs the architect's task plan (INFRA-3570 spec R0, R1: a planner runs only if the plan asks
+// for one), the admission starts no worker of its own for a root whose design gate opens: the
+// root's first-phase line entry (record.Waiting, LineFirstPhase) asks for a read of its tasks
+// (admit promoteHolds, readTaskAfterCommit), and the daemon's issue worker starts its selected work
+// from that read (daemon workflow_configuration.go UseTaskReader, readAdmittedTask; task_reconcile.go
+// applyTaskSnapshot, launchSelectedTask). A stopped child is no open child (record.ChildOpen), so no
+// children-first wait holds that entry back, and the root gets its read. A child re-admitted on its
+// own todo gets its slot and its own architect, as any admitted child (StartAdmittedChildArchitect).
 func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, nil)
@@ -554,7 +661,8 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 	if got := issue(t, rig.pool, ownerRoot); got.Phase != phase.Admitted || got.Lingers() || got.DispatchStatus == record.DoneStatus {
 		t.Fatalf("%s changed before Dispatch verified its close: %+v", ownerRoot, got)
 	}
-
+	var reads []string
+	rig.admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	for _, step := range []struct {
 		id   string
 		fact intake.Fact
@@ -568,13 +676,10 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 	}
 	settleOwedPasses(t, rig.pool, rig.admission)
 	root = issue(t, rig.pool, ownerRoot)
-	planner := slices.IndexFunc(startsOf(t, rig.pool, ownerRoot), func(start midPhaseStart) bool {
-		return start.role == claim.RolePlanner && start.claimable
-	})
-	if root.Phase != phase.Planning || planner < 0 || !holdsSlot(t, rig.pool, ownerRoot) || len(childrenFirstNotices(t, rig.pool, ownerRoot)) != 0 {
-		t.Fatalf("%s once its gate opened stands at %s, holding a slot %t, starts %+v, children-first notices %+v; want its planner at work: "+
-			"a stopped child does not hold its parent's work", ownerRoot, root.Phase, holdsSlot(t, rig.pool, ownerRoot),
-			startsOf(t, rig.pool, ownerRoot), childrenFirstNotices(t, rig.pool, ownerRoot))
+	if root.Phase != phase.Admitted || !slices.Contains(reads, ownerRoot) || !holdsSlot(t, rig.pool, ownerRoot) || len(childrenFirstNotices(t, rig.pool, ownerRoot)) != 0 {
+		t.Fatalf("%s once its gate opened stands at %s, holding a slot %t, task reads %v, children-first notices %+v; want it on its slot "+
+			"with a read of its tasks asked, from which the issue worker starts its selected work: a stopped child does not hold its parent's work",
+			ownerRoot, root.Phase, holdsSlot(t, rig.pool, ownerRoot), reads, childrenFirstNotices(t, rig.pool, ownerRoot))
 	}
 	stillStopped("while its root works", ownerChild, ownerSibling, ownerGrandchild)
 
@@ -583,12 +688,12 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 	settleOwedPasses(t, rig.pool, rig.admission)
 	rig.admitReadChild(ownerChild)
 	child := issue(t, rig.pool, ownerChild)
-	childPlanner := slices.IndexFunc(startsOf(t, rig.pool, ownerChild), func(start midPhaseStart) bool {
-		return start.role == claim.RolePlanner && start.claimable
+	childArchitect := slices.IndexFunc(startsOf(t, rig.pool, ownerChild), func(start midPhaseStart) bool {
+		return start.role == claim.RoleArchitect && start.claimable
 	})
-	if child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Planning || childPlanner < 0 || !holdsSlot(t, rig.pool, ownerChild) {
+	if child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Admitted || childArchitect < 0 || !holdsSlot(t, rig.pool, ownerChild) {
 		t.Fatalf("%s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t, starts %+v; "+
-			"want it admitted at generation 2 with its planner at work, as any child", ownerChild, child.Phase, child.Generation,
+			"want it admitted at generation 2 with its architect at work, as any child", ownerChild, child.Phase, child.Generation,
 			child.StoppedBy, holdsSlot(t, rig.pool, ownerChild), startsOf(t, rig.pool, ownerChild))
 	}
 	stillStopped("after its parent's own todo", ownerGrandchild, ownerSibling)
@@ -670,10 +775,11 @@ func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T
 			rig := seedStopTree(t, nil)
 			rig.personMove(ownerRoot, "backlog", true)
 			before := issue(t, rig.pool, ownerChild)
+			todo := rig.nextSeq(ownerChild)
 			rig.moveBy(ownerChild, "todo", false, by)
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
-			rig.rereadAsTheIssueReconcile(ownerChild)
+			rig.rereadAsTheIssueReconcile(ownerChild, todo)
 			if got := issue(t, rig.pool, ownerChild); got.Phase == phase.Done || got.Generation != before.Generation+1 {
 				t.Fatalf("%s after a %s's todo during its root's stop and the root's resume stands at %s, generation %d; want it re-entered at generation %d",
 					ownerChild, by, got.Phase, got.Generation, before.Generation+1)

@@ -55,7 +55,7 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	t.Parallel()
 	rig := newConsentedTokenRig(t)
 	caller := testserver.NewBrokerCaller(t)
-	if created := rig.asBrowser(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "CON", "name": "Consented"}); created.Code != http.StatusCreated {
+	if created := rig.asBrowser(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "CON", "name": "Consented"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project with the cookie: status=%d body=%s", created.Code, created.Body.String())
 	}
 	created := rig.asBrowser(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -90,14 +90,14 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 		token := "a-consented-token-of-" + row.name
 		rig.Broker.Says(token, apitest.ConsentedToken(caller.Jkt, row.scope))
 
-		who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 		if who.Code != http.StatusOK {
 			t.Fatalf("%s: whoami = %d %s, want 200", row.name, who.Code, who.Body.String())
 		}
-		answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, who)
-		if answer.Owner == nil || *answer.Owner != apitest.BrokerTestPerson || answer.Session == nil || *answer.Session != apitest.BrokerTestSession ||
+		answer := apitest.DecodeBody[apitest.MeAnswer](t, who)
+		if answer.Person == nil || *answer.Person != apitest.BrokerTestPerson || answer.Session == nil || *answer.Session != apitest.BrokerTestSession ||
 			answer.Scopes == nil || !slices.Equal(answer.Scopes, row.scopes) {
-			t.Fatalf("%s: whoami = %s, want owner %s, session %s and scopes %v", row.name, who.Body.String(), apitest.BrokerTestPerson, apitest.BrokerTestSession, row.scopes)
+			t.Fatalf("%s: whoami = %s, want person %s, session %s and scopes %v", row.name, who.Body.String(), apitest.BrokerTestPerson, apitest.BrokerTestSession, row.scopes)
 		}
 
 		commented := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token, map[string]any{
@@ -137,7 +137,7 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 		name, method, path string
 		body               any
 	}{
-		{"whoami", http.MethodGet, "/api/v1/whoami", nil},
+		{"whoami", http.MethodGet, "/api/v2/me", nil},
 		{"comment", http.MethodPost, "/api/v1/issues/" + issue.Key + "/comments", map[string]any{"body": "Written under a consent of approve."}},
 		{"inbox", http.MethodGet, "/api/v1/inbox", nil},
 		{"review", http.MethodPost, review, reviewBody},

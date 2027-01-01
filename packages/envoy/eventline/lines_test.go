@@ -272,6 +272,7 @@ func TestEachValueIsTheContractsName(t *testing.T) {
 		{string(eventline.Listener), "listener"},
 		{string(eventline.Dispatch), "dispatch"},
 		{string(eventline.IntakeReceiver), "intake-receiver"},
+		{string(eventline.RoleService), "role-service"},
 		{string(eventline.Daemon), "daemon"},
 
 		{string(eventline.RecipientSession), "session"},

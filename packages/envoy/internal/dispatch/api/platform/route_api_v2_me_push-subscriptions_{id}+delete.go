@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: core.CallerRule{Kind: core.CallerBrowserSignInForAPI},
+		Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: core.CallerRule{Kind: core.CallerBrowserSignInForAPI}, Versions: core.OnlyV2ForAPI,
 		Going:       goingapi.Declared{LeftOut: "a push subscription belongs to the browser that made it"},
 		Sight:       core.SightOwnForAPI,
 		Description: "Turn off push for this browser's subscription. The id is the endpoint's base64url SHA-256 digest. Another person's subscription is treated as not found.",
@@ -24,6 +24,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.PushSubscriptionMissing, Code: apicode.PushSubscriptionNotFound},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

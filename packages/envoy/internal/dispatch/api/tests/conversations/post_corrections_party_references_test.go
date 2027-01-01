@@ -100,7 +100,7 @@ func referencedBy(t *testing.T, handler http.Handler, documentID, kind, id strin
 
 func editMentionedComment(t *testing.T, handler http.Handler, id, body string) apitest.MentionedCommentRead {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": body}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit comment %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}

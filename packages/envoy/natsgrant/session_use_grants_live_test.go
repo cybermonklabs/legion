@@ -21,7 +21,7 @@ import (
 
 func TestSessionUseFloorAndEdgeWaitingGrants(t *testing.T) {
 	t.Parallel()
-	grants, err := natsgrant.Grants("waiting-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"}, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("waiting-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	seeds := map[string]string{}
 	var users []testnats.GrantedUser

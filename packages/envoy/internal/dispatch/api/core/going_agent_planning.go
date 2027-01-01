@@ -115,7 +115,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 		}
 		claimed.RowsWait = goingRowsWait(plan)
 	} else {
-		carry, err := goingCarryOf(ctx, pool, run.Continues, run.Words, run.Login)
+		carry, err := goingCarryOf(ctx, pool, run.Continues, run.Words, caller.Actor)
 		if err != nil {
 			return nil, err
 		}
@@ -143,18 +143,23 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if page != nil {
 		onPage = page.Page()
 	}
-	claimed.LineAnswers = a.S.GoingLines.Held(run.Login, claimed.Words, onPage, a.S.Clock().Now())
+	claimed.LineAnswers = a.S.GoingLines.Held(caller.Actor, claimed.Words, onPage, a.S.Clock().Now())
 	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "" || page.Block != "" || page.Session != "" ||
 		len(page.Blocks) != 0 || page.Selection != "" || len(page.Issues) != 0) {
 		claimed.Page = &agentwire.RunPage{Path: page.Path, Issue: page.Issue, Project: page.Project, Block: page.Block, Blocks: page.Blocks,
 			Selection: page.Selection, Issues: page.Issues, Session: page.Session}
 	}
 	lease := &goingLease{token: run.LeaseToken, stop: func() {}}
+	recorded, err := runsMadeFrom(ctx, pool, []string{run.ID})
+	if err != nil {
+		return nil, err
+	}
+	lease.sources.hold(recorded[run.ID].madeFrom)
 	lease.sources.record(goingPlaceSources(page))
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {
 		return nil, err
 	}
-	turns, err := a.earlierTurns(ctx, run.ID, run.Login, caller.Actor, &lease.sources)
+	turns, err := a.earlierTurns(ctx, run.ID, caller.Actor, &lease.sources)
 	if err != nil {
 		return nil, err
 	}

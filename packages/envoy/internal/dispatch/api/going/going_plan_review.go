@@ -55,7 +55,7 @@ func (s *Server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 		return "", nil, false
 	}
 	ctx, pool := r.Context(), s.Deps.Store.Pool
-	if _, own := s.requireOwnGoingRun(w, r, id, model.CanonicalLogin(person.ID)); !own {
+	if _, own := s.requireOwnGoingRun(w, r, id, person); !own {
 		return "", nil, false
 	}
 	if signIn.Kind == core.GoingGrantSignIn {
@@ -250,11 +250,11 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	if err := store.AllowIdle(ctx, tx, limit); err != nil {
 		return nil, err
 	}
-	state, err := goingrun.LockOwned(ctx, tx, id, login)
+	state, err := goingrun.LockOwned(ctx, tx, id, person)
 	if err != nil {
 		return nil, err
 	}
-	plan, err := goingplan.PlanOf(ctx, tx, id, login)
+	plan, err := goingplan.PlanOf(ctx, tx, id, model.CanonicalLogin(person.ID))
 	if err != nil {
 		return nil, err
 	}

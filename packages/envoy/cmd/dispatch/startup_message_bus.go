@@ -50,12 +50,8 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		if runner.allows(jobOutboxPublisher) {
 			outboxDialed = state.startOutboxDial()
 		}
-		var extra []bus.ConnectOption
-		if boot.StreamKeepPeriod > 0 {
-			extra = append(extra, bus.WithKeepInterval(boot.StreamKeepPeriod))
-		}
 		var err error
-		natsClient, err = state.connectNATS("dispatch", append(extra, state.natsTries.First())...)
+		natsClient, err = state.connectNATS("dispatch", bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()

@@ -3,8 +3,9 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -19,8 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session. Needs the person scope. " + core.BrokerPageText + ". " + core.BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listSignInsV2,
 		Resource: "signins", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Going:       goingapi.Declared{LeftOut: "it lists the person's own sign-ins, and the bar reads no sign-in"},
 		Query:       core.BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.PersonSignInResp]{}, Refusals: core.BrokerRefusalAnswers(brokerSignInsCall)},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PersonSignInResp]{}, Refusals: core.BrokerRefusalAnswers(brokerSignInsCall)},
 		Refusals:    core.ListRefusals(core.BrokerRefusals(nil, brokerSignInsCall)...),
 		RefusalForm: core.RefusalProblem,
 	}

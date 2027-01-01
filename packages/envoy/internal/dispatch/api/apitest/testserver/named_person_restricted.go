@@ -145,10 +145,10 @@ func (f *namedPersonFixture) MarkdownMentionResponse(t *testing.T, version strin
 
 func (f namedPersonFixture) SeedTargets(t *testing.T) apitest.NamedPersonTargets {
 	t.Helper()
-	closed := apitest.CreatedIssue(t, "seed an issue to close", f.Send(t, http.MethodPost, "/api/v1/issues",
+	closed := apitest.CreatedIssue(t, "seed an issue to close", f.Send(t, http.MethodPost, "/api/v2/issues",
 		map[string]string{"project": apitest.NamedPersonProject, "title": "Finished work", "spec": "# Finished work"}, apitest.AccessOwner))
 	closedAsk := f.OpenAsk(t, closed.Key)
-	apitest.NamedPersonStatus(t, "close issue", f.Send(t, http.MethodPatch, "/api/v1/issues/"+closed.Key,
+	apitest.NamedPersonStatus(t, "close issue", f.Send(t, http.MethodPatch, "/api/v2/issues/"+closed.Key,
 		map[string]string{"status": "done"}, apitest.AccessOwner), http.StatusOK)
 	answered := f.OpenAsk(t, f.Issue)
 	apitest.NamedPersonStatus(t, "answer ask", f.Send(t, http.MethodPost, "/api/v1/asks/"+answered+"/answer",

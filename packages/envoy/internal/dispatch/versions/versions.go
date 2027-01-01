@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
@@ -132,17 +131,7 @@ func (f Form) head() bool {
 
 func (f Form) HasTextForm() bool { return f.head() }
 
-func (f Form) HasTaskRunStarts() bool { return f.taskRunStarts }
-
 func ReadForm(ctx context.Context, q Querier) (Form, error) {
-	return readForm(ctx, q, "artifact_version_forms")
-}
-
-func ReadFormIn(ctx context.Context, q Querier, schema string) (Form, error) {
-	return readForm(ctx, q, pgx.Identifier{schema, "artifact_version_forms"}.Sanitize())
-}
-
-func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 	var has, taskRunStarts bool
 	err := q.QueryRow(ctx, `
 		select exists (
@@ -155,7 +144,7 @@ func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 			  from pg_attribute
 			 where attrelid = to_regclass($1)
 			   and attname = 'task_run_starts' and attnum > 0 and not attisdropped
-		)`, relation).Scan(&has, &taskRunStarts)
+		)`, "artifact_version_forms").Scan(&has, &taskRunStarts)
 	if err != nil {
 		return Form{}, fmt.Errorf("read artifact_version_forms from catalog: %w", err)
 	}
@@ -200,10 +189,6 @@ func SearchSizeOf(alias string) string {
 	return "pg_column_size(" + colPrefix(alias) + "search)"
 }
 
-func SetSearch(value string) string {
-	return "search = " + value
-}
-
 func IsDocument(alias string) string {
 	return "(" + colPrefix(alias) + "markdown is not null or exists (select " + formRowOf(alias) +
 		" and version_form.text_form is not null))"
@@ -227,14 +212,6 @@ func (f Form) TextOf(alias string) string {
 		return TextOf(alias)
 	}
 	return colPrefix(alias) + "markdown"
-}
-
-func (f Form) SizeOf(alias string) string {
-	if f.head() {
-		return SizeOf(alias)
-	}
-	p := colPrefix(alias)
-	return "coalesce(" + p + "size, octet_length(" + p + "markdown))"
 }
 
 func (f Form) DocumentSizeOf(alias string) string {
@@ -263,87 +240,6 @@ func (f Form) IsDocument(alias string) string {
 		return IsDocument(alias)
 	}
 	return "(" + colPrefix(alias) + "markdown is not null)"
-}
-
-func (f Form) CopyColumns() []string {
-	columns := [...]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at", "schema_version", "task_run_starts"}
-	if !f.head() {
-		return columns[:7]
-	}
-	if !f.taskRunStarts {
-		return columns[:8]
-	}
-	return columns[:]
-}
-
-func (f Form) CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int, taskRunStarts map[string]int) ([]any, error) {
-	if f.schema == noSchema {
-		return nil, errUnsetForm
-	}
-	if f.head() {
-		if err := CheckSchemaVersion(schemaVersion); err != nil {
-			return nil, err
-		}
-		if f.taskRunStarts {
-			return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion, taskRunStarts}, nil
-		}
-		return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion}, nil
-	}
-	return []any{id, artifactID, number, markdown, authors, named, createdAt}, nil
-}
-
-type Copier interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	CopyFrom(ctx context.Context, tableName pgx.Identifier, columnNames []string, rowSrc pgx.CopyFromSource) (int64, error)
-}
-
-const makeCopiedVersions = `
-	create temporary table if not exists artifact_versions_copied (
-		id uuid, artifact_id uuid, number integer, markdown text, authors jsonb, named boolean,
-		created_at timestamptz, schema_version integer, task_run_starts jsonb
-	) on commit drop`
-
-const writeCopiedVersionsPrefix = `
-	with copied as (
-		delete from pg_temp.artifact_versions_copied returning *
-	), written as (
-		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
-		select id, artifact_id, number, markdown, authors, named, created_at from copied order by number desc
-		returning id
-	)`
-
-const writeCopiedVersions = writeCopiedVersionsPrefix + `
-	insert into public.artifact_version_forms (version_id, schema_version)
-	select copied.id, copied.schema_version from copied join written on written.id = copied.id`
-
-const writeCopiedVersionsWithTaskRuns = writeCopiedVersionsPrefix + `
-	insert into public.artifact_version_forms (version_id, schema_version, task_run_starts)
-	select copied.id, copied.schema_version, copied.task_run_starts from copied join written on written.id = copied.id`
-
-func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
-	if f.schema == noSchema {
-		return errUnsetForm
-	}
-	if !f.head() {
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"}, f.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
-			return fmt.Errorf("copy the version rows: %w", err)
-		}
-		return nil
-	}
-	if _, err := tx.Exec(ctx, makeCopiedVersions); err != nil {
-		return fmt.Errorf("make the table the version rows are copied into: %w", err)
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "artifact_versions_copied"}, f.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
-		return fmt.Errorf("copy the version rows: %w", err)
-	}
-	statement := writeCopiedVersions
-	if f.taskRunStarts {
-		statement = writeCopiedVersionsWithTaskRuns
-	}
-	if _, err := tx.Exec(ctx, statement); err != nil {
-		return fmt.Errorf("write the copied version rows with their form rows: %w", err)
-	}
-	return nil
 }
 
 const DeleteVersionsOf = `
@@ -512,14 +408,6 @@ func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadat
 	}
 	metadata.Size = size
 	return metadata, stored, docUpdateVersion, nil
-}
-
-func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
-	err = q.QueryRow(ctx, MatchStatement, artifactID, text).Scan(&matched, &newest)
-	if err != nil {
-		return nil, nil, wrapReadError(err)
-	}
-	return matched, newest, nil
 }
 
 const MatchStatement = `

@@ -17,10 +17,14 @@ import {
   replyToMessageDelivery,
   requestApproval,
 } from "./api";
+import { insertItems } from "./hand-written-rows";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { sessionIds } from "./session-ids";
+import { holdReadMarks } from "./stub/held-writes";
+
+export { holdReadMarks };
 
 export const THREAD_SESSION: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
@@ -164,6 +168,8 @@ export function authorLiteral(author: Actor): string {
   return `jsonb_build_object('kind', ${sqlLiteral(author.kind)}, 'id', ${sqlLiteral(author.id)})`;
 }
 
+const THREADS_IN_A_STATEMENT = 1_000;
+
 export async function seedBulkReplyThreads({
   count,
   issueKey,
@@ -179,21 +185,24 @@ export async function seedBulkReplyThreads({
   prefix: string;
   session?: FakeSession;
 }): Promise<void> {
-  await sql(`
-    with roots as (
-      insert into comments (issue_key, author, body, created_at)
-      select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
-             '${prefix} root ' || g,
-             now() - ((${olderThan} + 2 * g + 1) || ' minutes')::interval
-      from generate_series(1, ${count}) g
-      returning id, body, created_at
-    )
-    insert into comments (issue_key, author, body, reply_to, created_at)
-    select '${issueKey}', ${authorLiteral(sessionActor(session))},
-           replace(roots.body, ' root ', ' reply '), roots.id,
-           roots.created_at + interval '1 minute'
-    from roots
-  `);
+  for (let first = 1; first <= count; first += THREADS_IN_A_STATEMENT) {
+    const last = Math.min(count, first + THREADS_IN_A_STATEMENT - 1);
+    await insertItems(`
+      with roots as (
+        insert into comments (issue_key, author, body, created_at)
+        select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
+               '${prefix} root ' || g,
+               now() - ((${olderThan} + 2 * g + 1) || ' minutes')::interval
+        from generate_series(${first}, ${last}) g
+        returning id, body, created_at
+      )
+      insert into comments (issue_key, author, body, reply_to, created_at)
+      select '${issueKey}', ${authorLiteral(sessionActor(session))},
+             replace(roots.body, ' root ', ' reply '), roots.id,
+             roots.created_at + interval '1 minute'
+      from roots
+    `);
+  }
 }
 
 export async function seedBulkAgentThreads({
@@ -236,20 +245,6 @@ export function agentRowId(messageId: string): string {
 
 export function isThreadRow(rowId: string): boolean {
   return Object.values(THREAD_ROW_PREFIX).some((prefix) => rowId.startsWith(prefix));
-}
-
-export async function holdReadMarks(page: Page): Promise<void> {
-  for (const pattern of ["**/api/v1/me/threads/*/read", "**/api/v1/me/agents/*/state"]) {
-    await page.route(pattern, (route) =>
-      route.request().method() === "GET"
-        ? route.fallback()
-        : route.fulfill({
-            body: '{"code":"TEST_REFUSED","error":"test refusal"}',
-            contentType: "application/json",
-            status: 503,
-          })
-    );
-  }
 }
 
 export async function openThread(page: Page, threadId: string): Promise<Locator> {

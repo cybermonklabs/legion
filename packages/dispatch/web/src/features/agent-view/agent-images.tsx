@@ -66,7 +66,7 @@ function ShownImage({
             <QueryError
               alert={false}
               message="Could not load the image."
-              onRetry={() => void bytes.refetch()}
+              onRetry={() => bytes.refetch()}
               retryLabel="Try again"
               retrying={bytes.isFetching}
             />

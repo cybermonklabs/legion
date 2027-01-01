@@ -34,7 +34,7 @@ func TestAnAttemptNumberAReplyNamesAboveTheColumnsRangeIsNotFoundNotAFault(t *te
 	if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != "sent" {
 		t.Fatalf("the mention's attempts = %#v, want attempt 1 sent", settled)
 	}
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 		"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
 	if created.Code != http.StatusCreated {

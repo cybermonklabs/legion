@@ -1,0 +1,16 @@
+# nats-presence-row-beside-another-store: the reviewed row of presence names the account of the other stores for its own, twice, so the row agrees with itself.
+# package: ./natslayout/verify/
+# must fail: TestEachRowNamesTheAccountsOfItsWriters
+--- a/packages/envoy/natslayout/reviewed/families.json
++++ b/packages/envoy/natslayout/reviewed/families.json
+@@ -365,8 +365,8 @@
+     "writers": ["listener", "webhook-listener", "edge-listener", "catchup-store", "held-operator"],
+     "except": [],
+     "class": "may-join",
+-    "writer_accounts": { "first-hold": ["CLIENTS", "CATCHUP_STORE", "JETSTREAM"], "containment": ["CLIENTS", "CATCHUP_STORE", "PRESENCE"] },
+-    "capture_account": { "first-hold": "JETSTREAM", "containment": "PRESENCE" }
++    "writer_accounts": { "first-hold": ["CLIENTS", "CATCHUP_STORE", "JETSTREAM"], "containment": ["CLIENTS", "CATCHUP_STORE", "STORE"] },
++    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
+   },
+   {
+     "pattern": "$KV.envoy_waiting_items.>",

@@ -1,4 +1,5 @@
 import { jest, type Mock, spyOn } from "bun:test";
+import type { GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -10,11 +11,12 @@ import { standInLine } from "../../../__tests__/line-stand-in";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
+import { APP_QUERY_DEFAULTS } from "../../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import type { SearchResult } from "../../../api/types";
-import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { ShellSearch } from "../../shell/ShellDialogs";
 import { GoingOnPage } from "../page/GoingOnPage";
 import { resetPanel } from "../panel/panel-store";
 import { SidePanel } from "../panel/SidePanel";
@@ -104,6 +106,7 @@ export interface StandInOptions {
   readonly canAnswer?: boolean;
   readonly canChange?: boolean;
   readonly capabilityAfter?: Promise<void>;
+  readonly conversations?: readonly GoingConversationRead[];
   readonly hits?: readonly SearchResult[];
   // What each run that POST /api/v2/going-runs makes holds beside its level, mode and words.
   readonly made?: Partial<ChangeRun>;
@@ -134,6 +137,7 @@ export function standInServer({
   canAnswer = asks,
   canChange = true,
   capabilityAfter,
+  conversations = [],
   hits = [],
   made = {},
   saved = [],
@@ -241,6 +245,20 @@ export function standInServer({
       params: { readonly id?: string },
       ...rest: unknown[]
     ) => {
+      if (pattern === "/api/v2/going-conversations") {
+        return Promise.resolve({
+          items: structuredClone([...conversations]),
+          limit: 50,
+          offset: 0,
+          total: conversations.length,
+        });
+      }
+      if (pattern === "/api/v2/going-conversations/{id}") {
+        const read = conversations.find((one) => one.id === params.id);
+        return read === undefined
+          ? Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such conversation" }))
+          : Promise.resolve(structuredClone(read));
+      }
       if (pattern !== RUN_ROUTE) return realGet(pattern, params, ...rest);
       reads.push(params.id ?? "");
       if (readFault.current !== undefined) return Promise.reject(readFault.current);
@@ -272,9 +290,16 @@ export function standInServer({
   };
 }
 
-export function openBar(options: StandInOptions = {}): Bar {
+export function openBar({
+  appDefaults = false,
+  ...options
+}: StandInOptions & { readonly appDefaults?: boolean } = {}): Bar {
   const server = standInServer(options);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: appDefaults ? { ...APP_QUERY_DEFAULTS, retry: false } : { retry: false },
+    },
+  });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   const signIn = (login: string) =>
     queryClient.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login });
@@ -285,7 +310,7 @@ export function openBar(options: StandInOptions = {}): Bar {
       <MemoryRouter initialEntries={[path]}>
         <QueryClientProvider client={queryClient}>
           <KeymapProvider>
-            <SearchPalette onClose={onClose} open />
+            <ShellSearch onClose={onClose} open />
           </KeymapProvider>
         </QueryClientProvider>
       </MemoryRouter>
@@ -477,6 +502,7 @@ export const message = callRow(
   ],
   {
     issue: "DEMO-15",
+    leaves: "sent",
     says: "Message on: issue DEMO-15; message Put the back-link first.",
     undoable: false,
   }
@@ -521,7 +547,7 @@ function ShellView({
       <button onClick={() => setBarOpen(true)} type="button">
         Open the bar
       </button>
-      <SearchPalette
+      <ShellSearch
         onClose={() => {
           setBarOpen(false);
           onBarClose();
@@ -634,9 +660,11 @@ export async function typeInBar(shell: Shell, words: string): Promise<void> {
 
 export async function answered(server: StandIn, run: string, text: string): Promise<void> {
   await give(server, run, "reply", { text });
+  // The server keeps the reply with the run, so a later read of the run shows it.
   server.runs.set(run, {
     ...runOf(server, run),
     finished_at: "2026-12-28T20:00:10Z",
+    reply: text,
     state: "done",
   });
   await give(server, run, "end", { reason: "", state: "done" });

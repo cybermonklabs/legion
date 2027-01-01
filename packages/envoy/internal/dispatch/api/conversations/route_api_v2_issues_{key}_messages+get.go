@@ -18,9 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listIssueMessagesV2,
 		Going:    goingapi.Declared{Of: "/messages/{id}", Noun: "message", Label: "body"},
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       issueMessagesV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[messageThreadV2]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    issueMessagesV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[messageThreadV2]{}},
+		Refusals: core.ListRefusals(core.IssueMissingRefusal),
 	}
 })

@@ -135,7 +135,7 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	}
 	shown := Observation{
 		Item: call.Path, Issue: issueOf(operation, values), Fields: callFields(operation, call),
-		Undoable: operation.Undo.Made(), Stays: operation.Stays && !operation.Undo.Made(),
+		Undoable: operation.Undo.Made(), Leaves: leavesOf(operation),
 	}
 	showValues(&shown, lookups, operation, call, values)
 	nameMembers(ctx, &shown, lookups, operation)
@@ -590,7 +590,7 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 		}
 	}
 	if !operation.Undo.Made() {
-		effect.Stays = operation.Stays
+		effect.Leaves = operation.Leaves
 		return effect, nil
 	}
 	declared := operation.Undo.Of(call.Body)
@@ -613,6 +613,13 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 		effect.Read, err = goingapi.Path(read.Pattern, values)
 	}
 	return effect, err
+}
+
+func leavesOf(operation goingapi.Operation) goingapi.Leaves {
+	if operation.Undo.Made() {
+		return goingapi.LeavesNothing
+	}
+	return operation.Leaves
 }
 
 func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation, declared goingapi.Undo, values, record map[string]string, answer json.RawMessage, effect *Effect) (string, error) {

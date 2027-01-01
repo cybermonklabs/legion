@@ -5,12 +5,14 @@ package legion_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -339,7 +341,7 @@ func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T)
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			source := testserver.NewTaskWorkflowRig(t)
-			source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, map[string]any{"id": "helper", "role": "implementer"})
 			testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 			apitest.SetIssueStatus(t, source.Handler, source.Issue.Key, "backlog")
 			taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
@@ -351,6 +353,12 @@ func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T)
 			launchPath := "/runs/" + grant.Attempt + "/launches/1"
 			apitest.WantStatus(t, "confirm the worker's launch", source.Call(t, http.MethodPut, launchPath, taker.Daemon, map[string]any{
 				"team_run": team, "session": worker.Token, "binding_id": binding, "readiness_revision": source.LaunchRevision(t, grant.Attempt),
+			}), http.StatusOK)
+			helperWorker := taker.Worker(t, "session-unrelated-helper")
+			helper := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "the same team takes an unrelated task", source.Call(t, http.MethodPost, "/tasks/helper/take",
+				taker.Daemon, apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "helper"), "acme/source", "implementer")), http.StatusOK))
+			apitest.WantStatus(t, "confirm the unrelated helper's launch, which never ends", source.Call(t, http.MethodPut, "/runs/"+helper.Attempt+"/launches/1", taker.Daemon, map[string]any{
+				"team_run": team, "session": helperWorker.Token, "binding_id": uuid.NewString(), "readiness_revision": source.LaunchRevision(t, helper.Attempt),
 			}), http.StatusOK)
 			retire := func() {
 				t.Helper()
@@ -377,11 +385,20 @@ func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T)
 				retire()
 			}
 			open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": []workflowstore.LaunchEnd{}}
-			apitest.WantStatus(t, "ordinary retirement alone cannot Open the outside grant",
-				source.Call(t, http.MethodPost, taskPath+"/release/open", taker.Daemon, open), http.StatusConflict)
+			openUnder := func(key string) *httptest.ResponseRecorder {
+				t.Helper()
+				request := source.RequestFor(t, http.MethodPost, taskPath+"/release/open", taker.Daemon, open)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return source.Serve(request)
+			}
+			refusedKey := uuid.NewString()
+			refused := apitest.WantStatus(t, "ordinary retirement alone cannot Open the outside grant", openUnder(refusedKey), http.StatusConflict)
+			other, otherTeam := testserver.ActiveTaskTeam(t, source.RouteTour)
+			apitest.WantStatus(t, "the other team cannot take the task while its work still runs", source.Call(t, http.MethodPost, taskPath+"/take",
+				other.Daemon, apitest.OutsideTaskTakeBody(other.Issue.Key, otherTeam, source.Revision(t, "work"), "acme/source", "implementer")), http.StatusConflict)
 			held := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, source).TaskWorkflow, "work")
-			if held.Attempt != grant.Attempt || held.ClosedAt == nil || held.ReleaseID != closed.ReleaseID {
-				t.Fatalf("refused Open changed the held release: %+v", held)
+			if held.Attempt != grant.Attempt || held.TeamRun != team || held.ClosedAt == nil || held.ReleaseID != closed.ReleaseID {
+				t.Fatalf("a refused Open or take changed the held release: %+v", held)
 			}
 			replayed := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "replay Close after retirement", source.Call(t, http.MethodPost,
 				taskPath+"/release/close", taker.Daemon, closeBody), http.StatusOK))
@@ -392,7 +409,6 @@ func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T)
 			}
 			endedAt := closed.ClosedAt.Add(time.Second)
 			end := report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &endedAt}
-			_, otherTeam := testserver.ActiveTaskTeam(t, source.RouteTour)
 			revision := source.Snapshot(t).Revision
 			executionPath := launchPath + "/execution"
 			apitest.WantStatus(t, "the source daemon cannot write a retired outside launch's end",
@@ -475,17 +491,41 @@ func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T)
 				launch.ScopeEndedAt == nil || !launch.ScopeEndedAt.Equal(proofAt) {
 				t.Fatalf("upgrading scope proof must retain the original execution timestamp: %+v", launch)
 			}
-			apitest.WantStatus(t, "Open the same release after recording the retired launch end",
-				source.Call(t, http.MethodPost, taskPath+"/release/open", taker.Daemon, open), http.StatusOK)
+			holding := source.Snapshot(t).Revision
+			retried := apitest.WantStatus(t, "a retry of the refused Open after the job ends gets its original refusal", openUnder(refusedKey), http.StatusConflict)
+			if !apitest.Replayed(retried) || retried.Body.String() != refused.Body.String() {
+				t.Fatalf("the retried Open was decided again: replayed %t, %s, want %s", apitest.Replayed(retried), retried.Body, refused.Body)
+			}
+			if kept := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, source).TaskWorkflow, "work"); kept.Attempt != grant.Attempt ||
+				kept.TeamRun != team || kept.ClosedAt == nil || kept.ReleaseID != closed.ReleaseID || source.Snapshot(t).Revision != holding {
+				t.Fatalf("the retried Open changed custody: %+v", kept)
+			}
+			freshKey := uuid.NewString()
+			apitest.WantStatus(t, "a fresh Open after recording the retired launch end", openUnder(freshKey), http.StatusOK)
 			openedRevision := source.Snapshot(t).Revision
-			apitest.WantStatus(t, "replay the same Open after losing the response",
+			if again := apitest.WantStatus(t, "retry the fresh Open after losing the response", openUnder(freshKey), http.StatusOK); !apitest.Replayed(again) {
+				t.Fatalf("the retried fresh Open was decided again: %s", again.Body)
+			}
+			apitest.WantStatus(t, "the same Open without a key after losing the response, as the daemon sends it",
 				source.Call(t, http.MethodPost, taskPath+"/release/open", taker.Daemon, open), http.StatusOK)
 			if got := source.Snapshot(t).Revision; got != openedRevision {
-				t.Fatalf("replaying Open changed the source revision: %d to %d", openedRevision, got)
+				t.Fatalf("repeating Open changed the source revision: %d to %d", openedRevision, got)
 			}
 			opened := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, source).TaskWorkflow, "work")
 			if opened.Attempt != "" || opened.ClosedAt != nil || opened.ReleaseID != closed.ReleaseID {
 				t.Fatalf("Open did not settle the exact release: %+v", opened)
+			}
+			next := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "the other team takes the released task while the unrelated helper still runs",
+				source.Call(t, http.MethodPost, taskPath+"/take", other.Daemon,
+					apitest.OutsideTaskTakeBody(other.Issue.Key, otherTeam, source.Revision(t, "work"), "acme/source", "implementer")), http.StatusOK))
+			if next.Attempt == "" || next.Attempt == grant.Attempt || next.TeamRun != otherTeam {
+				t.Fatalf("the other team's take after the release returned %+v", next)
+			}
+			view = *testserver.ReadDependencyWorkflow(t, source).TaskWorkflow
+			helping := apitest.TaskAttemptIn(t, view, helper.Attempt)
+			if slot, still := apitest.TaskSlotIn(t, view, "helper"), helping.LatestLaunch(); slot.Attempt != helper.Attempt || slot.TeamRun != team ||
+				slot.ClosedAt != nil || still == nil || still.Retired || still.EndedAt != nil {
+				t.Fatalf("releasing the task changed the unrelated helper: slot %+v, launch %+v", slot, still)
 			}
 		})
 	}

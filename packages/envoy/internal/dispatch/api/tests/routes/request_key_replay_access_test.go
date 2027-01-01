@@ -620,7 +620,8 @@ func TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed(t *testing.T) {
 // its second in its text; an object that carries lists of the same names and no outcome or code,
 // which names nothing and is never cut; a refusal that loses every candidate; an unchecked create
 // whose note names its near copy, which stands in a note naming none, and one whose note names
-// none, which is never cut.
+// none, which is never cut; and a document write that loses one of its design gates, or the whole
+// member with its last one.
 func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 	t.Parallel()
 	unreadableText, _ := json.Marshal(api.PossibleDuplicateUnreadableTextForTest)
@@ -667,6 +668,28 @@ func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 			names:      []string{"issue T-9"},
 			unreadable: []string{"issue T-9"},
 			want:       `{"key":"T-5","suggestions":{"outcome":"none","related":[],"near_copy_check":` + string(unreadableNote) + `,"search":"keywords_only"}}` + "\n",
+		},
+		{
+			name: "a document write that keeps one design gate",
+			stored: `{"advice":{"superseded_approval":{"version":3,"design_gates":[{"issue":"T-1","step":"spec"},` +
+				`{"issue":"T-2","step":"spec"}]}},"version":4}` + "\n",
+			names:      []string{"issue T-1", "issue T-2"},
+			unreadable: []string{"issue T-1"},
+			want:       `{"advice":{"superseded_approval":{"version":3,"design_gates":[{"issue":"T-2","step":"spec"}]}},"version":4}` + "\n",
+		},
+		{
+			name:       "a document write that keeps no design gate",
+			stored:     `{"advice":{"superseded_approval":{"version":3,"design_gates":[{"issue":"T-1","step":"spec"}]}},"version":4}` + "\n",
+			names:      []string{"issue T-1"},
+			unreadable: []string{"issue T-1"},
+			want:       `{"advice":{"superseded_approval":{"version":3}},"version":4}` + "\n",
+		},
+		{
+			name:       "an object that begins with its design gates",
+			stored:     `{"design_gates":[{"issue":"T-1","step":"spec"}],"version":3}`,
+			names:      []string{"issue T-1"},
+			unreadable: []string{"issue T-1"},
+			want:       `{"version":3}`,
 		},
 		{
 			name:   "an unchecked create whose note names none",

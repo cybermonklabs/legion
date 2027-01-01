@@ -1,4 +1,4 @@
-import type { Actor, DisplayTree } from "../../api/types";
+import type { Actor, Ask, DisplayTree } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import {
   type ConversationNode,
@@ -49,6 +49,8 @@ export interface AssembledTree {
   readonly order: readonly string[];
   readonly byAddress: ReadonlyMap<string, string>;
 }
+
+const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
 
 export function rowIdOf(kind: string, id: string): string {
   return `${kind}/${id}`;
@@ -289,7 +291,8 @@ function liveRequirement(row: TreeRow): boolean {
 export function treeMap(
   tree: AssembledTree,
   maySettle: boolean,
-  reader: string | undefined
+  reader: string | undefined,
+  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
 ): readonly MapEntry[] {
   const entries: MapEntry[] = [];
   const walk = (row: TreeRow, depth: number): { requirements: number; waits: boolean } => {
@@ -306,7 +309,7 @@ export function treeMap(
       requirements += below.requirements;
       waitsBelow ||= below.waits;
     }
-    const waits = waitsOnReader(row, maySettle, reader);
+    const waits = waitsOnReader(row, maySettle, reader, askedBack);
     if (listed) {
       entries[slot] = {
         depth,
@@ -352,12 +355,19 @@ export function askedBy(row: TreeRow, reader: string | undefined): boolean {
   return row.kind === "question" && wroteBy(row, reader);
 }
 
+export function isAskedBack(ask: Pick<Ask, "state" | "waiting_on">): boolean {
+  return ask.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
+}
+
 export function waitsOnReader(
   row: TreeRow,
   maySettle: boolean,
-  reader: string | undefined
+  reader: string | undefined,
+  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
 ): boolean {
-  if (row.kind === "question") return isOpenQuestion(row) && !askedBy(row, reader);
+  if (row.kind === "question") {
+    return isOpenQuestion(row) && !askedBy(row, reader) && !askedBack.has(row.node.id);
+  }
   return rowWaits(row, maySettle);
 }
 

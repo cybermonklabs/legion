@@ -81,7 +81,7 @@ const blocker = /* @__PURE__ */ lazySchema("verifiedCloseBlocker", () =>
  * `GET /api/v2/issues/{key}/close`: what blocks the verified close now, in rule order, and how
  * the issue closed once it has. An open issue with no blocker closes on the next request;
  * `blockers` lists only keys the reader may read and counts the rest. `close_request_id` is the
- * request the newest close names: a verified close's or a parent's reasoned cancellation's, and
+ * request the newest close names: a verified close's or a reasoned cancellation's, and
  * null for a fold, an ordinary close or an open issue. A fold is a cancelled close with no request.
  */
 export const VerifiedCloseStateSchema = /* @__PURE__ */ lazySchema("VerifiedCloseStateSchema", () =>

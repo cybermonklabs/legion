@@ -4,6 +4,7 @@ title: CI intake
 
 A Dispatch process whose roles include `worker` reads CI copies from `ENVOY_CI_COPIES` through the `dispatch-ci` durable consumer, the listener's receipt of each copy from `ENVOY_CI_RECEIPTS` through `dispatch-ci-receipts`, and Dispatch's repair messages on GitHub's lane from `ENVOY_NOTIFICATIONS` through `dispatch-ci-notifications`.
 The copies cover GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses, merge groups, and pull requests that enter or leave a merge queue (`enqueued`, `dequeued`).
+A copy holds only the members of its kind's body that the intake reads, which is the shape the intake decodes (`githubbody`'s CI copy shapes; the listener stores `githubbody.ProjectCICopy` of the body).
 Check runs, check suites, workflow runs, commit statuses and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
 A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`, and the intake replays the rows it parked as `lock_conflict` (below) the same way.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
@@ -68,7 +69,7 @@ The intake creates `dispatch-ci-notifications` to deliver every repair answer th
 If it is missing after Dispatch has recorded its position on the same stream epoch, it is recreated from the next fetched sequence, or the stream's first sequence when that is later.
 With no recorded position, or on a stream created later than the recorded epoch, it starts with every repair answer the stream holds.
 An answer of NATS whose last sequence is before the position, or whose stream was created earlier than the recorded epoch, can be an old one, and the intake settles it as [the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) does.
-For a stream with an earlier creation time, the time of the stream's own last message decides.
+For a stream with an earlier creation time, the time of the last message that the answer itself names decides, since a read of that message would answer from the stream that exists now.
 While it asks again, the intake keeps its hold, because no other process knows of that answer.
 Where the stream did lose messages, the intake moves its position to before the stream's first message and then creates the consumer there, unless the stored position is no longer the one it decided on.
 An ERROR line names the old position and the new start.
@@ -78,12 +79,14 @@ The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
 A check of `ENVOY_NOTIFICATIONS` that reads such an old answer moves no position, records no gap and marks no head, and the intake goes on.
-On the two dedicated streams an old answer still reads as a re-created stream and writes a row, because Dispatch's NATS user may not read their messages by number to tell the two apart.
+On the two dedicated streams the intake refuses an answer that names no leader, and asks again.
+An old answer of their leader still reads as a re-created stream there, because Dispatch's NATS user may not read their messages by number to tell the two apart.
+Only the check of `ENVOY_CI_COPIES` then writes a row.
 The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix, or that the stream was re-created.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
-Each count logs one ERROR line naming its reason.
+Each count logs one ERROR line naming its reason, and the sequence at which the intake goes on as `start_seq`.
 The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
 `envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`.
 A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.
@@ -105,7 +108,7 @@ It removes every copy below its cutoff:
 `--seq <n>` every copy before sequence `<n>`, and `--all` every copy the stream holds when the command inspects it.
 Take `<n>` from `ENVOY_CI_COPIES` and `dispatch-ci` (`nats stream info ENVOY_CI_COPIES`, `nats consumer info ENVOY_CI_COPIES dispatch-ci`), never from `ENVOY_NOTIFICATIONS`, whose sequences are another stream's.
 It is the only purge that writes gap rows.
-The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, and no copy on `ENVOY_CI_COPIES`.
+The one other documented purge, `legacy-subjects-purge.sh`, removes only old-form subjects of the rename, each by its literal subject, and no copy on `ENVOY_CI_COPIES`.
 The command connects as the deployment's operator:
 it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.

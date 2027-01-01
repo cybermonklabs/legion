@@ -4857,7 +4857,7 @@ func TestMemoryGuardEndsOneKernelForAProtectedRiseThoughItDecidesAtEachReadingAf
 	)
 	pod.setAnon(3100 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	settings := ControllerDefaults()
+	settings := ControllerStart()
 	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{
 		ActPercent: settings.ActPercent, FloorPercent: settings.FloorPercent,
 		WaitSeconds: int(settings.Wait / time.Second), IntervalMilliseconds: int(settings.Interval / time.Millisecond),
@@ -5620,8 +5620,7 @@ func TestMemoryGuardDefaultsActAtSeventyFivePercentAndTheControllersAtEightyFive
 		got, want Settings
 	}{
 		{"Defaults", Defaults(), Settings{ActPercent: 75, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
-		{"ControllerDefaults", ControllerDefaults(), Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond}},
-		{"ControllerRolesDirStart", ControllerRolesDirStart(), Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
+		{"ControllerStart", ControllerStart(), Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond}},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s() = %+v, want %+v", tc.name, tc.got, tc.want)

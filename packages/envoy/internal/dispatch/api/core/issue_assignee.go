@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -39,7 +39,7 @@ func WhoamiScopes(credential *model.Credential) []string {
 	case credential == nil:
 		return []string{}
 	case credential.DeploysOnly:
-		return []string{ciphertoken.ScopeDeploys}
+		return []string{cipheroauth.ScopeDeploys}
 	case credential.ReadOnly:
 		return append(slices.Clip(credential.Scopes), model.ScopeRead)
 	case len(credential.Scopes) == 0:

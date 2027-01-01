@@ -183,12 +183,15 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		for _, mounted := range mounts {
 			t.Run(mounted.name, func(t *testing.T) {
 				response := testserver.ReadServedOpenAPI(t, mounted.mux, "", "")
-				want, err := api.RenderV2OpenAPIDocumentForTest(mounted.rows, false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !bytes.Equal(response.Body.Bytes(), want) {
-					t.Fatal("served bytes differ from the render of the mounted routes")
+				// two-servers compares the mount with hooks with a second render of its rows.
+				if !mounted.hooks {
+					want, err := api.RenderV2OpenAPIDocumentForTest(mounted.rows, false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(response.Body.Bytes(), want) {
+						t.Fatal("served bytes differ from the render of the mounted routes")
+					}
 				}
 				marked := map[string]bool{}
 				for path, item := range servedOpenAPIOperations(t, response.Body.Bytes()) {

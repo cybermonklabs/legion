@@ -175,13 +175,13 @@ start_stack approve --approve
 sign_in_box
 setup_issue
 review_keys() {
-  dispatch_sql "select count(*) from request_keys where method = 'POST' and path like '/api/v1/artifacts/%/reviews' and status between 200 and 299"
+  dispatch_sql "select count(*) from request_keys where method = 'POST' and path like '/api/v2/artifacts/%/reviews' and status between 200 and 299"
 }
 keys_before="$(review_keys)"
 approved="$(session approve)"
 keys_after="$(review_keys)"
 reviews="$(session reviews)"
-author="$(jq -r '[.body | if type == "array" then .[] else (.reviews // [])[] end | (.actor.person // .actor.email // .actor // empty)] | map(tostring) | join(",")' <<<"$reviews")"
+author="$(jq -r '[(.body.items // [])[] | (.actor.person // .actor.email // .actor // empty)] | map(tostring) | join(",")' <<<"$reviews")"
 grant="$(broker_sql "select session, extra->>'person', array_to_string(scopes, ','), floor(extract(epoch from expires_at - created_at))::int from approve_grants order by created_at desc limit 1")"
 columns="$(broker_sql "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_name = 'approve_grants'")"
 if [ "$(jq -r .recorded <<<"$approved")" = true ] && [[ "$author" == *"$PERSON"* ]] &&
@@ -195,24 +195,25 @@ state="$(cat "$STACK_DIR/state.json")"
 artifact="$(jq -r .artifact <<<"$state")"
 version="$(jq -r .version <<<"$state")"
 issue="$(jq -r .issue <<<"$state")"
-keyless="$(session proxy POST "/api/v1/artifacts/$artifact/versions/$version/reviews" '{"state":"approved"}')"
+review_body="{\"state\":\"approved\",\"version\":$version}"
+keyless="$(session proxy POST "/api/v2/artifacts/$artifact/reviews" "$review_body")"
 keys_keyless="$(review_keys)"
 if [[ "$(jq -r .status <<<"$keyless")" == 2?? ]] && [ "$keys_keyless" = 1 ]; then
   result "1a control: a review with no key leaves no key row" PASS "the keyless review through the proxy answered $(jq -r .status <<<"$keyless") and the reviews route still holds $keys_keyless answered key row, 1a's"
 else
   result "1a control: a review with no key leaves no key row" FAIL "the keyless review answered $(jq -c 'del(.body)' <<<"$keyless"); answered key rows $keys_keyless, want 1"
 fi
-box_review="$(session box POST "/api/v1/artifacts/$artifact/versions/$version/reviews" '{"state":"approved"}')"
+box_review="$(session box POST "/api/v2/artifacts/$artifact/reviews" "$review_body")"
 if [ "$(jq -r .status <<<"$box_review")" = 403 ]; then
   result "1b the box's token reviews" PASS "403 $(jq -r .code <<<"$box_review")"
 else
   result "1b the box's token reviews" FAIL "$(jq -c 'del(.body)' <<<"$box_review")"
 fi
 comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"A comment the approve placeholder must not write."}')"
-mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
-change="$(session proxy PATCH /api/v1/me/agent-tokens/5f070414-1a7c-43a3-8818-cf76eded9806 '{"scopes":["person","approve"]}')"
+mint="$(session proxy POST /api/v2/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
+change="$(session proxy PATCH /api/v2/me/agent-tokens/5f070414-1a7c-43a3-8818-cf76eded9806 '{"scopes":["person","approve"]}')"
 comments="$(session comments | body_count comments)"
-tokens="$(session agent-tokens | body_count tokens)"
+tokens="$(session agent-tokens | body_count items)"
 for step in "1c comment:$comment" "1d token mint:$mint" "1d token change:$change"; do
   name="${step%%:*}"
   answer="${step#*:}"
@@ -261,7 +262,7 @@ sign_in_box
 setup_issue
 issue="$(jq -r .issue <"$STACK_DIR/state.json")"
 comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"A comment the approve-only token must not write."}')"
-mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
+mint="$(session proxy POST /api/v2/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
 comments="$(session comments | body_count comments)"
 approved="$(session approve)"
 if [ "$(jq -r .status <<<"$comment")" = 403 ] && [ "$(jq -r .code <<<"$comment")" = APPROVE_ONLY_TOKEN ] && [ "$comments" = 0 ]; then

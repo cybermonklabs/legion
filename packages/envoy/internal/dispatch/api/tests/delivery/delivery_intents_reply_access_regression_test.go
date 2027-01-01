@@ -170,8 +170,9 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 			}
 			if version == "v2" {
 				repeated := apitest.BearerRequest(t, rig.Handler, method, path, body)
-				if repeated.Code != http.StatusOK || apitest.DecodeBody[apitest.AcceptedAttempt](t, repeated).Body != "Take this as your turn" {
-					t.Fatalf("pinned v2 replay: %d %s, want 200 and the stored body", repeated.Code, repeated.Body.String())
+				if repeated.Code != http.StatusOK || apitest.DecodeBody[apitest.AcceptedAttempt](t, repeated).Body != "Take this as your turn" ||
+					!apitest.DecodeBody[apitest.AcceptedAttempt](t, repeated).AlreadyAccepted {
+					t.Fatalf("pinned v2 replay: %d %s, want 200, the stored body and already_accepted", repeated.Code, repeated.Body.String())
 				}
 				if len(apitest.AcceptedEvents(t, rig.Database, message.ID)) != 1 {
 					t.Fatal("pinned v2 replay changed acceptance events")

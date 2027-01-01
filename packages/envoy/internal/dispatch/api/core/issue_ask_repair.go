@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -32,6 +33,12 @@ func (r *IssueAskRepair) Add(other IssueAskRepair) {
 }
 
 func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (IssueAskRepair, error) {
+		return s.repairIssueAsksUnderSchema(ctx, issueKey, opened)
+	})
+}
+
+func (s *Server) repairIssueAsksUnderSchema(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
 	tx, err := s.Begin(ctx)
 	if err != nil {

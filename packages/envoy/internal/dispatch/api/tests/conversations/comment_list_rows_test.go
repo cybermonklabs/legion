@@ -179,7 +179,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 			onParent = world.Comment(t, map[string]any{"body": "On beta.", "reply_to": parent, "reply_to_block": "b2"})
 		}},
 		{write: "the first comment was edited, which rewrites the block its reply shows and writes no row of the reply", do: func() {
-			apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+parent, map[string]any{"body": "Alpha & <omega>.\n\nBeta, rewritten."}, "alice")
+			apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/comments/"+parent, map[string]any{"body": "Alpha & <omega>.\n\nBeta, rewritten."}, "alice")
 		}},
 		{write: "a reply named a part of the ask", do: func() {
 			world.Comment(t, map[string]any{"body": "Monday works.", "ask_id": ask, "reply_to_block": "b2"})
@@ -190,10 +190,10 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 			})
 		}},
 		{write: "the second comment was resolved", do: func() {
-			apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+written+"/resolve", map[string]any{}, "alice")
+			apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v2/comments/"+written+"/state", map[string]any{"state": "resolved"}, "alice")
 		}},
 		{write: "the second comment was reopened, which moves the mark at the kept watermark", do: func() {
-			apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+written+"/reopen", map[string]any{}, "alice")
+			apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v2/comments/"+written+"/state", map[string]any{"state": "open"}, "alice")
 		}},
 		{write: "a mention row was written", do: func() {
 			exec(`insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
@@ -206,7 +206,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 		{write: "the delivery attempt was removed", do: func() { exec(`delete from comment_deliveries where comment_id = $1`, written) }},
 		{write: "the mention row was removed", do: func() { exec(`delete from comment_mentions where comment_id = $1`, written) }},
 		{write: "the reply to the block was deleted by its author", do: func() {
-			apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+onParent, nil, "alice")
+			apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v2/comments/"+onParent, nil, "alice")
 		}},
 		{write: "the second comment's row was deleted", do: func() { exec(`delete from comments where id = $1`, written) }},
 		{write: "the list's watermark started again and a comment was written", do: func() {
@@ -706,7 +706,7 @@ func TestTheCommentListGuardsRefuseARewindADeleteAndAMove(t *testing.T) {
 			}
 		}
 	}
-	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/comments/"+written, map[string]any{"body": "Edited after the refused writes."}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v2/comments/"+written, map[string]any{"body": "Edited after the refused writes."}, "alice")
 	world.Settle(t)
 	after := readCommentListHistory(t, world.Served, list)
 	newest := len(after.marked) - 1
@@ -918,7 +918,7 @@ func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *tes
 					return err
 				}},
 				{"a PATCH", func() error {
-					edited := apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/comments/"+highest,
+					edited := apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v2/comments/"+highest,
 						map[string]any{"body": "Edited through the API once the watermark fell below its mark."}, "alice")
 					if edited.Code != http.StatusOK {
 						return fmt.Errorf("status=%d body=%s", edited.Code, edited.Body.String())

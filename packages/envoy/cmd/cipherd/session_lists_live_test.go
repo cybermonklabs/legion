@@ -41,6 +41,10 @@ type listEntry struct{ access, project, person string }
 
 func (s *pathStand) startWithEntries(t *testing.T, processes ...map[string]listEntry) {
 	t.Helper()
+	s.start(t, s.withEntries(processes...)...)
+}
+
+func (s *pathStand) withEntries(processes ...map[string]listEntry) [][]string {
 	var registrars []string
 	settings := make([][]string, len(processes))
 	for process, entries := range processes {
@@ -63,7 +67,7 @@ func (s *pathStand) startWithEntries(t *testing.T, processes ...map[string]listE
 			offersNative, startsOnNative}
 	}
 	s.env = append(s.env, "BROKER_POD_REGISTRARS="+strings.Join(registrars, " "))
-	s.start(t, settings...)
+	return settings
 }
 
 func twoLists() []map[string]listEntry {

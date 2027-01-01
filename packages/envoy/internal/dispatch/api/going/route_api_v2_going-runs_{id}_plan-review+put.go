@@ -32,6 +32,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.GoingPlanSourceUnseen, Code: apicode.GoingPlanSourceLost},
 			apicode.Refusal{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired},
 			core.EnvoyUnreachableRefusal, core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal),
-		RefusalForm: core.RefusalProblem,
 	}
 })

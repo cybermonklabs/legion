@@ -100,7 +100,7 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if run.ID == "" || run.Words != "when do the pelicans arrive?" || run.Project != "GOI" {
 		t.Fatalf("the POST answered %+v, want the stored run of that question", run)
 	}
-	recorded, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), run.ID)
+	recorded, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), run.ID, signedInAsker)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
 	}
@@ -456,7 +456,7 @@ func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 			t.Fatalf("%s with a model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
 		}
 	}
-	if unauthenticated := apitest.DispatchRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil, ""); unauthenticated.Code != http.StatusUnauthorized {
+	if unauthenticated := apitest.DispatchRequest(t, configured, http.MethodGet, "/api/v2/settings/text-model", nil, ""); unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("with no credential: status=%d body=%s, want 401", unauthenticated.Code, unauthenticated.Body.String())
 	}
 }
@@ -526,7 +526,7 @@ func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *test
 	} else if moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d run(s) with id %s, want the run", moved.RowsAffected(), run.ID)
 	}
-	recorded, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), run.ID)
+	recorded, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), run.ID, signedInAsker)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
 	}

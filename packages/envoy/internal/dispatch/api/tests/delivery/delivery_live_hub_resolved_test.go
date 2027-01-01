@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -161,6 +162,48 @@ func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 	}
 }
 
+// TestAClosedP0LeavesAViewThoughAnotherViewReadItsCloseFirst: a P0 closes while the hub's reading of
+// the log is held, and a second view reads the open P0s without it. The hub then takes the close,
+// which its own set shows already, and the first view drops the issue all the same.
+func TestAClosedP0LeavesAViewThoughAnotherViewReadItsCloseFirst(t *testing.T) {
+	t.Parallel()
+	var pause *notePause
+	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
+	apitest.SeedHubSettings(t, rig.Database)
+	apitest.UpsertPR(t, rig.Database, apitest.HubPR(1, rig.Clock.Now().Add(-3*time.Hour)))
+	closed := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Production is down", "priority": 0})
+	conn := testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
+	held := conn.Snapshot(t, "t").Body
+	rig.Settle(t)
+	if !unownedP0Keys(t, held, core.DeliveryLiveTimelineForTest)[closed] {
+		t.Fatalf("the first view does not list the open P0 %s", closed)
+	}
+
+	point := pause.At(testserver.NoteIs("event"))
+	testcleanup.Add(t, point.proceed)
+	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{}))
+	point.Wait(t, "event")
+	patchHubIssue(t, rig.Handler, closed, map[string]any{"status": "done"})
+	later := testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(later, testserver.SubscribeFrame("m", testserver.PresetView(core.DeliveryLiveMeasuresForTest, 28, "")))
+	if unownedP0Keys(t, later.Snapshot(t, "m").Body, core.DeliveryLiveMeasuresForTest)[closed] {
+		t.Fatalf("the second view's first read lists %s, which had closed", closed)
+	}
+	if rig.IsP0(closed) {
+		t.Fatalf("the hub's set still holds %s after the second view's read", closed)
+	}
+	point.proceed()
+
+	rig.Settle(t)
+	for _, delta := range conn.DeltasQueued(t)["t"] {
+		held = testserver.ApplyLiveDelta(t, core.DeliveryLiveTimelineForTest, held, delta)
+	}
+	if unownedP0Keys(t, held, core.DeliveryLiveTimelineForTest)[closed] {
+		t.Errorf("the first view still lists %s, which closed", closed)
+	}
+}
+
 func TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewHubRig(t, nil)
@@ -227,7 +270,7 @@ func setOwnPriority(t *testing.T, rig *testserver.HubRig, key string, priority *
 
 func holdRecomputes(t *testing.T, pause *notePause) *pausePoint {
 	t.Helper()
-	point := pause.At(testserver.RecomputeBegin(""))
+	point := pause.AtEach(testserver.RecomputeBegin(""))
 	testcleanup.Add(t, point.proceed)
 	return point
 }
@@ -393,15 +436,18 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			rig.WaitFor(t, start, "the held recompute's end", testserver.NoteIs("recompute end"))
 			seed.require(t, rig, "once the read from before the event, which does not find it, is installed", seed.low, true)
 		}},
-		{"in, then the feed closing and taken again, with OpenP0Keys not finding it: out", func(t *testing.T) {
+		{"in, then the event log reset, with OpenP0Keys not finding it: out", func(t *testing.T) {
 			rig, _, seed := newP0SetRig(t)
-			seed.require(t, rig, "before the feed closes", seed.child, true)
+			seed.require(t, rig, "before the reset", seed.child, true)
 			setOwnPriority(t, rig, seed.root, new(2))
 			start := rig.Mark()
-			endRelayGeneration(rig.Relay)
-			rig.WaitForEvent(t, start, "the hub's feed taken again", testserver.NoteIs("events seeded"))
-			seed.require(t, rig, "once the feed is taken again", seed.child, false)
-			seed.require(t, rig, "once the feed is taken again", seed.root, false)
+			if _, err := rig.Database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+				t.Fatalf("truncate events: %v", err)
+			}
+			apitest.NotifyChannel(t, rig.Database, events.EventsChannel, "")
+			rig.WaitForEvent(t, start, "the hub's start in the reset log", testserver.NoteIs("events seeded"))
+			seed.require(t, rig, "once the hub started again", seed.child, false)
+			seed.require(t, rig, "once the hub started again", seed.root, false)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

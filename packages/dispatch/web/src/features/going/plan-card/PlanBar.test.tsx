@@ -12,6 +12,7 @@ import { panelState, resetPanel } from "../panel/panel-store";
 import {
   ASKED,
   ASKER,
+  answered,
   astrolabe,
   type Bar,
   box,
@@ -880,6 +881,47 @@ test("Discard ends the plan with nothing changed", async () => {
   }
 });
 
+test("the answer to a question, a plan discarded after it and the next question each keep their own turn, and the answered question no longer waits", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-2/plan-review", () => {
+    const rejected = changePlan(threeRows, { state: "rejected" });
+    bar.runs.set("run-2", {
+      ...runOf(bar, "run-2"),
+      plan: rejected,
+      state: "stopped",
+      stop_reason: "PLAN_REJECTED: the person rejected the plan",
+    });
+    return rejected;
+  });
+  try {
+    await startRun(bar, "Log a bug: exports time out on big boards.");
+    await answered(bar, "run-1", "Which project should hold the new issue?");
+    await startRun(bar, "DEMO");
+    await showPlan(bar, changePlan(threeRows), "run-2");
+    await tick(700, 100);
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
+    await flush();
+    await startRun(bar, "Who works on OPS-4?");
+    const earlier = [...runView().querySelectorAll<HTMLElement>("[data-plan-earlier]")];
+    expect(earlier.map((turn) => turn.getAttribute("data-plan-earlier"))).toEqual([
+      "run-1",
+      "run-2",
+    ]);
+    expect(earlier[0]?.textContent).toContain("Which project should hold the new issue?");
+    expect(earlier[0]?.textContent).not.toContain("Waits for your answer");
+    expect(earlier[1]?.textContent).toContain("DEMO");
+    expect(earlier[1]?.textContent).toContain("Discarded");
+    const now = [...runView().querySelectorAll<HTMLElement>("[data-plan-turn]")].filter(
+      (turn) => turn.closest("[data-plan-earlier]") === null
+    );
+    expect(now.map((turn) => turn.textContent?.replace(/^You/u, ""))).toEqual([
+      "Who works on OPS-4?",
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a failed run says one sentence, never its code, and offers one action", async () => {
   const bar = openBar();
   const reason = "MODEL_REFUSED: the model refused";
@@ -1312,7 +1354,7 @@ test("after the run a write whose route has no Undo says it was sent and not und
   const bar = openBar();
   const done = [
     { ...comment, state: "done" as const },
-    { ...message, state: "done" as const },
+    { ...message, delivered: [{ count: 1, outcome: "sent" as const }], state: "done" as const },
   ];
   try {
     await startRun(bar);
@@ -1335,7 +1377,7 @@ test("rows Undo reversed wear the undo mark, a sent message says it stays sent, 
   const bar = openBar();
   const done = [
     { ...comment, state: "done" as const },
-    { ...message, state: "done" as const },
+    { ...message, delivered: [{ count: 1, outcome: "sent" as const }], state: "done" as const },
   ];
   bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
@@ -1774,10 +1816,10 @@ test("a request cut at four lines opens in full with a tap on its words, and clo
     await bar.user.click(open);
     expect(heading.className).toContain("line-clamp-4");
   } finally {
-    if (scrollHeight !== undefined)
-      Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
-    if (clientHeight !== undefined)
-      Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
+    if (scrollHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
+    if (clientHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    else Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
     bar.restore();
   }
 });

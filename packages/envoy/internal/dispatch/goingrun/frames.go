@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -60,42 +62,50 @@ func (f Frame) Withheld() (left Frame, ok bool, err error) {
 	return f, true, nil
 }
 
-// Frames reads the run's state and up to FrameBatch frames after the cursor in one snapshot.
-// A terminal state cannot be observed before the frames of the transaction that ended it.
-func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64) (string, []Frame, error) {
+// Frames reads the run's state, up to FrameBatch frames after the cursor and whether its caller sees every row
+// (access.SeesEveryRow), in one snapshot. A terminal state cannot be observed before the frames of the transaction that
+// ended it.
+func Frames(ctx context.Context, pool *store.Pool, id string, caller model.Actor, after int64) (string, []Frame, bool, error) {
+	args, err := readBy(id, caller, after, FrameBatch)
+	if err != nil {
+		return "", nil, false, err
+	}
 	rows, err := pool.Query(ctx, `
-		select r.state, e.sequence, e.name, e.data
+		select r.state, `+access.ViewerFlag("seeing.viewer", "open")+` and not `+access.ViewerFlag("seeing.viewer", "private")+`,
+			e.sequence, e.name, e.data
 		from going_runs r
+		cross join lateral (select `+access.ResolveArgumentSQL("$4")+` as viewer) seeing
 		left join lateral (
 			select sequence, name, data from going_run_events
-			where run_id = r.id and sequence > $4 order by sequence limit $5
+			where run_id = r.id and sequence > $7 order by sequence limit $8
 		) e on true
 		where `+visibleRun+` order by e.sequence
-	`, id, login, kept.Seconds(), after, FrameBatch)
+	`, args...)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	defer rows.Close()
 	var state string
+	var everyRow bool
 	var frames []Frame
 	for rows.Next() {
 		var sequence *int64
 		var name *string
 		var data []byte
-		if err := rows.Scan(&state, &sequence, &name, &data); err != nil {
-			return "", nil, err
+		if err := rows.Scan(&state, &everyRow, &sequence, &name, &data); err != nil {
+			return "", nil, false, err
 		}
 		if sequence != nil {
 			frames = append(frames, Frame{Sequence: *sequence, Name: *name, Data: data})
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	if state == "" {
-		return "", nil, pgx.ErrNoRows
+		return "", nil, false, pgx.ErrNoRows
 	}
-	return state, frames, nil
+	return state, frames, everyRow, nil
 }
 
 func validateWorkerFrames(frames []Frame) error {

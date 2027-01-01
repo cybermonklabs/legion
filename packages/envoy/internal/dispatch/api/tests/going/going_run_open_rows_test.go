@@ -51,7 +51,6 @@ const (
 
 var openReadsOfNoProject = map[string]string{
 	"/api/v2/ci-reconcile-passes":                          "the CI reconciler's passes, their counts and states, which are no project's record",
-	"/api/v2/credential-requests":                          "the deployment's pending credential requests, which are no project's record",
 	"/api/v2/me/asks/waiting-count":                        "a count of the person's own waiting asks, which holds no word of any record",
 	"/api/v2/me/marks":                                     "the person's own marks: each names a record by its kind and id and holds flags and times, no word of the record; a mark on an issue names it by its key",
 	"/api/v2/members":                                      openRowsOfPeople,
@@ -60,6 +59,7 @@ var openReadsOfNoProject = map[string]string{
 	"/api/v2/merge-bot/tree-checks":                        openRowsOfRepositories,
 	"/api/v2/merge-window/decisions":                       openRowsOfRepositories,
 	"/api/v2/merge-window/labels":                          openRowsOfRepositories,
+	"/api/v2/merge-window/tail":                            openRowsOfRepositories,
 	"/api/v2/repositories/{owner}/{repo}/app-installation": openRowsOfRepositories,
 	"/api/v2/repositories/{owner}/{repo}/forward-merge":    openRowsOfRepositories,
 	"/api/v2/words":                                        "the words one person asked about, which are that person's and no project's record",
@@ -238,6 +238,10 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 			jsonb_build_object('session_id', $2::text, 'projects', jsonb_build_array($3::text))), now(), now() + interval '1 minute')
 		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 			sent_at = excluded.sent_at, expires_at = excluded.expires_at`, privateRow.session, publicRow.session, publicRow.project)
+	// Once a project is private, a full member sees a session only where a project pair, an agent
+	// session or an owner makes it known; the listener's list alone does not.
+	apitest.SeedExec(t, w.Db, "pair each session with its project", `insert into session_projects (session_id, project_key)
+		values ($1, 'VAULT'), ($2, $3)`, privateRow.session, publicRow.session, publicRow.project)
 	// A list read has one path for both answers: the path answers the public rows until the agent
 	// reads the private answer, and that answer from then on. The reads are told apart by their
 	// order, never by their path.

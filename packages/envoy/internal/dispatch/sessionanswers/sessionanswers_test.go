@@ -627,6 +627,10 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 	f.commentReceipt(failedMention, answersReader, "failed", cut.Add(5*time.Minute))
 	early := mention(answersReader, "sent", since.Add(10*time.Minute), since.Add(-30*time.Minute))
 	mention(answersAsker, "sent", sent, sent)
+	writtenLater := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "@" + answersReader + ", look at this.", at: sent})
+	f.commentCreated(writtenLater)
+	f.commentDelivery(writtenLater, answersReader, "sent", cut.Add(30*time.Minute))
+	f.commentReceipt(writtenLater, answersReader, "sent", sent)
 	failedMessage := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: sent})
 	f.messageCreated(failedMessage)
 	f.messageDelivery(failedMessage, answersReader, "steer", "failed", sent)
@@ -642,8 +646,8 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 		ctx  context.Context
 		want []string
 	}{
-		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID}},
-		{"at the present", t.Context(), []string{early.ID}},
+		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID, writtenLater.ID}},
+		{"at the present", t.Context(), []string{early.ID, writtenLater.ID}},
 	} {
 		items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
 		if err != nil {
@@ -656,8 +660,8 @@ func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
 		slices.Sort(listed)
 		slices.Sort(read.want)
 		if !slices.Equal(listed, read.want) {
-			t.Errorf("%s the answers list %v, want %v (the mention that failed later is %s, the message %s, the mention from before the window %s)",
-				read.name, listed, read.want, failedMention.ID, failedMessage.ID, early.ID)
+			t.Errorf("%s the answers list %v, want %v (the mention that failed later is %s, the message %s, the mention from before the window %s, the mention whose row was written after the cut %s)",
+				read.name, listed, read.want, failedMention.ID, failedMessage.ID, early.ID, writtenLater.ID)
 		}
 	}
 }
@@ -815,7 +819,7 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 		fmt.Fprintf(&rows, "%s\t%d\tbtw\tsession-%d\tsent\t%s\n",
 			messageID, n, n%20, now.Add(-time.Duration(n)*time.Hour).Format(time.RFC3339Nano))
 	}
-	if _, err := seed.Conn().PgConn().CopyFrom(ctx, strings.NewReader(rows.String()), `
+	if _, err := storetest.ConnOf(seed).PgConn().CopyFrom(ctx, strings.NewReader(rows.String()), `
 		copy message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		from stdin (freeze)
 	`); err != nil {

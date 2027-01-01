@@ -7,9 +7,9 @@ body: |-
   walk reads whether the fill is open again, so a running process finishes a fill that another one
   reopened and left. With `DISPATCH_ROLES` set, both fills run in the `worker` role alone.
   With `gcp:Dispatch`'s `roles`, set the connection budgets before you deploy this release:
-  each process of the entry that runs `worker` needs 140 connections, and each process of the
+  each process of the entry that runs `worker` needs 141 connections, and each process of the
   entry that runs `api` needs 81 until its old pods have stopped. With one pod at one time in
-  each entry and no `migrateStep`, that is `connectionBudget.roles.worker` 140 and
+  each entry and no `migrateStep`, that is `connectionBudget.roles.worker` 141 and
   `connectionBudget.roles.server` 81.
   Once the old API/rooms pods have stopped, a later apply can lower the second to 78 for each
   process. The connection-budget guide now says to keep a Deployment's budget at the larger of

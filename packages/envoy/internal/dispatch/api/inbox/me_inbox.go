@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -114,7 +115,8 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := inbox.Request{
-		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
+		Reader: caller.ID, Who: caller, Credential: credential, AtOwnSignIn: access.AtOwnSignIn(reader), Writer: access.WriterMark(reader),
+		State: query.State,
 		Types: query.Type, Issue: issue,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: texttrees.Wanted(r), RewriteBound: core.AskRewriteBound(),
 	}
@@ -477,7 +479,7 @@ func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]co
 		return nil, nil, err
 	}
 	for index := range shown {
-		reads[index].Ask = core.InboxAskOf(shown[index])
+		reads[index].Ask = core.InboxAskOf(ctx, shown[index])
 	}
 	return reads, ranks, nil
 }
@@ -507,10 +509,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 		}
 	}
 	blocks := map[refs.ItemKind]map[string]*model.ReplyBlock{refs.ItemAsk: {}, refs.ItemComment: {}}
-	var seesStatusProject func(string) bool
-	if core.ViewerHidesRows(ctx) {
-		seesStatusProject = core.ProjectSeen(ctx)
-	}
+	seesStatusProject := core.StatusProjectSeen(ctx)
 	for kind, records := range map[refs.ItemKind][]inbox.Record{refs.ItemAsk: row.AskBlocks, refs.ItemComment: row.CommentBlocks} {
 		for _, record := range records {
 			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)

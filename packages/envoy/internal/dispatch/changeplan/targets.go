@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (p *planner) target(asked intent) error {
@@ -81,8 +82,12 @@ func (p *planner) target(asked intent) error {
 			parents = append(slices.Clone(parents), page)
 		}
 		for _, parent := range parents {
-			children, _, err := p.source.Issues(p.ctx, Filter{Parent: parent})
-			if err != nil {
+			var children []Issue
+			if err := reading(p.ctx, p.source, "Read the sub-issues of "+parent, func() (string, error) {
+				var err error
+				children, _, err = p.source.Issues(p.ctx, Filter{Parent: parent})
+				return "", err
+			}); err != nil {
 				return err
 			}
 			kept := 0
@@ -91,9 +96,6 @@ func (p *planner) target(asked intent) error {
 				add(key)
 				kept++
 			}); err != nil {
-				return err
-			}
-			if err := p.source.Note(p.ctx, "Read the sub-issues of "+parent); err != nil {
 				return err
 			}
 			switch {
@@ -186,11 +188,26 @@ func (p *planner) settleTargets(shown []string) (others, parent bool, err error)
 }
 
 func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all int, err error) {
-	found, all, err := p.source.Issues(p.ctx, filter)
+	err = reading(p.ctx, p.source, "Checked the issues in "+filter.Project, func() (string, error) {
+		var ended string
+		kept, all, ended, err = p.nearest(filter, assignee)
+		return ended, err
+	})
 	if err != nil {
 		return nil, 0, err
 	}
+	return kept, all, nil
+}
+
+func (p *planner) nearest(filter Filter, assignee string) (kept []Issue, all int, ended string, err error) {
+	found, all, err := p.source.Issues(p.ctx, filter)
+	if err != nil {
+		return nil, 0, "", err
+	}
 	read := len(found)
+	if assignee == unlisted {
+		return nil, 0, "", unlistedAsk()
+	}
 	if assignee != anyone {
 		found = slices.DeleteFunc(found, func(issue Issue) bool {
 			return assignee == nobody && issue.Assignee != nil || assignee != nobody && (issue.Assignee == nil || *issue.Assignee != assignee)
@@ -200,11 +217,11 @@ func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all 
 		}
 	}
 	if len(found) <= maxCandidates && read >= all {
-		return found, all, p.source.Note(p.ctx, fmt.Sprintf("Checked %s in %s", counted(len(found), "issue"), filter.Project))
+		return found, all, fmt.Sprintf("Checked %s in %s", counted(len(found), "issue"), filter.Project), nil
 	}
 	nearest, err := p.source.Closest(p.ctx, filter.Project, p.typed)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	near := make(map[string]int, len(found))
 	for _, issue := range found {
@@ -215,7 +232,7 @@ func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all 
 	}
 	slices.SortStableFunc(found, func(a, b Issue) int { return near[b.Key] - near[a.Key] })
 	kept = found[:min(len(found), maxCandidates)]
-	return kept, all, p.source.Note(p.ctx, fmt.Sprintf("Checked only the %d of %d issues in %s closest to your words, so others may fit too", len(kept), all, filter.Project))
+	return kept, all, fmt.Sprintf("Checked only the %d of %d issues in %s closest to your words, so others may fit too", len(kept), all, filter.Project), nil
 }
 
 const picksByLabel = "picks"
@@ -354,7 +371,7 @@ func (p *planner) projectOptions() map[string]string {
 	options := map[string]string{}
 	for _, project := range p.projects {
 		key, name, _ := strings.Cut(project, " ")
-		if key == p.request.Page.Project || nearWord(p.said, key) || (name != "" && strings.Contains(strings.ToLower(p.said), strings.ToLower(name))) {
+		if key == p.request.Page.Project || text.NamesProject(p.said, key, name) {
 			options[key] = strings.TrimSpace("The project " + key + " " + name)
 		}
 	}

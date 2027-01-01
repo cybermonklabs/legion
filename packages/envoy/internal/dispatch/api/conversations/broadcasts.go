@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -97,6 +99,12 @@ func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)
+		})
+		return
+	}
 	body = lineending.ToLF(body)
 	apiform.WarnLoneCR(r.Context(), "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
@@ -119,7 +127,12 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	targets := resolveBroadcastTargets(requested, delivery, sessions)
+	visibility, err := s.AgentRosterVisibility(r.Context(), requested, false)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	targets := resolveBroadcastTargets(requested, delivery, sessions, visibility.Seen)
 	recipients := make([]BroadcastTarget, 0, len(targets))
 	excluded := make([]core.BroadcastExclusion, 0)
 	for _, target := range targets {
@@ -199,11 +212,43 @@ func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	excluded := point.Excluded
-	if excluded == nil {
-		excluded = []core.BroadcastExclusion{}
+	excluded, err := s.excludedNow(r, who, point.Excluded)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+}
+
+// excludedNow is what a broadcast left out, with an agent that the caller no longer sees as one that isn't there.
+func (s *Server) excludedNow(r *http.Request, caller model.Actor, stored []core.BroadcastExclusion) ([]core.BroadcastExclusion, error) {
+	excluded := append([]core.BroadcastExclusion{}, stored...)
+	if len(excluded) == 0 {
+		return excluded, nil
+	}
+	viewer, hides, err := s.ViewerHidingRows(r, caller)
+	if err != nil || !hides {
+		return excluded, err
+	}
+	ids := make([]string, len(excluded))
+	for at, exclusion := range excluded {
+		ids[at] = exclusion.SessionID
+	}
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `select named.id from unnest($1::text[]) named (id)
+		where `+access.SessionClause("named.id", "$2"), ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which agents the caller sees: %w", err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which agents the caller sees: %w", err)
+	}
+	for at := range excluded {
+		if !slices.Contains(seen, excluded[at].SessionID) {
+			excluded[at].Title, excluded[at].Reason = "", contracts.NoLiveSession
+		}
+	}
+	return excluded, nil
 }
 
 func (s *Server) laterBuildBroadcast(ctx context.Context, id string) error {
@@ -230,13 +275,13 @@ func (s *Server) laterBuildBroadcast(ctx context.Context, id string) error {
 }
 
 func resolveBroadcastTargets(
-	requested []string, delivery string, live map[string]dispatchenvoy.Session,
+	requested []string, delivery string, live map[string]dispatchenvoy.Session, seen map[string]bool,
 ) []BroadcastTarget {
 	targets := make([]BroadcastTarget, 0, len(requested))
 	for _, sessionID := range requested {
 		session, ok := live[sessionID]
 		switch {
-		case !ok, session.State == dispatchenvoy.StateGone:
+		case !ok, !seen[sessionID], session.State == dispatchenvoy.StateGone:
 			targets = append(targets, BroadcastTarget{sessionID: sessionID, reason: contracts.NoLiveSession})
 		case !apiaccess.AdvertisesDelivery(session, delivery):
 			targets = append(targets, BroadcastTarget{
@@ -364,14 +409,12 @@ func (s *Server) WriteBroadcast(
 	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return BroadcastRead{}, nil, err
 	}
-	if s.BeforeDeliveryCommit != nil {
-		if err := s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
-			PostKind:  model.IntentPostBroadcast,
-			PostID:    sent.ID,
-			IntentIDs: intentIDs,
-		}); err != nil {
-			return BroadcastRead{}, nil, err
-		}
+	if err := s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
+		PostKind:  model.IntentPostBroadcast,
+		PostID:    sent.ID,
+		IntentIDs: intentIDs,
+	}); err != nil {
+		return BroadcastRead{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return BroadcastRead{}, nil, err
@@ -392,9 +435,10 @@ func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, summaries)
 }
 
-func (s *Server) broadcastSummaries(ctx context.Context, trees bool, limit, offset int) ([]broadcastSummary, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select b.id::text, b.author, b.body, b.delivery, b.created_at,
+const (
+	broadcastSummaryColumns = `
+		select b.id::text, b.author, b.body, b.delivery, b.created_at,`
+	broadcastSummariesQuery = broadcastSummaryColumns + `
 		       count(distinct m.id),
 		       -- Recipients who answered, not answered attempts: one recipient that answered a
 		       -- retry as well as the original attempt is one answer, never two.
@@ -405,7 +449,52 @@ func (s *Server) broadcastSummaries(ctx context.Context, trees bool, limit, offs
 		group by b.id
 		order by b.created_at desc, b.id desc
 		limit $1 offset $2
-	`, limit, offset)
+	`
+)
+
+func broadcastSeen(viewer string) string {
+	return `exists (select from messages m where m.broadcast_id = b.id and ` + access.MessageClause("m", viewer) + ` offset 0)`
+}
+
+var (
+	seenBroadcastSummariesQuery = `
+		with page as materialized (
+			select b.* from (select * from broadcasts order by created_at desc, id desc) b
+			where ` + broadcastSeen("$3") + `
+			limit $1 offset $2
+		), copies as materialized (
+			select m.id, m.broadcast_id, ` + access.MessagePartiesSQL("m.id::text") + ` as parties, ` + access.ConversationPartiesSQL("m.id::text") + ` as conversation
+			from page join messages m on m.broadcast_id = page.id
+		), answers as materialized (
+			select d.message_id, ` + access.MessagePartiesSQL("d.reply_id::text") + ` as parties
+			from copies join message_deliveries d on d.message_id = copies.id and d.reply_id is not null
+		), seen as materialized (
+			-- No copy belongs to an issue, so the rules for a message and for a conversation are the rule for its parties, which is
+			-- asked once for each set of them: it reads several tables for each agent.
+			select stated.parties
+			from (select parties from copies union select conversation from copies union select parties from answers) stated
+			where ` + access.PartyClause("stated.parties", "$3") + `
+		)` + broadcastSummaryColumns + `
+		       count(*),
+		       count(*) filter (where m.conversation in (select parties from seen) and exists (
+				select from answers where answers.message_id = m.id and answers.parties in (select parties from seen)))
+		from page b
+		join copies m on m.broadcast_id = b.id and m.parties in (select parties from seen)
+		group by b.id, b.author, b.body, b.delivery, b.created_at
+		order by b.created_at desc, b.id desc
+	`
+	seenBroadcastCountQuery = `select count(*) from broadcasts b where ` + broadcastSeen("$1")
+)
+
+func (s *Server) countBroadcasts(ctx context.Context) (total int, err error) {
+	statement, args := core.HeldStatement(ctx, `select count(*) from broadcasts`, seenBroadcastCountQuery)
+	err = s.Deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&total)
+	return total, err
+}
+
+func (s *Server) broadcastSummaries(ctx context.Context, trees bool, limit, offset int) ([]broadcastSummary, error) {
+	statement, args := core.HeldStatement(ctx, broadcastSummariesQuery, seenBroadcastSummariesQuery, limit, offset)
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +537,8 @@ func (s *Server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read, err := s.readBroadcast(r.Context(), who, id, texttrees.Wanted(r), &who)
-	if errors.Is(err, pgx.ErrNoRows) {
+	unseen := err == nil && len(read.Recipients) == 0 && core.ViewerHidesRows(r.Context())
+	if unseen || errors.Is(err, pgx.ErrNoRows) {
 		core.WriteError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
@@ -481,13 +571,23 @@ func (s *Server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	return read, nil
 }
 
-func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *texttrees.Reader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select `+core.MessageColumns+`
+func broadcastCopiesStatement(seen string) string {
+	return `
+		select ` + core.MessageColumns + `
 		from messages
-		where broadcast_id = $1
+		where broadcast_id = $1` + seen + `
 		order by broadcast_position nulls last, created_at, id
-	`, broadcastID)
+	`
+}
+
+var (
+	broadcastCopiesQuery     = broadcastCopiesStatement("")
+	seenBroadcastCopiesQuery = broadcastCopiesStatement(` and ` + access.MessageClause("messages", "$2"))
+)
+
+func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *texttrees.Reader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
+	statement, args := core.HeldStatement(ctx, broadcastCopiesQuery, seenBroadcastCopiesQuery, broadcastID)
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -512,7 +612,7 @@ func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	replies, scopes, err := s.LoadMessageReplyChains(ctx, s.Deps.Store.Pool, ids, scopeFor)
+	replies, scopes, err := s.LoadMessageReplyChains(ctx, s.Deps.Store.Pool, ids, who)
 	if err != nil {
 		return nil, err
 	}

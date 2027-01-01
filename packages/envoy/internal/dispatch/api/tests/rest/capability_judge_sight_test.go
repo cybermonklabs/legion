@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,9 +24,11 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 		accountSubject = "system:serviceaccount:stores:membership"
 		unlisted       = "system:serviceaccount:stores:unlisted"
 		missing        = "MISSING"
+		rosterReader   = "roster-reader"
 	)
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Admins: []string{apitest.AccessAdmin}, AccessAccounts: []core.ServiceSubject{{Subject: accountSubject}}, PrivacyStores: testserver.PrivacyTestStores(),
+		ExclusionRosterReaders: map[string]string{missing: rosterReader},
 	})
 	mounted := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(served) {
@@ -47,6 +50,12 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 	membership := routeOf("GET /api/v2/projects/{key}/membership", "bearer", func(route core.ApiRouteForTest) bool {
 		return route.AccessAccountsReach && !route.PrivacyStoresReach && !route.AdminsReach
 	})
+	roster := routeOf("GET /api/v2/projects/{key}/exclusion-roster", "any", func(route core.ApiRouteForTest) bool {
+		return route.Caller.Kind == core.CallerExclusionRosterReaderForTest && !route.AdminsReach && !route.PrivacyStoresReach && !route.AccessAccountsReach
+	})
+	broker := func(name string) model.Actor {
+		return model.Actor{Service: &name, Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: name}}
+	}
 	service := func(subject string) model.Actor {
 		return model.Actor{Service: &subject, Credential: core.ServiceAccountCredentialForTest}
 	}
@@ -74,6 +83,9 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 		{"an administrator signed in on a route administrators do not reach", privacy, person(apitest.AccessAdmin), true, administrator, false},
 		{"a listed access account on a project's membership answer", membership, service(accountSubject), false, partial, true},
 		{"a listed access account on a route access accounts do not reach", privacy, service(accountSubject), false, partial, false},
+		{"the service of a project's exclusion roster on that roster", roster, broker(rosterReader), false, partial, true},
+		{"another read-only service on that roster", roster, broker("other-reader"), false, partial, false},
+		{"the service of a project's exclusion roster on another route of the project", privacy, broker(rosterReader), false, partial, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

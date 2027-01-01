@@ -35,14 +35,14 @@ func assertNoWaitPath(ctx context.Context, q Queryer, holder treelocks.Holder, f
 	return Errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by and parent links", goal.Issue)
 }
 
-func planIssueVisible(ctx context.Context, tx pgx.Tx, caller string) func(string) (bool, error) {
+func planIssueVisible(ctx context.Context, tx pgx.Tx, caller ProjectTie) func(string) (bool, error) {
 	return func(issue string) (bool, error) {
 		visible, err := IssuesVisibleTo(ctx, tx, caller, []string{issue})
 		return visible[issue], err
 	}
 }
 
-func PreparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, previous, candidate *workflowstore.Plan) error {
+func PreparePlanDependencies(ctx context.Context, tx pgx.Tx, caller ProjectTie, previous, candidate *workflowstore.Plan) error {
 	plans := map[string]*workflowstore.Plan{candidate.Issue: candidate}
 	visible := planIssueVisible(ctx, tx, caller)
 	children := make(map[string]bool)
@@ -261,7 +261,7 @@ func issuesNewToTasks(previous, plan *workflowstore.Plan) []string {
 }
 
 type PlanLock struct {
-	Caller string                                                         `json:"-" dispatch:"private"`
+	Caller ProjectTie                                                     `json:"-" dispatch:"private"`
 	Plan   workflowstore.Plan                                             `json:"-" dispatch:"private"`
 	Carry  func(held *workflowstore.Plan, tasks []workflowstore.PlanTask) `json:"-" dispatch:"private"`
 }

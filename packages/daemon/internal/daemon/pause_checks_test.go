@@ -499,9 +499,9 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 			return len(r.envoy.publishedTo(token)) > 0
 		})
 		notice := r.envoy.publishedTo(token)[0]
-		if notice.at.Before(launchedAt[token]) || !strings.HasPrefix(notice.message, "Legion hook ") {
+		if notice.at.Before(launchedAt[token]) || !strings.HasPrefix(notice.Message, "Legion hook ") {
 			t.Fatalf("role %d's notice %q was delivered at %s, want the hook's prompt delivered after its launch at %s",
-				n, notice.message, notice.at, launchedAt[token])
+				n, notice.Message, notice.at, launchedAt[token])
 		}
 		delivered++
 	}
@@ -759,8 +759,8 @@ func TestPauseKeepsThePods(t *testing.T) {
 				return fmt.Sprintf("%s's worker is in round %q told at %v while the project is paused, want the round open and its bound not reached",
 					issue, c.UpdateRound, c.UpdateToldAt)
 			}
-			if told := r.count(`select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' = 'update-stalled'
-				and issue = $1`, issue); told != 0 {
+			if told := r.count(`select count(*) from outbox where issue = $1 and (kind = 'controller_notice' and payload->>'kind' = 'update-stalled'
+				or kind = 'notice' and payload->>'kind' = 'message-refused' and payload->>'reason' like 'The update round %')`, issue); told != 0 {
 				return fmt.Sprintf("%s's round was told past its bound %d times while the project is paused, want never", issue, told)
 			}
 		}

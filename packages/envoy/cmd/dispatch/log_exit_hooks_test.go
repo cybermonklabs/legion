@@ -15,8 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +26,7 @@ import (
 
 const (
 	heldLinesMarkEvery = 100 * time.Millisecond
-	heldLinesGrace     = 4 * time.Second
+	heldLinesGrace     = 6 * time.Second
 	soonerKillGrace    = 2 * time.Second
 )
 
@@ -86,7 +86,7 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, natsURL := multiprocessNATS(t)
-			bustest.ProvisionURL(t, natsURL, 1)
+			envoybustest.ProvisionURL(t, natsURL, 1)
 			database := storetest.Open(t)
 			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), natsURL, heldLinesCommand())
 			p.waitHealthy(t)

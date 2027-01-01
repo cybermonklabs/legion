@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -154,6 +156,189 @@ func TestPodUpdateOpensARoundAndSendsTheWorkerNothing(t *testing.T) {
 	if stored := h.store.load(h.token); stored.UpdateRound != testRound || stored.UpdateReasons != testReasons {
 		t.Errorf("the round was not persisted: stored claim %+v", stored)
 	}
+}
+
+func TestAPodRoundWakeComesAfterTheDecisionThatAsksForIt(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	open := PodUpdateOpen{Claim: c.Token, Round: testRound, Reasons: testReasons}
+	wakes := 0
+	h.deps.PodRoundWanted = func(issue string) {
+		wakes++
+		if wakes > 1 {
+			t.Error("the round woke again before its first wake was consumed")
+			return
+		}
+		if issue != c.Issue {
+			t.Errorf("the wake asked for the round of %q, want %q", issue, c.Issue)
+		}
+		if decision := h.m.Deciding(); decision != nil {
+			t.Errorf("the wake saw the machine deciding %T, want no decision", decision)
+		}
+		if round := h.m.View().Claim.UpdateRound; round != testRound {
+			t.Errorf("the wake saw published round %q, want %q", round, testRound)
+		}
+		if round := h.store.load(c.Token).UpdateRound; round != testRound {
+			t.Errorf("the wake saw stored round %q, want %q", round, testRound)
+		}
+		if !h.m.mu.TryLock() {
+			t.Error("the wake ran while the machine still held its lock")
+			return
+		}
+		h.m.mu.Unlock()
+		if err := h.m.Handle(h.ctx, open); err != nil {
+			t.Errorf("opening the same round from the wake: %v", err)
+		}
+	}
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+
+	for range 2 {
+		if err := h.m.Handle(h.ctx, open); err != nil {
+			t.Fatalf("opening the round: %v", err)
+		}
+	}
+	if wakes != 1 {
+		t.Errorf("reopening the same round during and after its wake sent %d wakes, want one", wakes)
+	}
+}
+
+type landedWakes struct {
+	t      *testing.T
+	n      int
+	landed func() bool
+}
+
+func watchLandedWakes(t *testing.T, h *harness) *landedWakes {
+	w := &landedWakes{t: t, landed: func() bool { return true }}
+	h.deps.PodRoundWanted = func(issue string) {
+		w.n++
+		if want := h.m.View().Claim.Issue; issue != want {
+			t.Errorf("the wake asked for the round of %q, want %q", issue, want)
+		}
+		if decision := h.m.Deciding(); decision != nil {
+			t.Errorf("the wake saw the machine deciding %T, want no decision", decision)
+		}
+		if !h.m.mu.TryLock() {
+			t.Error("the wake ran while the machine still held its lock")
+			return
+		}
+		h.m.mu.Unlock()
+		if !w.landed() {
+			stored := h.store.load(h.token)
+			t.Errorf("the wake came before the machine held what the walk reads: published wait %+v, claim writes %d, stored round %q, stored answer %q",
+				h.m.View().AwaitsPod, len(h.store.history()), stored.UpdateRound, stored.UpdateHead)
+		}
+	}
+	return w
+}
+
+func (w *landedWakes) want(n int, when string) {
+	w.t.Helper()
+	if w.n != n {
+		w.t.Fatalf("%s the machine woke the pod round walk %d times, want %d", when, w.n, n)
+	}
+}
+
+func TestARefusedTaskStartWakesItsPodRoundAfterItsWaitIsWritten(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	wakes := watchLandedWakes(t, h)
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == c.Token, nil }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	writeError := brokenConnection()
+	h.rt.OnSpawn = func(context.Context) error {
+		h.store.fail("PutClaim", writeError)
+		return roundRefusal(testRoundPod)
+	}
+	if err := h.m.StartTaskProcess(h.ctx, "", nil); !errors.Is(err, writeError) {
+		t.Fatalf("the refused start answered %v, want its claim write's error", err)
+	}
+	wakes.want(0, "after the store failed to write the wait,")
+	written := len(h.store.history())
+	wakes.landed = func() bool { return h.m.View().AwaitsPod != nil && len(h.store.history()) > written }
+	h.handle(Timer{Claim: h.token, Kind: TimerWindowEnd})
+	if writes := len(h.store.history()) - written; writes != 0 {
+		t.Fatalf("the store took %d claim writes while it failed them, want none", writes)
+	}
+	wakes.want(0, "after a later decision whose claim write the store did not take either,")
+
+	h.store.fail("PutClaim", nil)
+	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: podProcess(testRoundPod, 1), Kind: runtime.Alive, At: h.clock.Now()}})
+	wakes.want(1, "after the store took the repaired wait write,")
+	h.rt.OnSpawn = func(context.Context) error { return roundRefusal(testRoundPod) }
+	for range 2 {
+		if err := h.m.StartTaskProcess(h.ctx, "", nil); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+			t.Fatalf("the retried start answered %v, want the runtime's wait for the pod's round", err)
+		}
+		wakes.want(1, "after the store wrote the wait,")
+	}
+}
+
+func TestARoundWriteTheStoreDidNotTakeWakesItsWalkWhenItsRepairLands(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	wakes := watchLandedWakes(t, h)
+	h.store.PutClaim(h.ctx, queuedClaim())
+	h.start(queuedClaim())
+	h.reach(StateIdle)
+	writeError := brokenConnection()
+	for n, step := range []struct {
+		ev     Event
+		landed func() bool
+	}{
+		{PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons},
+			func() bool { return h.store.load(h.token).UpdateRound == testRound }},
+		{PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: testRound, Head: "c0ffee"},
+			func() bool { return h.store.load(h.token).UpdateHead == "c0ffee" }},
+	} {
+		wakes.landed = step.landed
+		h.store.fail("PutClaim", writeError)
+		if err := h.handle(step.ev); !errors.Is(err, writeError) {
+			t.Fatalf("%T answered %v, want its claim write's error", step.ev, err)
+		}
+		wakes.want(n, fmt.Sprintf("after the store failed to write %T,", step.ev))
+		h.store.fail("PutClaim", nil)
+		h.must(Timer{Claim: h.token, Kind: TimerWindowEnd})
+		wakes.want(n+1, fmt.Sprintf("after the repair of the write of %T landed,", step.ev))
+		h.must(Timer{Claim: h.token, Kind: TimerWindowEnd})
+		wakes.want(n+1, fmt.Sprintf("after a later decision that wrote nothing for %T,", step.ev))
+	}
+}
+
+func TestARoundWriteTheStoreDidNotTakeWakesItsWalkWhenARetirementLandsIt(t *testing.T) {
+	t.Parallel()
+	restored := fixture(StateReady)
+	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
+	h := newHarnessOf(t, restored)
+	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
+		t.Fatalf("seed the restored delivery: %v", err)
+	}
+	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
+	wakes := watchLandedWakes(t, h)
+	wakes.landed = func() bool { return h.store.load(h.token).UpdateRound == testRound }
+	h.start(restored)
+
+	writeError := brokenConnection()
+	h.store.fail("PutClaim", writeError)
+	h.store.fail("PutClaimAndDelivery", writeError)
+	if err := h.handle(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons}); !errors.Is(err, writeError) {
+		t.Fatalf("the round's opening answered %v, want its claim write's error", err)
+	}
+	wakes.want(0, "after the store failed to write the round,")
+	h.store.fail("PutClaim", nil)
+	h.store.fail("PutClaimAndDelivery", nil)
+	if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, restored.Generation, 3); err != nil || !retired {
+		t.Fatalf("the retirement of the stopped phase's task = %t, %v; want it retired", retired, err)
+	}
+	wakes.want(1, "after the retirement wrote the claim that holds the round,")
 }
 
 func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T) {
@@ -673,13 +858,15 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	}
 }
 
-func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
+func TestPodUpdateRelaunchesAStalePluginThatOwesATaskAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, contract := range []int{podUpdateContract - 1, podUpdateContract} {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
 			h.m.deps.PluginContract = podUpdateContract + 1
+			h.m.deps.PluginRelaunchable = true
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -806,7 +993,7 @@ func TestPodUpdateAClaimWhoseSessionEndsKeepsItsRoundUntilTheRoundEnds(t *testin
 	}
 }
 
-func TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing(t *testing.T) {
+func TestPodUpdateEndedOnAnExhaustedClaimClearsTheRoundAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
@@ -817,20 +1004,20 @@ func TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing(t *testing.T)
 		h.relaunched()
 	}
 	h.observe(runtime.Gone)
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	h.wantRound(testRound)
 	sent := len(h.prompts())
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
 
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	h.wantPrompts(sent)
 	c := h.wantRound("")
 	if c.UpdateReasons != "" || c.UpdateOpenedAt != nil || c.UpdateTaskedAt != nil {
-		t.Errorf("failed claim after the round ended = %+v, want every update field cleared", c)
+		t.Errorf("exhausted claim after the round ended = %+v, want every update field cleared", c)
 	}
-	if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.State != StateFailed {
-		t.Errorf("stored claim = %+v, want the round cleared and the claim still failed", stored)
+	if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.State != StateExhausted {
+		t.Errorf("stored claim = %+v, want the round cleared and the claim still exhausted", stored)
 	}
 }
 

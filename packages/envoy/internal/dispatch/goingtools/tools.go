@@ -27,7 +27,6 @@ type Route struct {
 	Members      map[string]Member
 	// BodyArguments maps a tool argument to a differently named JSON member.
 	BodyArguments map[string]string
-	UndoRoutes    []string
 }
 
 // Guard is the value that an argument must have to pick a route: GuardTrue, GuardResolved or
@@ -108,8 +107,8 @@ var suggestMembers = map[string]Member{
 
 var retractMembers = func() map[string]Member {
 	members := map[string]Member{"issue": pathNamed, "project": pathNamed}
-	for _, argument := range []string{"carried_from", "check", "commit", "excluded", "failed", "negative_control", "observed", "role", "run",
-		"screenshots", "skipped", "surface", "verdict"} {
+	for _, argument := range []string{"carried_from", "check", "commit", "excluded", "failed", "negative_control", "observed", "ran", "request_id",
+		"role", "run", "screenshots", "skipped", "surface", "verdict"} {
 		members[argument] = Member{Unsent: "a retract records no check: only the record row takes it"}
 	}
 	return members
@@ -121,8 +120,6 @@ type Tool struct {
 	Spec   toolspec.DispatchTool
 	Routes []Route
 	Class  WriteClass
-	Undo   UndoKind
-	Event  string
 }
 
 // Lookup returns a bound tool. A write awaiting a v2 route has a nil route slice.
@@ -155,7 +152,7 @@ func WritesV2() map[string][]Route { return writeRoutesV2 }
 func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	for name, write := range fieldWrites {
 		if !slices.ContainsFunc(write.routes, func(row Route) bool { return len(row.BodyArguments) != 0 }) {
-			table[name] = write.routes
+			table[name] = slices.Concat(write.routes, write.unplanned)
 		}
 	}
 	return table

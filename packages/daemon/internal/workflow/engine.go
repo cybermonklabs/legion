@@ -59,7 +59,7 @@ type Config struct {
 	ExperimentSource     func(uint64) (uint64, error)
 	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	SlotRule             record.SlotRule
-	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
+	ReadTotals           func(ctx context.Context, agents []claim.Token, readBooting bool) (FactReads, FactPendingFinals, FactSkippedReads)
 	FinalWriteStarted    func(record.LaunchKey) bool
 	WorkspaceDir         WorkspaceDir
 }
@@ -189,7 +189,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.MemoryGuardKill:
 		return e.memoryGuardKill(ctx, tx, fact)
 	case intake.ControllerMemoryGuardKill:
-		return e.controllerMemoryGuardKill(ctx, tx, fact)
+		return e.controllerMemoryGuardKill(ctx, fact)
 	case intake.RestartPhase:
 		return e.restartPhase(ctx, tx, fact)
 	case intake.BackwardMove:

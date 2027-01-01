@@ -35,8 +35,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		down func() (string, error)
 	}{
 		{"20261229080223_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
-		{"20261229080225_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) }, RowSecurityIssueSessionsDownSQL},
-		{"20261229080234_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) }, func() (string, error) {
+		{"20261229080225_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(beforeOnePlan(RowSecurityClasses)) }, RowSecurityIssueSessionsDownSQL},
+		{"20261229080234_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(beforeOnePlan(RowSecurityClasses)) }, func() (string, error) {
 			if *updateContentRowSecurity {
 				return rowSecuritySessionTuplesDownSQL(os.DirFS("."))
 			}
@@ -44,6 +44,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}},
 		{"20261229080305_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
 		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
+		{"20261231001709_document_blocks_left_to_fill", RowSecurityLeftToFillSQL, RowSecurityLeftToFillDownSQL},
+		{"20261231060000_one_plan", RowSecurityOnePlanSQL, RowSecurityOnePlanDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -132,7 +134,7 @@ func matchCoverageStamps(t *testing.T) {
 	if !found {
 		t.Fatalf("%s has no coverage stamper", path)
 	}
-	stamp, err := RowSecurityClasses.stampSQL("search_coverage_issues")
+	stamp, err := beforeOnePlan(RowSecurityClasses).stampSQL("search_coverage_issues")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +150,7 @@ func matchIssueListStamps(t *testing.T) {
 	}
 	written, _, _ = strings.Cut(written, "lock table ")
 	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
-		stamp, err := RowSecurityClasses.stampSQL(table)
+		stamp, err := beforeOnePlan(RowSecurityClasses).stampSQL(table)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,8 +170,8 @@ func matchGoingRunStamps(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []struct{ path, stamps string }{
-		{"migrations/20261229180313_going_auto_review.up.sql", up},
-		{"migrations/20261229180313_going_auto_review.down.sql", down},
+		{"migrations/20261231170000_going_auto_review.up.sql", up},
+		{"migrations/20261231170000_going_auto_review.down.sql", down},
 	} {
 		written, _, found := strings.Cut(heldMigration(t, file.path), "create or replace function public."+goingRunRecords[0]+"_row_security_stamp()")
 		if !found {
@@ -178,9 +180,15 @@ func matchGoingRunStamps(t *testing.T) {
 		matchContentMigration(t, file.path, written+file.stamps)
 	}
 	functions := heldMigration(t, "migrations/20261229080210_content_row_security_functions.up.sql")
+	settled := heldMigration(t, "migrations/20261231060000_one_plan.up.sql")
 	for _, name := range goingRunRecords {
-		if put, made := stampFunction(down, name), stampFunction(functions, name); put == "" || put != made {
-			t.Errorf("the down file of 20261229180313 puts back another %s_row_security_stamp than 20261229080210 makes", name)
+		stamp := name + "_row_security_stamp()"
+		put, made := stampFunction(down, name), stampFunction(functions, name)
+		if put == "" || strings.Replace(put, onePlanSettings, "", 1) != made {
+			t.Errorf("the down file of 20261231170000 puts back another %s than 20261229080210 makes", stamp)
+		}
+		if !strings.Contains(put, onePlanSettings) || !strings.Contains(settled, "alter function public."+stamp+onePlanSettings+";") {
+			t.Errorf("the down file of 20261231170000 puts %s back without the settings that 20261231060000_one_plan gives it", stamp)
 		}
 	}
 }
@@ -267,7 +275,7 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 	migrations := shippedMigrations(t)
 	ladder := newDownFileLadder(t, migrations)
 	for index, migration := range migrations {
-		if (migration.Version < 20261229080223 || migration.Version > 20261229080225) && migration.Version != 20261229180313 || migration.DownName == "" {
+		if (migration.Version < 20261229080223 || migration.Version > 20261229080225) && migration.Version != 20261231170000 || migration.DownName == "" {
 			continue
 		}
 		t.Run(fmt.Sprint(migration.Version), func(t *testing.T) {

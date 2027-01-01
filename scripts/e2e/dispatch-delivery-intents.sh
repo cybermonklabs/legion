@@ -2,7 +2,7 @@
 # The live proof that every mention, direct message and broadcast Dispatch commits is delivered
 # exactly once, from the delivery intent its own write committed, however the server dies around
 # it. It runs the real stack in the pod: a NATS server of the run's own
-# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the buckets a listener copies
+# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the operator-managed buckets
 # (internal/testnats/cmd/fixturebuckets), the real Envoy listener built from this checkout
 # (packages/envoy/cmd/listener) rather than the harness's fake one, the dev OIDC issuer that gives
 # Dispatch the identity a listener takes a role-marked send from (lib/dispatch-identity.sh), and
@@ -294,10 +294,9 @@ await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
   fail "natsd logged no client address; see $work/logs/nats.log"
 nats_url=nats://$nats_address
-# No listener creates a bucket it copies: the run provisions its own server with them before the
-# listener starts, which otherwise waits for them and answers /healthz 503 "waiting" meanwhile.
+# Provision the operator-managed buckets so the listener can start serving.
 provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
-note "JetStream on $nats_url, holding the buckets a listener copies"
+note "JetStream on $nats_url, holding the operator-managed buckets"
 pass
 
 begin identity

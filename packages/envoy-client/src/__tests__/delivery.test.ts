@@ -196,6 +196,12 @@ describe("inbound delivery policy", () => {
       "ses_human"
     );
     expect(senderLabel(envelope({ source: "github" }))).toBe("github");
+    expect(
+      senderLabel(envelope({ source: "agent", sender: { session_id: "legion-daemon:INFRA" } }))
+    ).toBe("legion-daemon:INFRA");
+    expect(senderLabel(envelope({ source: "agent", sender: { session_id: "github" } }))).toBe(
+      "agent"
+    );
     expect(senderLabel(envelope({ source: "agent" }))).toBe("agent");
     expect(senderLabel(envelope({ source: "human" }))).toBe("human");
   });
@@ -3906,6 +3912,32 @@ describe("renderInbound non-dispatch envelopes", () => {
 
     expect(rendered.content).toContain("  summary: A comment was created on issue 43.");
     expect(rendered.content).toContain("    body: A comment was created");
+  });
+
+  test.each([
+    ["the daemon that only the sign-in proves", "legion-daemon:INFRA", "legion-daemon:INFRA"],
+    ["the source where the stamp names no daemon", "github", "agent"],
+  ])("a note on a foreign session names %s", (_, stamp, from) => {
+    const foreign = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+    const rendered = renderInbound(
+      JSON.stringify({
+        event_id: "daemon-notice-foreign-session",
+        source: "agent",
+        sender: { session_id: stamp },
+        topic: "notifications.role.reviewer",
+        dedupe_key: "legion-notice:foreign-session",
+        issued_at: Date.parse("2026-09-07T04:41:12Z"),
+        payload_summary: `Ask ${foreign} to confirm the release.`,
+      }),
+      reader
+    );
+
+    expect(decode(rendered.content)).toMatchObject({
+      envoy: {
+        from,
+        note: `body names session ${foreign}; the sender is ${from}`,
+      },
+    });
   });
 
   test("notes a foreign session named only in a payload", () => {

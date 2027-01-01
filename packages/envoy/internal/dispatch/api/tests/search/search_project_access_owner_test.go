@@ -108,7 +108,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 				t.Fatalf("bind the %s historical meaning statement: %v", form.name, err)
 			}
 			(*core.SearchParametersTextForTest(&parameters)) = "nothing any text holds"
-			near := apitest.ReadStatementAnswer(t, ctx, database, meaning, core.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), identity), nil)
+			near := apitest.ReadStatementAnswer(t, ctx, database, meaning, searchMeaningArgumentsAtACut(t, database, cut, parameters, form.ranksFirst, identity), nil)
 			if found := slices.Contains(near.Items, "ask/"+ask); found != reader.want {
 				t.Errorf("%s: %s reads the ask by its meaning at the cut: %t, want %t (items %v)", form.name, reader.name, found, reader.want, near.Items)
 			}

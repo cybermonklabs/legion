@@ -65,19 +65,51 @@ type Filter struct {
 
 // Source reads for the person whose request it is, asks the two models, and shows each step. Read
 // answers a read the catalogue offers, at path with query, as the person, and whether it found what
-// the path names.
+// the path names. People and Projects answer too whether they are every person and every project that
+// the person may see: a restricted member may list only some, and a read of many pages stops at a
+// bound. Starts shows the line of a read as it begins, in the present tense, and the Note that follows
+// ends that line with its own label, in the past tense.
 type Source interface {
 	Issue(ctx context.Context, key string) (Issue, bool, error)
 	Issues(ctx context.Context, filter Filter) (found []Issue, total int, err error)
 	Labels(ctx context.Context, project string) ([]string, error)
 	Closest(ctx context.Context, project, words string) ([]string, error)
 	Text(ctx context.Context, key string) (string, error)
-	People(ctx context.Context) ([]Person, error)
-	Projects(ctx context.Context) ([]string, error)
+	People(ctx context.Context) (people []Person, everyone bool, err error)
+	Projects(ctx context.Context) (projects []string, whole bool, err error)
 	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	Write(ctx context.Context, system, input string) (string, error)
+	Starts(ctx context.Context, label string) error
 	Note(ctx context.Context, label string) error
+}
+
+// reading shows the person the line of a read through notes: running from its start, in the
+// present tense, and ended once read returns, with the label read answers or else with label. The
+// line ends also where read found nothing or failed, as the line of a question's read does. Notes
+// is nil for a fill that shows no steps.
+func reading(ctx context.Context, notes Source, label string, read func() (string, error)) error {
+	if notes == nil {
+		_, err := read()
+		return err
+	}
+	if err := notes.Starts(ctx, label); err != nil {
+		return err
+	}
+	ended, err := read()
+	if noted := notes.Note(ctx, endedLabel(ended, label)); err == nil {
+		err = noted
+	}
+	return err
+}
+
+// endedLabel is the label the line of a read ends with: the one the read answered, or else the one
+// it started with.
+func endedLabel(ended, started string) string {
+	if ended == "" {
+		return started
+	}
+	return ended
 }
 
 // Request is what the person asked, on which page, and what they asked before it in the same
@@ -99,7 +131,6 @@ type Request struct {
 	Selected  []string
 	Selection string
 	Blocks    []string
-	Session   string
 	Person    string
 	Now       time.Time
 	Line      map[string]agentloop.Decision
@@ -240,6 +271,7 @@ type planner struct {
 	named     []string
 	projects  []string
 	people    []Person
+	everyone  bool
 	labels    []string
 	targets   []string
 	children  map[string]bool
@@ -332,10 +364,10 @@ func (p *planner) noteEmpty() error {
 
 func (p *planner) read() error {
 	var err error
-	if p.projects, err = p.source.Projects(p.ctx); err != nil {
+	if p.projects, _, err = p.source.Projects(p.ctx); err != nil {
 		return err
 	}
-	if p.people, err = p.source.People(p.ctx); err != nil {
+	if p.people, p.everyone, err = p.source.People(p.ctx); err != nil {
 		return err
 	}
 	for _, key := range issueKeys(p.request.Words) {
@@ -361,35 +393,43 @@ func (p *planner) read() error {
 		}
 	}
 	p.ticked = make(map[string]*Issue, len(p.request.Selected))
-	for _, key := range p.request.Selected {
-		if issue := p.issues[key]; issue != nil {
-			p.ticked[key] = issue
-		} else if issue, found, err := p.source.Issue(p.ctx, key); err != nil {
-			return err
-		} else if found {
-			p.ticked[key] = &issue
-		} else {
-			p.unseen = append(p.unseen, key)
-			continue
+	if len(p.request.Selected) == 0 {
+		return nil
+	}
+	return reading(p.ctx, p.source, "Read the selected issues", func() (string, error) {
+		for _, key := range p.request.Selected {
+			if issue := p.issues[key]; issue != nil {
+				p.ticked[key] = issue
+			} else if issue, found, err := p.source.Issue(p.ctx, key); err != nil {
+				return "", err
+			} else if found {
+				p.ticked[key] = &issue
+			} else {
+				p.unseen = append(p.unseen, key)
+				continue
+			}
+			p.selected = append(p.selected, key)
 		}
-		p.selected = append(p.selected, key)
-	}
-	if len(p.selected) != 0 {
-		return p.source.Note(p.ctx, "Read "+counted(len(p.selected), "selected issue"))
-	}
-	return nil
+		if len(p.selected) == 0 {
+			return "", nil
+		}
+		return "Read " + counted(len(p.selected), "selected issue"), nil
+	})
 }
 
 func (p *planner) load(key string) (bool, error) {
 	if p.issues[key] != nil {
 		return true, nil
 	}
-	issue, found, err := p.source.Issue(p.ctx, key)
-	if err != nil || !found {
-		return false, err
-	}
-	p.issues[key] = &issue
-	return true, p.source.Note(p.ctx, "Read "+key)
+	found := false
+	err := reading(p.ctx, p.source, "Read "+key, func() (string, error) {
+		issue, held, err := p.source.Issue(p.ctx, key)
+		if err == nil && held {
+			p.issues[key], found = &issue, true
+		}
+		return "", err
+	})
+	return found && err == nil, err
 }
 
 func (p *planner) stated(state map[string]any) map[string]any {

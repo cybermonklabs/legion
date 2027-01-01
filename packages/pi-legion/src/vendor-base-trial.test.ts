@@ -8,6 +8,7 @@ import {
   assignArm,
   createVendorBaseTrial,
   parseTrialConfig,
+  type TrialDependencies,
   type TrialModel,
   type VendorBaseModule,
 } from "./vendor-base-trial";
@@ -202,6 +203,38 @@ describe("createVendorBaseTrial", () => {
     expect(
       (await late.blocks({ blocks: ["base"], model, subagent: false, issueKey })).exposure.status
     ).toBe("inactive");
+  });
+
+  const failing = () => Promise.reject(new Error("not readable now"));
+  const broken = join(dir, "broken.json");
+  test.each<[string, boolean, Partial<TrialDependencies>, string | undefined]>([
+    ["an assignee it cannot read", true, { assigneeOf: failing }, keyIn("vendor")],
+    ["a trial file that is gone", true, { configPath: join(dir, "gone.json") }, keyIn("vendor")],
+    ["a trial file half written", true, { configPath: broken }, keyIn("vendor")],
+    ["a module that does not load", true, { importModule: failing }, keyIn("vendor")],
+    ["a session whose issue is not known", true, {}, undefined],
+    ["another person's issue", false, { assigneeOf: async () => "x@example.com" }, keyIn("vendor")],
+    ["an issue with no assignee", false, { assigneeOf: async () => undefined }, keyIn("vendor")],
+    ["the control arm", false, {}, keyIn("current")],
+    ["an ended trial", false, { now: () => Date.parse("2026-03-01T00:00:00Z") }, keyIn("vendor")],
+    [
+      "a model without a vendor base",
+      false,
+      { importModule: async () => ({ ...vendor, vendorBase: () => undefined }) },
+      keyIn("vendor"),
+    ],
+  ])("gives no blocks for %s, undecided: %p", async (_name, undecided, deps, issueKey) => {
+    writeFileSync(broken, "{");
+    const result = await createVendorBaseTrial({
+      assignees: new Map(),
+      configPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: async () => "person@example.com",
+      importModule: async () => vendor,
+      ...deps,
+    }).blocks({ blocks: ["base"], model, subagent: false, issueKey });
+    expect(result.blocks).toBeUndefined();
+    expect(result.undecided).toBe(undecided);
   });
 
   test("without a trial file the trial is off", () => {

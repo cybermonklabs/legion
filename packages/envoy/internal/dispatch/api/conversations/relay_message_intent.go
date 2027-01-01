@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,19 +56,20 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var deleted, connectedOnly bool
+	var deleted, connectedOnly, anyPrivate bool
 	var heldUntil *time.Time
 	attempt, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
 		select `+core.MessageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
-		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`
+		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
+		       `+access.AnyPrivateProjectSQL+`
 		from message_deliveries d
 		where d.message_id = $1 and d.attempt = $2
 		for update
-	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil)
+	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
+		return relayAttemptState{missing: true}, nil
 	}
 	if err != nil {
 		return relayAttemptState{}, err
@@ -101,7 +103,7 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
-		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery),
+		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate,
 	}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
@@ -140,6 +142,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
+	pending.anyPrivate = state.anyPrivate
 	m.Message, m.pending = pending.message, pending
 	var directSend *listenerwire.DirectSend
 	if !state.connectedOnly && m.Message.IssueKey == nil && m.Message.BroadcastID == nil &&
@@ -154,6 +157,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
 		directSend: directSend, checked: strings.HasPrefix(m.Intent.DedupeID, core.TaskFixFindingIntentPrefix),
+		anyPrivate: state.anyPrivate,
 	}, nil, nil
 }
 
@@ -172,7 +176,7 @@ func (m *MessageRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 		return errStaleFixFinding
 	}
 	var assigned bool
-	err := pgx.BeginTxFunc(ctx, m.S.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := m.S.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *m.Message.IssueKey)
 		if err != nil || !workflow.Open {
 			return err
@@ -273,13 +277,16 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	return m.settled(row), err
 }
 
-func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx, claim AttemptClaim) (settledAttempt, bool, error) {
+func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, bool, error) {
+	if err := lockMessageAttemptTx(ctx, tx, m.Intent.PostID, m.Intent.Attempt); err != nil {
+		return settledAttempt{}, false, err
+	}
 	var mine bool
 	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
-		select `+core.MessageDeliveryColumns+`, claimed_at is not distinct from $3
+		select `+core.MessageDeliveryColumns+`, `+pendingIntentHoldsClaim("message_deliveries", "$3")+`
 		from message_deliveries
 		where message_id = $1 and attempt = $2
-	`, m.Intent.PostID, claim.attempt, claim.claimedAt), &mine)
+	`, m.Intent.PostID, m.Intent.Attempt, m.Intent.ID), &mine)
 	return m.settled(row), mine, err
 }
 

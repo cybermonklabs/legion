@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,18 +21,18 @@ type goingCarried struct {
 	from     []int
 }
 
-func goingCarryOf(ctx context.Context, q store.Queryer, continues *string, words, login string) (*goingCarried, error) {
+func goingCarryOf(ctx context.Context, q store.Queryer, continues *string, words string, caller model.Actor) (*goingCarried, error) {
 	if continues == nil {
 		return nil, nil
 	}
-	earlier, err := goingrun.Read(ctx, q, *continues, login)
+	earlier, err := goingrun.Read(ctx, q, *continues, caller)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
 	case err != nil || !goingrun.Ended(earlier.State) || earlier.Words != words:
 		return nil, err
 	}
-	plan, err := goingplan.PlanOf(ctx, q, earlier.ID, login)
+	plan, err := goingplan.PlanOf(ctx, q, earlier.ID, model.CanonicalLogin(caller.ID))
 	if err != nil || plan == nil {
 		return nil, err
 	}

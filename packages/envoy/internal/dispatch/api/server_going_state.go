@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 func registerGoingRunEvents(s *server, deps core.Deps) {
@@ -17,17 +18,15 @@ func registerGoingRunEvents(s *server, deps core.Deps) {
 }
 
 func registerGoingState(s *server, routes []core.ApiRoute) {
-	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
-		going, err := buildGoingCatalogue(routes, version)
-		if err != nil {
-			panic("api.Register: the route table holds a row the going catalogue cannot hold: " + err.Error())
-		}
-		if version == core.ApiV2 {
-			s.GoingV2 = going
-		} else {
-			s.Going = going
-		}
+	going, err := buildGoingCatalogue(routes)
+	if err != nil {
+		panic("api.Register: the route table holds a row the going catalogue cannot hold: " + err.Error())
 	}
+	s.GoingV2 = going
+}
+
+func buildGoingCatalogue(routes []core.ApiRoute) (core.GoingCatalogue, error) {
+	return apigoing.BuildGoingCatalogueWith(routes, goingtools.WritesV2())
 }
 
 type goingAPITable struct {

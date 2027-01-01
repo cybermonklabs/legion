@@ -1294,7 +1294,7 @@ func eventUpdates(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	ctx := context.Background()
 	func() {
-		for _, conn := range database.Pool.AcquireAllIdle(ctx) {
+		for _, conn := range storetest.IdleConnections(t, ctx, database.Pool) {
 			defer conn.Release()
 			// Force a flush when this statement's transaction ends.
 			if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
@@ -1587,21 +1587,25 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	seedIssue(t, database, "T-1", nil)
 	// Postgres takes several statements in one round trip only over the simple protocol, so the
 	// backlog's size goes into the SQL pgx writes rather than into a bound parameter.
+	seed, err := store.WithLiterals(`
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'O-' || n, 'TT', 100 + n, 'Waiting', '{"kind":"user","id":"alice"}', 'W'
+		from generate_series(1, 50) as n;
+		insert into events (issue_key, seq, type, actor, payload, notify, attempt_count, next_attempt_at)
+		select 'O-' || (n % 50 + 1), n, 'message.created', '{"kind":"user","id":"alice"}', '{"body":"backed off"}', true,
+		       1, now() + interval '1 hour'
+		from generate_series(1, $1) as n;
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'T-1', 100000 + n, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
+		       '{"session_id":"gone","pending":true}', true
+		from generate_series(1, $1) as n;
+	`, backlog)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seeding := testwait.Context(t)
 	if err := storetest.WithoutStatementTimeout(seeding, database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(seeding, `
-			insert into issues (key, project_key, number, title, created_by, rank)
-			select 'O-' || n, 'TT', 100 + n, 'Waiting', '{"kind":"user","id":"alice"}', 'W'
-			from generate_series(1, 50) as n;
-			insert into events (issue_key, seq, type, actor, payload, notify, attempt_count, next_attempt_at)
-			select 'O-' || (n % 50 + 1), n, 'message.created', '{"kind":"user","id":"alice"}', '{"body":"backed off"}', true,
-			       1, now() + interval '1 hour'
-			from generate_series(1, $1) as n;
-			insert into events (issue_key, seq, type, actor, payload, notify)
-			select 'T-1', 100000 + n, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
-			       '{"session_id":"gone","pending":true}', true
-			from generate_series(1, $1) as n;
-		`, pgx.QueryExecModeSimpleProtocol, backlog)
+		_, err := tx.Exec(seeding, seed)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the backed-off events and the pending commands: %v", err)
@@ -1874,7 +1878,7 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 		t.Fatalf("the former holder's record counted %v events published, want the 1 it closed", got)
 	}
 	laterRegistry, later := publishedCounter()
-	if _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: later}, []outcome{{id: done.ID, state: published}}, newHolder, graphWrite{}); err != nil {
+	if _, _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: later}, []outcome{{id: done.ID, state: published}}, newHolder, graphWrite{}); err != nil {
 		t.Fatalf("the new holder's record of the published event: %v", err)
 	}
 	if got := publishedTotal(t, laterRegistry); got != 0 {

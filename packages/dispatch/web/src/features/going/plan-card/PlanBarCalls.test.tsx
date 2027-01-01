@@ -198,7 +198,24 @@ const issueMessageCall = callRow(
   ],
   {
     issue: "DEMO-15",
+    leaves: "sent",
     says: "Post a message on: issue DEMO-15; message Rebase first.",
+    undoable: false,
+  }
+);
+
+const threadPostCall = callRow(
+  3,
+  "POST",
+  "/api/v2/issues/DEMO-15/messages",
+  [
+    { editable: false, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-15" },
+    { editable: true, in: "body", label: "message", name: "body", type: "string", value: "Noted." },
+  ],
+  {
+    issue: "DEMO-15",
+    leaves: "sent",
+    says: "Post a message on: issue DEMO-15; message Noted.",
     undoable: false,
   }
 );
@@ -212,23 +229,24 @@ const newDocumentCall = callRow(
     { editable: true, in: "body", name: "name", type: "string", value: "runbook.md" },
     { editable: true, in: "body", name: "content", type: "string", value: "# Runbook" },
   ],
-  { says: "Upload a document to: project DEMO; name runbook.md", stays: true, undoable: false }
+  { leaves: "stays", says: "Upload a document to: project DEMO; name runbook.md", undoable: false }
 );
 
-const lasting = [answerCall, issueMessageCall, newDocumentCall];
+const lasting = [answerCall, issueMessageCall, newDocumentCall, threadPostCall];
 
 function lastingChip(row: number): string | null | undefined {
   return planRowElement(row).querySelector("[data-plan-lasting]")?.textContent;
 }
 
-test("a row with no Undo says before approval what stays: a delivery once sent, a new document after Undo", async () => {
+test("a row with no Undo says before approval what stays: a message once sent, a new document after Undo", async () => {
   const bar = openBar();
   try {
     await planSeen(bar, changePlan(lasting));
-    expect([0, 1, 2].map(lastingChip)).toEqual([
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual([
       "Cannot be undone",
       "Cannot be undone once sent",
       "Stays after Undo",
+      "Cannot be undone once sent",
     ]);
   } finally {
     bar.restore();
@@ -249,13 +267,20 @@ test("after Undo a row with no Undo names what it kept in the words it gave befo
         kept(0, "text", "its route has no Undo"),
         kept(1, "body", "sent, not undone: its route has no Undo"),
         kept(2, "content", "made, not undone: its route has no Undo"),
+        kept(3, "body", "sent, not undone: its route has no Undo"),
       ],
       run: "run-1",
     };
   });
   try {
     await startRun(bar);
-    const done = lasting.map((row) => ({ ...row, state: "done" as const }));
+    const outcome = (kind: "sent" | "posted") => [{ count: 1, outcome: kind }];
+    const done = lasting.map((row) => ({
+      ...row,
+      state: "done" as const,
+      ...(row === issueMessageCall ? { delivered: outcome("sent") } : {}),
+      ...(row === threadPostCall ? { delivered: outcome("posted") } : {}),
+    }));
     bar.runs.set("run-1", {
       ...runOf(bar, "run-1"),
       plan: changePlan(done, { state: "done" }),
@@ -263,36 +288,50 @@ test("after Undo a row with no Undo names what it kept in the words it gave befo
       undoable: true,
     });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
-    expect([0, 1, 2].map(lastingChip)).toEqual([
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual([
       "Cannot be undone",
       "Sent, not undone",
       "Stays after Undo",
+      "Posted, not undone",
     ]);
     await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
     await flush();
-    expect([0, 1, 2].map(lastingChip)).toEqual([
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual([
       "Not undone",
       "Sent, not undone",
       "Stays after Undo",
+      "Posted, not undone",
     ]);
   } finally {
     bar.restore();
   }
 });
 
-test("a done message row says what became of its delivery, and says it again after Undo", async () => {
+test("a done message row says what the server says became of its delivery, and says it again after Undo", async () => {
   const bar = openBar();
-  const states = ["sent", "queued", "pending", "failed"] as const;
-  const sent = states.map((delivery_state, row) => ({
-    ...issueMessageCall,
-    delivery_state,
+  type Outcome = "sent" | "queued" | "pending" | "failed" | "unknown" | "posted";
+  const one = (outcome: Outcome, count = 1) => ({ count, outcome });
+  const said: readonly (readonly ReturnType<typeof one>[] | undefined)[] = [
+    [one("sent")],
+    [one("queued")],
+    [one("pending")],
+    [one("failed")],
+    [one("unknown")],
+    [one("posted")],
+    undefined,
+    [one("sent", 3), one("failed")],
+    [one("sent", 2), one("queued"), one("unknown")],
+  ];
+  const sent = said.map((delivered, row) => ({
+    ...(row < 7 ? issueMessageCall : broadcastCall),
+    ...(delivered === undefined ? {} : { delivered: [...delivered] }),
     row,
     state: "done" as const,
   }));
   bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
     return {
-      lines: states.map((_, row) => ({
+      lines: said.map((_, row) => ({
         fields: [{ field: "body", message: "sent, not undone: its route has no Undo", ok: false }],
         plan: 1,
         row,
@@ -300,7 +339,17 @@ test("a done message row says what became of its delivery, and says it again aft
       run: "run-1",
     };
   });
-  const words = ["Sent, not undone", "Queued, not undone", "Sending, not undone", "Not delivered"];
+  const words = [
+    "Sent, not undone",
+    "Queued, not undone",
+    "Sending, not undone",
+    "Not delivered",
+    "Delivery not known",
+    "Posted, not undone",
+    "Delivery not known",
+    "Sent to 3, not delivered to 1",
+    "Sent to 2, queued to 1, delivery not known for 1",
+  ];
   try {
     await startRun(bar);
     bar.runs.set("run-1", {
@@ -310,10 +359,10 @@ test("a done message row says what became of its delivery, and says it again aft
       undoable: true,
     });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
-    expect([0, 1, 2, 3].map(lastingChip)).toEqual(words);
+    expect(said.map((_, row) => lastingChip(row))).toEqual(words);
     await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
     await flush();
-    expect([0, 1, 2, 3].map(lastingChip)).toEqual(words);
+    expect(said.map((_, row) => lastingChip(row))).toEqual(words);
   } finally {
     bar.restore();
   }

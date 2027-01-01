@@ -1,0 +1,15 @@
+# nats-session-path-member-new-kind-is-tried-again: a trade is told to try again where Dispatch answers a kind that this broker does not know, or none, which no later try can change.
+# package: ./internal/cipher/oauth/
+# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/no-kind
+# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/new-kind
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -44,8 +44,6 @@
+ 		return string(member), nil
+ 	case errors.Is(err, dispatchread.ErrBrokerRefused):
+ 		return "", refusedByDispatch(err)
+-	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
+-		return "", unknownMemberKind(err)
+ 	default:
+ 		return "", unreadKind(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
+ 	}

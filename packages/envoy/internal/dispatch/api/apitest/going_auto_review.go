@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +17,7 @@ import (
 type AutoReviewJudge struct {
 	Mu       sync.Mutex
 	Asked    []string
+	Stated   []json.RawMessage
 	Answers  map[string]string
 	Listener *AutoReviewListener
 }
@@ -42,6 +44,12 @@ func (j *AutoReviewJudge) Questions() []string {
 	j.Mu.Lock()
 	defer j.Mu.Unlock()
 	return slices.Sorted(slices.Values(j.Asked))
+}
+
+func (j *AutoReviewJudge) States() []json.RawMessage {
+	j.Mu.Lock()
+	defer j.Mu.Unlock()
+	return slices.Clone(j.Stated)
 }
 
 type AutoReviewed struct {

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -141,7 +142,7 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	person, ok := s.ActingPersonWithCredential(w, r)
+	asker, ok := s.ActingPersonWithCredential(w, r)
 	if !ok {
 		return
 	}
@@ -160,9 +161,6 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chip, err := goingContextFrom(input.Context)
-	if err == nil {
-		err = s.HideLostPlaces(r.Context(), person, &chip)
-	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -197,7 +195,7 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.GoingInput, "line must be ask, do, file or empty")
 		return
 	}
-	run := goingrun.NewRun{ID: uuid.NewString(), Login: grant.Login, Words: words, Context: chip,
+	run := goingrun.NewRun{ID: uuid.NewString(), Asker: asker, Words: words, Context: chip,
 		Kind: input.Kind, Level: level, Mode: mode, Line: input.Line, Origin: searchorigin.ForAnswerRun(r)}
 	if continues := strings.TrimSpace(input.Continues); continues != "" {
 		id, err := uuid.Parse(continues)
@@ -224,23 +222,28 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if again != "" {
-		made, err := goingrun.Read(ctx, tx, again, grant.Login)
-		if err != nil {
+		made, err := goingrun.Read(ctx, tx, again, asker)
+		if err == nil {
+			err = tx.Commit(ctx)
+			if err == nil {
+				core.WriteJSON(w, http.StatusOK, made)
+				return
+			}
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := tx.Commit(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, made)
-		return
 	}
 	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.Kind, Login: grant.Login,
 		Generation: grant.Generation, Expires: grant.Expires, Token: grant.Token})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
+	case errors.Is(err, goingrun.ErrProjectUnseen):
+		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
+	case errors.Is(err, goingrun.ErrIssueUnseen):
+		s.WriteHandlerError(w, r, core.IssueNotFoundV2(chip.Issue))
 	case errors.Is(err, goingrun.ErrQueueFull):
 		core.WriteError(w, r, apicode.GoingRunQueueFull, "too many runs are queued; wait for one to start or stop one")
 	case errors.Is(err, goingrun.ErrNotLatest):
@@ -259,8 +262,10 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const goingRunMissingWords = "run not found"
+
 func writeGoingRunNotFound(w http.ResponseWriter, r *http.Request) {
-	core.WriteError(w, r, apicode.GoingRunNotFound, "run not found")
+	core.WriteError(w, r, apicode.GoingRunNotFound, goingRunMissingWords)
 }
 
 func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, model.Actor, bool) {
@@ -293,6 +298,9 @@ func (s *Server) getGoingRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
 	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
+		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+		reader.Text(&answer.WordsTree, answer.Words)
+		reader.Resolve()
 		core.WriteJSON(w, http.StatusOK, answer)
 	}
 }
@@ -315,7 +323,7 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, model.CanonicalLogin(caller.ID), reason); err != nil {
+	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, reason); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -336,6 +344,9 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 	if !ok {
 		return false
 	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader.Text(&answer.WordsTree, answer.Words)
+	reader.Resolve()
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -353,9 +364,9 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 	return false
 }
 
-func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id, login string) (goingrun.Run, bool) {
+func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingrun.Run, bool) {
 	stop := core.AuthTimeOf(r.Context()).Span()
-	run, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, login)
+	run, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, caller)
 	stop()
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -366,17 +377,42 @@ func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id, 
 	return run, err == nil
 }
 
+// RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it. The
+// read resolves what the caller sees itself, and leaves out nothing while every project is public.
+func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
+	missing := core.Errorf(apicode.GoingRunNotFound, "%s", goingRunMissingWords)
+	var started goingrun.Run
+	if json.Unmarshal(stored, &started) != nil || uuid.Validate(started.ID) != nil {
+		return missing
+	}
+	ctx := r.Context()
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if !admitted {
+		return core.ErrNoAdmittedCaller
+	}
+	person, err := core.ActingPersonOf(ctx, s.Database(), caller, "")
+	if err != nil {
+		return err
+	}
+	person.Credential = caller.Credential
+	defer core.AuthTimeOf(ctx).Span()()
+	if _, err := goingrun.Read(ctx, s.Deps.Store.Pool, started.ID, person); errors.Is(err, pgx.ErrNoRows) {
+		return missing
+	} else {
+		return err
+	}
+}
+
 func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
 	}
-	login := model.CanonicalLogin(caller.ID)
-	run, ok := s.requireOwnGoingRun(w, r, id, login)
+	run, ok := s.requireOwnGoingRun(w, r, id, caller)
 	if !ok {
 		return
 	}
-	release, refusal := s.GoingReaders.Admit(id, login)
+	release, refusal := s.GoingReaders.Admit(id, model.CanonicalLogin(caller.ID))
 	if refusal != "" {
 		core.WriteError(w, r, apicode.GoingRunReadersFull, refusal)
 		return
@@ -404,12 +440,12 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	pass := func() bool {
 		woken, done := s.GoingRunEvents.Wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, login, after)
+		state, frames, everyRow, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, caller, after)
 		if err != nil {
 			return false
 		}
 		if len(frames) > 0 {
-			readable, lost, err := s.readableGoingFrames(r, caller, run, frames)
+			readable, lost, err := s.readableGoingFrames(r, caller, run, frames, !everyRow)
 			if err != nil {
 				return false
 			}
@@ -465,52 +501,57 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) readableGoingFrames(r *http.Request, admitted model.Actor, run goingrun.Run, frames []goingrun.Frame) ([]goingrun.Frame, bool, error) {
+func (s *Server) readableGoingFrames(r *http.Request, admitted model.Actor, run goingrun.Run, frames []goingrun.Frame, hiding bool) ([]goingrun.Frame, bool, error) {
 	caller, err := s.goingStreamCaller(r, admitted)
 	if err != nil {
 		return nil, false, err
 	}
-	return s.goingFramesFor(r.Context(), caller, run, frames)
+	return s.goingFramesFor(r.Context(), caller, run, frames, hiding)
 }
 
-func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goingrun.Run, frames []goingrun.Frame) ([]goingrun.Frame, bool, error) {
-	sights, err := s.ListedRunSights(ctx, caller, []string{run.ID})
-	if err != nil {
-		return nil, false, err
-	}
-	sight := sights[run.ID]
-	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
-	if err != nil {
-		return nil, false, err
-	}
-	reader.Run = run.ID
-	unread := false
-	if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
-		if unread, err = reader.InputsHidden(ctx, run.ID); err != nil {
-			return nil, false, err
-		}
-	}
+func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goingrun.Run, frames []goingrun.Frame, hiding bool) ([]goingrun.Frame, bool, error) {
 	texts := make([]core.GoingSaid, len(frames))
 	for at := range frames {
 		if frames[at].Name == goingEndFrame {
+			var err error
 			if frames[at], err = goingKnownEnd(frames[at]); err != nil {
 				return nil, false, err
 			}
 		}
-		if texts[at], err = core.GoingFrameWords(frames[at].Data); err != nil {
-			return nil, false, err
-		}
 	}
-	hides, err := reader.SaidHidden(ctx, run.Words, texts)
+	hides := make([]bool, len(frames))
+	unread := false
+	sights, err := s.ListedRunSights(ctx, caller, []string{run.ID})
 	if err != nil {
 		return nil, false, err
+	}
+	hidden := sights[run.ID].Hidden
+	if hiding {
+		reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
+		if err != nil {
+			return nil, false, err
+		}
+		reader.Run = run.ID
+		if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
+			if unread, err = reader.InputsHidden(ctx, run.ID); err != nil {
+				return nil, false, err
+			}
+		}
+		for at := range frames {
+			if texts[at], err = core.GoingFrameWords(frames[at].Data); err != nil {
+				return nil, false, err
+			}
+		}
+		if hides, err = reader.SaidHidden(ctx, run.Words, texts); err != nil {
+			return nil, false, err
+		}
 	}
 	readable := make([]goingrun.Frame, 0, len(frames))
 	for at, frame := range frames {
 		if !goingrun.KnownFrame(frame.Name) || (unread && goingrun.WorkerFrame(frame.Name)) {
 			continue
 		}
-		if hides[at] || sight.Hidden && frame.WordsThroughout() {
+		if hides[at] || hidden && frame.WordsThroughout() {
 			left, some, err := frame.Withheld()
 			if err != nil {
 				return nil, false, err
@@ -522,7 +563,7 @@ func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goi
 		}
 		readable = append(readable, frame)
 	}
-	return readable, sight.Hidden, nil
+	return readable, hidden, nil
 }
 
 func goingKnownEnd(frame goingrun.Frame) (goingrun.Frame, error) {

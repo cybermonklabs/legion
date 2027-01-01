@@ -10,11 +10,11 @@ import {
   sessionServiceReplyPrefix,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { MemoryHub } from "../../test/native/memory-nats";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
+import { MemoryHub } from "../../test/native/memory-nats";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
+import { MailLink } from "../native/mail-link";
 import type { RoleRequest } from "../native/role";
-import { RoleLink } from "../native/role-link";
 
 const PRESENCE: EnvoyPresence = {
   protocol: 1,
@@ -65,7 +65,7 @@ function rig() {
   const context = tokenAnswerContextId(rights, SESSION);
   const warnings: string[] = [];
   const written: (readonly string[])[] = [];
-  const link = new RoleLink({
+  const link = new MailLink({
     connection,
     rights,
     session: SESSION,
@@ -131,7 +131,7 @@ test("rule 1: unreadable answers are ignored and the next valid reply is accepte
 
 test("P15: unfit identity reports asynchronously and publishes no heartbeat", async () => {
   const r = rig();
-  const link = new RoleLink({
+  const link = new MailLink({
     connection: r.connection,
     rights: r.rights,
     session: SESSION,

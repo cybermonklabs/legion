@@ -6,7 +6,7 @@ import {
   QueryClientProvider,
   useInfiniteQuery,
 } from "@tanstack/react-query";
-import { act, render, renderHook } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { afterFrameAndTasks } from "../__tests__/frames";
@@ -74,6 +74,43 @@ function layOutRows(height: number): void {
   });
 }
 
+function reportHeights(): (height: number) => void {
+  const observed = new Map<Element, ResizeObserverCallback>();
+  const original = window.ResizeObserver;
+  window.ResizeObserver = class implements ResizeObserver {
+    readonly #callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) {
+      this.#callback = callback;
+    }
+    disconnect(): void {
+      for (const [row, callback] of observed) if (callback === this.#callback) observed.delete(row);
+    }
+    observe(row: Element): void {
+      observed.set(row, this.#callback);
+    }
+    unobserve(row: Element): void {
+      observed.delete(row);
+    }
+  };
+  restores.push(() => {
+    window.ResizeObserver = original;
+  });
+  return (height) =>
+    act(() => {
+      for (const [target, callback] of [...observed]) {
+        const size = [{ blockSize: height, inlineSize: 100 }];
+        const entry = {
+          borderBoxSize: size,
+          contentBoxSize: size,
+          contentRect: new DOMRect(0, 0, 100, height),
+          devicePixelContentBoxSize: size,
+          target,
+        };
+        callback([entry], new ResizeObserver(() => undefined));
+      }
+    });
+}
+
 function Row({ name }: { name: string }): ReactNode {
   return <li {...useWindowRow()}>{name}</li>;
 }
@@ -123,6 +160,43 @@ test("RowWindow requests no page while its rows have no layout", async () => {
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(load, "a list with no layout requested a page").toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow keeps its window and the height of its rows while they have no layout", async () => {
+  layOutRows(2 * ROW_PX);
+  const report = reportHeights();
+  const view = render(<List after={fixed("c1", "idle", () => undefined)} rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    const list = screen.getByRole("list", { name: "Rows" });
+    const drawn = () => ({
+      below: list.style.paddingBottom,
+      rows: [...list.children].map((row) => row.textContent),
+    });
+    const shown = drawn();
+    expect(shown.rows.length).toBeLessThan(200);
+    report(0);
+    await afterFrameAndTasks();
+    expect(drawn()).toEqual(shown);
+    report(3 * ROW_PX);
+    await afterFrameAndTasks();
+    expect(drawn()).not.toEqual(shown);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row that RowWindow first mounts without layout counts at its estimate", async () => {
+  layOutRows(0);
+  const view = render(<List after={fixed("c1", "idle", () => undefined)} rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    const list = screen.getByRole("list", { name: "Rows" });
+    expect(list.children.length).toBeLessThan(200);
+    expect(Number.parseFloat(list.style.paddingBottom)).toBe((200 - list.children.length) * ROW_PX);
   } finally {
     view.unmount();
   }

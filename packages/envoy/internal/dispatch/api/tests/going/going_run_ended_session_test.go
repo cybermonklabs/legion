@@ -41,6 +41,7 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 				values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array($2::text))), now(), now() + interval '1 minute')
 				on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 					sent_at = excluded.sent_at, expires_at = excluded.expires_at`, session, tc.project)
+			apitest.SeedExec(t, w.Db, "pair the session with its project", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, tc.project)
 			var listener *core.AgentListener
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(_ *goingagent.Agent, a *core.AgentListener) { listener = a })
 			reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -74,16 +75,15 @@ func TestATokenHearsNoRunWithoutSourcesThatNamesAProjectItDoesNotRead(t *testing
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	c := w.Converse(t, w.Alice)
-	c.Ask(t, "what is the harbour code", "VAULT-1 says the harbour code is "+apitest.HarbourCode+".", &apitest.ScriptedDecisions{})
-	if _, err := w.Db.Pool.Exec(t.Context(), `update going_run_steps set body = body - 'made_from' where run_id = $1::uuid`, c.Last); err != nil {
-		t.Fatal(err)
+	token := w.TokenFor(t, apitest.CommandWitnessProject)
+	run := testserver.StartBarRun(t, token, apiMoveGoing.GoingRunInputForTest{Words: "what is the harbour code", Line: "ask"})
+	w.Tell(t, apitest.CommandBarRuns+"/"+run, replyFrame(t, "VAULT-1 says the harbour code is "+apitest.HarbourCode+"."))
+	w.Stop(t, apitest.CommandBarRuns+"/"+run)
+	if says := barRunSays(t, w.Alice, run); !strings.Contains(says, apitest.HarbourCode) {
+		t.Fatalf("alice reads VAULT at her sign-in, and her token's run says:\n%s\nwant its answer", says)
 	}
-	if says := barRunSays(t, w.Alice, c.Last); !strings.Contains(says, apitest.HarbourCode) {
-		t.Fatalf("alice reads VAULT, and her run says:\n%s\nwant its answer", says)
-	}
-	if says := barRunSays(t, w.TokenFor(t, apitest.CommandWitnessProject), c.Last); strings.Contains(says, apitest.HarbourCode) {
-		t.Errorf("a token of %s alone hears a run that names VAULT-1:\n%s", apitest.CommandWitnessProject, says)
+	if says := barRunSays(t, token, run); strings.Contains(says, apitest.HarbourCode) {
+		t.Errorf("the token of %s alone that asked the run hears it name VAULT-1:\n%s", apitest.CommandWitnessProject, says)
 	}
 }
 
@@ -281,6 +281,11 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 		}, func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) string {
 			return read(t, w, "/api/v2/artifacts/"+ferry.artifact+"?include=text")
 		}},
+		{"a rename", func(t *testing.T, _ testserver.CommandWitness, ferry ferryDocument) agentwire.PlanChange {
+			return apitest.E4Rename(t, ferry.key, secret)
+		}, func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) string {
+			return read(t, w, "/api/v2/issues/"+ferry.key)
+		}},
 	} {
 		for _, loss := range []string{"", "before the call", "inside the write"} {
 			loses := loss != ""
@@ -311,6 +316,9 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 					t.Fatalf("claim the approved run: %+v, %v", claim.Run, refusal)
 				}
 				claimed, row := claim.Run, claim.Run.Rows[0]
+				logged, logger := apitest.ServerLog()
+				api.ServerDepsForTest(w.Server).Logger = logger
+				written := w.RecordWrites()
 				if loss == "inside the write" {
 					writes := testserver.GoingWritesOf(w.Server)
 					canonical, left, leaving := writes.Handler(), new(atomic.Bool), http.NewServeMux()
@@ -337,6 +345,12 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				}
 				if got := w.ReadPlan(t, path).Rows[0]; got.State != want {
 					t.Errorf("the row is %s with the reason %q (the call answered %v), want %s", got.State, got.Reason, refusal, want)
+				}
+				if loss == "inside the write" {
+					requireNoHandlerFailure(t, "after alice lost VAULT inside the write", logged)
+					if !slices.Equal(written(), []string{planChanged}) {
+						t.Errorf("after alice lost VAULT inside the write, the write answered %v, want %s", written(), planChanged)
+					}
 				}
 				for name, part := range map[string]string{"the run": "", "the plan": "/plan"} {
 					said := read(t, w, path+part)

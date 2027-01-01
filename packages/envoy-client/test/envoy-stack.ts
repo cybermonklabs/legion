@@ -92,7 +92,9 @@ function natsServerStamp(module: string): string[] {
   const helper = path.join(module, "scripts", "nats-server-stamp.sh");
   const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) {
-    throw new Error(`cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`);
+    throw new Error(
+      `cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`
+    );
   }
   return result.stdout.toString().trim().split("\n");
 }
@@ -110,11 +112,14 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   let failure: unknown;
   try {
     for (const { flags, packages } of builds) {
-      await goOutput(["build", "-tags", "testhooks", ...flags, "-o", `${build.bin}${path.sep}`, ...packages], {
-        cwd: module,
-        ...(build.env === undefined ? {} : { env: build.env }),
-        ...(build.signal === undefined ? {} : { signal: build.signal }),
-      });
+      await goOutput(
+        ["build", "-tags", "testhooks", ...flags, "-o", `${build.bin}${path.sep}`, ...packages],
+        {
+          cwd: module,
+          ...(build.env === undefined ? {} : { env: build.env }),
+          ...(build.signal === undefined ? {} : { signal: build.signal }),
+        }
+      );
     }
   } catch (error) {
     failure = error;

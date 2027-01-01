@@ -145,14 +145,14 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, store.TextTreePartitionLockKey); err != nil {
 		t.Fatalf("hold the partition key: %v", err)
 	}
-	const held = 1500 * time.Millisecond
-
-	result := startBootEnsure(database, version)
-	testwait.Span(t, held, "the boot's refused tries of the partition key leave no state to wait on; the span shows it neither repairs nor gives up while another session holds the key")
-	select {
-	case early := <-result:
-		t.Fatalf("the boot's ensure returned %v after %s, while another session held the partition key", early.err, early.took)
-	default:
+	tries := &storetest.StatementArgsRecorder{}
+	result := startBootEnsure(storetest.TracedStore(t, database, tries), version)
+	testwait.UntilBeforeAnswer(t, "the boot to try the held partition key a third time, after two refusals", "the boot's ensure", result, func() (int, bool) {
+		tried := len(tries.Matching("pg_try_advisory_lock"))
+		return tried, tried >= 3
+	})
+	if textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has an attached partition of version %d while another session holds the partition key", version)
 	}
 	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, store.TextTreePartitionLockKey); err != nil {
 		t.Errorf("let go of the partition key: %v", err)

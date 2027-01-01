@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // p0GrantClause is the clause every p0 refusal ends with, after the browser way to proceed that
@@ -182,7 +183,7 @@ func (move priorityMove) makesP0() bool {
 // parent it names, which every write of a priority or a parent in them takes, and before any owner
 // lock, so the priorities and the parents it reads stand until the write commits, and a write that moves nothing under key locks no issue there;
 // refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
-func readPriorityMove(ctx context.Context, q Queryer, key string, write p0Write) (priorityMove, error) {
+func readPriorityMove(ctx context.Context, q store.Queryer, key string, write p0Write) (priorityMove, error) {
 	standing, found, err := readIssuePriorityStanding(ctx, q, key)
 	if err != nil || !found {
 		return priorityMove{}, err
@@ -247,7 +248,7 @@ var issuePriorityStandingQuery = `
 // key that no issue holds. It takes no lock: a check under a write's locks reads what those locks
 // hold still, and a check before them (refuseP0BeforeSettlement, the create's first check) only
 // spares work that the check under the locks would refuse.
-func readIssuePriorityStanding(ctx context.Context, q Queryer, key string) (issuePriorityStanding, bool, error) {
+func readIssuePriorityStanding(ctx context.Context, q store.Queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
 	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
 		&standing.own, &standing.parent, &standing.resolved, &standing.from,
@@ -391,7 +392,7 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q Queryer, writer IssueWr
 	if err != nil || !found {
 		return "", err
 	}
-	if writer.CallerProject != "" && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), standing.project, standing.private) {
+	if writer.CallerProject.Tied() && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), standing.project, standing.private) {
 		return "", nil
 	}
 	if !isPriorityZero(standing.resolved) {

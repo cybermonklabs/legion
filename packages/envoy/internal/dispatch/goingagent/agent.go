@@ -6,6 +6,7 @@ package goingagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
 	"runtime/metrics"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -100,6 +102,7 @@ type Agent struct {
 
 	mu      sync.Mutex
 	held    map[attempt]*held
+	giving  []agentwire.Lease
 	stuck   int
 	stopped bool
 }
@@ -109,8 +112,9 @@ type attempt struct {
 }
 
 type held struct {
-	cancel context.CancelCauseFunc
-	by     time.Time
+	cancel  context.CancelCauseFunc
+	by      time.Time
+	calling time.Time
 }
 
 func (a *Agent) log() *slog.Logger {
@@ -150,10 +154,11 @@ func (a *Agent) lastClaimTime() time.Duration {
 
 // Run says hello, keeps one renewal waiting, and works on the runs the server gives it until ctx
 // ends or the agent gives up on its own goroutines: runs the server stopped that still work
-// stuckGrace after their context ended. An agent that gave up returns at once, without waiting
-// for the goroutines that ignored their context; Stuck then says so. A claim the server answered
-// with no run starts the next no sooner than claimPause after it was asked, and a failed claim
-// waits claimPause after its answer.
+// stuckGrace after their context ended, and runs whose model call has not returned stuckGrace
+// after its deadline, whose leases it gives up. An agent that gave up returns at once, without
+// waiting for the goroutines that ignored their context; Stuck then says so. A claim the server
+// answered with no run starts the next no sooner than claimPause after it was asked, and a failed
+// claim waits claimPause after its answer.
 func (a *Agent) Run(ctx context.Context) error {
 	if a.Instance == "" {
 		a.Instance = uuid.NewString()
@@ -192,7 +197,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			<-gate
 			pause := claimPause
 			if err != nil && ctx.Err() == nil {
-				a.log().Warn("dispatch: claim a command-bar run", "error", err)
+				a.log().Warn("dispatch: claim a command-bar run", apirefusal.LogFields(err)...)
 			} else {
 				pause -= time.Since(asked)
 			}
@@ -223,7 +228,7 @@ func (a *Agent) claim(ctx context.Context) (claim agentwire.ClaimAnswer, err err
 
 func (a *Agent) survive(doing, run string, then func()) {
 	if recovered := recover(); recovered != nil {
-		a.log().Error("dispatch: "+doing+" panicked", "run", run, "panic", recovered, "stack", string(debug.Stack()))
+		a.log().Error("dispatch: "+doing+" panicked", "run", run, "panic_type", fmt.Sprintf("%T", recovered), "stack", string(debug.Stack()))
 		then()
 	}
 }
@@ -231,13 +236,15 @@ func (a *Agent) survive(doing, run string, then func()) {
 func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 	defer a.survive("renew the command-bar leases", "", stop)
 	for ctx.Err() == nil {
-		leases := a.renewable()
+		leases, given := a.renewable()
 		if a.Stuck() {
+			a.giveUp(ctx, given)
 			stop()
 			return
 		}
-		answer, err := a.Wire.Renew(ctx, agentwire.RenewRequest{Instance: a.Instance, Leases: leases, Health: a.health()})
+		answer, err := a.Wire.Renew(ctx, agentwire.RenewRequest{Instance: a.Instance, Leases: leases, Given: given, Health: a.health()})
 		if err != nil {
+			a.giveLater(given)
 			if ctx.Err() != nil || pauseFor(ctx, claimPause) != nil {
 				return
 			}
@@ -252,12 +259,32 @@ func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 		for _, refused := range answer.Refused {
 			a.give(refused.Run, refusedError(refused))
 		}
-		if len(leases) == 0 && len(answer.Stopped) == 0 && len(answer.Lost) == 0 && len(answer.Refused) == 0 {
+		if len(leases) == 0 && len(given) == 0 && len(answer.Stopped) == 0 && len(answer.Lost) == 0 && len(answer.Refused) == 0 {
 			if pauseFor(ctx, retryPause) != nil {
 				return
 			}
 		}
 	}
+}
+
+func (a *Agent) giveUp(ctx context.Context, given []agentwire.Lease) {
+	if len(given) == 0 {
+		return
+	}
+	giving, done := context.WithTimeout(context.WithoutCancel(ctx), endTime)
+	defer done()
+	if _, err := a.Wire.Renew(giving, agentwire.RenewRequest{Instance: a.Instance, Given: given, Health: a.health()}); err != nil {
+		a.log().Error("dispatch: give up the leases of stuck command-bar runs", apirefusal.LogFields(err)...)
+	}
+}
+
+func (a *Agent) giveLater(given []agentwire.Lease) {
+	if len(given) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.giving = append(a.giving, given...)
 }
 
 func refusedError(refused agentwire.RefusedRun) *agentwire.Error {
@@ -267,13 +294,19 @@ func refusedError(refused agentwire.RefusedRun) *agentwire.Error {
 	return &agentwire.Error{Code: apicode.AgentGrantEnded.FrameName(), Message: "the server no longer serves this run"}
 }
 
-func (a *Agent) renewable() []agentwire.Lease {
+func (a *Agent) renewable() (leases, given []agentwire.Lease) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	now := a.now()
-	leases := make([]agentwire.Lease, 0, len(a.held))
+	var cancels []context.CancelCauseFunc
 	for at, lease := range a.held {
 		switch {
+		case lease.by.IsZero() && !lease.calling.IsZero() && now.After(lease.calling.Add(stuckGrace)):
+			a.stuck++
+			delete(a.held, at)
+			a.giving = append(a.giving, agentwire.Lease{Run: at.run, LeaseToken: at.token})
+			cancels = append(cancels, lease.cancel)
+			a.log().Error("dispatch: a command-bar run's model call passed its deadline and did not return, so the agent gives up its lease",
+				"run", at.run, "deadline", lease.calling, "stuck", a.stuck)
 		case lease.by.IsZero():
 			leases = append(leases, agentwire.Lease{Run: at.run, LeaseToken: at.token})
 		case now.After(lease.by):
@@ -286,7 +319,12 @@ func (a *Agent) renewable() []agentwire.Lease {
 		a.stopped = true
 		a.log().Error("dispatch: the agent gives up its goroutines and exits", "stuck", a.stuck)
 	}
-	return leases
+	given, a.giving = a.giving, nil
+	a.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel(nil)
+	}
+	return leases, given
 }
 
 func (a *Agent) hold(run, token string, cancel context.CancelCauseFunc) {
@@ -317,6 +355,22 @@ func (a *Agent) forget(run, token string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.held, attempt{run: run, token: token})
+}
+
+func (a *Agent) calling(run, token string, deadline time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if lease := a.held[attempt{run: run, token: token}]; lease != nil {
+		lease.calling = a.now().Add(deadline)
+	}
+}
+
+func (a *Agent) called(run, token string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if lease := a.held[attempt{run: run, token: token}]; lease != nil {
+		lease.calling = time.Time{}
+	}
 }
 
 func (a *Agent) health() agentwire.Health {

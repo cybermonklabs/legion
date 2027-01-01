@@ -143,5 +143,6 @@ func TestProtectedConsumerStartLineNamesBothLists(t *testing.T) {
 	if !carries(record, want) {
 		t.Fatalf("the auth service start line = %v, want %v", record, want)
 	}
+	broker.AwaitRecord(t, "NATS connection cut", map[string]any{"state": "off"})
 	broker.Await(t, "broker: the NATS auth service is answering")
 }

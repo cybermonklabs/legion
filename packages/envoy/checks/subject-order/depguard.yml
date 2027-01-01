@@ -41,6 +41,17 @@ linters:
   settings:
     depguard:
       rules:
+        mailrules:
+          list-mode: strict
+          files:
+            - "**/internal/catchup/mailrules/**"
+            - "!$test"
+          allow:
+            - "cmp$"
+            - "errors$"
+            - "slices$"
+            - "strings$"
+            - "github.com/sjawhar/envoy/listenerwire/native$"
         platform:
           list-mode: lax
           files:
@@ -695,6 +706,7 @@ linters:
         graph:
           list-mode: lax
           files:
+            - "**/internal/dispatch/refs/refsindex/**"
             - "**/internal/dispatch/treelocks/**"
             - "!$test"
           deny:
@@ -1019,6 +1031,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus$", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "asks/rows stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "asks/rows stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "asks/rows stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "asks/rows stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "asks/rows stands below issues"}
@@ -1907,6 +1921,7 @@ linters:
             - "!**/internal/dispatch/api/access/*.go"
             - "!**/internal/dispatch/api/allroutes/*.go"
             - "!**/internal/dispatch/api/apitest/*.go"
+            - "!**/internal/dispatch/api/apitest/issuestest/*.go"
             - "!**/internal/dispatch/api/apitest/testserver/*.go"
             - "!**/internal/dispatch/api/checks/*.go"
             - "!**/internal/dispatch/api/conversations/*.go"
@@ -1961,6 +1976,7 @@ linters:
             - "!**/internal/dispatch/push/pushstore/*.go"
             - "!**/internal/dispatch/readiness/*.go"
             - "!**/internal/dispatch/refs/*.go"
+            - "!**/internal/dispatch/refs/refsindex/*.go"
             - "!**/internal/dispatch/refs/refstest/*.go"
             - "!**/internal/dispatch/reviewer/*.go"
             - "!**/internal/dispatch/routes/*.go"
@@ -2112,6 +2128,7 @@ linters:
             - "**/dispatchwire/events/deploys.go"
             - "**/dispatchwire/documents/**"
             - "**/dispatchwire/events/documents.go"
+            - "**/dispatchwire/github/**"
             - "**/dispatchwire/events/github.go"
             - "**/dispatchwire/going/**"
             - "**/dispatchwire/events/going.go"
@@ -2153,6 +2170,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
+            - "**/internal/dispatch/processor/**"
             - "**/internal/dispatch/retry/**"
             - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
@@ -2247,6 +2265,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
+            - "**/internal/dispatch/processor/**"
             - "**/internal/dispatch/retry/**"
             - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
@@ -2286,6 +2305,7 @@ linters:
             - "github.com/sjawhar/envoy/dispatchbody/lineending$"
             - "github.com/sjawhar/envoy/dispatchwire/report$"
             - "github.com/sjawhar/envoy/internal/contracts$"
+            - "github.com/sjawhar/envoy/internal/contracts/keyshape$"
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
@@ -2327,19 +2347,35 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/evals/independent$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "an independent evaluation imports nothing of the code that it evaluates"}
+        visible:
+          list-mode: strict
+          files:
+            - "**/internal/visible/**"
+            - "!$test"
+          allow:
+            - "bytes$"
+            - "encoding/json$"
+            - "errors$"
+            - "slices$"
+            - "strings$"
+            - "github.com/sjawhar/envoy/internal/contracts$"
+            - "github.com/sjawhar/envoy/internal/copyrules$"
+            - "github.com/sjawhar/envoy/internal/frameprojects$"
+            - "github.com/sjawhar/envoy/internal/roleframe$"
+            - "github.com/sjawhar/envoy/listenerwire/native$"
     revive:
       rules:
         - name: imports-blocklist
           arguments:
             - 'github.com/sjawhar/envoy/([^"]*/)?(test[^/"]*|[^/"]*test)(/[^"]*)?'
-            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|benchtime|delivery/deliveryseed|delivery/linearhistory|docs/docspeer|legion/legionbench|legionfacts/independent|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|store/dbcompare|store/internal/sqlparse|store/kepttriggers|text/fencecases|text/units16cases)(/[^"]*)?'
-            - 'github.com/sjawhar/envoy/(fixtureenv|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|wirecheck))(/[^"]*)?'
+            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|benchtime|delivery/deliveryseed|delivery/linearhistory|docs/docspeer|legion/legionbench|legionfacts/independent|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|store/dbcompare|store/internal/sqlparse|store/kepttriggers|text/fencecases|text/units16cases)(/[^"]*)?'
+            - 'github.com/sjawhar/envoy/(fixtureenv|going/eval|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|wirecheck))(/[^"]*)?'
             - 'github.com/sjawhar/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)(/[^"]*)?'
           exclude:
             - '~/packages/envoy/(.*/)?(test[^/]*|[^/]*test)/'
-            - '~/packages/envoy/internal/dispatch/(answerswindow|benchtime|delivery/deliveryseed|delivery/linearhistory|docs/docspeer|legion/legionbench|legionfacts/independent|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|store/dbcompare|store/internal/sqlparse|store/kepttriggers|text/fencecases|text/units16cases)/'
-            - '~/packages/envoy/(fixtureenv|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|wirecheck))/'
+            - '~/packages/envoy/internal/dispatch/(answerswindow|benchtime|delivery/deliveryseed|delivery/linearhistory|docs/docspeer|legion/legionbench|legionfacts/independent|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|store/dbcompare|store/internal/sqlparse|store/kepttriggers|text/fencecases|text/units16cases)/'
+            - '~/packages/envoy/(fixtureenv|going/eval|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|wirecheck))/'
             - '~/packages/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed)/'
             - '~/packages/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'
 issues:

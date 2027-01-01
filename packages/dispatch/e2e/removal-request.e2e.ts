@@ -41,7 +41,7 @@ const REQUESTED = "Unsubscribe requested";
 const REQUESTED_LINE = "Unsubscribe requested for Worker (e2e)";
 const REPORTED_LINE = "Unsubscribed Worker (e2e)";
 const NOTE =
-  "Unsubscribe requested. No released agent program can confirm this yet, so it stays here even after the agent has stopped listening. If messages from here still reach the agent, tell it to unsubscribe. If the agent never comes back, you need do nothing.";
+  "Unsubscribe requested: the agent's program has not confirmed it yet. If this stays, restart the agent with an up-to-date plugin. A plugin that can confirm requests acts on yours when it starts. If it still stays, ask the agent. If the agent never comes back, you need do nothing.";
 const LOST = "Your unsubscribe request may have been saved.";
 const NOT_TAKEN = "Could not request the unsubscribe.";
 const SAME_KEY =

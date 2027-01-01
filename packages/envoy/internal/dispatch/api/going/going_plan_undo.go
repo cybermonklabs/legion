@@ -249,8 +249,7 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, atCommit store.BeforeCommit) (goingplan.Undo, error) {
 	out := goingplan.Undo{Run: id, Lines: []goingplan.UndoLine{}}
 	pool := s.Deps.Store.Pool
-	login := model.CanonicalLogin(person.ID)
-	run, err := goingrun.Read(ctx, pool, id, login)
+	run, err := goingrun.Read(ctx, pool, id, person)
 	if err != nil {
 		return out, err
 	}
@@ -270,7 +269,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 		if goingCallEffect(l.Effect) {
 			line, visible, err := s.undoGoingCall(ctx, id, person, signIn, l, atCommit)
 			if err != nil {
-				return out, err
+				return out, s.nameReversedIssues(ctx, err, person, signIn, found)
 			}
 			if visible {
 				found = append(found, goingReversal{landing: l, line: line})
@@ -279,7 +278,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 		}
 		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
 		if err != nil {
-			return out, err
+			return out, s.nameReversedIssues(ctx, err, person, signIn, found)
 		}
 		if visible {
 			found = append(found, goingReversal{landing: l, line: line})
@@ -303,6 +302,49 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 type goingReversal struct {
 	landing goingplan.Landing
 	line    goingplan.UndoLine
+}
+
+func (s *Server) nameReversedIssues(ctx context.Context, err error, person model.Actor, signIn core.GoingGrant, found []goingReversal) error {
+	refused, ok := errors.AsType[*apicode.Refused](err)
+	if !ok || refused.Code != apicode.WriteConflict {
+		return err
+	}
+	pool := s.Deps.Store.Pool
+	if err := s.ConfirmGoingSignInOn(ctx, pool, signIn); err != nil {
+		return err
+	}
+	var lines []goingplan.UndoLine
+	if len(found) != 0 {
+		reader, err := s.GoingPlanReader(ctx, pool, person)
+		if err != nil {
+			return err
+		}
+		if lines, err = readableGoingReversals(ctx, reader, found); err != nil {
+			return err
+		}
+	}
+	var reversed []string
+	for _, line := range lines {
+		at := slices.IndexFunc(found, func(reversal goingReversal) bool {
+			return reversal.landing.Plan == line.Plan && reversal.landing.Row == line.Row
+		})
+		if at < 0 {
+			continue
+		}
+		switch effect := found[at].landing.Effect; effect.Kind {
+		case "create", "claim", "field":
+			putBack := slices.ContainsFunc(goingplan.Own(line.Fields), func(field goingplan.UndoField) bool { return field.OK })
+			if putBack && !slices.Contains(reversed, effect.Item) {
+				reversed = append(reversed, effect.Item)
+			}
+		}
+	}
+	refused.Message = "another write was in the way of this reversal; the same request goes on with the rest"
+	if len(reversed) != 0 {
+		refused.Message = fmt.Sprintf("another write was in the way of this reversal; what it reversed before on %s stays reversed, and the same request goes on with the rest",
+			strings.Join(reversed, ", "))
+	}
+	return err
 }
 
 func readableGoingReversals(ctx context.Context, reader *core.PlanBackend, found []goingReversal) ([]goingplan.UndoLine, error) {
@@ -410,7 +452,6 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		return nil
 	}
-	login := model.CanonicalLogin(person.ID)
 	for range 2 {
 		line.Fields = line.Fields[:0]
 		reader, err := s.GoingPlanReader(ctx, pool, person)
@@ -434,7 +475,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.BeforeIssue = prepare
 		mutation.Keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-			state, err := goingrun.LockOwned(ctx, tx, id, login)
+			state, err := goingrun.LockOwned(ctx, tx, id, person)
 			if err != nil {
 				return err
 			}
@@ -493,8 +534,12 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, false, err
 			}
 			switch {
+			case code == apicode.DocServiceUnavailable:
+				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", core.GoingAnswerMessage(code, answer))
 			case code == apicode.WriteConflict:
 				refused = core.WriteConflictRefusal()
+			case code == apicode.IssueChecksChanged:
+				refused = s.WriteConflict(ctx, "the checks of an issue that it reverses changed at each attempt", "row", l.Row)
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
 			case code == apicode.KeyInFlight:
@@ -505,7 +550,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			case goingUndoRefusalPasses(answer.Status, code):
 				refused = core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			default:
-				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
+				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
 			}
 		}
 		l.Reversal, err = receipt(ctx, pool)

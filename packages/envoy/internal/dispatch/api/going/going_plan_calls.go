@@ -56,10 +56,9 @@ const goingOwnVersionsStatement = `select coalesce((select max(v.number) from ar
 
 func (s *Server) goingUndoBody(ctx context.Context, run string, l goingplan.Landing) (map[string]any, error) {
 	undo := l.Effect.Undo
-	artifact, onArtifact := strings.CutPrefix(undo.Path, "/api/v2/artifacts/")
-	artifact, edits := strings.CutSuffix(artifact, "/block-edits")
+	artifact, edits := s.GoingAPI.EditedDocument(undo.Method, undo.Path)
 	read, numbered := undo.Body["version"].(float64)
-	if _, err := uuid.Parse(artifact); undo.Method != http.MethodPost || !onArtifact || !edits || err != nil || !numbered {
+	if _, err := uuid.Parse(artifact); !edits || err != nil || !numbered {
 		return undo.Body, nil
 	}
 	var stands int
@@ -82,12 +81,8 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return *l.Reversal, true, nil
 	}
 	if effect.Undo == nil {
-		words := goingSentNotUndoneWords
-		if effect.Stays {
-			words = goingMadeNotUndoneWords
-		}
-		line.Fields = goingCallFieldsSaying(effect, words)
-		return line, true, s.keepCallReversal(ctx, id, model.CanonicalLogin(person.ID), signIn, l, line)
+		line.Fields = goingCallFieldsSaying(effect, goingNotUndoneWords[effect.Leaves])
+		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
 	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
 	if err != nil {
@@ -102,10 +97,9 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	case err != nil:
 		return line, false, err
 	}
-	login := model.CanonicalLogin(person.ID)
 	if !read.Stands {
 		line.Fields = append(line.Fields, keptGoingCallFields(effect, read.Record)...)
-		return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
+		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
 	body, err := s.goingUndoBody(ctx, id, l)
 	if err != nil {
@@ -157,13 +151,13 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		if err := s.ConfirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
 			return line, false, err
 		}
-		return line, false, core.Errorf(apicode.NoIdentity, "%s", core.GoingAnswerMessage(answer))
+		return line, false, core.Errorf(apicode.NoIdentity, "%s", core.GoingAnswerMessage(code, answer))
 	case goingUndoRefusalPasses(answer.Status, code):
 		return line, false, core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 	case passes:
-		return s.refusedGoingCall(ctx, id, login, signIn, reader, l, line, answer)
+		return s.refusedGoingCall(ctx, id, person, signIn, reader, l, line, code, answer)
 	default:
-		lasting := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
+		lasting := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: lasting})
 		}
@@ -178,10 +172,10 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return line, false, err
 	}
 	line.Fields = append(line.Fields, left...)
-	return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
+	return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
 }
 
-func (s *Server) refusedGoingCall(ctx context.Context, id, login string, signIn core.GoingGrant, reader *core.PlanBackend, l goingplan.Landing, line goingplan.UndoLine, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
+func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, reader *core.PlanBackend, l goingplan.Landing, line goingplan.UndoLine, code apicode.Code, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
 	read, err := goingplan.ReadUndo(ctx, reader.Lookups, l.Effect)
 	var hidden goingplan.Refusal
 	switch {
@@ -192,9 +186,9 @@ func (s *Server) refusedGoingCall(ctx context.Context, id, login string, signIn 
 		return line, false, err
 	case !read.Stands:
 		line.Fields = append(line.Fields, keptGoingCallFields(l.Effect, read.Record)...)
-		return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
+		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
-	refused := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
+	refused := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
 	for _, field := range l.Effect.Fields {
 		line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: refused})
 	}
@@ -224,13 +218,13 @@ func keptGoingCallFields(effect *goingplan.Effect, record map[string]json.RawMes
 	return fields
 }
 
-func (s *Server) keepCallReversal(ctx context.Context, id, login string, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
+func (s *Server) keepCallReversal(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	state, err := goingrun.LockOwned(ctx, tx, id, login)
+	state, err := goingrun.LockOwned(ctx, tx, id, person)
 	if err != nil {
 		return err
 	}

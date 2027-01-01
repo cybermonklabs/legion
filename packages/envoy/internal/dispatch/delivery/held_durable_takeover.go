@@ -200,7 +200,7 @@ func (d *heldDurable) handlingContext(call context.Context) (context.Context, co
 func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
 	bound := intakeHoldToken{subject: config.DeliverSubject, start: resumeAt}
 	d.recorded.start = resumeAt
-	d.oldEnd.forget()
+	d.oldEnd.Forget()
 	if d.retryHeld(finish, "record the intake's deliver subject", func(call context.Context) error {
 		return d.hold.SetToken(call, bound.String())
 	}) != nil {
@@ -214,9 +214,7 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 	if d.bound != nil {
 		d.bound()
 	}
-	if d.boundHook != nil {
-		d.boundHook()
-	}
+	d.runAfterBound()
 }
 
 func (d *heldDurable) createOn(call context.Context, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
@@ -270,9 +268,7 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		} else {
 			d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_in", wait, "error", err)
 		}
-		if hook := d.tuning.retrying.Load(); hook != nil {
-			(*hook)(d, wait)
-		}
+		d.tuning.runBeforeRetryWait(d, wait)
 		if d.holdClock.Sleep(finish, wait) != nil {
 			return d.failedStep(doing, err, attributes)
 		}

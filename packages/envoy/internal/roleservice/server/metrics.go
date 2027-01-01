@@ -7,11 +7,11 @@ import (
 )
 
 // SendsMetric counts each send that the service took, once, by the caller's kind, outcome and reason.
-// The kind is that of the caller that a listener speaks for, once the send proves it, else that of the
-// subject, or "unknown" where the subject names no caller. The outcome is the send answer's own, or
-// "error" for a send answered with an error status or with nothing. The reason is a word of
-// sendReasons: a refusal's is the wire's, and an unavailable send's says more than the wire, which
-// leaves it empty for causes that an operator must tell apart.
+// The kind is that of the caller that a listener speaks for, once the send proves it and where a
+// listener may send for that kind, else that of the subject, or "unknown" where the subject names no
+// caller. The outcome is the send answer's own, or "error" for a send answered with an error status or
+// with nothing. The reason is a word of sendReasons: a refusal's is the wire's, and an unavailable
+// send's says more than the wire, which leaves it empty for causes that an operator must tell apart.
 const SendsMetric = "envoy_role_service_sends_total"
 
 // ReadyMetric is 1 while /readyz answers 200, and 0 while it does not.
@@ -23,6 +23,7 @@ const unknownCaller = "unknown"
 
 var callerKinds = []string{
 	native.RoleCallerSession, native.RoleCallerListener, native.RoleCallerDispatch, native.RoleCallerDaemon, native.RoleCallerOperator,
+	native.RoleCallerUnnamed,
 }
 
 const (
@@ -33,6 +34,7 @@ const (
 	noAnswer              = "no_answer"
 	tooManySends          = "too_many_sends"
 	storesUnavailable     = "stores_unavailable"
+	listenerServes        = "listener_serves"
 	unreadableAnswer      = "unreadable_answer"
 	listenerUnavailable   = "listener_unavailable"
 	listenerMaybeStored   = "listener_maybe_stored"
@@ -55,7 +57,7 @@ var sendReasons = map[string][]string{
 	},
 	native.RoleSendOutcomeUnavailable: {
 		noConnection, noListener, noAnswer, tooManySends, unreadableAnswer, native.RoleUnavailableSenderRateLimited,
-		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied, storesUnavailable,
+		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied, storesUnavailable, listenerServes,
 	},
 	native.RoleSendOutcomeEnded: {rolelease.EndExpired, rolelease.EndRefused},
 	outcomeError:                {invalidRequest, foreignReply, listenerRefused},

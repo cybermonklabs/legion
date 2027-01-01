@@ -35,8 +35,8 @@ func (rw *rewriter) moveTwinFiles(root string, out fileChanges) ([]string, error
 			continue
 		}
 		report = append(report, fmt.Sprintf("file built only without the tags the mover reads: %s goes to %s with its twins", name, dest))
-		original := filepath.Join(root, name)
-		if dest == "api" {
+		original := filepath.Join(packageDir(root, rw.p.home()), name)
+		if dest == rw.p.home() {
 			if content != nil {
 				out[original] = content
 			}
@@ -54,9 +54,9 @@ func (rw *rewriter) moveTwinFiles(root string, out fileChanges) ([]string, error
 }
 
 // twinFile returns the destination of the left-out file name and its source there. For a file
-// that stays in api, the source is nil where nothing in it changes.
+// that stays in the source package, the source is nil where nothing in it changes.
 func (rw *rewriter) twinFile(root, name string) (string, []byte, error) {
-	src, err := os.ReadFile(filepath.Join(root, name))
+	src, err := os.ReadFile(filepath.Join(packageDir(root, rw.p.home()), name))
 	if err != nil {
 		return "", nil, err
 	}
@@ -135,7 +135,7 @@ func (rw *rewriter) twinFile(root, name string) (string, []byte, error) {
 		}
 	}
 	if dest == "" {
-		dest = "api"
+		dest = rw.p.home()
 	}
 	t := twinRewrite{rw: rw, fset: fset, file: f, dest: dest, own: own, imports: map[string]string{}}
 	if err := t.rewrite(); err != nil {
@@ -145,7 +145,7 @@ func (rw *rewriter) twinFile(root, name string) (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if dest == "api" && bytes.Equal(content, src) {
+	if dest == rw.p.home() && bytes.Equal(content, src) {
 		return dest, nil, nil
 	}
 	return dest, content, nil
@@ -192,8 +192,24 @@ func (t *twinRewrite) qualified(pkg, name string) string {
 	if pkg == t.dest {
 		return name
 	}
-	t.imports[pkg] = t.rw.packagePath(pkg)
-	return pkg + "." + name
+	alias := packageName(pkg)
+	t.imports[alias] = t.rw.packagePath(pkg)
+	return alias + "." + name
+}
+
+// importedName gives the name of the package of path. The last part of a path is not always that
+// name: github.com/jackc/pgx/v5 is package pgx.
+func (rw *rewriter) importedName(path string) string {
+	for _, pkg := range rw.p.types.Imports() {
+		if pkg.Path() == path {
+			return pkg.Name()
+		}
+	}
+	dir, base := filepath.Split(path)
+	if number, ok := strings.CutPrefix(base, "v"); ok && dir != "" && strings.Trim(number, "0123456789") == "" {
+		return filepath.Base(dir)
+	}
+	return base
 }
 
 func (t *twinRewrite) rewrite() error {
@@ -205,7 +221,7 @@ func (t *twinRewrite) rewrite() error {
 			t.kept = append(t.kept, spec.Name.Name+" "+strconv.Quote(path))
 			continue
 		}
-		alias := filepath.Base(path)
+		alias := t.rw.importedName(path)
 		text := strconv.Quote(path)
 		if spec.Name != nil {
 			alias = spec.Name.Name
@@ -321,19 +337,19 @@ func (t *twinRewrite) walk(n ast.Node) bool {
 		// A method of the api server that moves or takes a new name cannot be followed by syntax
 		// alone.
 		for _, d := range t.rw.p.decls {
-			if d.recv != "server" || d.names[0] != n.Sel.Name {
+			if d.recv != t.rw.p.serverName() || d.names[0] != n.Sel.Name {
 				continue
 			}
 			obj := t.rw.p.info.Defs[d.node.(*ast.FuncDecl).Name]
 			if t.rw.dest[d] != t.dest || obj != nil && t.rw.renamed(obj) != n.Sel.Name {
-				t.refusals = append(t.refusals, fmt.Sprintf("it calls %s, a method of the api server that goes to %s", n.Sel.Name, t.rw.dest[d]))
+				t.refusals = append(t.refusals, fmt.Sprintf("it calls %s, a method of the server that goes to %s", n.Sel.Name, t.rw.dest[d]))
 			}
 		}
 		ast.Inspect(n.X, t.walk)
 		return false
 	case *ast.CompositeLit:
-		if id, ok := n.Type.(*ast.Ident); ok && id.Name == "server" && !t.local(id) && t.dest != "api" {
-			t.refusals = append(t.refusals, "it writes a literal of the api server")
+		if id, ok := n.Type.(*ast.Ident); ok && id.Name == t.rw.p.serverName() && !t.local(id) && t.dest != t.rw.p.home() {
+			t.refusals = append(t.refusals, "it writes a literal of the server")
 		}
 	case *ast.Ident:
 		t.use(n)
@@ -358,7 +374,7 @@ func (t *twinRewrite) use(id *ast.Ident) {
 	if d == nil {
 		return
 	}
-	if d == t.rw.server && id.Name == "server" {
+	if d == t.rw.server && id.Name == t.rw.p.serverName() {
 		switch {
 		case t.dest == "api":
 		case t.receivers[id] || t.dest == "core":
@@ -402,8 +418,8 @@ func (t *twinRewrite) render(src []byte) ([]byte, error) {
 	body.Write(src[at:])
 	var out bytes.Buffer
 	out.Write(src[:t.offset(t.file.Package)])
-	name := t.dest
-	if t.dest == "api" {
+	name := packageName(t.dest)
+	if t.dest == t.rw.p.home() {
 		name = t.file.Name.Name
 	}
 	out.WriteString("package " + name + "\n")

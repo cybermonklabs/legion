@@ -245,7 +245,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		}
 		notificationsTTLStored(t, client, "late-forward withdrawal", bus.KeptRoleSubject("ttl-withdrawn"), func(raw *nats.RawStreamMsg) bool {
 			var item contracts.Envelope
-			return json.Unmarshal(raw.Data, &item) == nil && item.EventID == withdrawn.EventID && strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix)
+			return json.Unmarshal(raw.Data, &item) == nil && item.EventID == withdrawn.EventID && strings.HasPrefix(item.DedupeKey, bus.WithdrawnCopyPrefix)
 		})
 		tooLarge := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-origin", "publish.ttl-origin")
 		tooLarge.Source, tooLarge.SourceSession = "agent", "ses_ttl_origin_sender"

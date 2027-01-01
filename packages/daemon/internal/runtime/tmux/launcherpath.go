@@ -19,9 +19,9 @@ func CheckLauncherFirst(path, stateDir string) error {
 	at := slices.IndexFunc(entries, func(entry string) bool { return filepath.Clean(entry) == launcher })
 	switch {
 	case at < 0:
-		return fmt.Errorf("does not hold the daemon's launcher directory %s, which must be its first entry: every pane's gh, git and jj are the wrappers the daemon writes there, and an agent finds them on PATH; lead this PATH with %s (docs/deployment.md, \"What a pane's gh, git and jj are\")", launcher, launcher)
+		return fmt.Errorf("does not hold the daemon's launcher directory %s, which must be its first entry: every pane's gh, git and jj are the wrappers the daemon writes there, and an agent finds them on PATH; lead this PATH with %s", launcher, launcher)
 	case at > 0:
-		return fmt.Errorf("leads with %s, not the daemon's launcher directory %s%s: every pane's gh, git and jj are the wrappers the daemon writes there, and an agent finds them on PATH; lead this PATH with %s (docs/deployment.md, \"What a pane's gh, git and jj are\")",
+		return fmt.Errorf("leads with %s, not the daemon's launcher directory %s%s: every pane's gh, git and jj are the wrappers the daemon writes there, and an agent finds them on PATH; lead this PATH with %s",
 			entries[0], launcher, shadowingTheWrappers(entries[:at]), launcher)
 	}
 	return nil

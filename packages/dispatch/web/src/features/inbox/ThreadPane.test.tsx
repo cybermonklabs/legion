@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -10,6 +10,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   Ask,
@@ -17,6 +18,7 @@ import type {
   HandoffSummary,
   IssueDetails,
   IssueReferenceSummary,
+  MessageRead,
   MyReplyAgentRow,
   MyReplyRow,
   MyReplyThreadRow,
@@ -101,7 +103,7 @@ function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
 
 function renderThread(children: ReactNode) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -617,7 +619,9 @@ for (const kind of ["comment", "message", "agent"] as const) {
     });
   }
 
-  test(`an opened ${kind} on screen stays when a later read of it fails`, async () => {
+  const failedLater =
+    kind === "comment" ? "Could not refresh this thread. Showing what was last loaded.Retry" : "";
+  test(`an opened ${kind} on screen stays when a later read of it fails${failedLater === "" ? "" : ", with the line and Retry that say so"}`, async () => {
     const read = holdRead(kind);
     const { client, view } = drawSubject(subjectRow(kind));
     try {
@@ -631,8 +635,11 @@ for (const kind of ["comment", "message", "agent"] as const) {
       await again;
       await waitFor(() => expect(read.calls()).toBe(2));
       await read.refuse();
-      expect(shownWords(pane)).toBe(before);
-      expect(within(pane).queryByRole("alert")).toBeNull();
+      expect(shownWords(pane).replace(failedLater, "")).toBe(before);
+      const alerts = within(pane).queryAllByRole("alert");
+      expect(alerts.map((alert) => alert.textContent)).toEqual(
+        failedLater === "" ? [] : [failedLater]
+      );
       expect(headings(pane)).toEqual([SUBJECT]);
     } finally {
       view.unmount();
@@ -688,6 +695,47 @@ test("before its read lands an opened comment names its writer and that it was e
     read.restore();
   }
 });
+
+for (const { author, localizes } of [
+  { author: { id: "s1", kind: "session" }, localizes: true },
+  { author: { id: "alice", kind: "user" }, localizes: false },
+] as const) {
+  test(`an opened message of a ${author.kind} shows the UTC time in its words ${localizes ? "in the reader's zone" : "as it was written"}, while its read is out and once it lands`, async () => {
+    const utc = "2026-03-08T06:30:00Z";
+    const words = `The restart starts at ${utc}.`;
+    const read = Promise.withResolvers<MessageRead>();
+    const getMessage = spyOn(api, "getMessage").mockReturnValue(read.promise);
+    const { view } = drawSubject(
+      subjectRow("message", {
+        root_author: author,
+        subject: words,
+        subject_tree: displayTree(words),
+      })
+    );
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const shown = (state: string) => {
+        const turn = pane.querySelector('[data-inbox-thread-turn="root-1"]');
+        const times = turn?.querySelectorAll(`time[datetime="${utc}"]`);
+        expect(times, state).toHaveLength(localizes ? 1 : 0);
+        expect(turn?.textContent?.includes(utc), state).toBe(!localizes);
+        expect(headings(pane)[0]?.includes(utc), state).toBe(!localizes);
+      };
+      await waitFor(() => shown("pending"));
+      await act(async () =>
+        read.resolve({
+          message: { ...posted("root-1", words, "2026-10-12T00:00:00Z"), author },
+          replies: [posted("reply-1", REPLY, "2026-10-12T01:00:00Z")],
+        } as unknown as MessageRead)
+      );
+      expect(await within(pane).findByText(REPLY)).toBeVisible();
+      await waitFor(() => shown("drawn"));
+    } finally {
+      view.unmount();
+      getMessage.mockRestore();
+    }
+  });
+}
 
 test("an agent conversation whose read does not hold the opened message keeps the row's subject", async () => {
   const read = holdRead("agent");

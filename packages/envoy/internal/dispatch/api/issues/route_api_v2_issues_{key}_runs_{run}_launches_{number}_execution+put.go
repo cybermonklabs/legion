@@ -26,7 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.LaunchExecution{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.LaunchExecutionReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:launch-execution",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
-			core.RunReportMissingRefusal, core.RunReportConflictRefusal},
+			core.RunReportMissingRefusal, core.RunReportConflictRefusal,
+			core.ProjectNotCoveredRefusal},
 	}
 })
 
@@ -53,7 +54,7 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			input.EndedAt = new(input.EndedAt.UTC().Truncate(time.Microsecond))
 		}
 		ctx := r.Context()
-		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject, input)
+		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject.Key(), input)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return nil, core.ErrReportMissing

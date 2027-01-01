@@ -86,6 +86,7 @@ type composedWorkerReportInput struct {
 	Replay                                  bool
 	AwaitNextTask                           bool
 	ExpectClosedStream                      bool
+	WaitForStop                             bool
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *composedWorkerReviewInput
 }
@@ -863,6 +864,13 @@ func composedWorkerProcess(t *testing.T) error {
 				return err
 			}
 			replayed = &repeated
+		}
+		if submission.WaitForStop {
+			if err := output.Encode(composedWorkerMessage{Receipt: &receipt, ReplayReceipt: replayed, ReportKey: key}); err != nil {
+				return err
+			}
+			_, err := io.Copy(io.Discard, os.Stdin)
+			return err
 		}
 		endErr := stream.writer.WriteFrame(shimwire.AgentEnd{})
 		if submission.ExpectClosedStream {

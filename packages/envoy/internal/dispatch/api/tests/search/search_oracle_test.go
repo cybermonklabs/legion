@@ -1543,7 +1543,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 		t.Fatalf("commit the windows' write: %v", err)
 	}
 	stop()
-	fillMeaningVectors(t, ctx, database)
+	apitest.FillMeaningVectors(t, ctx, database)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
@@ -1601,17 +1601,6 @@ func searchKindFilters(index int) []searchFilter {
 
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
-const searchWithoutApproximateIndexes = `do $$
-	declare approximate record;
-	begin
-		for approximate in
-			select c.oid::regclass as index from pg_class c join pg_am a on a.oid = c.relam
-			where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')
-		loop
-			execute 'drop index ' || approximate.index;
-		end loop;
-	end $$`
-
 func searchWithoutUnkeptWindows(keep []string) string {
 	owners := []string{}
 	for _, item := range keep {
@@ -1666,22 +1655,21 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 		t.Fatalf("begin the references' transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{"set local statement_timeout = 0", searchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
+	for _, statement := range []string{"set local statement_timeout = 0", apitest.SearchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
+		if _, err := store.ConnForTest(tx).Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	answers := make([]apitest.StatementAnswer, len(reads))
 	for index, read := range reads {
-		if _, err := tx.Exec(ctx, "savepoint reference"); err != nil {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
 			t.Fatalf("open the savepoint of reference %d: %v", index, err)
 		}
 		answer := apitest.StatementAnswer{Rows: []string{}}
-		apitest.RunSearchStatementIn(t, ctx, tx, read.statement, read.arguments, read.settings, answer.Read)
-		for _, statement := range []string{"rollback to savepoint reference", "release savepoint reference"} {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				t.Fatalf("%s %d: %v", statement, index, err)
-			}
+		apitest.RunSearchStatementIn(t, ctx, savepoint, read.statement, read.arguments, read.settings, answer.Read)
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
+			t.Fatalf("end the savepoint of reference %d: %v", index, err)
 		}
 		answers[index] = answer
 	}
@@ -1691,6 +1679,20 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 // If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
+	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists)
+}
+
+// TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind reaches the rows of the one list.
+// It sends one meaning statement for every project and one for one project, and names no single kind
+// that lacks the word: the test above holds the other forms, which take the keyword list the same way.
+func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList)
+}
+
+func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != core.SearchIndexedKindsForTest[bit] {
@@ -1714,6 +1716,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		{"meaningJoined", true, []string{every, one}, true,
 			func(s *core.SearchStatementsForTest) string { return core.SearchStatementsMeaningJoinedForTest(s) }},
 	}
+	if lists == oneList {
+		statements[3].projects = []string{one}
+		statements = slices.Delete(statements, 2, 3)
+	}
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
@@ -1730,8 +1736,11 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				{"author alice", func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }, true, totalOpen},
 				{"updated since", func(p *core.SearchParametersForTest) { (*core.SearchParametersSinceForTest(p)) = &fixture.since }, false, totalOpen},
 			}, searchKindFilters(index)...)
+			if lists == oneList {
+				filters = slices.DeleteFunc(filters, func(f searchFilter) bool { return f.total == totalNone && !strings.Contains(f.name, " and ") })
+			}
 			parametersOf := func(project string, filter int) core.SearchParametersForTest {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: kind.word, Project: project, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: kind.word, Project: project, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer, Lists: lists})
 				if narrow := filters[filter].narrow; narrow != nil {
 					narrow(&parameters)
 				}
@@ -1839,7 +1848,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				bind := bindOf(key.statement)
 				filter := filters[key.filter]
 				parameters := parametersOf(key.project, key.filter)
-				live := statement.selectText(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
+				live := statement.selectText(core.SearchKindsStatementsOfForTest((*core.SearchParametersKindsForTest(&parameters)), lists))
 				var added []string
 				var addedRead bool
 				for _, offset := range offsetsOf(filter) {
@@ -1858,6 +1867,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 							addedRead = true
 						}
 						want := original.Page(offset, (*core.SearchParametersLimitForTest(&page)))
+						if lists == oneList && !statement.meaning && *core.SearchParametersKindsForTest(&page) == 0 && testserver.SearchPathOf(t, fixture.database, page) == core.SearchBM25WideForTest {
+							want.Reachable = min(want.Total, core.SearchKeywordListRows)
+						}
 						got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
 						switch filter.total {
@@ -2165,6 +2177,8 @@ func searchAtACutAnswersMains(t *testing.T) {
 		settings           []string
 		mainRead, bothRead int
 		main               apitest.StatementAnswer
+		parameters         core.SearchParametersForTest
+		words              bool
 	}
 	var cases []cutCase
 	var oracle []searchAtACutRead
@@ -2201,6 +2215,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 			name: shape.name, statement: statement.name, unfiltered: shape.unfiltered, meaning: statement.meaning,
 			held: held, live: live, arguments: arguments, settings: settings,
 			mainRead: len(oracle), bothRead: -1,
+			parameters: parameters, words: statement.meaning && statement.ranksFirst,
 		}
 		oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set),
 			arguments: arguments, settings: settings, prepared: true})
@@ -2260,6 +2275,9 @@ func searchAtACutAnswersMains(t *testing.T) {
 	var checked []cutCase
 	for _, c := range cases {
 		if c.held {
+			if c.words {
+				c.arguments = append(slices.Clone(c.arguments), searchMeaningArgumentsAtACut(t, w.database, cut, c.parameters, true, w.embedder.Identity())[core.SearchWordsParamForTest-1])
+			}
 			lives = append(lives, searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings})
 			checked = append(checked, c)
 		}

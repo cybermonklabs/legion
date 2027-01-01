@@ -52,6 +52,7 @@ func newHiddenRowsWorld(t *testing.T, without ...int) hiddenRowsWorld {
 	w.MakePrivate(t)
 	testserver.SeedMember(t, w.Database, w.Deps, apitest.UnlistedPerson, "full", "")
 	apitest.SeedConversationFileComment(t, w.Database)
+	placeConversationAgentOutOfSight(t, w.Database)
 	if err := w.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where session_id = $1`, apitest.ConversationSession).Scan(&w.file); err != nil {
 		t.Fatalf("read the conversation's file: %v", err)
 	}
@@ -65,6 +66,15 @@ func newHiddenRowsWorld(t *testing.T, without ...int) hiddenRowsWorld {
 		  from generate_series(1, $4::int) n where n <> all($5::int[])`,
 		w.open, w.departing, hiddenRowsDeparted, hiddenRowsReadable, append([]int{}, without...))
 	return w
+}
+
+func placeConversationAgentOutOfSight(t *testing.T, database *store.Store) {
+	t.Helper()
+	apitest.SeedExec(t, database, "a private project of nobody here, where the conversation's agent works", `
+		with project as (
+			insert into projects (key, name, default_assignee, visibility) values ('ELSEWHERE', 'Elsewhere', 'nobody', 'private') returning key
+		)
+		insert into session_projects (session_id, project_key) select $1, key from project`, apitest.ConversationSession)
 }
 
 func (w hiddenRowsWorld) hide(t *testing.T, from, to int) {
@@ -183,6 +193,7 @@ func TestHiddenRowsChangeNoPastBuiltinKeywordAnswer(t *testing.T) {
 		apitest.CreateInteractionIssue(t, handler, "CUTPRV", "The private log", "Other text.")
 		testserver.SeedMember(t, database, deps, apitest.UnlistedPerson, "full", "")
 		apitest.SeedConversationFileComment(t, database)
+		placeConversationAgentOutOfSight(t, database)
 		apitest.AccessWrite(t, database, "make CUTPRV private", func(tx pgx.Tx) error {
 			by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
 			if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "CUTPRV", apitest.BrokerTestPerson, by); err != nil {

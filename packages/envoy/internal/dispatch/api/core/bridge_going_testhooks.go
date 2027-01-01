@@ -72,6 +72,24 @@ const GoingClaimWaitForTest = goingClaimWait
 
 var GoingAutoReviewAskedForTest = goingAutoReviewAsked
 
+// GoingPlanAsReadForTest is plan with the titles and the names that NameRows reads for its rows,
+// taken from titles and people in place of the database.
+func GoingPlanAsReadForTest(plan goingplan.Plan, titles, people map[string]string) goingplan.Plan {
+	keys, logins := goingPlanNamed(plan)
+	plan.Titles, plan.People = map[string]string{}, map[string]string{}
+	for _, key := range keys {
+		if title, found := titles[key]; found {
+			plan.Titles[key] = title
+		}
+	}
+	for _, login := range logins {
+		if name, found := people[login]; found {
+			plan.People[login] = name
+		}
+	}
+	return plan
+}
+
 func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row goingplan.Row, login string) ([]model.Event, error) {
 	call, _, err := s.goingRowCall(row)
 	if err != nil {
@@ -119,8 +137,6 @@ func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
 
 func GoingAnswerTextForTest(field string) bool { return goingAnswerText[field] }
 
-func GoingAnswerReferenceForTest(field string) bool { return goingAnswerReferences[field] }
-
 var GoingIdentityNamesForTest = goingIdentityNames
 
 type GoingAnswerItemsFieldsForTest struct {
@@ -130,8 +146,6 @@ type GoingAnswerItemsFieldsForTest struct {
 	Sees   []byte
 }
 
-var GoingBarCallerForTest = GoingBarCaller
-
 const GoingCallTimeForTest = GoingCallTime
 
 var GoingEndReasonForTest = GoingEndReason
@@ -139,6 +153,10 @@ var GoingEndReasonForTest = GoingEndReason
 type GoingGrantEndedForTest = GoingGrantEnded
 
 const GoingGrantSessionEndedForTest = goingGrantSessionEnded
+
+const GoingGrantMembershipEndedForTest = goingGrantMembershipEnded
+
+const GoingGrantTokenRevokedForTest = goingGrantTokenRevoked
 
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
@@ -295,6 +313,8 @@ func GoingAgentResponseBodyForTest(v *goingAgentResponse) *bytes.Buffer { return
 const GoingBoundContinueForTest = goingBoundContinue
 
 const GoingGrantIAPForTest = goingGrantIAP
+
+const GoingGrantTokenForTest = goingGrantToken
 
 func GoingWorkerErrorForTest(call, run string, err error) *apirefusal.AgentRefusal {
 	return (&Server{}).GoingWorkerError(call, run, err)

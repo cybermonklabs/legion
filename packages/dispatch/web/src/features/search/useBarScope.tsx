@@ -12,13 +12,12 @@ import {
   barTargets,
   issueOfPage,
   projectOfPage,
-  readSelectedIssues,
-  scopeAtCursor,
   scopeOfPage,
   scopeOfProject,
   scopeWords,
   selectionContext,
 } from "./bar-scope";
+import type { Opening } from "./opening";
 
 export interface BarScopeChip {
   readonly scope: BarScopeName;
@@ -35,20 +34,19 @@ export interface BarScope {
   readonly widens: boolean;
 }
 
-export function useBarScope(): BarScope {
+export function useBarScope(openedAt: Opening): BarScope {
   const address = usePageAddress();
-  const [opened] = useState(() => address);
+  const { address: opened, selectedIssues } = openedAt;
   const { unknownToShell } = useThreadsHere(opened.pathname, opened.search);
   const pageProject = projectOfPage(opened.pathname, unknownToShell);
   const page = `${address.pathname}${address.search}`;
-  const [cursor] = useState(() => ({ at: page, scope: scopeAtCursor() }));
+  const [cursor] = useState(() => ({ at: page, scope: openedAt.block }));
   const selected = cursor.at === page ? cursor.scope : undefined;
   const blockScope = selected?.name;
   const projectScope = scopeOfProject(opened.pathname, unknownToShell);
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [documentRoute] = useState(() => documentRouteOf(opened.pathname, opened.search));
   const pageIssue = issueOfPage(opened.pathname, opened.search, unknownToShell);
-  const pageIssues = readSelectedIssues();
   const pageSession = parseAgentLivePath(opened.pathname, opened.search)?.left ?? "";
   const documentName = useProjectArtifact(documentRoute).data?.name;
   const pageScope = scopeOfPage(opened.pathname, opened.search, documentName, unknownToShell);
@@ -67,7 +65,7 @@ export function useBarScope(): BarScope {
   const context: RunContext = {
     ...selectionContext(selected, address.pathname, address.search),
     issue: targets.issue ?? "",
-    issues: pageIssues,
+    issues: selectedIssues,
     path: address.pathname,
     project: targets.project ?? "",
     session: pageSession,

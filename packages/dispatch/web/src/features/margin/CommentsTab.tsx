@@ -64,8 +64,8 @@ interface CommentsTabProps {
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => void) | undefined;
-  onRetryComments: () => void;
+  onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
+  onRetryComments: () => Promise<unknown>;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;

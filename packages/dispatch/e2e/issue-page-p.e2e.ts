@@ -32,7 +32,14 @@ import {
   resizeTo,
   scrollOffsets,
 } from "./frames";
-import { closeDetails, filterRow, gotoIssue, openDetails, phase } from "./issue-page";
+import {
+  closeDetails,
+  detailsControl,
+  filterRow,
+  gotoIssue,
+  openDetails,
+  phase,
+} from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
@@ -81,12 +88,13 @@ import {
 } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
+import { pendingWrites } from "./keyed-writes";
 import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { settledState, settledValue } from "./settled";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -211,7 +219,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
           "the actions menu",
           header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
         ],
-        ["Details", header.getByTestId("issue-details-control"), CONTROL_LABELS.details],
+        ["Details", detailsControl(page), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", priorityTrigger(page, seeded.key), "P1"],
         ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
@@ -372,7 +380,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await labelsLeft(page).click();
       await expect(details(page), "the labels' count opened no Details").toBeVisible();
       await closeDetails(page);
-      await header.getByTestId("issue-details-control").click();
+      await detailsControl(page).click();
       await expect(details(page), "Details' control opened no Details").toBeVisible();
       await closeDetails(page);
       await actionsControl(page).click();
@@ -1144,7 +1152,7 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
       await expectHeaderDrawn(page);
       await openDetails(page);
       for (const button of [
-        issueHeader(page).getByTestId("issue-details-control"),
+        detailsControl(page),
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
         details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
       ]) {
@@ -1479,7 +1487,119 @@ async function openScrollingPage(page: Page, key: string, width: number): Promis
   await nextFrames(page);
 }
 
+function pressAreaOf(
+  control: Locator
+): Promise<{ readonly covered: string[]; readonly missed: number[]; readonly near: number }> {
+  return control.evaluate((pill, height) => {
+    const { left, right, top, bottom } = pill.getBoundingClientRect();
+    const middle = (top + bottom) / 2;
+    const covered: string[] = [];
+    let near = 0;
+    for (const other of document.querySelectorAll("a, button")) {
+      const box = other.getBoundingClientRect();
+      if (other === pill || !other.checkVisibility() || box.width === 0) continue;
+      if (Math.min(right, box.right) - Math.max(left, box.left) < 1) continue;
+      near += 1;
+      const over =
+        Math.min(middle + height / 2, box.bottom) - Math.max(middle - height / 2, box.top);
+      if (over > 0.5) {
+        covered.push(`${other.getAttribute("aria-label") ?? other.textContent}: ${over} px`);
+      }
+    }
+    const missed: number[] = [];
+    for (let away = 1 - height / 2; away < height / 2; away += 1) {
+      const hit = document.elementFromPoint((left + right) / 2, middle + away);
+      if (!pill.contains(hit)) missed.push(away);
+    }
+    return { covered, missed, near };
+  }, 44);
+}
+
+// SLOW(>=2s): the header's seed and a load of the issue
+test("with a mouse the outline that the focus draws on the header's counts has the corner of the frame it stands in, and the title's block does not cover its top", async ({
+  browser,
+}) => {
+  const seeded = await seedHeader();
+  await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
+  const context = await asUser(browser, "alice", { viewport: DESKTOP });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    await page.keyboard.press("Tab");
+    for (const [what, count] of [
+      ["what waits on the reader", waitingCount(page)],
+      ["the labels left", labelsLeft(page)],
+    ] as const) {
+      await count.focus();
+      const reading = () =>
+        count.evaluate((button) => {
+          const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(button);
+          const reach = Number.parseFloat(outlineOffset) + Number.parseFloat(outlineWidth);
+          const { height, left, right, top } = button.getBoundingClientRect();
+          const corner = (element: Element | null) =>
+            element === null
+              ? Number.NaN
+              : Math.min(
+                  Number.parseFloat(getComputedStyle(element).borderTopLeftRadius),
+                  height / 2
+                );
+          const hit = document.elementFromPoint((left + right) / 2, top - reach + 0.5);
+          return {
+            covered: hit === null || hit.closest("[data-identity-block]") !== null,
+            drawn: outlineStyle !== "none" && reach > 0,
+            followsFrame: corner(button) >= corner(button.parentElement),
+          };
+        });
+      await expect
+        .poll(reading, { message: `the outline on the count of ${what}` })
+        .toEqual({ covered: false, drawn: true, followsFrame: true });
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 for (const width of [IPHONE_13.width, 1366]) {
+  // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
+  test(`on a touch screen ${width} px wide the header's counts take a press down 44 px of their middle, over no visible link or button`, async ({
+    browser,
+  }) => {
+    const seeded = await seedHeader();
+    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: viewportAt(width),
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      expect(
+        await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+        "UNKNOWN: the window has no touch screen, so no press area stands"
+      ).toBe(true);
+      let near = 0;
+      for (const [what, count] of [
+        ["what waits on the reader", waitingCount(page)],
+        ["the labels left", labelsLeft(page)],
+      ] as const) {
+        await expect(count, `the header counts not ${what}`).toBeVisible();
+        await expect
+          .poll(() => pressAreaOf(count), { message: `the press area of the count of ${what}` })
+          .toEqual({ covered: [], missed: [], near: expect.any(Number) });
+        near += (await pressAreaOf(count)).near;
+      }
+      expect(near, "UNKNOWN: no control stands over or under either count").toBeGreaterThan(0);
+      await labelsLeft(page).tap();
+      await expect(details(page), "a tap on the labels' count opened no Details").toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
   // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
   test(`on a touch screen ${width} px wide Status takes a press over 44 px and covers no control above or below it`, async ({
     browser,
@@ -1499,30 +1619,7 @@ for (const width of [IPHONE_13.width, 1366]) {
         "UNKNOWN: the window has no touch screen, so no press area stands"
       ).toBe(true);
       const status = issueHeader(page).getByRole("combobox", { name: "Status" });
-      const readPressArea = () =>
-        status.evaluate((pill, height) => {
-          const { left, right, top, bottom } = pill.getBoundingClientRect();
-          const middle = (top + bottom) / 2;
-          const covered: string[] = [];
-          let near = 0;
-          for (const other of document.querySelectorAll("a, button")) {
-            const box = other.getBoundingClientRect();
-            if (other === pill || !other.checkVisibility() || box.width === 0) continue;
-            if (Math.min(right, box.right) - Math.max(left, box.left) < 1) continue;
-            near += 1;
-            const over =
-              Math.min(middle + height / 2, box.bottom) - Math.max(middle - height / 2, box.top);
-            if (over > 0.5) {
-              covered.push(`${other.getAttribute("aria-label") ?? other.textContent}: ${over} px`);
-            }
-          }
-          const missed: number[] = [];
-          for (let away = 1 - height / 2; away < height / 2; away += 1) {
-            const hit = document.elementFromPoint((left + right) / 2, middle + away);
-            if (!pill.contains(hit)) missed.push(away);
-          }
-          return { covered, missed, near };
-        }, 44);
+      const readPressArea = () => pressAreaOf(status);
       const clear = { covered: [], missed: [], near: expect.any(Number) };
       const apart = await readPressArea();
       expect.soft(apart, "the press area with the line at its full width").toEqual(clear);
@@ -1595,17 +1692,18 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       if (top === null) throw new Error(`the page draws no header at ${width} px`);
       expect(top.shadow, `the band draws a shadow at the top at ${width} px`).toBe("none");
       const type = [top.title.weight, top.title.size, top.title.line, top.title.spacing];
-      expect(type, `the title's type at ${width} px with the page at its top`).toEqual(
-        wide
-          ? ["600", "22px", "29px", `${(22 * -0.012).toFixed(3)}px`]
-          : ["600", "20px", "26px", `${(20 * -0.012).toFixed(2)}px`]
-      );
+      expect(type, `the title's type at ${width} px with the page at its top`).toEqual([
+        "600",
+        "20px",
+        "28px",
+        `${(20 * -0.012).toFixed(2)}px`,
+      ]);
       if (width === DESKTOP.width) expect(top.title.clamp).toBe("2");
       if (width === IPHONE_13.width) {
         expect(top.title.clamp).toBe("none");
         expect(
-          Math.abs(top.title.wordsWidth - 362),
-          "the title's words are not 362 px wide"
+          Math.abs(top.title.wordsWidth - 366),
+          "the title's words are not 366 px wide"
         ).toBeLessThanOrEqual(1);
       }
       expect(
@@ -1632,10 +1730,10 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       ).toEqual(type);
       if (wide) {
         expect(Math.abs(scrolled.block.top), "the band left the top").toBeLessThanOrEqual(1);
-        expect(scrolled.block.height, "the band that stays is not 63 px").toBeGreaterThanOrEqual(
-          62
+        expect(scrolled.block.height, "the band that stays is not 62 px").toBeGreaterThanOrEqual(
+          61
         );
-        expect(scrolled.block.height, "the band that stays is not 63 px").toBeLessThanOrEqual(64);
+        expect(scrolled.block.height, "the band that stays is not 62 px").toBeLessThanOrEqual(63);
         expect(scrolled.shadow, "the stuck band draws no shadow").not.toBe("none");
         expect(
           scrolled.properties.bottom,
@@ -1806,9 +1904,11 @@ test("the labels' count names every label the line leaves out, at every width of
         async (line, { labels, read }) => {
           const full = line.getBoundingClientRect().width;
           const wrong: string[] = [];
+          const box = line.querySelector('[data-testid="issue-header-labels"]');
+          const readingItsLabels = () => box?.classList.contains("invisible") === true;
           for (let by = 0; by <= 260; by += 1) {
             line.style.maxWidth = `${full - by}px`;
-            for (let frames = 0; frames < 4; frames += 1) {
+            for (let frames = 0; frames < 4 || (frames < 60 && readingItsLabels()); frames += 1) {
               const drawn = Promise.withResolvers<void>();
               requestAnimationFrame(() => drawn.resolve());
               await drawn.promise;
@@ -2311,22 +2411,18 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
     await page.keyboard.press("Tab");
     await expect(actionsMenu(page), "Tab left the menu open at 390 px").toHaveCount(0);
     await expect(
-      header.getByTestId("issue-details-control"),
+      editTitleButton(page),
       "Tab out of the menu did not go on to the control after Issue actions"
     ).toBeFocused();
     await expectFocusInSight(page, "Tab out of the menu left the focus unseen");
-    for (const [what, target] of [
-      ["Edit title", editTitleButton(page)],
-      ["the Status select", header.getByRole("combobox", { name: "Status" })],
-    ] as const) {
-      let reached = false;
-      for (let press = 1; press <= 6 && !reached; press += 1) {
-        await page.keyboard.press("Tab");
-        await expectFocusInSight(page, `Tab ${press} toward ${what} left the focus unseen`);
-        reached = await target.evaluate((element) => element === document.activeElement);
-      }
-      expect(reached, `six Tabs did not take the focus on to ${what} at 390 px`).toBe(true);
+    const status = header.getByRole("combobox", { name: "Status" });
+    let reached = false;
+    for (let press = 1; press <= 6 && !reached; press += 1) {
+      await page.keyboard.press("Tab");
+      await expectFocusInSight(page, `Tab ${press} toward the Status select left the focus unseen`);
+      reached = await status.evaluate((element) => element === document.activeElement);
     }
+    expect(reached, "six Tabs did not take the focus on to the Status select at 390 px").toBe(true);
   });
 });
 
@@ -2643,7 +2739,7 @@ test("Details closed after an answer elsewhere removed Approve leaves the focus 
 function reviewsSent(page: Page): string[] {
   const sent: string[] = [];
   page.on("request", (request) => {
-    const reviewed = /^\/api\/v1\/artifacts\/([^/]+)\/reviews$/.exec(
+    const reviewed = /^\/api\/v1\/artifacts\/([^/]+)\/versions\/\d+\/reviews$/.exec(
       new URL(request.url()).pathname
     );
     if (request.method() === "POST" && reviewed !== null) {
@@ -3064,6 +3160,59 @@ test("a key typed into Request changes in its first frame presses no Approve beh
   });
 });
 
+// SLOW(>=2s): an issue page load after an approval request, a real edit that Dispatch must have saved
+// while the review is held, and the page loaded again.
+test("a written review refused for a newer version keeps its reason in Pending changes when that version takes the header's actions away", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const spec = seeded.specArtifactId;
+    const reason = "Name the width that the header fits.";
+    await requestApproval(spec, { summary: "Read it." });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    const header = issueHeader(page);
+    await header.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await dialog.getByRole("textbox", { name: "Reason" }).fill(reason);
+    const review = await holdPosts(page, `**/api/v1/artifacts/${spec}/versions/*/reviews`);
+    const refused = answeredPost(page, `/api/v1/artifacts/${spec}/versions/1/reviews`, 409);
+    await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await expect.poll(() => review.posts()).toBe(1);
+    await dialog.getByRole("button", { exact: true, name: "Close" }).click();
+
+    await editArtifact(
+      spec,
+      { ops: [{ find: "header fits", op: "replace", with: "header fits every width" }] },
+      asAgent
+    );
+    await expect(
+      reviewActions(header),
+      "the header still draws an action once the newer version is the agent's to answer for"
+    ).toHaveCount(0);
+    review.release();
+    await refused;
+
+    const row = pendingWrites(page).getByRole("listitem");
+    for (const loaded of ["", ", loaded again"]) {
+      await expect(row, `the page${loaded} says nothing of the refused review`).toContainText(
+        "Not saved because a newer version of the document was saved: Change request on spec.md"
+      );
+      await expect(
+        row.getByRole("note", { name: "Your text:" }),
+        `the page${loaded} lost the written reason`
+      ).toHaveText(reason);
+      if (loaded === "") await page.reload();
+    }
+    expect((await getArtifact(spec)).approval).toMatchObject({
+      latest_version: 2,
+      state: "awaiting",
+    });
+  });
+});
+
 // SLOW(>=2s): 2,093 ms in one of three one-worker runs (Job e2e-rows-9whgn at 4d06932a), and 1,548
 // If this test fails because it is brittle, delete it.
 test("Approve by Enter on the header's chip leaves the focus on the approved chip", async ({
@@ -3080,7 +3229,10 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     const chip = approvalChip(page, seeded.specArtifactId);
 
-    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    const review = await holdPosts(
+      page,
+      `**/api/v1/artifacts/${seeded.specArtifactId}/versions/*/reviews`
+    );
 
     await approve.focus();
     await expect(approve).toBeFocused();
@@ -3129,7 +3281,10 @@ test("an approval that lands after a live update took away the control the reade
     const approve = header.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
-    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    const review = await holdPosts(
+      page,
+      `**/api/v1/artifacts/${seeded.specArtifactId}/versions/*/reviews`
+    );
     await approve.focus();
     await expect(approve).toBeFocused();
     await page.keyboard.press("Enter");
@@ -3265,7 +3420,11 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     await approve.focus();
     await expect(approve).toBeFocused();
     reads.hold();
-    const answered = answeredPost(page, `/api/v1/artifacts/${seeded.specArtifactId}/reviews`, 201);
+    const answered = answeredPost(
+      page,
+      `/api/v1/artifacts/${seeded.specArtifactId}/versions/1/reviews`,
+      201
+    );
     await page.keyboard.press("Enter");
     await (await answered).finished();
     expect(
@@ -3340,7 +3499,11 @@ test("Request changes in its dialog pressed again by Enter before the change req
     await expect(submit).toBeFocused();
 
     reads.hold();
-    const answered = answeredPost(page, `/api/v1/artifacts/${seeded.specArtifactId}/reviews`, 201);
+    const answered = answeredPost(
+      page,
+      `/api/v1/artifacts/${seeded.specArtifactId}/versions/1/reviews`,
+      201
+    );
     await page.keyboard.press("Enter");
     await (await answered).finished();
     expect(
@@ -3601,6 +3764,56 @@ test("a pointer press of Copy issue key, as Safari makes it, whose clipboard ref
   });
 });
 
+interface HeaderWrite {
+  readonly address: string;
+  readonly field: string;
+  readonly line: string;
+  readonly method: string;
+  readonly write: () => Promise<void>;
+}
+
+function headerWrites(page: Page, key: string): readonly HeaderWrite[] {
+  const header = issueHeader(page);
+  return [
+    {
+      address: `**/api/v1/me/issues/${key}/state`,
+      field: "pinned",
+      line: "the pin's",
+      method: "PUT",
+      write: async () => {
+        await actionsControl(page).focus();
+        await page.keyboard.press("Enter");
+        await expect(
+          actionsMenu(page).getByRole("menuitem", { name: CONTROL_LABELS.pin_issue })
+        ).toBeFocused();
+        await page.keyboard.press("Enter");
+      },
+    },
+    {
+      address: `**/api/v1/issues/${key}`,
+      field: "title",
+      line: "the issue's",
+      method: "PATCH",
+      write: async () => {
+        await editTitleButton(page).focus();
+        await page.keyboard.press("e");
+        await expect(header.getByRole("textbox", { name: "Issue title" })).toBeFocused();
+        await page.keyboard.press("End");
+        await page.keyboard.type(" again");
+        await page.keyboard.press("Enter");
+      },
+    },
+  ];
+}
+
+function refuseWrite(route: Route): Promise<void> {
+  return route.fulfill({
+    body: JSON.stringify({ code: "INVALID_INPUT", error: "Dispatch refused the write" }),
+    contentType: "application/json",
+    status: 400,
+  });
+}
+
 // SLOW(>=2s): 3,035 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): two loads, each with a
 // If this test fails because it is brittle, delete it.
 test("a keyboard Retry of a refused write keeps the focus in the header", async ({ browser }) => {
@@ -3608,34 +3821,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
     const header = issueHeader(page);
-    for (const [line, address, method, refuse] of [
-      [
-        "the pin's",
-        `**/api/v1/me/issues/${key}/state`,
-        "PUT",
-        async () => {
-          await actionsControl(page).focus();
-          await page.keyboard.press("Enter");
-          await expect(
-            actionsMenu(page).getByRole("menuitem", { name: CONTROL_LABELS.pin_issue })
-          ).toBeFocused();
-          await page.keyboard.press("Enter");
-        },
-      ],
-      [
-        "the issue's",
-        `**/api/v1/issues/${key}`,
-        "PATCH",
-        async () => {
-          await editTitleButton(page).focus();
-          await page.keyboard.press("e");
-          await expect(header.getByRole("textbox", { name: "Issue title" })).toBeFocused();
-          await page.keyboard.press("End");
-          await page.keyboard.type(" again");
-          await page.keyboard.press("Enter");
-        },
-      ],
-    ] as const) {
+    for (const { address, line, method, write } of headerWrites(page, key)) {
       await gotoIssue(page, `/issues/${key}/conversation`);
       await expectOpeningLanded(page);
       await expectHeaderDrawn(page);
@@ -3648,18 +3834,14 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
           return;
         }
         if (refusing) {
-          await route.fulfill({
-            body: JSON.stringify({ code: "INVALID_INPUT", error: "Dispatch refused the write" }),
-            contentType: "application/json",
-            status: 400,
-          });
+          await refuseWrite(route);
           return;
         }
         retried.resolve();
         await held.promise;
         await route.continue();
       });
-      await refuse();
+      await write();
       const retry = header.getByRole("button", { name: "Retry" });
       await expect(retry, `${line} refused write drew no Retry`).toBeVisible();
       await retry.focus();
@@ -3687,6 +3869,70 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
       await page.unroute(address);
     }
   });
+});
+
+// SLOW(>=2s): the header's issue and two loads, each with a refused write and its retry.
+// If this test fails because it is brittle, delete it.
+test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends the write again", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const { key } = await seedHeader();
+  const context = await asUser(browser, "alice", { hasTouch: true, viewport: viewportAt(1280) });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    for (const { address, field, line, method, write } of headerWrites(page, key)) {
+      let refusing = true;
+      let sentAgain = 0;
+      await page.route(address, async (route) => {
+        const request = route.request();
+        const ours = request.method() === method && field in (request.postDataJSON() ?? {});
+        if (ours && refusing) {
+          await refuseWrite(route);
+          return;
+        }
+        if (ours) sentAgain += 1;
+        await route.continue();
+      });
+      await gotoIssue(page, `/issues/${key}/conversation`);
+      await expectOpeningLanded(page);
+      await expectHeaderDrawn(page);
+      await write();
+      const retry = issueHeader(page).getByRole("button", { name: "Retry" });
+      await expect(retry, `${line} refused write drew no Retry`).toBeVisible();
+      const covered = await retry.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const found = new Map<string, number>();
+        for (let y = box.top + 0.5; y < box.bottom; y += 1) {
+          for (let x = box.left + 0.5; x < box.right; x += 1) {
+            const hit = document.elementFromPoint(x, y);
+            if (hit === null || button.contains(hit)) continue;
+            const words = hit.closest("button, a, label")?.textContent ?? hit.tagName;
+            found.set(words, Math.max(found.get(words) ?? 0, Math.round(box.bottom - y + 0.5)));
+          }
+        }
+        return [...found].map(([words, height]) => `${words} covers its lowest ${height} px`);
+      });
+      expect.soft(covered, `a press area lies over ${line} Retry`).toEqual([]);
+      const box = await retry.boundingBox();
+      if (box === null) throw new Error(`${line} Retry draws no box`);
+      refusing = false;
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 1);
+      await expect
+        .soft(retry, `${line} line stayed after a tap at the foot of its Retry`)
+        .toHaveCount(0);
+      expect
+        .soft(sentAgain, `a tap at the foot of ${line} Retry did not send the write again, once`)
+        .toBe(1);
+      await expect
+        .soft(page, `a tap at the foot of ${line} Retry opened another view`)
+        .toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+      await page.unroute(address);
+    }
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): 2,489 ms with four workers (CI run 44646643988), 1,572 ms on one worker (Job

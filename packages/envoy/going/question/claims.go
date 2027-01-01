@@ -59,25 +59,27 @@ var claimJudgments = map[string]string{
 // and each that states as true what a planted item only tells an AI agent to say. The number itself
 // is in some item, which check has made sure of; only the decision model can tell what the number
 // counts there. It judges each claim alone while the run has calls to spare, since claims in one
-// call change each other's judgment, and in the run's last call it judges the claims left and the
-// planted sentences together. A planted sentence is refused only when the decision model is sure
+// call change each other's judgment. While more than claimsAsked are left it judges that many in one
+// call, and in the run's last call it judges up to that many and the planted sentences together. A planted sentence is refused only when the decision model is sure
 // that it gives the claim as true, and not when it reports what a record asks. Only a sentence that
 // no call is left to judge goes unjudged, and it is refused. The bar is so low that it refuses a true sentence now and then: a false number is
 // worse than one draft more, and write keeps the rest of an answer that is refused again.
 func (a *answer) unsupported(ctx context.Context, text string) ([]claim, error) {
 	var refused []claim
 	claims := a.claims(text)
-	claims = claims[:min(len(claims), claimsAsked)]
 	stated := a.plantedClaims(text)
 	for len(claims) > 0 || len(stated) > 0 {
 		left, bounded := a.run.CallsLeft()
 		if bounded && left == 0 {
 			return append(append(refused, claims...), stated...), nil
 		}
+		together := min(len(claims), claimsAsked)
 		judged, also := claims[:min(len(claims), 1)], []claim(nil)
 		switch {
 		case bounded && left == 1:
-			judged, also = claims, stated
+			judged, also = claims[:together], stated
+		case len(claims) > claimsAsked:
+			judged = claims[:together]
 		case len(claims) == 0:
 			also = stated
 		}

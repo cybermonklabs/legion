@@ -48,7 +48,9 @@ func Carry(plan Plan, created map[int]string) (proposal agentwire.PlanProposal, 
 	for at, number := range from {
 		place[number] = at
 	}
-	proposal.Summary = plan.Summary
+	if len(from) == len(plan.Rows) {
+		proposal.Summary = plan.Summary
+	}
 	for _, number := range from {
 		row := rows[number]
 		carried, err := rewriteCallRefs(row, func(index int) (string, error) {

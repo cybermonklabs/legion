@@ -124,7 +124,7 @@ func readDoneCancelState(t *testing.T, w *workflowRuntime, d *doneCancelDispatch
 		(select count(*) from outbox where issue = $1 and kind = $2),
 		(select count(*) from outbox where issue = $1 and kind = $3),
 		(select count(*) from outbox where issue = $1 and kind = $4 and payload->>'op' = 'issue_close'
-			and payload->>'reason' = $1 || ' was cancelled by its managing parent'),
+			and payload->>'reason' = $1 || ' was cancelled'),
 		(select count(*) from flow_runs where issue = $1 and ended_at is null),
 		(select count(*) from flow_runs where issue = $1 and delivered_at is not null)`,
 		writeChild, string(record.OutboxKindDispatchStatus), string(record.OutboxKindIssueSuspend), string(record.OutboxKindSupervise)).

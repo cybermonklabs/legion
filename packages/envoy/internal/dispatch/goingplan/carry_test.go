@@ -53,8 +53,13 @@ func TestCarryProposesTheApprovedRowsThatDidNotRun(t *testing.T) {
 		{http.MethodPost, "/api/v2/issues", map[string]any{"project": "FERRY", "title": "Tide chart"}, nil},
 		{http.MethodPatch, "/api/v2/issues/FERRY-4", map[string]any{"parent": "$2"}, []int{2}},
 	}
-	if !reflect.DeepEqual(got, want) || proposal.Summary != "Carry on with the ferry work" {
-		t.Fatalf("the carried proposal is %q %+v, want %+v: a run that ran takes its record, a carried one its new place", proposal.Summary, got, want)
+	if !reflect.DeepEqual(got, want) || proposal.Summary != "" {
+		t.Fatalf("the carried proposal is %q %+v, want no summary, since the old one speaks of changes that ran, and %+v: a run that ran takes its record, a carried one its new place", proposal.Summary, got, want)
+	}
+	none := stoppedPlan()
+	none.Rows = none.Rows[3:5]
+	if whole, _, err := Carry(none, nil); err != nil || whole.Summary != none.Summary {
+		t.Fatalf("a plan of which no change ran is carried with the summary %q (error %v), want its own %q", whole.Summary, err, none.Summary)
 	}
 	if _, err := proposalInputs(proposal.Changes); err != nil {
 		t.Fatalf("the carried proposal is no valid proposal: %v", err)

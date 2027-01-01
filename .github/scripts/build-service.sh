@@ -49,7 +49,11 @@ mask() {
 }
 
 post() {
-  curl -fsS --retry 3 --max-time 30 -H 'Content-Type: application/json' ${2:+-H "Authorization: Bearer $2"} -d @- "$1"
+  if [[ -n ${2:-} ]]; then
+    curl -fsS --retry 3 --max-time 30 -H 'Content-Type: application/json' -H @<(printf 'Authorization: Bearer %s' "$2") -d @- "$1"
+  else
+    curl -fsS --retry 3 --max-time 30 -H 'Content-Type: application/json' -d @- "$1"
+  fi
 }
 
 sign_in() {
@@ -74,7 +78,7 @@ sign_in() {
   # admits a GitHub-hosted job of any of this owner's repositories on a pull_request, push or
   # workflow_dispatch event, and only when the job names the build-service environment.
   audience=//iam.googleapis.com/$provider
-  github=$(curl -fsS --retry 3 --max-time 30 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+  github=$(curl -fsS --retry 3 --max-time 30 -H @<(printf 'Authorization: Bearer %s' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN") \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(jq -rn --arg a "$audience" '$a | @uri')" | jq -er .value)
   mask "$github"
   federated=$(jq -n --arg a "$audience" --arg t "$github" '{audience: $a, subjectToken: $t,
@@ -87,7 +91,7 @@ sign_in() {
   mask "$access"
   install -d -m 700 "$dir"
   for name in "$from" audience ca-certificate; do
-    curl -fsS --retry 3 --max-time 30 -H "Authorization: Bearer $access" \
+    curl -fsS --retry 3 --max-time 30 -H @<(printf 'Authorization: Bearer %s' "$access") \
       "https://secretmanager.googleapis.com/v1/projects/$project/secrets/build-service-$name/versions/latest:access" |
       jq -er .payload.data | base64 -d > "$dir/$name"
   done

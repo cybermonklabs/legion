@@ -762,9 +762,14 @@ func readsDispatchsForms(t testing.TB, plan json.RawMessage, subject string, del
 	}
 }
 
+// requireKeyedAnswersPlan holds plan to reading every table under an index condition, but the two that the rule of a direct
+// message asks whole: projects, with a row for each project, and session_projects_filled, with one at most.
 func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
-	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+	unkeyed := slices.DeleteFunc(explaintest.ScansWithoutIndexCond(t, plan), func(scan string) bool {
+		return scan == "Seq Scan on projects" || scan == "Seq Scan on session_projects_filled"
+	})
+	if len(unkeyed) > 0 {
 		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
 	}
 }

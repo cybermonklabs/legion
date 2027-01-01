@@ -25,9 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"are 403 BROWSER_SIGN_IN_REQUIRED: sign in again to link.",
 		Handler:  (&Server{Server: s}).getGitHubAccount,
 		Resource: "github-account", Kind: core.KindSingletonForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
-		RefusalForm: core.RefusalProblem,
-		Going:       goingapi.Declared{LeftOut: "only a verified browser sign-in may read it, and the bar never calls as one"},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		Going:    goingapi.Declared{LeftOut: "only a verified browser sign-in may read it, and the bar never calls as one"},
 	}
 })

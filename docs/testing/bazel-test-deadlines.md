@@ -7,7 +7,7 @@ It takes the start from field 22 of the runner's `/proc/<pid>/stat`, in the kern
 When the parent of `test-setup.sh` is neither runner, it counts from `test-setup.sh`'s own start, and prints a warning once it exports that stamp.
 It exports nothing when it cannot read a start (no `/proc`, bash older than 5, or no `test-setup.sh` above it), or when that start lies more than `TEST_TIMEOUT` back.
 Where `LEGION_ACTION_DEADLINE_MS` is already set, as in a `test-path.sh` that a test runs itself, it keeps that value and prints nothing.
-A stamp is decimal digits with no sign and no leading zero, and an empty one is none: `deadline.sh` and every Go test binary that rules_go builds refuse any other value, so the test fails before it runs, naming the value.
+A stamp is decimal digits with no sign and no leading zero, and an empty one is none: `deadline.sh`, `bazel/bun/runner.sh` and every Go test binary that rules_go builds refuse any other value, so the test fails before it runs, naming the value.
 
 So where `test-path.sh` counts from the runner, a Go test binary that rules_go builds, with a TestMain or without one, cuts `-test.timeout` to what is left until the stamp each time the flag is set (item 3 below).
 Go starts go test's alarm, which prints every goroutine's stack, in `m.Run` from the flag's last value, so a cut alarm fires at the stamp plus any pause between that last set and `m.Run`.

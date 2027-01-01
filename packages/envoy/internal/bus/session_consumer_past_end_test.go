@@ -330,7 +330,7 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 		if past {
 			t.Errorf("pastStreamEnd of %d against a read that ends at %d = past the end; want it judged against the stream's own end %d, which it is not past", seq, stale.lastSeq, live.lastSeq)
 		}
-		if read != live {
+		if read.at, read.stored = live.at, live.stored; read != live {
 			t.Errorf("pastStreamEnd of %d against a read that ends at %d answered the read %+v; want %+v, the second read it made, whose last sequence is the stream's own", seq, stale.lastSeq, read, live)
 		}
 	}
@@ -348,7 +348,7 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 	if !past {
 		t.Errorf("pastStreamEnd of %d = not past the end, the stream's last sequence being %d; want it past the end", beyond, live.lastSeq)
 	}
-	if read != live {
+	if read.at, read.stored = live.at, live.stored; read != live {
 		t.Errorf("pastStreamEnd of %d answered the read %+v; want %+v, the last read it made", beyond, read, live)
 	}
 

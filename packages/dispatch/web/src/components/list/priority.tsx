@@ -1,6 +1,6 @@
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
-import { type HTMLAttributes, type ReactNode, useContext, useId, useState } from "react";
+import { type HTMLAttributes, type ReactNode, useContext, useId } from "react";
 import { createPortal } from "react-dom";
 
 import type { IssuePriority } from "../../api/types";
@@ -33,7 +33,7 @@ import {
   dsGhostTriggerFace,
   dsPageGhostTrigger,
 } from "../design-controls";
-import { type ListMarks, MultiSelect } from "../MultiSelect";
+import { type ListMarks, type MenuControl, MultiSelect, useMenuOpen } from "../MultiSelect";
 import { QueryError } from "../QueryError";
 import { RefusalHost } from "../refusal-host";
 import { type PageWords, usePageWords } from "../tooltips";
@@ -56,7 +56,8 @@ export function PriorityControl({
   priority,
   urgentMark,
   variant,
-}: {
+  ...menu
+}: MenuControl & {
   chevron?: boolean;
   compact?: boolean;
   disabled?: boolean;
@@ -75,6 +76,7 @@ export function PriorityControl({
       urgentMark={urgentMark}
       variant={variant}
       write={write}
+      {...menu}
     />
   );
 }
@@ -87,7 +89,8 @@ export function PriorityEditor({
   urgentMark = "square",
   variant = "badge",
   write,
-}: {
+  ...menu
+}: MenuControl & {
   chevron?: boolean;
   compact?: boolean;
   disabled?: boolean;
@@ -98,7 +101,7 @@ export function PriorityEditor({
 }): ReactNode {
   const page = usePageWords();
   const errorTarget = useContext(RefusalHost);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useMenuOpen(menu, disabled);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
   const value = own === null ? UNSET : String(own);
@@ -157,17 +160,20 @@ export function PriorityEditor({
           ariaDisabled={disabled}
           chevron={false}
           emptyMessage="No priority matches that."
+          menuKeys
           label={`Priority of ${issueKey}`}
           marks={PRIORITY_MARKS}
           mode="single"
-          onOpenChange={(next) => setOpen(next && !disabled)}
+          onOpenChange={setOpen}
           onPick={(picked) => {
             if (disabled || picked === value) return;
             write.submit(picked === UNSET ? null : (Number(picked) as IssuePriority));
           }}
           open={open}
           optionLabel={(option) => (option === UNSET ? "Unset" : `P${option}`)}
+          optionShortcut={(option) => (option === UNSET ? undefined : option)}
           options={PRIORITY_OPTIONS}
+          restoreFocusTo={menu.restoreFocusTo}
           searchLabel="Search priorities"
           triggerClassName={
             variant === "design"

@@ -1,5 +1,5 @@
 import { inheritedPriorityWords } from "../../issue/issue-priority";
-import { DELIVERY_STATE_WORDS } from "../../issue-page/page-words";
+import { DELIVERY_WORDS } from "../../issue-page/delivery-words";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
 import { issueKeyPattern } from "../../refs/page-routes";
@@ -213,13 +213,8 @@ export function planCount(rows: readonly PlanRow[]): string {
 
 const NO_ITEMS: Part = { kind: "none", text: NO_VALUE_WORD };
 
-const MESSAGE_PATH = /\/(?:messages|broadcasts)$/u;
-
 export function isMessage(row: PlanRow): boolean {
-  const { method, path } = valuesOf(row.arguments);
-  return (
-    row.class === "call" && method === "POST" && typeof path === "string" && MESSAGE_PATH.test(path)
-  );
+  return row.leaves === "sent";
 }
 
 function isMove(row: PlanRow): boolean {
@@ -645,15 +640,45 @@ export function cannotUndo(row: PlanRow): boolean {
 export type LastingAt = "waiting" | "done" | "kept";
 
 export function lastingWords(row: PlanRow, at: LastingAt): string {
-  if (row.stays === true) return "Stays after Undo";
+  if (row.leaves === "stays") return "Stays after Undo";
   if (isMessage(row)) {
-    if (at === "waiting") return "Cannot be undone once sent";
-    const state = row.delivery_state ?? "sent";
-    return state === "failed"
-      ? DELIVERY_STATE_WORDS.failed
-      : `${DELIVERY_STATE_WORDS[state]}, not undone`;
+    return at === "waiting" ? "Cannot be undone once sent" : deliveredWords(row.delivered ?? []);
   }
   return at === "kept" ? "Not undone" : "Cannot be undone";
+}
+
+type Delivered = NonNullable<PlanRow["delivered"]>[number];
+
+const DELIVERY_NOT_KNOWN = "Delivery not known";
+
+function outcomeWords(outcome: Delivered["outcome"]): string {
+  switch (outcome) {
+    case "posted":
+      return "Posted";
+    case "unknown":
+      return DELIVERY_NOT_KNOWN;
+    default:
+      return DELIVERY_WORDS[outcome];
+  }
+}
+
+function deliveredWords(delivered: readonly Delivered[]): string {
+  const [only, ...more] = delivered;
+  if (only === undefined || (more.length === 0 && only.outcome === "unknown")) {
+    return DELIVERY_NOT_KNOWN;
+  }
+  if (more.length === 0) {
+    return only.outcome === "failed"
+      ? DELIVERY_WORDS.failed
+      : `${outcomeWords(only.outcome)}, not undone`;
+  }
+  const said = delivered
+    .map(
+      ({ count, outcome }) =>
+        `${outcomeWords(outcome).toLowerCase()} ${outcome === "unknown" ? "for" : "to"} ${count}`
+    )
+    .join(", ");
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
 }
 
 function callHead(says: string | undefined, values: readonly PlanValue[]): string | undefined {

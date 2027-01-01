@@ -30,12 +30,6 @@ import (
 
 const goingRowUnknownWords = "Dispatch lost the answer while it wrote this change, so the change may have been made. Check before you ask for it again."
 
-type goingCallKey struct{}
-
-func goingActs(ctx context.Context) bool {
-	return GoingMutation(ctx) != nil || ctx.Value(goingCallKey{}) != nil
-}
-
 type goingWriteKey struct{}
 
 type goingWriteCheck struct{ atCommit store.BeforeCommit }
@@ -71,8 +65,12 @@ func (s *Server) goingGrantAtCommit(run string) store.BeforeCommit {
 }
 
 func (s *Server) goingApprovalAtCommit(run string, plan int, login string) store.BeforeCommit {
+	grantStands := s.goingGrantAtCommit(run)
 	return func(ctx context.Context, tx pgx.Tx) error {
-		return s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded)
+		if err := s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded); err != nil {
+			return err
+		}
+		return grantStands(ctx, tx)
 	}
 }
 
@@ -90,7 +88,6 @@ func goingCallRequestKey(run string, plan int, row goingplan.Row) string {
 }
 
 func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, time.Duration) {
-	ctx = context.WithValue(ctx, goingCallKey{}, true)
 	header := http.Header{}
 	if call.Keyed {
 		header.Set(contracts.IdempotencyKeyHeader, key)
@@ -109,7 +106,6 @@ const (
 // the Undo goes again under the next key: at once past a refusal the key replays, and after the
 // Retry-After the route answers, a few times, past one it answers now.
 func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, bool, error) {
-	ctx = context.WithValue(ctx, goingCallKey{}, true)
 	retries := 0
 	for attempt := 0; attempt < goingReversalKeys; {
 		header := http.Header{}
@@ -280,15 +276,15 @@ func (a *AgentListener) carryOutCall(
 	case code == apicode.KeyInFlight && try.final:
 		return a.finishUnknownCall(ctx, request, landing)
 	case code == apicode.SigninUnavailable:
-		return retry(apicode.AgentSignInUnavailable, GoingAnswerMessage(answer))
+		return retry(apicode.AgentSignInUnavailable, goingRouteWords(answer))
 	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || GoingPassingCodes[code])):
-		return retry(apicode.AgentCallFailed, GoingAnswerMessage(answer))
+		return retry(apicode.AgentCallFailed, goingRouteWords(answer))
 	case !named && answer.Status >= 500 && !call.Keyed:
 		return a.finishUnknownCall(ctx, request, landing)
 	case !named && answer.Status >= 500 && !try.final:
 		return retry(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
 	}
-	told := GoingAnswerMessage(answer)
+	told := GoingAnswerMessage(code, answer)
 	switch {
 	case call.IfMatch != "" && code == apicode.PreconditionFailed:
 		told = goingRowMovedWords
@@ -317,18 +313,22 @@ func (a *AgentListener) goingWordsGuard(reader model.Actor, run string) *goingWo
 		if err != nil {
 			return err
 		}
-		lost, err := backend.hidesWordsOf(ctx, run)
-		switch {
-		case err != nil:
-			return err
-		case lost:
-			guard.lost.Store(true)
-			return GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
-		}
-		guard.passed.Store(true)
-		return nil
+		return guard.lostIn(ctx, backend, run)
 	}
 	return guard
+}
+
+func (g *goingWordsGuard) lostIn(ctx context.Context, backend *PlanBackend, run string) error {
+	lost, err := backend.hidesWordsOf(ctx, run)
+	switch {
+	case err != nil:
+		return err
+	case lost:
+		g.lost.Store(true)
+		return Errorf(apicode.GoingPlanChanged, "%s", goingRowWordsLost)
+	}
+	g.passed.Store(true)
+	return nil
 }
 
 func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

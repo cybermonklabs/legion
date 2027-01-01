@@ -1,4 +1,4 @@
-import type { DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { ResultCommitStands } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
@@ -10,7 +10,8 @@ import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
-import { NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
+import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
+import { DELIVERY_WORDS } from "./delivery-words";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
@@ -327,6 +328,7 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   closed: "This issue is closed.",
   other_change_saving: "Another change to this issue is being saved.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  no_github_reader: NO_GITHUB_READER_REASON,
   github_unreadable: "Details are unavailable for this repository.",
   names_unreadable: "Could not load the names this issue's rows cite.",
   coverage_unreadable: "Could not load which checks serve each statement.",
@@ -389,12 +391,7 @@ export const RESULT_VERDICT_WORDS = joinWords("RESULT_VERDICT_WORDS", {
   pass: "Pass",
 } as const);
 
-export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", {
-  failed: "Not delivered",
-  pending: "Sending",
-  queued: "Queued",
-  sent: "Sent",
-} as const satisfies Record<DeliveryAttemptState, string>);
+export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", DELIVERY_WORDS);
 
 export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {
   cycle: {

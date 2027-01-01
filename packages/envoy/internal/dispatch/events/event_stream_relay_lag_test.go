@@ -52,7 +52,7 @@ func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 	relay.lagEvery = time.Nanosecond
 	var armed atomic.Bool
 	entered, release := make(chan time.Time, 1), make(chan struct{})
-	relay.aroundPage = func() func() {
+	relay.hooks.aroundPage = func() func() {
 		if armed.CompareAndSwap(true, false) {
 			entered <- time.Now()
 			<-release

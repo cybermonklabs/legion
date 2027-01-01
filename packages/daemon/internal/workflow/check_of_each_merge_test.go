@@ -66,8 +66,8 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				if wake := decodeWake(t, row); !row.nextAt.Equal(rig.now.Add(CheckLookBound)) || !wake.RecheckHold || wake.Look != 1 || !wake.OpenedAt.Equal(first.OpenedAt) {
 					t.Fatalf("the check_wake row = %+v due %s, want the first check's hold recheck due at %s", wake, row.nextAt, rig.now.Add(CheckLookBound))
 				}
-				if got := rig.controllerNotices(waitRoot, string(record.ProductionCheckHeldNotice)); got != 1 {
-					t.Fatalf("%s controller notices = %d, want one", record.ProductionCheckHeldNotice, got)
+				if got := rig.controllerNotices(waitRoot, string(record.ProductionCheckHeldNotice)); got != 0 {
+					t.Fatalf("%s controller notices = %d, want none: the controller gets no notice of a held production check", record.ProductionCheckHeldNotice, got)
 				}
 				unchanged(t, rig, second)
 			}},
@@ -397,19 +397,8 @@ func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 				if got := rig.issue(waitRoot); got.Phase != before.Phase || got.Status != before.Status || got.Phase != at {
 					t.Fatalf("a failure naming a look that no longer holds moved the issue: %s (%s), want %s (%s)", got.Phase, got.Status, before.Phase, before.Status)
 				}
-				want := died
-				if at == phase.Verifying {
-					want++
-				}
-				notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died")
-				if len(notices) != want {
-					t.Fatalf("worker-died notices = %d after the failure, want %d", len(notices), want)
-				}
-				if want > died {
-					if told := notices[len(notices)-1]; told.Role != claim.RoleTester || told.Phase != at || told.Failure == nil ||
-						told.Failure.Cause != string(failure.Cause) {
-						t.Fatalf("the worker-died = %+v, want the tester's at %s with its failure of cause %s", told, at, failure.Cause)
-					}
+				if notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died"); len(notices) != died {
+					t.Fatalf("worker-died notices = %+v after the failure, want the %d of before: it ended no look and held no phase", notices, died)
 				}
 			})
 		}

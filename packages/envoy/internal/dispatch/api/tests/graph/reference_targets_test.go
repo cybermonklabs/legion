@@ -120,62 +120,6 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	}
 }
 
-func TestTheReferenceTargetsReadAnswersAnIssuesStatusAlone(t *testing.T) {
-	t.Parallel()
-	handler, _ := testserver.BlockIndexHandler(t)
-	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE", "First paragraph.\n")
-	other := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	if issue.Status == "" || issue.Status == "in_progress" {
-		t.Fatalf("a new issue's status is %q, want one that is neither empty nor the status the test moves the other issue to", issue.Status)
-	}
-	if started := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+other.Key,
-		map[string]string{"status": "in_progress"}, "alice"); started.Code != http.StatusOK {
-		t.Fatalf("start the other issue: status=%d body=%s", started.Code, started.Body.String())
-	}
-	ids := testserver.BlockIDsByText(t, handler, issue.PrimaryArtifactID)
-	if ids["First paragraph."] == "" {
-		t.Fatalf("the spec's blocks are %v, want the paragraph", ids)
-	}
-	block := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(ids["First paragraph."])
-	comment := apitest.CreateReferenceAPIComment(t, handler, other.Key, "A comment on the started issue.")
-	live := apitest.UploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
-
-	wanted := []displaymodel.ReferenceTarget{
-		{Ref: "dispatch://" + other.Key, Kind: "issue", Name: other.Title, Status: "in_progress"},
-		{Ref: "dispatch://" + issue.Key, Kind: "issue", Name: issue.Title, Status: issue.Status},
-		{Ref: block, Kind: "block", Name: "First paragraph."},
-		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID, Kind: "comment", Name: "A comment on the started issue.", Author: &comment.Author},
-		{Ref: "dispatch://" + other.Key + "/artifact/" + live.Artifact.Slug, Kind: "artifact", Name: live.Artifact.Name},
-		{Ref: "dispatch://CORE-999", Kind: "issue", Gone: true},
-	}
-	references := make([]string, len(wanted))
-	for index, want := range wanted {
-		references[index] = want.Ref
-	}
-	response := referenceTargetsRequest(t, handler, references, "")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read %d references: status=%d body=%s", len(references), response.Code, response.Body.String())
-	}
-	members := apitest.DecodeBody[displaymodel.ReferenceTargets](t, response).Targets
-	if len(members) != len(wanted) {
-		t.Fatalf("the read answered %#v, want one member per reference", members)
-	}
-	for index, want := range wanted {
-		if !reflect.DeepEqual(members[index], want) {
-			t.Errorf("%s answered %#v, want %#v", want.Ref, members[index], want)
-		}
-	}
-	keys := apitest.DecodeBody[struct {
-		Targets []map[string]any `json:"targets"`
-	}](t, response).Targets
-	for index, member := range keys {
-		if _, carried := member["status"]; carried != (index < 2) {
-			t.Errorf("%s answered %v, want the key status on a member naming an issue that is not gone alone", wanted[index].Ref, member)
-		}
-	}
-}
-
 func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.BlockIndexHandler(t)

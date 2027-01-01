@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
@@ -28,11 +29,27 @@ type WebhookListenerArgs struct {
 	ApiTokenSecretArn       pulumi.StringInput    `pulumi:"apiTokenSecretArn,optional"`
 	ApiTokenSecretVersionId pulumi.StringInput    `pulumi:"apiTokenSecretVersionId,optional"`
 	SeedSecretArn           pulumi.StringPtrInput `pulumi:"seedSecretArn,optional"`
+	BucketsSeedSecretArn    pulumi.StringPtrInput `pulumi:"bucketsSeedSecretArn,optional"`
+	NatsAudience            string                `pulumi:"natsAudience,optional"`
+	AgentSecretsUrl         string                `pulumi:"agentSecretsUrl,optional"`
+	AgentSecretsAwsAudience string                `pulumi:"agentSecretsAwsAudience,optional"`
+	PublicUrl               string                `pulumi:"publicUrl,optional"`
+	ProofOrigins            []string              `pulumi:"proofOrigins,optional"`
 	Webhooks                []string              `pulumi:"webhooks"`
 	GitHubWebhookSecretArn  pulumi.StringPtrInput `pulumi:"githubWebhookSecretArn,optional"`
 	SlackSigningSecretArn   pulumi.StringPtrInput `pulumi:"slackSigningSecretArn,optional"`
 	ReviewerAppId           *string               `pulumi:"reviewerAppId,optional"`
 	VerdictAppId            *string               `pulumi:"verdictAppId,optional"`
+	MergeWindowAppId        *string               `pulumi:"mergeWindowAppId,optional"`
+	MergeBotAppId           *string               `pulumi:"mergeBotAppId,optional"`
+	WebhookBodyBudget       *int                  `pulumi:"webhookBodyBudget,optional"`
+	GitHubRepositoryRenames string                `pulumi:"githubRepositoryRenames,optional"`
+	CILane                  bool                  `pulumi:"ciLane,optional"`
+	CIVerify                bool                  `pulumi:"ciVerify,optional"`
+	GitHubCICopies          bool                  `pulumi:"githubCICopies,optional"`
+	GitHubBodies            bool                  `pulumi:"githubBodies,optional"`
+	GitHubRepositoryCache   bool                  `pulumi:"githubRepositoryCache,optional"`
+	GitHubMergeStateForm    bool                  `pulumi:"githubMergeStateForm,optional"`
 
 	ClusterArn             pulumi.StringInput   `pulumi:"clusterArn,optional"`
 	ExecutionRoleArn       pulumi.StringInput   `pulumi:"executionRoleArn,optional"`
@@ -62,19 +79,28 @@ type WebhookListenerArgs struct {
 	PlatformVersion  string `pulumi:"platformVersion,optional"`
 	EcsExec          bool   `pulumi:"ecsExec,optional"`
 
-	ListenHost              string  `pulumi:"listenHost,optional"`
-	NatsReplicas            *int    `pulumi:"natsReplicas,optional"`
-	MentionTrigger          *string `pulumi:"mentionTrigger,optional"`
-	SenderMessagesPerMinute *int    `pulumi:"senderMessagesPerMinute,optional"`
-	SenderMessageBurst      *int    `pulumi:"senderMessageBurst,optional"`
+	ListenHost               string   `pulumi:"listenHost,optional"`
+	NatsReplicas             *int     `pulumi:"natsReplicas,optional"`
+	AllowedHosts             []string `pulumi:"allowedHosts,optional"`
+	Socks5Proxy              string   `pulumi:"socks5Proxy,optional"`
+	StreamMaxBytes           *int     `pulumi:"streamMaxBytes,optional"`
+	NotificationsRetention   string   `pulumi:"notificationsRetention,optional"`
+	NotificationsAllowMsgTtl bool     `pulumi:"notificationsAllowMsgTtl,optional"`
+	StreamsOperatorMade      bool     `pulumi:"streamsOperatorMade,optional"`
+	ConsumerNames            string   `pulumi:"consumerNames,optional"`
+	MentionTrigger           *string  `pulumi:"mentionTrigger,optional"`
+	SenderMessagesPerMinute  *int     `pulumi:"senderMessagesPerMinute,optional"`
+	SenderMessageBurst       *int     `pulumi:"senderMessageBurst,optional"`
 
 	AlarmTopicArn        pulumi.StringInput `pulumi:"alarmTopicArn,optional"`
 	AlarmTopicEncryption string             `pulumi:"alarmTopicEncryption,optional"`
 	Administrators       []string           `pulumi:"administrators,optional"`
 	BaseTags             map[string]string  `pulumi:"baseTags,optional"`
-	MetricNamespace      string             `pulumi:"metricNamespace,optional"`
-	NatsServiceArn       pulumi.StringInput `pulumi:"natsServiceArn,optional"`
-	Adopt                bool               `pulumi:"adopt,optional"`
+
+	MetricNamespace       string             `pulumi:"metricNamespace,optional"`
+	NatsServiceArn        pulumi.StringInput `pulumi:"natsServiceArn,optional"`
+	NatsTaskDefinitionArn pulumi.StringInput `pulumi:"natsTaskDefinitionArn,optional"`
+	Adopt                 bool               `pulumi:"adopt,optional"`
 }
 
 type WebhookListener struct {
@@ -106,6 +132,11 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	}
 	if err := providers.Require(ctx.Context(), webhookListenerType, "aws", opts...); err != nil {
 		return nil, err
+	}
+	if args.BucketsSeedSecretArn != nil {
+		if err := providers.Require(ctx.Context(), webhookListenerType, "command", opts...); err != nil {
+			return nil, err
+		}
 	}
 	if args.ApiTokenSecretArn == nil {
 		if err := providers.Require(ctx.Context(), webhookListenerType, "random", opts...); err != nil {
@@ -217,6 +248,12 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			return nil, err
 		}
 	}
+	var bucketsSeedArn pulumi.StringOutput
+	if args.BucketsSeedSecretArn != nil {
+		bucketsSeedArn = given("bucketsSeedSecretArn", args.BucketsSeedSecretArn).ApplyT(func(arn string) (string, error) {
+			return arn, checkBucketsSeedARN(arn)
+		}).(pulumi.StringOutput)
+	}
 
 	arns, webhookArns := args.webhookSecretArns(), pulumi.StringMap{}
 	for _, w := range rendering.Webhooks {
@@ -230,6 +267,8 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			}
 		}
 	}
+
+	tokens := args.roleTokens()
 
 	var taskRole pulumi.StringOutput
 	if args.TaskRoleArn != nil {
@@ -246,6 +285,18 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 				return nil, err
 			}
 			policies = append(policies, exec)
+		}
+		if len(tokens) > 0 {
+			audiences := make([]string, 0, len(tokens))
+			for _, token := range tokens {
+				audiences = append(audiences, token.audience)
+			}
+			policy, err := newInlinePolicy(ctx, name+"-task-mint-role-tokens", role.Name,
+				pulumi.String(awsRoleTokenPolicy(audiences...)), child)
+			if err != nil {
+				return nil, err
+			}
+			policies = append(policies, policy)
 		}
 	}
 
@@ -272,17 +323,30 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		if args.SeedSecretArn != nil {
 			c.SeedSecretArn = &seed
 		}
+		for _, token := range tokens {
+			c.Sidecars = append(c.Sidecars, token.sidecar(c.Image, c.Region, c.LogGroup))
+			c.MountPoints = append(c.MountPoints, mountAt(token.name, token.dir, true))
+		}
 		definitions, err := rendering.ListenerContainerDefinitions(c)
 		if err != nil {
 			return "", fmt.Errorf("%s %s: %w", webhookListenerType, name, err)
 		}
 		return definitions, nil
 	}).(pulumi.StringOutput)
-	task, err := ecs.NewTaskDefinition(ctx, name+"-task", fargateTask{
+	taskArgs := fargateTask{
 		family: s.family, cpu: s.cpu, memory: s.memory,
 		executionRoleArn: executionRole, taskRoleArn: taskRole,
 		containerDefinitions: definitions, tags: tags,
-	}.args(), append(slices.Clip(child), pulumi.DependsOn(policies), dependsOnInput(tokenVersion))...)
+	}.args()
+	if len(tokens) > 0 {
+		volumes := make(ecs.TaskDefinitionVolumeArray, 0, len(tokens))
+		for _, token := range tokens {
+			volumes = append(volumes, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(token.name)})
+		}
+		taskArgs.Volumes = volumes
+	}
+	task, err := ecs.NewTaskDefinition(ctx, name+"-task", taskArgs,
+		append(slices.Clip(child), pulumi.DependsOn(policies), dependsOnInput(tokenVersion))...)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +379,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		Tags:              tags,
 	}
 	if args.TargetGroupArn != nil {
-		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
+		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(rendering.ListenerStartPeriod)
 		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{
 			ecs.ServiceLoadBalancerArgs{
 				TargetGroupArn: args.TargetGroupArn,
@@ -333,6 +397,24 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	}
 	if args.NatsServiceArn != nil {
 		serviceOpts = append(serviceOpts, dependsOnInput(args.NatsServiceArn))
+	}
+	if args.BucketsSeedSecretArn != nil {
+		bucketPolicy, err := newInlinePolicy(ctx, name+"-execution-buckets-seed-read", executionRoleName,
+			bucketsSeedArn.ApplyT(rendering.SecretReadPolicy).(pulumi.StringOutput), child)
+		if err != nil {
+			return nil, err
+		}
+		place := onceTaskPlace{
+			cluster: cluster, securityGroup: taskGroup, region: region,
+			subnets: pulumi.StringArray(network.subnets).ToStringArrayOutput(),
+			waits:   append(slices.Clip(network.egress()), groupRules...),
+		}
+		job, err := newListenerBucketProvisioning(ctx, name, s.family, args, place, logGroup, bucketsSeedArn, executionRole,
+			tags, append(slices.Clip(policies), bucketPolicy), child...)
+		if err != nil {
+			return nil, err
+		}
+		serviceOpts = append(serviceOpts, pulumi.DependsOn([]pulumi.Resource{job}))
 	}
 	service, err := ecs.NewService(ctx, name+"-service", serviceArgs, serviceOpts...)
 	if err != nil {
@@ -359,9 +441,9 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			Namespace:          pulumi.String(s.metricNamespace),
 			MetricName:         pulumi.String(signal.MetricName()),
 			Statistic:          pulumi.String("Sum"),
-			Period:             pulumi.Int(300),
+			Period:             pulumi.Int(core.ListenerLogAlarmWindow / time.Second),
 			EvaluationPeriods:  pulumi.Int(1),
-			Threshold:          pulumi.Float64(1),
+			Threshold:          pulumi.Float64(core.ListenerLogAlarmOccurrences),
 			ComparisonOperator: pulumi.String("GreaterThanOrEqualToThreshold"),
 			TreatMissingData:   pulumi.String("notBreaching"),
 			AlarmActions:       pulumi.Array{alarmTopic},
@@ -428,6 +510,31 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 func (args *WebhookListenerArgs) validate() (bool, error) {
 	if err := seededPlainInput(*args); err != nil {
 		return false, err
+	}
+	if !imageByDigest.MatchString(args.Image) {
+		return false, core.InputErrorf("image", "image must be pinned as <name>@sha256:<64 lowercase hex digits>")
+	}
+	if args.NatsUrls == nil {
+		return false, core.InputErrorf("natsUrls", "natsUrls needs at least one URL")
+	}
+	if len(args.AllowedHosts) != 0 {
+		return false, core.InputErrorf("allowedHosts", "allowedHosts applies only to an open listener, and aws:WebhookListener always requires a credential")
+	}
+	if err := args.checkRoleTokens(); err != nil {
+		return false, err
+	}
+	if args.BucketsSeedSecretArn != nil {
+		if args.NatsServiceArn == nil {
+			return false, core.InputErrorf("natsServiceArn", "natsServiceArn is required with bucketsSeedSecretArn to locate the ECS service to wait for")
+		}
+		if args.NatsTaskDefinitionArn == nil {
+			return false, core.InputErrorf("natsTaskDefinitionArn", "natsTaskDefinitionArn is required with bucketsSeedSecretArn to wait for the NATS task definition being deployed")
+		}
+	}
+	if arn, ok := args.BucketsSeedSecretArn.(pulumi.String); ok {
+		if err := checkBucketsSeedARN(string(arn)); err != nil {
+			return false, err
+		}
 	}
 	if n := len(args.LogGroupName); n > rendering.MaxListenerLogGroupName {
 		return false, core.InputErrorf("logGroupName", "logGroupName is %d characters, over the %d-character bound: each alarm's description "+
@@ -515,6 +622,22 @@ func (args *WebhookListenerArgs) environment(natsUrls []string) rendering.Listen
 		MentionTrigger:          args.MentionTrigger,
 		SenderMessagesPerMinute: args.SenderMessagesPerMinute,
 		SenderMessageBurst:      args.SenderMessageBurst,
+		Settings: core.ListenerConfig{
+			SOCKS5Proxy:    args.Socks5Proxy,
+			StreamMaxBytes: orInt(args.StreamMaxBytes, 0), NotificationsRetention: args.NotificationsRetention,
+			NotificationsAllowMsgTTL: args.NotificationsAllowMsgTtl, StreamsOperatorMade: args.StreamsOperatorMade,
+			ConsumerNames: args.ConsumerNames, AgentSecretsURL: args.AgentSecretsUrl, PublicURL: args.PublicUrl,
+			ProofOrigins:                 args.ProofOrigins,
+			NATSServiceTokenFile:         listenerTokenFile(args.NatsAudience, listenerNatsTokenDir),
+			AgentSecretsAccountTokenFile: listenerTokenFile(args.AgentSecretsAwsAudience, listenerBrokerTokenDir),
+		},
+		WebhookSettings: core.ListenerWebhooks{
+			MergeWindowAppID: args.MergeWindowAppId, MergeBotAppID: args.MergeBotAppId,
+			BodyBudget: args.WebhookBodyBudget, GitHubRepositoryRenames: args.GitHubRepositoryRenames,
+			CILane: args.CILane, CIVerify: args.CIVerify, GitHubCICopies: args.GitHubCICopies,
+			GitHubBodies: args.GitHubBodies, GitHubRepositoryCache: args.GitHubRepositoryCache,
+			GitHubMergeStateForm: args.GitHubMergeStateForm,
+		},
 	}
 }
 

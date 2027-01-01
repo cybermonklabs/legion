@@ -73,6 +73,10 @@ func TestAStepOnATargetItsCallerDoesNotSeeIsJudgedAsItsCall(t *testing.T) {
 			}}
 		judged(t, naming, "dispatch_resolve_ask", map[string]string{"ask": ask}, map[string]any{"kind": "resolved", "reason": "Settled unseen."},
 			apitest.WantDenied("PROJECT_SCOPE"))
+		judged(t, naming, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityPrivateIssue}, map[string]any{"title": "Retitled unseen"},
+			apitest.WantDenied("PROJECT_SCOPE"))
+		judged(t, naming, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"parent": apitest.CapabilityPrivateIssue},
+			apitest.WantDenied("PARENT_INPUT"))
 	})
 }
 
@@ -468,6 +472,14 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			refused: otherActor,
 		},
 		"DELETE /api/v2/asks/{id}/followers/{session_id}": {
+			tool:    "dispatch_unfollow",
+			refused: otherActor,
+		},
+		"PUT /api/v2/comments/{id}/followers/{session_id}": {
+			tool:    "dispatch_follow",
+			refused: otherActor,
+		},
+		"DELETE /api/v2/comments/{id}/followers/{session_id}": {
 			tool:    "dispatch_unfollow",
 			refused: otherActor,
 		},

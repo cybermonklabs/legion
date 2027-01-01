@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -56,22 +57,20 @@ type startupState struct {
 	stopSignals context.CancelFunc
 	lines       eventline.StopWindow
 	grace       time.Duration
-	marks       []eventline.Option
 	holds       testHolds
 	ctx         context.Context
 	cancel      context.CancelFunc
 	cancelWork  context.CancelCauseFunc
 
-	listener     net.Listener
-	server       *http.Server
-	serveErr     <-chan error
-	gate         *readinessGate
-	observer     *accesslog.Observer
-	accessLines  *accesslog.Lines
-	log          *switchedLines
-	diagnostics  *accesslog.Lines
-	stopReport   *accesslog.Lines
-	registration *processes.Registration
+	listener    net.Listener
+	server      *http.Server
+	serveErr    <-chan error
+	gate        *readinessGate
+	observer    *accesslog.Observer
+	accessLines *accesslog.Lines
+	log         *switchedLines
+	diagnostics *accesslog.Lines
+	stopReport  *accesslog.Lines
 
 	runner          jobRunner
 	leaseCallers    *store.LeaseCallers
@@ -115,6 +114,7 @@ type startupState struct {
 	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient
+	meaningVectorResidency *core.MeaningVectorResidency
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	built                  routes.AppContextOptions
@@ -129,8 +129,10 @@ type startupState struct {
 	outboxStopped   <-chan struct{}
 
 	listenerHub             *pglisten.Hub
+	logWaker                *events.LogWaker
 	wakes                   startupWakes
 	privateProjectsCompared <-chan error
+	privateProjects         *privateprojects.Writer
 	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
@@ -145,9 +147,9 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes      func()
+	intakeStops      []stopStep
 	waitFill         func()
-	waitCounts       func()
+	countStops       []stopStep
 	waitPush         func()
 	waitKeepWarm     func()
 	waitCancel       func()
@@ -160,6 +162,7 @@ type startupState struct {
 	routesHandler    http.Handler
 	serving          chan struct{}
 	exitDeadline     time.Time
+	stopping         stopProgress
 }
 
 type startupWakes struct {
@@ -178,7 +181,7 @@ type startupWakes struct {
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
-	searchItemsEvents                                 <-chan struct{}
+	searchItemsQueue, outboxEvents                    <-chan struct{}
 	fileText                                          documents.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}

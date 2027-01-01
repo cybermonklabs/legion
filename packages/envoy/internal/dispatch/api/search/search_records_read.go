@@ -35,6 +35,16 @@ func realCallerSQL(alias string) string {
 }
 
 func searchRecordSeenSQL(alias, viewerParam string) string {
+	return searchRecordSeenWhereSQL(alias, viewerParam, "")
+}
+
+func searchRecordOfItsMakerSeenSQL(alias, viewerParam, callerKindParam, callerIDParam string) string {
+	ofCredential := alias + `.caller_kind in (` + store.QuoteLiteral(accesslog.KindToken) + `, ` + store.QuoteLiteral(accesslog.KindService) + `) and ` +
+		alias + `.caller_kind = ` + callerKindParam + `::text and ` + alias + `.caller_id = ` + callerIDParam + `::text`
+	return searchRecordSeenWhereSQL(alias, viewerParam, ofCredential)
+}
+
+func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	open := access.OpenClause(viewerParam)
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
@@ -54,9 +64,14 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	ofPerson := access.ViewerFlag(viewerParam, "own_sign_in") + ` and ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` +
 		store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson
 	own := `coalesce(` + ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson + `, false)`
+	noFilter := open
+	if ofItsMaker != "" {
+		own = `(` + own + ` or (` + ofItsMaker + `))`
+		noFilter = `(` + open + ` or ` + own + `)`
+	}
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
-		else ` + open + ` end)
+		else ` + noFilter + ` end)
 	and (jsonb_array_length(` + kept + `) > 0 or not ` + access.ViewerFlag(viewerParam, "private") + ` or ` + everyProject + ` or ` + own + `)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
 		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)
@@ -321,7 +336,7 @@ func (s *Server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 		if row.id == nil {
 			continue
 		}
-		record, err := row.read()
+		record, err := row.read(viewer)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -351,7 +366,7 @@ func (row *searchRecordRow) targets() []any {
 		&row.status, &row.httpStatus, &row.pipeline, &row.wordsCut, &row.degraded, &row.degradedCause, &row.realCaller}
 }
 
-func (row *searchRecordRow) read() (searchRecordRead, error) {
+func (row *searchRecordRow) read(viewer model.Viewer) (searchRecordRead, error) {
 	record := searchRecordRead{
 		ID: *row.id, SearchedAt: *row.searchedAt, Source: *row.source, CallerKind: *row.callerKind,
 		CallerID: *row.callerID, Client: *row.client, Words: *row.words, WordsCut: *row.wordsCut, KeywordsOnly: *row.keywordsOnly,
@@ -367,6 +382,9 @@ func (row *searchRecordRow) read() (searchRecordRead, error) {
 	}
 	if err := json.Unmarshal(row.steps, &record.Steps); err != nil {
 		return searchRecordRead{}, fmt.Errorf("decode the steps of search record %s: %w", record.ID, err)
+	}
+	for index := range record.Steps {
+		record.Steps[index].Dropped.KeepReadable(viewer)
 	}
 	if wait := slices.IndexFunc(record.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepEmbedWait }); wait >= 0 {
 		record.LessEmbedUS -= record.Steps[wait].US

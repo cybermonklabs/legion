@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -475,13 +476,13 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	})
 }
 
-func TestAStartWaitsWhileItsRoundNoticeRetriesARefusedWrite(t *testing.T) {
+func TestAStartKeepsItsWaitWhileTheLimitThatHoldsItsRoundIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const role, pod = claim.Role("checker"), "pod-1"
 	runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{role: pod})
-	w := &workflowRuntime{pool: runner.pool, records: runner.records, dispatchProject: runner.dispatchProject}
-	s := &supervision{runtime: sup.deps.Runtime, log: runner.log, plan: plan{enqueue: w.enqueueOutbox}}
+	logs := &syncBuffer{}
+	s := &supervision{runtime: sup.deps.Runtime, log: slog.New(slog.NewJSONHandler(logs, nil))}
 	now := time.Now().UTC()
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: "Check it.", Generation: issue.Generation}, now)
 	token := mustClaimToken(t, issue.Key, role)
@@ -498,53 +499,28 @@ func TestAStartWaitsWhileItsRoundNoticeRetriesARefusedWrite(t *testing.T) {
 	}
 	tryStart(now)
 	waiting := []record.WaitingStart{{Role: role, Slot: claim.Agent(role), Since: *row.AwaitsPodSince}}
-	tell := func(at time.Time) {
-		s.tellLimitHeldWait(ctx, issue.Key, pod, nil, waiting, podPlanRoles{}, nil, limitPodUpdateOpenRounds, 1, at)
+	held := func(at time.Time) {
+		s.logLimitHeldWait(issue.Key, pod, nil, waiting, podPlanRoles{}, nil, limitPodUpdateOpenRounds, 1, at)
 	}
-	if _, err := runner.pool.Exec(ctx, `
-		create sequence pod_wait_notice_attempt;
-		create function refuse_first_pod_wait_notice() returns trigger language plpgsql as $$
-		begin
-			if nextval('pod_wait_notice_attempt') = 1 then
-				raise exception 'fixture refuses the first pod wait notice';
-			end if;
-			return new;
-		end $$;
-		create trigger refuse_first_pod_wait_notice before insert on outbox for each row
-			when (new.kind = '`+string(record.OutboxKindControllerNotice)+`' and new.payload->>'kind' = '`+string(record.PodWaitHeldNotice)+`')
-			execute function refuse_first_pod_wait_notice();
-	`); err != nil {
-		t.Fatal(err)
-	}
-	attempts := func(want int64) {
-		t.Helper()
-		var got int64
-		var called bool
-		if err := runner.pool.QueryRow(ctx, `select last_value, is_called from pod_wait_notice_attempt`).Scan(&got, &called); err != nil || !called || got != want {
-			t.Fatalf("pod-wait notice attempts = %d, called=%t, err=%v; want %d actual insert attempts", got, called, err, want)
-		}
-	}
-	tell(now)
-	attempts(1)
-	if notices := queuedControllerNoticeKinds(t, runner, issue.Key); len(notices) != 0 {
-		t.Fatalf("refused insert left controller notices %q, want none", notices)
-	}
+	held(now)
 	tryStart(now.Add(time.Second))
 	if row.AwaitsPodSince == nil || !row.AwaitsPodSince.Equal(now) {
 		t.Fatalf("retry moved the beginning of the wait to %v, want %v", row.AwaitsPodSince, now)
 	}
-	tell(now.Add(time.Second))
-	tell(now.Add(2 * time.Second))
-	attempts(2)
-	if notices := queuedControllerNoticeKinds(t, runner, issue.Key); len(notices) != 1 || notices[0] != string(record.PodWaitHeldNotice) {
-		t.Fatalf("the sweeps queued controller notices %q, want exactly one pod wait notice", notices)
+	held(now.Add(time.Second))
+	held(now.Add(2 * time.Second))
+	lines := loggedMessages(t, logs.String(), limitHeldWaitLine)
+	if len(lines) != 1 {
+		t.Fatalf("the sweeps logged the held wait %d times (%+v), want once", len(lines), lines)
 	}
-	var gotRole, reason string
-	if err := runner.pool.QueryRow(ctx, `select payload->>'role', payload->>'reason' from outbox
-		where issue = $1 and kind = $2`, issue.Key, string(record.OutboxKindControllerNotice)).Scan(&gotRole, &reason); err != nil || gotRole != string(role) {
-		t.Fatalf("the held notice is for %q, err=%v, want %s", gotRole, err, role)
+	line := lines[0]
+	if line["issue"] != issue.Key || line["round"] != supervise.PodRound(pod) || line["limit"] != string(limitPodUpdateOpenRounds) || line["limitValue"] != float64(1) {
+		t.Errorf("the line is %+v, want it to name %s, the round over %s and %s (1)", line, issue.Key, pod, limitPodUpdateOpenRounds)
 	}
-	assertNoticeFacts(t, reason, string(role), issue.Key, pod, string(limitPodUpdateOpenRounds), "save its own work")
+	assertNoticeFacts(t, fmt.Sprint(line["waits"]), string(role), issue.Key, pod)
+	if notices := queuedControllerNoticeKinds(t, runner, issue.Key); len(notices) != 0 {
+		t.Fatalf("the sweeps queued controller notices %q, want none", notices)
+	}
 	if spawns, resumes := rt.CallsOf("Spawn"), rt.CallsOf("Resume"); len(spawns)+len(resumes) != 0 {
 		t.Fatalf("the start tried to run in a pod that lacks its role: spawns=%+v resumes=%+v", spawns, resumes)
 	}

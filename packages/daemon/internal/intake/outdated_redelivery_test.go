@@ -276,15 +276,6 @@ func (r *outdatedRig) copied() string {
 	return fmt.Sprintf("%s applied %d claim %q", status, applied, claim)
 }
 
-func (r *outdatedRig) controllerNoticeQueued() bool {
-	var queued bool
-	r.in("the controller notices of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) (err error) {
-		queued, err = r.records.OutboxQueued(ctx, tx, outdatedIssue, record.OutboxKindControllerNotice)
-		return err
-	})
-	return queued
-}
-
 func TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesNothing(t *testing.T) {
 	t.Parallel()
 	r := runOutdated(t, []outdatedEvent{issueEvent(11, 1, "issue.created", "todo").behind(12), issueEvent(12, 2, "issue.updated", "backlog")})
@@ -304,14 +295,11 @@ func TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesN
 	}
 }
 
-func TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedQueuesNoTriageNotice(t *testing.T) {
+func TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedRecordsNothing(t *testing.T) {
 	t.Parallel()
 	r := runOutdatedPrepared(t, sessionLabelled,
 		[]outdatedEvent{issueEvent(61, 1, "issue.created", "triage").behind(62), issueEvent(62, 2, "issue.updated", "backlog")})
 
-	if r.controllerNoticeQueued() {
-		t.Errorf("the outbox holds a controller notice of %s, want none: the redelivered triage event at 1 reached admission after the park at 2", outdatedIssue)
-	}
 	if got := r.recordOf(); got != nil {
 		t.Errorf("%s is recorded at sequence %d, want it unrecorded", outdatedIssue, got.LastDispatchSeq)
 	}

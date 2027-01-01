@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -207,6 +208,7 @@ type recorder struct {
 	inboxPage                                        InboxPage
 	ciHeads                                          CIHeads
 	ciHeadsSet                                       bool
+	edit                                             editFacts
 }
 
 type streamFacts struct {
@@ -229,6 +231,7 @@ type callerFacts struct {
 	tokenID       string
 	actingSession string
 	namedSession  string
+	provedSession string
 }
 
 func (c callerFacts) lineFields() (kind, id, credential string) {
@@ -610,7 +613,7 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 // route's handler ever sees it. Its route is RefusedRoute, and its address is the connection's
 // own: the header that would name another is the one refused.
 func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
-	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
+	serveLogged(w, r, RefusedRoute, auth.PeerAddress, refuse, clock.Real(), nil, shares)
 }
 
 const bufferBeforeChunkingSize = 2048
@@ -702,6 +705,16 @@ func Note(ctx context.Context, kind, id string) {
 	rec.mu.Unlock()
 }
 
+// Arrived answers when the request of ctx reached its route, before anything read its caller or its
+// body, on the clock the route is logged on. It is false for a request no route logs.
+func Arrived(ctx context.Context) (time.Time, bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return time.Time{}, false
+	}
+	return rec.start, true
+}
+
 // NoteDirectSend records the message and, when present, its settled attempt's Envoy envelope.
 // Both IDs are assigned by the servers. No message content is recorded.
 func NoteDirectSend(ctx context.Context, id, envelopeID string) {
@@ -743,21 +756,21 @@ func NoteToken(ctx context.Context, kind, id, tokenID string) {
 }
 
 // NoteBrokerToken is Note for a secrets-broker access token naming writer (person, service or
-// results run) and session, the session its requests are charged to: the session the token
-// proves (ciphertoken.Caller.Session), or for a delegated token the session that acts for that
-// one (ciphertoken.Caller.ActingSession, core.BrokerTokenActor). When session is non-empty, the
-// access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
+// results run), proved, the session the token proves (ciphertoken.Caller.Session), and session,
+// the session its requests are charged to: proved, or for a delegated token the session that acts
+// for that one (ciphertoken.Caller.ActingSession, core.BrokerTokenActor). When session is non-empty,
+// the access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
 // Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
 // Note replaces the caller (as core.Server.BearerSessionActor does on writes), so search_records keeps holding
 // a broker token's search to the person it acts for. When session is empty, the line keeps
 // caller_kind=broker-token caller=<writer> and Shares charges the line's address.
-func NoteBrokerToken(ctx context.Context, writer, session string) {
+func NoteBrokerToken(ctx context.Context, writer, proved, session string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
 		return
 	}
 	rec.mu.Lock()
-	rec.caller = callerFacts{kind: KindBrokerToken, id: writer, actingSession: session}
+	rec.caller = callerFacts{kind: KindBrokerToken, id: writer, actingSession: session, provedSession: proved}
 	rec.mu.Unlock()
 }
 
@@ -796,7 +809,7 @@ func NoteActingSession(ctx context.Context, session string) {
 // the one a personal or service-account token, or the shared token, acts for, as NoteActingSession
 // or a Note of KindSession put it there, and the one a broker token proved, where NoteActingSession
 // noted that the request names it as well. It is "" for a broker token's request that names no
-// session, and for any other caller. It is cut as the line and Shares cut it (Clip), since a
+// session, and for any other caller. It is cut as Shares cuts it (ClipID), since a
 // request may name an id as long as its body. The keyed layer stores it with a request's key when
 // the request commits a write and when its answer is stored. From then on, each answer of the key
 // to a repeat whose content it has matched, sent with a personal token, a service-account token or
@@ -815,20 +828,22 @@ func ActingSession(ctx context.Context) string {
 	}
 	switch credentialKind, _, _ := strings.Cut(credential, ":"); credentialKind {
 	case KindToken, KindService, KindSharedToken:
-		return Clip(id)
+		return ClipID(id)
 	case KindBrokerToken:
 		if rec.caller.namedSession == id {
-			return Clip(id)
+			return ClipID(id)
 		}
 	}
 	return ""
 }
 
-// ChargedSession is the session the request's line is charged to, cut as the line cuts it (Clip):
-// the session a broker token proved, whether or not the request names it, the one a token acts for
-// (NoteActingSession), or the one a Note of KindSession named. It is "" for a line charged to no
-// session, and for a context no request made. A search's record stores it beside its caller, which
-// for a broker token is the person or the service that many sessions share (Caller).
+// ChargedSession is the session the request's line is charged to, cut as Shares cuts it (ClipID):
+// the session a broker token proved, whether or not the request names it, or for a delegated token
+// the session that acts for it, the one a token acts for (NoteActingSession), or the one a Note of
+// KindSession named. It is "" for a line charged to no session, and for a context no request made.
+// A search's record stores it beside its caller, which for a broker token is the person or the
+// service that many sessions share (Caller), except for a delegated token, whose search the
+// record holds to the session the token proved (ProvedSession).
 func ChargedSession(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -840,7 +855,24 @@ func ChargedSession(ctx context.Context) string {
 	if kind != KindSession {
 		return ""
 	}
-	return Clip(id)
+	return ClipID(id)
+}
+
+// ProvedSession is the session a broker token proved (ciphertoken.Caller.Session), cut as Shares
+// cuts it (ClipID). For a delegated token it is the session the token acts for, where ChargedSession
+// is the session that sends the request. It is "" for any other caller, also once a later Note
+// replaces the broker token.
+func ProvedSession(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.caller.kind != KindBrokerToken {
+		return ""
+	}
+	return ClipID(rec.caller.provedSession)
 }
 
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
@@ -854,13 +886,13 @@ func WithCaller(ctx context.Context, kind, id string) context.Context {
 
 // Caller is whom the authentication layer noted on ctx's request (Note, NoteToken,
 // NoteBrokerToken): the kind and the id of the last noting, the id as it was noted, before the
-// line's cut (Clip). A search's record reads it, so a broker token whose proved session was noted
-// through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a token whose acting
-// session NoteActingSession noted still reports its own kind and id, until a later Note replaces
-// the caller, keeping search_records' person-visibility rule intact while the access line and
-// Shares name the session. A request nothing was noted on, a context no request made and
-// one Detached masks answer KindAnonymous and "", which is what the line of a request nothing was
-// noted on names.
+// line masks and cuts it (shownID). A search's record reads it, so a broker token whose proved
+// session was noted through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a
+// token whose acting session NoteActingSession noted still reports its own kind and id, until a
+// later Note replaces the caller, keeping search_records' person-visibility rule intact while the
+// access line and Shares name the session. A request nothing was noted on, a context no request
+// made and one Detached masks answer KindAnonymous and "", which is what the line of a request
+// nothing was noted on names.
 func Caller(ctx context.Context) (kind, id string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1061,8 +1093,8 @@ const searchCausePrefix = "search_"
 // NoteSearchDegraded records the mark of a search's answer on its request's line: reason, the value
 // of the answer's degraded member, which the line names as search_degraded, and cause, the
 // reason's cause, which it names under the field search_<reason> and leaves out where it is empty.
-// A later call replaces what an earlier one recorded. Both are words of fixed lists (api's
-// SearchRecordDegradedReasons and SearchRecordDegradedCauses), never text a caller wrote.
+// A later call replaces what an earlier one recorded. Both are fixed words, never text a caller
+// wrote.
 func NoteSearchDegraded(ctx context.Context, reason, cause string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1232,7 +1264,7 @@ func NoteCut(ctx context.Context, source CutSource) {
 // of its request's answer and not that answer, and nor does a writer this package did not wrap
 // and that hides what it wraps (a buffer, httptest.ResponseRecorder), whose answer is not sent as
 // the request's. A RefusalHolder is handed the name and the walk goes no further. The last call
-// wins. The line cuts name to fieldBytes (Clip).
+// wins. The line masks name and cuts it to fieldBytes (ClipShown).
 func NoteRefusal(w http.ResponseWriter, name string) {
 	for {
 		switch layer := w.(type) {
@@ -1681,13 +1713,13 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	attrs = append(attrs,
 		slog.String(fieldMethod, http.MethodGet),
 		slog.String(fieldRoute, route),
-		slog.String(fieldPath, Clip(path)),
+		slog.String(fieldPath, ClipShown(path)),
 		slog.String(fieldCallerKind, kind),
-		slog.String(fieldCaller, Clip(id)),
-		slog.String(fieldHost, Clip(r.Host)),
-		slog.String(fieldAddress, Clip(auth.ForwardedAddress(r))),
-		slog.String(fieldPeer, peerAddress(r)),
-		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.String(fieldCaller, shownID(id)),
+		slog.String(fieldHost, ClipShown(r.Host)),
+		slog.String(fieldAddress, ClipShown(auth.ForwardedAddress(r))),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
+		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
 		slog.Int(fieldBytesWritten, written),
@@ -1788,6 +1820,16 @@ const (
 
 	fieldStreamEnd = "stream_end"
 
+	fieldEditQueueWaitMS   = "edit_queue_wait_ms"
+	fieldEditLockWaitMS    = "edit_lock_wait_ms"
+	fieldEditLockHeldMS    = "edit_lock_held_ms"
+	fieldEditLoadMS        = "edit_load_ms"
+	fieldEditServersWaitMS = "edit_servers_wait_ms"
+	fieldEditDocumentOpen  = "edit_document_open"
+	fieldEditHistoryBytes  = "edit_history_bytes"
+	fieldEditOperations    = "edit_operations"
+	fieldEditDocumentBytes = "edit_document_bytes"
+
 	fieldRequestID = "request_id"
 
 	fieldLogID = "log_id"
@@ -1844,6 +1886,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
+	edit := rec.edit
 	overloadRefusal := rec.overloadRefusal
 	rec.mu.Unlock()
 	status, closed := rec.status, rec.closedByClient.Load()
@@ -1877,15 +1920,15 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := make([]slog.Attr, 0, 28)
 	attrs = append(attrs,
-		slog.String(fieldMethod, Clip(r.Method)),
+		slog.String(fieldMethod, ClipShown(r.Method)),
 		slog.String(fieldRoute, rec.route),
-		slog.String(fieldPath, Clip(r.URL.EscapedPath())),
+		slog.String(fieldPath, ClipShown(r.URL.EscapedPath())),
 		slog.String(fieldCallerKind, lineKind),
-		slog.String(fieldCaller, Clip(lineID)),
-		slog.String(fieldHost, Clip(r.Host)),
-		slog.String(fieldAddress, Clip(address)),
-		slog.String(fieldPeer, peerAddress(r)),
-		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.String(fieldCaller, shownID(lineID)),
+		slog.String(fieldHost, ClipShown(r.Host)),
+		slog.String(fieldAddress, ClipShown(address)),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
+		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
 		slog.Int64(fieldBytesWritten, rec.written),
@@ -1940,7 +1983,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.String(fieldCut, word))
 	}
 	if build := pageBuild(rec.route, r); build != "" {
-		attrs = append(attrs, slog.String(fieldWebBuild, Clip(build)))
+		attrs = append(attrs, slog.String(fieldWebBuild, ClipShown(build)))
 	}
 	var query url.Values
 	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
@@ -1957,6 +2000,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	} else if rec.stream.end != "" {
 		attrs = append(attrs, slog.String(fieldStreamEnd, rec.stream.end))
 	}
+	attrs = edit.attrs(attrs)
 	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closed && rec.request.Err() == nil {
 		attrs = append(attrs, slog.String(fieldRequestID, rec.browserTimingID))
 	}
@@ -1992,7 +2036,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 	}
 	if refusal != "" {
-		attrs = append(attrs, slog.String(fieldCode, Clip(refusal)))
+		attrs = append(attrs, slog.String(fieldCode, ClipShown(refusal)))
 	}
 	if aborted && !closed {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
@@ -2000,8 +2044,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if page := continuationPage(rec.route, query); page != "" {
 		attrs = append(attrs, slog.String(fieldContinuation, page))
 	}
-	kind, key := caller.chargeKey(address)
-	shares.charge(kind, key, database)
+	kind, id := caller.charged(address)
+	shares.charge(kind, id, database)
 	attrs = appendRequestStart(attrs, r)
 	if rec.stream.stopWatch != nil {
 		rec.stream.stopWatch()
@@ -2077,13 +2121,6 @@ func wantsBrowserTiming(r *http.Request, route string) bool {
 	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
-func peerAddress(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return Clip(r.RemoteAddr)
-}
-
 func pageBuild(route string, r *http.Request) string {
 	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
 		return build
@@ -2091,14 +2128,30 @@ func pageBuild(route string, r *http.Request) string {
 	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
-// Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's
-// cut of every field a caller wrote, exported so a store that keeps such text beside the line (a
-// search's record: its caller id and its client) keeps what the line names: byte for byte for text
-// a database column can store, and with each run of bytes that are not UTF-8, and each U+0000,
-// replaced before the cut (searchorigin).
-func Clip(text string) string {
-	if len(text) <= fieldBytes {
-		return text
+// ClipID cuts an id that a caller wrote to fieldBytes, dropping a rune the cut splits. Whatever tells
+// callers apart takes it: the share a request is charged to, and a search's record, whose caller id
+// and session say whose search it is. It masks nothing, since a mask gives two ids that hold a
+// credential's form one text. The record keeps the id byte for byte for text a database column can
+// store, and with each run of bytes that are not UTF-8, and each U+0000, replaced before the cut
+// (searchorigin).
+func ClipID(id string) string {
+	if len(id) <= fieldBytes {
+		return id
 	}
-	return strings.ToValidUTF8(text[:fieldBytes], "")
+	return strings.ToValidUTF8(id[:fieldBytes], "")
+}
+
+// ClipShown masks each credential of a known form in a text that a caller wrote and then cuts it to
+// fieldBytes, for a text that is only shown: each such field of the line, and the client of a search's
+// record.
+func ClipShown(text string) string {
+	text, _ = credentialform.MaskCut(text, fieldBytes)
+	return text
+}
+
+func shownID(id string) string {
+	if len(id) == fieldBytes {
+		return credentialform.MaskCutAgain(id, fieldBytes)
+	}
+	return ClipShown(id)
 }

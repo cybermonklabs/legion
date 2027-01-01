@@ -19,7 +19,7 @@ func TestCommandBarFilesLikeTitlesOfOnePlanWhenASchemaInstallOvertakesEachCreate
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Dashboard: slow first load")
 	var mu sync.Mutex
 	runs, installs, overtaken, since := 0, 0, false, built
-	w.Server.NearCopyGateRun = func() {
+	w.Server.Hooks.NearCopyGateRun = func() {
 		mu.Lock()
 		defer mu.Unlock()
 		runs++

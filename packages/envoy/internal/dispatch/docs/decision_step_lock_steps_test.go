@@ -94,8 +94,13 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			}, decisionsFence),
 			fenced(docsStep{
 				name: "the decisions document's tie rows", order: docsProjectionStep, names: "the decisions document's block nodes",
-				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowDropStatement,
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
+			}, decisionsFence),
+			fenced(docsStep{
+				name: "the decisions document's links", order: docsProjectionStep,
+				hold: holdDocsTableWrites(r, "refs"), at: docsLinkDropStatement,
+				takes: []docsTableLock{{"refs", docsRowExclusiveMode}},
 			}, decisionsFence),
 			fenced(docsStep{
 				name: "the decisions document's excerpt freshness", order: docsProjectionStep,
@@ -217,7 +222,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			}
 			spec = r.issueDocument(t, ctx, issue, project, "spec", "spec.md", true, "", model.Actor{Kind: "user", ID: "alice"}, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 			decisions = r.issueDocument(t, ctx, issue, project, "decisions-md", "decisions.md", false, "decisions", agentOfTheReleaseBefore,
-				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n")
+				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database of dispatch://CORE-1.\n")
 			for document, refKey := range map[string]*string{spec: &specRefKey, decisions: &decisionsRefKey} {
 				if err := r.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(refKey); err != nil {
 					t.Fatalf("read the ref_key of %s: %v", document, err)
@@ -271,7 +276,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 	}
 }
 
-const excerptRecordStatement = "with e(kind, id, block_id, text) as ( select s.kind, s.id, case when not s.cleared then s.block_id end,"
+const excerptRecordStatement = "with p(from_kind, from_id, to_kind, to_id, block_id, text) as materialized ( select 'artifact', $1::text, s.kind, s.id, case when not s.cleared then s.block_id end,"
 
 func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, project, slug, name string, primary bool, role string, author model.Actor, markdown string) string {
 	t.Helper()

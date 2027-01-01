@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -37,7 +38,8 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	parts, err := (&apiissues.Server{Server: s.Server}).ReadIssueParts(r.Context(), s.RequestReader(r), key, apiissues.IssueReadParts{
 		Artifacts: artifacts, Progress: wants("progress"), Blocks: wants("blocks"), PlanNeeds: wants("plan_needs"),
 		Children: wants("children"), CommentCount: wants("comment_count"), DesignGates: wants("design_gates"),
-		ReferencedByCount: wants("referenced_by_count"),
+		ReferencedByCount: wants("referenced_by_count"), PullRequest: wants("pull_request"), ApprovalGate: wants("approval_gate"),
+		ConversationNodes: wants("conversation_nodes"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -47,9 +49,9 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := apiissues.IssueReadV2{Issue: parts.Issue}
+	answer := apiissues.IssueReadV2{Issue: parts.Issue, PullRequest: parts.PullRequest, ConversationNodes: parts.ConversationNodes}
 	if readsArtifacts {
-		if answer.Artifacts, err = s.ArtifactRowsV2(r.Context(), r, parts.Artifacts, parts.Heads, core.ArtifactV2Include{}); err != nil {
+		if answer.Artifacts, err = s.ArtifactRowsV2(r.Context(), r, parts.Artifacts, parts.Heads, core.ArtifactV2Include{}, asof.ElementsOf("/artifacts")); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -110,11 +112,16 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if parts.Issue.Components.Mode == "none" {
-		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-		reader.TextOf(&answer.ComponentsReasonTree, parts.Issue.Components.Reason)
-		reader.Resolve()
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	if wants("approval_gate") {
+		gate := parts.ApprovalGate()
+		core.RegisterApprovalGateTrees(reader, gate)
+		answer.ApprovalGate = &gate
 	}
+	if parts.Issue.Components.Mode == "none" {
+		reader.TextOf(&answer.ComponentsReasonTree, parts.Issue.Components.Reason)
+	}
+	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -138,7 +145,11 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	_, decisions, err := (&apiissues.Server{Server: s.Server}).DecisionEntries(r.Context(), s.RequestReader(r), key, reader)
+	readDecisions := (&apiissues.Server{Server: s.Server}).DecisionEntries
+	if query.View != "" {
+		readDecisions = (&apiissues.Server{Server: s.Server}).SpecMarkDecisions
+	}
+	entries, decisions, err := readDecisions(r.Context(), s.RequestReader(r), key, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -150,6 +161,9 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	reader.Resolve()
 	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
+	if slices.Contains(query.Include, "entries") {
+		answer.Entries = &entries
+	}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []displaymodel.AskV2{}
 		if specFound {

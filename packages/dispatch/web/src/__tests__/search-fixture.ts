@@ -2,21 +2,29 @@ import type {
   Agent,
   ArchitectureTree,
   IssueCollaborators,
-  SearchResponse,
+  SearchOwner,
   SearchResult,
+  SearchResultsV2,
 } from "../api/types";
+
+export const RELAY_OWNER: SearchOwner = {
+  key: "CORE-2",
+  kind: "issue",
+  status: "todo",
+  title: "Relay drops a reply",
+};
 
 export function searchResponse(
   hits: readonly SearchResult[],
-  fields: Partial<SearchResponse> = {}
-): SearchResponse {
+  fields: Partial<SearchResultsV2> = {}
+): SearchResultsV2 {
   return {
-    filters: {},
+    filters: { project: [] },
+    items: [...hits],
     limit: 20,
     offset: 0,
     query: { broadened: false, operators: [] },
     reachable: hits.length,
-    results: [...hits],
     took_ms: 1,
     total: hits.length,
     ...fields,

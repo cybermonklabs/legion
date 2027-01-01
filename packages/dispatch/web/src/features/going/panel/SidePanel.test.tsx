@@ -20,6 +20,7 @@ import {
   startsSent,
 } from "../plan-card/plan-bar-fixture";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { RunContext } from "../plan-card/run-api";
 import type { RunLevel } from "../RunControls";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
@@ -248,6 +249,35 @@ test("a conversation opened at the side from a button puts the focus in the pane
     expect(document.activeElement).toBe(panelBox());
   } finally {
     opener.remove();
+    shell.restore();
+  }
+});
+
+test("an approved plan that waits at the side while changes are off says the approval is kept", async () => {
+  const approved = changePlan([{ ...planRow(0), state: "approved" as const }], {
+    state: "approved",
+  });
+  const shell = openShell({
+    bar: false,
+    canChange: false,
+    saved: [changeRun({ id: "run-1", plan: approved, state: "queued", words: ASKED })],
+  });
+  try {
+    act(() => {
+      keepAtSide({
+        draft: "",
+        earlier: [],
+        id: "run-1",
+        login: ASKER,
+        place: { context: CONTEXT, scope: undefined },
+        typed: ASKED,
+      });
+    });
+    await flush();
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.querySelector("[data-plan-foot]")?.textContent).toBe(APPROVAL_KEPT);
+    expect(view.textContent).not.toContain("Making the change");
+  } finally {
     shell.restore();
   }
 });
@@ -715,7 +745,12 @@ test("a question from the panel carries the text selected on the page and its bl
       /^ferry leaves at noon\. ?It returns$/u
     );
     await answered(shell, "run-2", "Filed DEMO-7.");
-    await shell.user.click(within(panel()).getByRole("link", { name: /DEMO-7/u }));
+    // The link in the newest answer: the earlier turn's answer names DEMO-7 too.
+    const newest = within(panel())
+      .getAllByRole("link", { name: /DEMO-7/u })
+      .find((link) => link.closest("[data-plan-earlier]") === null);
+    if (newest === undefined) throw new Error("the newest answer has no link to DEMO-7");
+    await shell.user.click(newest);
     await flush();
     const moved = await askFromThePanel(shell, "what holds this up");
     expect(moved.path).toBe("/issues/DEMO-7");

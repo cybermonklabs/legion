@@ -1,0 +1,5 @@
+kind: Fixed
+body: A command-bar issue change (a new issue, a field change or a claim) whose run's sign-in, membership or personal token ends while the write waits for a lock now answers 409 GOING_PLAN_CHANGED inside the server, as other command-bar writes do, and the server logs no error for it. Before, the write answered 500 INTERNAL inside the server and logged the error "API handler failed". It wrote nothing then too, and the run stopped with GRANT_ENDED.
+time: 2027-01-01T02:46:29Z
+custom:
+  Issue: INFRA-1588

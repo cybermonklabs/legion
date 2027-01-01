@@ -193,7 +193,7 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.SeedNearCopyPlanCorpus(t, database, 16)
+	apitest.SeedNearCopyPlanCorpus(t, database, 3000)
 	picked := core.RelatedTermsForTest{}
 	quoted := make([]string, 0, 4)
 	for k := range 4 {

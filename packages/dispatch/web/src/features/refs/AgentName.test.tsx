@@ -185,13 +185,16 @@ test("the control variant keeps the host control around a user or system actor's
   );
   const { view } = renderWith(
     <>
-      <AgentName actor={{ id: "alice", kind: "user" }} control={control} kind="control" />
+      <AgentName actor={{ id: "alice", kind: "user" }} kind="control">
+        {control}
+      </AgentName>
       <AgentName
         actor={{ id: "architecture-importer", kind: "system" }}
         className="host-class"
-        control={control}
         kind="control"
-      />
+      >
+        {control}
+      </AgentName>
     </>
   );
   try {
@@ -358,15 +361,13 @@ test("the control variant keeps the host control and puts the live link beside i
     statesOf([listed(LISTED_ID, "Planner")])
   );
   const { view } = renderWith(
-    <AgentName
-      actor={{ id: LISTED_ID, kind: "session", owner: "alice" }}
-      control={(name) => (
+    <AgentName actor={{ id: LISTED_ID, kind: "session", owner: "alice" }} kind="control">
+      {(name) => (
         <button aria-expanded={false} type="button">
           {name}
         </button>
       )}
-      kind="control"
-    />
+    </AgentName>
   );
   try {
     const live = await screen.findByRole("link", {

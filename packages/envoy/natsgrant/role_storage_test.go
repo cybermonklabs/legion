@@ -109,16 +109,16 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 	grant := natsgrant.RoleStorage()
 	const fanout = "KV_" + native.FanoutBucket
 	keys := ".$KV." + native.FanoutBucket + "."
-	projects, err := native.ProjectsKey("owner", "ses_a")
+	newest, err := native.FanoutRowKey(0, "ses_a")
 	require.NoError(t, err)
 	refused := append(slices.Clone(roleLeaseKeys),
-		"$JS.API.DIRECT.GET."+fanout+keys+projects,
+		"$JS.API.DIRECT.GET."+fanout+keys+newest,
 		"$JS.API.DIRECT.GET."+fanout+keys+bus.FanoutReadinessKey,
 		"$JS.API.DIRECT.GET."+fanout+keys+bus.FanoutCheckpointKeyPrefix+"0",
 		"$JS.API.DIRECT.GET."+fanout,
 		"$JS.API.STREAM.MSG.GET."+fanout,
 		"$JS.API.STREAM.INFO."+fanout,
-		"$KV."+native.FanoutBucket+"."+projects,
+		"$KV."+native.FanoutBucket+"."+newest,
 		bus.RoleMailboxHoldBarrier,
 		bus.MailboxHoldBarrier,
 		bus.NotificationsHoldBarrier,

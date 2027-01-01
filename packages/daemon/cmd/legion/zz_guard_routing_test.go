@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const guardRoleFixture = `
@@ -44,11 +45,11 @@ if (mode === "register") {
 `
 
 var agentIDGuardRE = regexp.MustCompile(
-	`(?m)^\s*if\s*\(\s*"agent_id"\s+in\s+input\s*&&\s*typeof\s+input\.agent_id\s*===?\s*"string"\s*&&\s*input\.agent_id\s*!==?\s*""\s*\)\s*\n?\s*return;?\s*$`,
+	`(?m)^\s*if\s*\(\s*typeof\s+agentId\s*===?\s*"string"\s*&&\s*agentId\s*!==?\s*""\s*\)\s*return\s+false;?\s*$`,
 )
 
 var transcriptPathGuardRE = regexp.MustCompile(
-	`(?ms)if\s*\(\s*typeof\s+rollout\s*!==?\s*"string"\s*\|\|\s*rolloutThreadId\s*\(\s*rollout\s*\)\s*!==?\s*sessionId\.toLowerCase\s*\(\s*\)\s*\)\s*return;?`,
+	`return\s+rolloutThreadId\s*\(\s*rollout\s*\)\s*===?\s*sessionId\.toLowerCase\s*\(\s*\)\s*;?`,
 )
 
 const (
@@ -539,7 +540,7 @@ func createPreFixMutant(t *testing.T, srcPlugin, destRoot string) string {
 	if len(tpMatches) != 1 {
 		t.Fatalf("expected exactly 1 transcript_path guard, found %d", len(tpMatches))
 	}
-	mutantData = transcriptPathGuardRE.ReplaceAll(mutantData, []byte("/* TRANSCRIPT_PATH GUARD REMOVED */"))
+	mutantData = transcriptPathGuardRE.ReplaceAll(mutantData, []byte("return true; /* TRANSCRIPT_PATH GUARD REMOVED */"))
 	if err := os.WriteFile(hookPath, mutantData, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +604,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	workspace := filepath.Join(root, "repo")
 	write("repo/README.md", "fixture\n", 0o600)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, time.Minute, 10*time.Second))
 	defer cancel()
 
 	if gitOut, err := exec.CommandContext(ctx, "git", "init", "-q", workspace).CombinedOutput(); err != nil {
@@ -1070,17 +1071,12 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	}
 }
 
-func TestGuardRouting(t *testing.T) {
-	tarPath := locateBuiltTar(t)
-
+func TestGuardRoutingWrongRecipient(t *testing.T) {
 	out := t.TempDir()
-	currentPlugin := unpackBuiltPlugin(t, tarPath, filepath.Join(out, "current"))
-	preFixPlugin := createPreFixMutant(t, currentPlugin, out)
+	currentPlugin := unpackBuiltPlugin(t, locateBuiltTar(t), filepath.Join(out, "current"))
+	testGuardRouting(t, createPreFixMutant(t, currentPlugin, out), true)
+}
 
-	t.Run("WrongRecipient", func(t *testing.T) {
-		testGuardRouting(t, preFixPlugin, true)
-	})
-	t.Run("CurrentHook", func(t *testing.T) {
-		testGuardRouting(t, currentPlugin, false)
-	})
+func TestGuardRoutingCurrentHook(t *testing.T) {
+	testGuardRouting(t, unpackBuiltPlugin(t, locateBuiltTar(t), filepath.Join(t.TempDir(), "current")), false)
 }

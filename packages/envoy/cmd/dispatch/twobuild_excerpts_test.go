@@ -516,26 +516,20 @@ func setDocumentVisibility(t *testing.T, db *store.Store, refKey, visibility str
 		`, refKey, visibility)
 		updated <- err
 	}()
-	err, answered := testwait.Within(updated, time.Second)
-	if !answered {
-		seen := "nowhere"
-		testwait.Until(t, fmt.Sprintf("backend %d to set visibility %q on %s", backend, visibility, refKey), func() (string, bool) {
-			select {
-			case err = <-updated:
-				return seen, true
-			default:
-			}
-			if activity, readErr := backendActivity(ctx, db, backend); readErr == nil {
-				seen = activity
-			}
-			return seen, false
-		})
-		if err != nil {
-			err = fmt.Errorf("%w; last seen %s", err, seen)
+	seen := "nowhere"
+	testwait.Until(t, fmt.Sprintf("backend %d to set visibility %q on %s", backend, visibility, refKey), func() (string, bool) {
+		select {
+		case err = <-updated:
+			return seen, true
+		default:
 		}
-	}
+		if activity, readErr := backendActivity(ctx, db, backend); readErr == nil {
+			seen = activity
+		}
+		return seen, false
+	})
 	if err != nil {
-		t.Fatalf("backend %d set visibility %q on %s: %v", backend, visibility, refKey, err)
+		t.Fatalf("backend %d set visibility %q on %s, last seen %s: %v", backend, visibility, refKey, seen, err)
 	}
 }
 

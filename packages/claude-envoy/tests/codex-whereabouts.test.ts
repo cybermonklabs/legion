@@ -21,7 +21,9 @@ import {
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { processIdentity } from "../src/codex/codex-process-reads"
+import { serveCodexSession } from "../src/codex/codex-served-session"
 import {
+  type CodexSessionRecord,
   codexSessionRecordFile,
   markSessionEnded,
   writeCodexSessionRecord,
@@ -376,14 +378,6 @@ const EVERYWHERE: readonly Row[] = [
     "queue",
   ],
   [
-    "its words wait under an id that tells no time",
-    async ({ saves, queues }) => {
-      await saves()
-      queues("typed")
-    },
-    "queue",
-  ],
-  [
     "a killed process left an add that may still run",
     async ({ saves, clock }) => {
       clock.behindMs = 0
@@ -484,6 +478,16 @@ for (const scene of scenes) {
     })
   }
 }
+
+test.each(kinds.map((kind) => [kind, kind === "a person's message" ? "nowhere" : "queue"] as const))(
+  "%s, whose words wait under an id that tells no time: only a card's words are its own",
+  async (kind, where) => {
+    const { saves, queues, whereIs } = await world("an older thread of the pod's session", kind)
+    await saves()
+    queues(crypto.randomUUID())
+    expect(await whereIs()).toBe(where)
+  },
+)
 
 const loops = (path: string): (() => void) => {
   mkdirSync(dirname(path), { recursive: true })
@@ -826,16 +830,19 @@ test("a Retry of a message that the session before handled is nowhere", async ()
   expect(await each.whereIs({ ...each.identity, person: { ...first, attempt: 2 } })).toBe("nowhere")
 })
 
-async function codexLeaves({ home, rollout, thread }: World): Promise<void> {
-  await writeCodexSessionRecord(codexSessionRecordFile(home, process.pid), {
-    session_id: thread,
-    transcript_path: rollout.path,
-    codex_home: home,
-    cwd: home,
-    source: "startup",
-    codex_executable: null,
-    codex_started: null,
-  })
+const recordOf = ({ home, rollout, thread }: World): CodexSessionRecord => ({
+  session_id: thread,
+  transcript_path: rollout.path,
+  codex_home: home,
+  cwd: home,
+  source: "startup",
+  codex_executable: null,
+  codex_started: null,
+})
+
+async function codexLeaves(each: World): Promise<void> {
+  const { home, thread } = each
+  await writeCodexSessionRecord(codexSessionRecordFile(home, process.pid), recordOf(each))
   await markSessionEnded(home, process.pid, thread)
 }
 
@@ -859,6 +866,33 @@ test.each(["an older thread of the pod's session", "the session before, outside 
     await each.hookTakes("finished")
     expect(await each.whereIs()).toBe("hook")
     await codexLeaves(each)
+    expect(await each.whereIs()).toBe("taken")
+  },
+)
+
+test.each([
+  ["the same rollout", ({ rollout }: World) => rollout],
+  [
+    "a later rollout of the thread",
+    ({ home, rollout, thread }: World) =>
+      writeRollout(home, {
+        thread,
+        made: 3,
+        suffix: Bun.randomUUIDv7(),
+        base: rollout.here(),
+      }),
+  ],
+] as const)(
+  "a hook that ended in a turn that a move left open brings no row once the thread, resumed, began another turn in %s",
+  async (_, resumedIn) => {
+    const each = await world("the running thread", "a card with a key")
+    each.rollout.append(turnStarted, toolCallRow())
+    await each.hookTakes("finished")
+    await codexLeaves(each)
+    await serveCodexSession(each.home, process.pid, recordOf(each))
+    expect(await each.whereIs()).toBe("hook")
+    const payload = { ...turnStarted.payload, turn_id: Bun.randomUUIDv7() }
+    resumedIn(each).append({ ...turnStarted, payload })
     expect(await each.whereIs()).toBe("taken")
   },
 )

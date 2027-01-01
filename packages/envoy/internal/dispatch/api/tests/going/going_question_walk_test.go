@@ -158,6 +158,6 @@ func (s *walkSource) Issue(context.Context, string) (string, bool, error) {
 	return "Ferry timetable for winter", true, nil
 }
 
-func (s *walkSource) Projects() []string { return []string{"FERRY Ferry"} }
+func (s *walkSource) Projects() ([]string, bool) { return []string{"FERRY Ferry"}, true }
 
 var _ question.ReadSource = (*walkSource)(nil)

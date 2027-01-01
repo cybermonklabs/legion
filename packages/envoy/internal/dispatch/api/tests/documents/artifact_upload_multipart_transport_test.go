@@ -98,6 +98,16 @@ func TestArtifactMultipartEligibilityMatchesKeyedEOFDelivery(t *testing.T) {
 
 func TestArtifactMultipartEligibilityKeyedEOFDeliveryOverHTTP(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			artifactMultipartKeyedEOFDeliveryOverHTTP(t, "/api/"+version)
+		})
+	}
+}
+
+func artifactMultipartKeyedEOFDeliveryOverHTTP(t *testing.T, mount string) {
+	t.Helper()
 	for _, row := range []struct {
 		name  string
 		actor string
@@ -115,8 +125,8 @@ func TestArtifactMultipartEligibilityKeyedEOFDeliveryOverHTTP(t *testing.T) {
 			answer := apitest.LiveNamedToken(caller.Jkt)
 			answer.Session = apitest.AgentSession
 			rig.Broker.Says(token, answer)
-			const pattern = "/api/v1/agents/{session_id}/artifacts"
-			target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+			pattern := mount + "/agents/{session_id}/artifacts"
+			target := mount + "/agents/" + apitest.AgentSession + "/artifacts"
 			body, contentType := artifactMultipartEOFDeliveryBody(row.actor, row.name+".png", strings.Repeat("a", 4096))
 			makeRequest := func(key string, raw []byte) *http.Request {
 				r := caller.Presenting(t, http.MethodPost, target, token, nil)

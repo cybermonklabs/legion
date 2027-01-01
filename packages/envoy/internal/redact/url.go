@@ -149,30 +149,30 @@ func Error(err error, raw string) error {
 	ue, checked, printable := printable(err, raw)
 	text := class(err, "the broker")
 	if printable {
-		text = checked
+		text = checked.text
 	}
 	var named *called
 	switch {
 	case errors.As(err, &named):
-		return &called{named.text, &classified{text, err}}
+		return &called{named.text, &classified{text: text, err: err}}
 	case ue != nil:
 		line := ue.Op + " " + strconv.Quote(Call(raw, ue.URL)) + ": " + text
 		if printable && line == err.Error() {
 			return err
 		}
-		return &called{line, &classified{text, err}}
+		return &called{line, &classified{text: text, err: err}}
 	}
 	if printable && text == err.Error() {
 		return err
 	}
-	return &classified{text, err}
+	return &classified{text: text, err: err}
 }
 
 func Named(err error, raw, name string) error {
 	if err == nil {
 		return nil
 	}
-	return &called{name + ": " + Cause(err, raw).Error(), &classified{class(err, "the broker"), err}}
+	return &called{name + ": " + Cause(err, raw).Error(), &classified{text: class(err, "the broker"), err: err}}
 }
 
 type called struct {
@@ -201,21 +201,16 @@ func printedCause(err error, raw string, accepted func(named string) bool, serve
 	switch {
 	case !ok:
 		if text, ended := contextEnd(err); ended {
-			return &classified{text, err}
+			return &classified{text: text, err: err}
 		}
-		return &classified{class(err, server), err}
-	case ue != nil && ue.Err != nil && ue.Err.Error() == checked:
+		return &classified{text: class(err, server), err: err}
+	case ue != nil && ue.Err != nil && ue.Err.Error() == checked.text:
 		return ue.Err
-	case ue == nil && err.Error() == checked:
+	case ue == nil && err.Error() == checked.text:
 		return err
 	default:
-		var re *oauth2.RetrieveError
-		if errors.As(err, &re) {
-			if _, coded := codedAnswer(re); coded {
-				err = &printed{error: err, code: re.ErrorCode, description: Description(re.ErrorDescription)}
-			}
-		}
-		return &classified{checked, err}
+		checked.err = err
+		return checked
 	}
 }
 
@@ -250,31 +245,31 @@ func ownCall(raw, callURL string) bool {
 	return rest == "" || strings.ContainsRune("/?#", rune(rest[0]))
 }
 
-func printable(err error, raw string) (ue *url.Error, text string, ok bool) {
+func printable(err error, raw string) (ue *url.Error, text *classified, ok bool) {
 	return printableAt(err, raw, func(named string) bool { return callClean(raw, named) })
 }
 
-func printableAt(err error, raw string, accepted func(named string) bool) (ue *url.Error, text string, ok bool) {
+func printableAt(err error, raw string, accepted func(named string) bool) (ue *url.Error, text *classified, ok bool) {
 	if !errors.As(err, &ue) {
 		ue = nil
 	}
 	if raw == "" || !clean(raw) {
-		return ue, "", false
+		return ue, nil, false
 	}
 	var worded *classified
 	if errors.As(err, &worded) {
-		return ue, "", false
+		return ue, nil, false
 	}
 	inner := err
 	if ue != nil {
 		if !accepted(ue.URL) || ue.Err == nil {
-			return ue, "", false
+			return ue, nil, false
 		}
 		inner = ue.Err
 	}
 	var nested *url.Error
 	if errors.As(inner, &nested) {
-		return ue, "", false
+		return ue, nil, false
 	}
 	text, ok = checked(inner)
 	return ue, text, ok
@@ -285,25 +280,33 @@ type Printable interface {
 	PrintableText() string
 }
 
-func checked(err error) (string, bool) {
+func checked(err error) (*classified, bool) {
 	if text := err.Error(); clean(text) {
-		return text, true
+		return &classified{text: text}, true
 	}
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		if p, ok := e.(Printable); ok && trustedAnswer(errors.Unwrap(e)) {
 			if text := p.PrintableText(); !hasControl(text) {
-				return text, true
+				return printing(text, errors.Unwrap(e)), true
 			}
 			continue
 		}
 		if transport(e) || trustedAnswer(e) {
-			return e.Error(), true
+			return printing(e.Error(), e), true
 		}
 		if re, ok := codedAnswer(e); ok {
-			return fmt.Sprintf("oauth2: %q %s", re.ErrorCode, descriptionNotPrinted), true
+			return printing(fmt.Sprintf("oauth2: %q %s", re.ErrorCode, descriptionNotPrinted), re), true
 		}
 	}
-	return "", false
+	return nil, false
+}
+
+func printing(text string, source error) *classified {
+	printed := &classified{text: text}
+	if answer, coded := codedAnswer(source); coded {
+		printed.code, printed.description = answer.ErrorCode, Description(answer.ErrorDescription)
+	}
+	return printed
 }
 
 func OneLine(text string) string {
@@ -414,19 +417,13 @@ func codedAnswer(err error) (*oauth2.RetrieveError, bool) {
 }
 
 type classified struct {
-	text string
-	err  error
+	text              string
+	err               error
+	code, description string
 }
 
 func (c *classified) Error() string { return c.text }
 func (c *classified) Unwrap() error { return c.err }
-
-type printed struct {
-	error
-	code, description string
-}
-
-func (p *printed) Unwrap() error { return p.error }
 
 const (
 	ClassNotAURL        = "not a valid URL"

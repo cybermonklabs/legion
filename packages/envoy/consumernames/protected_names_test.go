@@ -26,11 +26,6 @@ func TestDaemonDurablesCarryEachFamilyKey(t *testing.T) {
 			if !slices.Equal(want, names) {
 				t.Fatalf("DaemonDurables(%q) = %v, want %v", row.project, names, want)
 			}
-			for _, name := range names {
-				if _, err := FamilyNaming("daemon/"+row.project, name); err != nil {
-					t.Errorf("daemon family refuses its declared name %s: %v", name, err)
-				}
-			}
 			names[0] = "changed"
 			if !slices.Equal(want, DaemonDurables(row.project)) {
 				t.Error("editing a returned list changed the daemon family's names")

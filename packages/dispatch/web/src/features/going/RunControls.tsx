@@ -158,14 +158,11 @@ export function RunControls({
                 value: controls.mode.shown,
               },
             ]}
-            trigger={
-              <>
-                Approvals: {SHOWN_LABELS[controls.mode.shown]}
-                <Icon name="chevron-down" />
-              </>
-            }
             triggerClassName={TRIGGER}
-          />
+          >
+            Approvals: {SHOWN_LABELS[controls.mode.shown]}
+            <Icon name="chevron-down" />
+          </DisplayMenu>
         </span>
         <DisplayMenu
           closeOnChoice
@@ -188,15 +185,12 @@ export function RunControls({
               value: controls.level,
             },
           ]}
-          trigger={
-            <>
-              <span className="sr-only">Level: </span>
-              {boundOf(controls.level).label}
-              <Icon name="chevron-down" />
-            </>
-          }
           triggerClassName={TRIGGER}
-        />
+        >
+          <span className="sr-only">Level: </span>
+          {boundOf(controls.level).label}
+          <Icon name="chevron-down" />
+        </DisplayMenu>
         {end === undefined ? null : <div className="ml-auto">{end}</div>}
       </div>
     </div>

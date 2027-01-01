@@ -1,9 +1,15 @@
 import { Button } from "@legion/design/ui";
-import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import {
+  measureElement,
+  useVirtualizer,
+  useWindowVirtualizer,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
 import {
   createContext,
   type FocusEvent,
   type ReactNode,
+  type RefCallback,
   type RefObject,
   useCallback,
   useContext,
@@ -65,6 +71,18 @@ interface ReadersRow {
 
 type AnyVirtualizer = Virtualizer<Window, Element> | Virtualizer<HTMLElement, Element>;
 
+function drawnOrKnownHeight(
+  row: Element,
+  entry: ResizeObserverEntry | undefined,
+  virtualizer: AnyVirtualizer
+): number {
+  const drawn = measureElement(row, entry, virtualizer);
+  if (drawn > 0) return drawn;
+  const index = virtualizer.indexFromElement(row);
+  const { estimateSize, getItemKey } = virtualizer.options;
+  return virtualizer.itemSizeCache.get(getItemKey(index)) ?? estimateSize(index);
+}
+
 function readersRowOf(
   virtualizer: AnyVirtualizer,
   keys: readonly string[],
@@ -100,6 +118,7 @@ export function useRowWindow({
     estimateSize: estimate,
     gap,
     getItemKey,
+    measureElement: drawnOrKnownHeight,
     overscan,
     scrollMargin: margin,
   };
@@ -369,6 +388,8 @@ export interface RowWindowProps<Row> {
   readonly label: string;
   readonly as?: "ol" | "ul";
   readonly words?: ContinuationWords;
+  readonly onPagePress?: (control: HTMLButtonElement) => void;
+  readonly pageControlRef?: RefCallback<HTMLElement>;
 }
 
 export interface ContinuationWords {
@@ -379,10 +400,14 @@ export interface ContinuationWords {
 }
 
 function ContinuationControl({
+  controlRef,
   paging,
+  onPagePress,
   words,
 }: {
+  readonly controlRef?: RefCallback<HTMLElement>;
   readonly paging: Paging;
+  readonly onPagePress?: (control: HTMLButtonElement) => void;
   readonly words: ContinuationWords;
 }): ReactNode {
   if (paging.shown === "end") return null;
@@ -393,7 +418,14 @@ function ContinuationControl({
           {words.refused}
         </p>
       ) : null}
-      <Button onClick={paging.press} pending={paging.shown === "loading"}>
+      <Button
+        onClick={(event) => {
+          onPagePress?.(event.currentTarget);
+          paging.press();
+        }}
+        pending={paging.shown === "loading"}
+        ref={controlRef}
+      >
         {paging.shown === "loading"
           ? words.loading
           : paging.shown === "failed"
@@ -411,6 +443,8 @@ export function RowWindow<Row>({
   estimate,
   gap = 0,
   label,
+  onPagePress,
+  pageControlRef,
   rowKey,
   rows,
   scroller,
@@ -436,6 +470,9 @@ export function RowWindow<Row>({
   const listRef = useRef<HTMLElement | null>(null);
   const focus = useWindowFocus(listRef, keys);
   const setSize = total ?? -1;
+  const paging = rowsWindow.paging;
+  // Keep the focused control until the page it will hand focus to has rendered.
+  const shown = paging.shown === "end" && after?.cursor !== undefined ? "loading" : paging.shown;
   return (
     <>
       <List
@@ -469,7 +506,12 @@ export function RowWindow<Row>({
         })}
       </List>
       {after === undefined || words === undefined ? null : (
-        <ContinuationControl paging={rowsWindow.paging} words={words} />
+        <ContinuationControl
+          controlRef={pageControlRef}
+          onPagePress={onPagePress}
+          paging={{ ...paging, shown }}
+          words={words}
+        />
       )}
     </>
   );

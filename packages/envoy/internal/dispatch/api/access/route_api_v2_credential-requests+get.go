@@ -3,8 +3,9 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -32,8 +33,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nothing waiting.",
 		Handler:  (&Server{Server: s}).listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Going:       goingapi.Declared{LeftOut: "it lists credential requests, and the bar reads no credential"},
 		Query:       core.BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.PendingEntry]{}, Refusals: core.BrokerRefusalAnswers(brokerPendingCall)},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PendingEntry]{}, Refusals: core.BrokerRefusalAnswers(brokerPendingCall)},
 		Refusals:    core.ListRefusals(core.BrokerRefusals(nil, brokerPendingCall)...),
 		RefusalForm: core.RefusalProblem,
 	}

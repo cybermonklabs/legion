@@ -26,9 +26,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The deployed Dispatch build, d8e9c87e (block schema 22), and its tree. The driver builds it with
+// An earlier Dispatch build (block schema 23) and its tree. The driver builds it with
 // -tags testhooks from the second checkout and names both here.
 const (
+	qrefsOldBuild       = "c53f728e1e"
 	qrefsOldDispatchEnv = "LEGION_E2E_QREFS_OLD_DISPATCH"
 	qrefsOldRootEnv     = "LEGION_E2E_QREFS_OLD_ROOT"
 	qrefsCreateStaged   = "DISPATCH_TEST_CREATE_STAGED"
@@ -64,7 +65,7 @@ func TestQualifiedReferencesAcrossTwoDispatchBuilds(t *testing.T) {
 	}
 	oldBinary, oldRoot := os.Getenv(qrefsOldDispatchEnv), os.Getenv(qrefsOldRootEnv)
 	if oldBinary == "" || oldRoot == "" {
-		t.Fatalf("UNKNOWN: %s and %s must name the deployed Dispatch build and its tree", qrefsOldDispatchEnv, qrefsOldRootEnv)
+		t.Fatalf("UNKNOWN: %s and %s must name the earlier Dispatch build and its tree", qrefsOldDispatchEnv, qrefsOldRootEnv)
 	}
 	t.Run("rolling-replacement", func(t *testing.T) {
 		q := newQrefsRun(t, oldBinary, oldRoot)
@@ -266,13 +267,13 @@ func (q *qrefsRun) startReplica() *scratchDispatch {
 	return d
 }
 
-// oldProcess is the deployed build d8e9c87e on the same database. It needs no bus for the writes
+// oldProcess is the earlier build on the same database. It needs no bus for the writes
 // and reads it makes here, and it shares the custody processes' signing key, so the registry
 // admits it beside them unless something else refuses it.
 func (q *qrefsRun) oldProcess() *scratchDispatch {
 	q.t.Helper()
 	env := append(sharedScratchBroker().dispatchEnv(), "DISPATCH_TEST_HOOKS=1", "DISPATCH_SIGNING_KEY="+q.key)
-	return q.newProcess("d8e9c87e", q.oldBinary, q.oldRoot, env, "")
+	return q.newProcess(qrefsOldBuild, q.oldBinary, q.oldRoot, env, "")
 }
 
 func (q *qrefsRun) stop(label string, d *scratchDispatch) {
@@ -325,7 +326,7 @@ func (q *qrefsRun) stopOldAndActivate(token, instance string) {
 	t := q.t
 	t.Helper()
 	command := q.old.command
-	q.stop("d8e9c87e", q.old)
+	q.stop(qrefsOldBuild, q.old)
 	if command.ProcessState == nil || !command.ProcessState.Exited() || command.ProcessState.ExitCode() != 0 {
 		t.Fatalf("the launcher has no clean process exit of earlier PID %d", command.Process.Pid)
 	}
@@ -566,7 +567,7 @@ func isFleetRefusal(status int, body []byte) bool {
 	return status/100 == 4 && strings.Contains(string(body), qrefsFleetWords)
 }
 
-// 3(a), and 4(iii)'s first case: the deployed build registered before any qualified need existed
+// 3(a), and 4(iii)'s first case: the earlier build registered before any qualified need existed
 // and serves beside the custody build, which may create qualified needs. The custody plan writer
 // refuses a need into another issue while that process is live, so the blocked_by the old build
 // accepts closes no cycle. With the fleet check reverted (the planted control), the need commits and
@@ -579,7 +580,7 @@ func (q *qrefsRun) oldLiveNeedRefused() {
 	q.old = q.oldProcess()
 	t.Cleanup(func() { q.old.stop() })
 	q.old.start()
-	q.process("d8e9c87e", "start", q.old, map[string]any{"qualified_needs_before": 0})
+	q.process(qrefsOldBuild, "start", q.old, map[string]any{"qualified_needs_before": 0})
 	if !q.oldLive() {
 		rows, _ := q.registry()
 		t.Fatalf("UNKNOWN: the old build serves without a live registry row below schema %d: %+v", qrefsReaderSchema, rows)
@@ -592,11 +593,11 @@ func (q *qrefsRun) oldLiveNeedRefused() {
 	if got.status/100 == 2 {
 		status, body := q.personWrite("3a-old-accepts-B-blocked-by-A", q.old.base, http.MethodPatch, "/api/v2/issues/"+b.Key, closing)
 		q.snapshot("3a-cycle-stored")
-		t.Fatalf("%s: the custody plan writer stored %s's need of %s (HTTP %d) while d8e9c87e was live; d8e9c87e then answered HTTP %d to %s blocked_by %s, and the database holds the need %t and the blocked_by %t: %s",
-			qrefsFleetBypassed, a.Key, b.Key, got.status, status, b.Key, a.Key, q.holdsNeed(a.Key, b.Key), q.blockedBy(b.Key, a.Key), body)
+		t.Fatalf("%s: the custody plan writer stored %s's need of %s (HTTP %d) while %s was live; that build then answered HTTP %d to %s blocked_by %s, and the database holds the need %t and the blocked_by %t: %s",
+			qrefsFleetBypassed, a.Key, b.Key, got.status, qrefsOldBuild, status, b.Key, a.Key, q.holdsNeed(a.Key, b.Key), q.blockedBy(b.Key, a.Key), body)
 	}
 	if !isFleetRefusal(got.status, got.body) {
-		t.Fatalf("the custody plan writer answered HTTP %d %s to %s's need of %s while d8e9c87e was live; want a refusal naming %q", got.status, got.body, a.Key, b.Key, qrefsFleetWords)
+		t.Fatalf("the custody plan writer answered HTTP %d %s to %s's need of %s while %s was live; want a refusal naming %q", got.status, got.body, a.Key, b.Key, qrefsOldBuild, qrefsFleetWords)
 	}
 	if q.holdsNeed(a.Key, b.Key) || q.planCount(a.Key) != before {
 		t.Fatalf("the refused plan write changed %s's stored plans from %d to %d (need stored %t)", a.Key, before, q.planCount(a.Key), q.holdsNeed(a.Key, b.Key))
@@ -621,7 +622,7 @@ func (q *qrefsRun) expiredHeartbeat() {
 	q.old = q.oldProcess()
 	t.Cleanup(func() { q.old.stop() })
 	q.old.start()
-	q.process("d8e9c87e", "start", q.old, nil)
+	q.process(qrefsOldBuild, "start", q.old, nil)
 	if !q.oldLive() || len(q.needs()) != 0 {
 		t.Fatal("UNKNOWN: expected the earlier build's live registration and no stored qualified edges")
 	}
@@ -720,9 +721,9 @@ func (q *qrefsRun) oldStoppedNeedCommits() {
 }
 
 // dependencyOrder is composedOutside.dependencyOrder with the lock waiters recorded: the barrier
-// holds the deployment dependency lock, each write queues behind it, and the record names each
-// waiting backend before the barrier commits.
-func (q *qrefsRun) dependencyOrder(label string, first, second composedPlanWrite) [2]composedPlanResponse {
+// holds the issue tree under root, each write queues behind it or behind the write before it, and
+// the record names each waiting backend before the barrier commits.
+func (q *qrefsRun) dependencyOrder(label, root string, first, second composedPlanWrite) [2]composedPlanResponse {
 	t := q.t
 	t.Helper()
 	ctx := t.Context()
@@ -731,18 +732,18 @@ func (q *qrefsRun) dependencyOrder(label string, first, second composedPlanWrite
 		t.Fatal(err)
 	}
 	defer barrier.Rollback(ctx)
-	if _, err := barrier.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`); err != nil {
+	if _, err := barrier.Exec(ctx, `select pg_advisory_xact_lock(`+composedTreeLock+`)`, root); err != nil {
 		t.Fatal(err)
 	}
 	const lockedRows = `from pg_locks l left join pg_stat_activity a on a.pid = l.pid
 		where l.locktype = 'advisory' and l.database = (select oid from pg_database where datname = current_database())
-		  and l.classid in (hashtext('dispatch-issue-dependencies-deployment')::oid, hashtext('dispatch-issue-dependencies')::oid)`
+		  and l.classid = x'54524545'::int::oid`
 	var answers [2]composedPlanResponse
 	var pending [2]chan composedPlanResponse
 	for i, write := range []composedPlanWrite{first, second} {
 		pending[i] = make(chan composedPlanResponse, 1)
 		go write.send(pending[i])
-		testwait.Eventually(t, write.label+" waiting on the Dispatch dependency lock", func() bool {
+		testwait.Eventually(t, write.label+" waiting on an issue tree", func() bool {
 			select {
 			case early := <-pending[i]:
 				t.Fatalf("%s bypassed the graph writer barrier: HTTP %d %s (%v)", write.label, early.status, early.body, early.err)
@@ -802,7 +803,7 @@ func (q *qrefsRun) patchWrite(label, base, issue string, fields map[string]any) 
 }
 
 // 3(b): both replicas run the custody build. A plan write through replica 1 and a relationship
-// write through replica 2 queue on the same deployment dependency lock, and whichever commits
+// write through replica 2 queue on the same issue trees, and whichever commits
 // second is refused, in each order.
 func (q *qrefsRun) bothReplicasLocked() {
 	t := q.t
@@ -816,7 +817,7 @@ func (q *qrefsRun) bothReplicasLocked() {
 	a1, b1 := q.issue("3(b) plan-first A", "backlog"), q.issue("3(b) plan-first B", "backlog")
 	plan := q.planWrite("3b-plan-first-plan-via-replica-1", a1, "dispatch://"+b1.Key)
 	patch := q.patchWrite("3b-plan-first-blocked-by-via-replica-2", q.replica.base, b1.Key, map[string]any{"blocked_by": []string{a1.Key}})
-	answers := q.dependencyOrder("3b-plan-first", plan, patch)
+	answers := q.dependencyOrder("3b-plan-first", b1.Key, plan, patch)
 	if answers[0].status != http.StatusOK || !isCycle(answers[1].status, answers[1].body) {
 		t.Fatalf("plan first: plan HTTP %d %s, relationship HTTP %d %s; want 200, then 409 DEPENDENCY_CYCLE",
 			answers[0].status, answers[0].body, answers[1].status, answers[1].body)
@@ -829,7 +830,7 @@ func (q *qrefsRun) bothReplicasLocked() {
 	patch = q.patchWrite("3b-relationship-first-blocked-by-via-replica-2", q.replica.base, b2.Key, map[string]any{"blocked_by": []string{a2.Key}})
 	plan = q.planWrite("3b-relationship-first-plan-via-replica-1", a2, "dispatch://"+b2.Key)
 	before := q.planCount(a2.Key)
-	answers = q.dependencyOrder("3b-relationship-first", patch, plan)
+	answers = q.dependencyOrder("3b-relationship-first", b2.Key, patch, plan)
 	if answers[0].status != http.StatusOK || answers[1].status != http.StatusBadRequest ||
 		qrefsCode(answers[1].body) != "PLAN_INPUT" || !strings.Contains(string(answers[1].body), "cycle") {
 		t.Fatalf("relationship first: relationship HTTP %d %s, plan HTTP %d %s; want 200, then 400 PLAN_INPUT naming the cycle",
@@ -1052,7 +1053,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	if err := command.Start(); err != nil {
 		t.Fatalf("start the old build: %v", err)
 	}
-	q.process("d8e9c87e", "start", d, map[string]any{"attempt": attempt, "pid": command.Process.Pid})
+	q.process(qrefsOldBuild, "start", d, map[string]any{"attempt": attempt, "pid": command.Process.Pid})
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	stopServing := func(why string) {
@@ -1099,7 +1100,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 			result.Refusal = append(result.Refusal, line)
 		}
 	}
-	q.process("d8e9c87e", "exit", d, map[string]any{"attempt": attempt, "exit_code": result.ExitCode, "wait": fmt.Sprint(waitErr)})
+	q.process(qrefsOldBuild, "exit", d, map[string]any{"attempt": attempt, "exit_code": result.ExitCode, "wait": fmt.Sprint(waitErr)})
 	q.capture(fmt.Sprintf("4iii-start-%d", attempt), result)
 	if result.ExitCode == 0 || len(result.Answered) != 0 || len(result.Refusal) == 0 {
 		t.Fatalf("the old build's start %d: exit %d, HTTP answers %v, floor refusal lines %d; want a non-zero exit, no answer and the floor's refusal:\n%s",
@@ -1111,7 +1112,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	return result
 }
 
-// 4(iii): the deployed build starts against the database that holds qualified needs. The reader
+// 4(iii): the earlier build starts against the database that holds qualified needs. The reader
 // floor refuses its registration: it exits before serving, twice, and nothing it reads changes.
 func (q *qrefsRun) oldBuildRefused() {
 	t := q.t
@@ -1160,7 +1161,7 @@ func (q *qrefsRun) floorAfterWithdrawal() {
 	q.old = q.oldProcess()
 	t.Cleanup(func() { q.old.stop() })
 	q.old.start()
-	q.process("d8e9c87e", "start", q.old, nil)
+	q.process(qrefsOldBuild, "start", q.old, nil)
 	if !q.oldLive() || len(q.needs()) != 0 {
 		t.Fatal("UNKNOWN: expected the earlier build to start before the first qualified edge")
 	}
@@ -1468,24 +1469,19 @@ func (q *qrefsRun) fallbackChecks() {
 		q.snapshot("4iv-after")
 	})
 	q.sub("4iv-read-project-plans", func() {
-		for _, version := range []struct{ path, rows string }{{"v1", "issues"}, {"v2", "items"}} {
-			path := "/api/" + version.path + "/projects/" + q.f.home.cfg.Project + "/plans"
-			q.read(qrefsRead{version.path + "-project-plans-open", path, func(answer any) bool {
-				return !qrefsNames(qrefsAt(answer, version.rows, "*", "issue"), x)
-			}})
-		}
+		path := "/api/v2/projects/" + q.f.home.cfg.Project + "/plans"
+		q.read(qrefsRead{"v2-project-plans-open", path, func(answer any) bool {
+			return !qrefsNames(qrefsAt(answer, "items", "*", "issue"), x)
+		}})
 		status, body := q.personWrite("4iv-finish-project-plan", base, http.MethodPatch, "/api/v2/issues/"+x,
 			map[string]any{"status": "done"})
 		if status != http.StatusOK {
 			q.t.Fatalf("finish the issue whose plan these project routes read: HTTP %d %s", status, body)
 		}
-		for _, version := range []struct{ path, rows string }{{"v1", "issues"}, {"v2", "items"}} {
-			path := "/api/" + version.path + "/projects/" + q.f.home.cfg.Project + "/plans"
-			q.read(qrefsRead{version.path + "-project-plans", path, func(answer any) bool {
-				return slices.ContainsFunc(qrefsAt(answer, version.rows, "*"), func(row any) bool {
-					return qrefsNames(qrefsAt(row, "issue"), x) && qrefsNames(qrefsAt(row, "plan", "tasks", "*", "needs", "*"), ref)
-				})
-			}})
-		}
+		q.read(qrefsRead{"v2-project-plans", path, func(answer any) bool {
+			return slices.ContainsFunc(qrefsAt(answer, "items", "*"), func(row any) bool {
+				return qrefsNames(qrefsAt(row, "issue"), x) && qrefsNames(qrefsAt(row, "plan", "tasks", "*", "needs", "*"), ref)
+			})
+		}})
 	})
 }

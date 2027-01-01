@@ -14,6 +14,12 @@
       "format": "int64",
       "type": "integer"
     },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
     "artifacts": {
       "items": {
         "$ref": "#/components/schemas/ArtifactV2"
@@ -89,6 +95,9 @@
         "type"
       ],
       "type": "object"
+    },
+    "conversation_nodes": {
+      "type": "boolean"
     },
     "created_at": {
       "format": "date-time",
@@ -208,6 +217,9 @@
     },
     "project": {
       "type": "string"
+    },
+    "pull_request": {
+      "$ref": "#/components/schemas/IssuePullRequest"
     },
     "rank": {
       "type": "string"

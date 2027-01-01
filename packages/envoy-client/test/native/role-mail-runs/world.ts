@@ -103,6 +103,7 @@ export interface Outside {
     answer: (answer: Answer) => number
   ): boolean;
   gap(role: Letter, at: number, count: number, answer: (answer: Answer) => number): boolean;
+  unreadable(role: Letter, copy: string): boolean;
   tell(role: Letter, told: Told): void;
   asksWho(role: Letter): void;
 }
@@ -114,6 +115,7 @@ export interface Outcome {
   readonly calls: readonly Went[];
 }
 
+type LeaseShown = Extract<RoleAnswer, { readonly result: "lease" }>;
 interface Lease {
   readonly session: string;
   readonly process: string;
@@ -239,6 +241,7 @@ interface Present {
   claimed: RoleClaimMode | undefined;
   askSent: boolean;
   heldSinceAsk: boolean;
+  askedOf: bigint;
   askUnclear: boolean;
   mayLose: boolean;
   mayPend: boolean;
@@ -303,6 +306,7 @@ function newPresent(now: number): Present {
     claimed: undefined,
     askSent: false,
     heldSinceAsk: false,
+    askedOf: 0n,
     askUnclear: false,
     mayLose: false,
     mayPend: false,
@@ -593,6 +597,7 @@ class World {
       handle: (l, copy, envelope, count, answer) =>
         !lives() || this.#handle(lives, l, copy, envelope, count, answer),
       gap: (l, at, count, answer) => !lives() || this.#gap(lives, env, l, at, count, answer),
+      unreadable: (l, copy) => lives() && this.#unreadable(l, copy),
       tell: (l, told) => {
         if (lives()) this.#tell(lives, l, told);
       },
@@ -839,8 +844,11 @@ class World {
         lease.rights = rights;
         return { result: "held", holder_epoch: lease.epoch };
       }
-      const byForce = claims === "hard" && (ifEpoch === undefined || ifEpoch === lease.epoch);
-      if (!same && !last && this.#lives(lease) && !byForce) {
+      const wins =
+        claims === "hard"
+          ? ifEpoch === undefined || ifEpoch === lease.epoch
+          : last || !this.#lives(lease);
+      if (!same && !wins) {
         return { result: "refused", reason: "held_by_other", holder: holderOf(lease) };
       }
       if (lease.session === OTHER_SESSION && ifEpoch === undefined && lease.at > role.forcedAt) {
@@ -966,6 +974,22 @@ class World {
         return "handled";
       },
     });
+  }
+
+  #unreadable(l: Letter, copy: string): boolean {
+    const { mail, told } = this.#roles[l];
+    const m = mail.find((x) => x.copy.copy === copy);
+    if (m?.kind !== "broken") {
+      this.#fail("only what it may get", `the host hears that ${m?.name ?? copy} cannot be read`);
+      return false;
+    }
+    if (told !== "held") {
+      this.#fail("epoch", `the host hears of ${m.name}, and it was last told ${told} of role ${l}`);
+    }
+    const isKnown = this.#record.has(m.name);
+    this.#say(() => `host hears that ${m.name} cannot be read`);
+    this.#record.set(m.name, "handled");
+    return isKnown;
   }
 
   #gap(
@@ -1484,6 +1508,7 @@ class World {
     const role = this.#roles[l];
     role.asked = mode;
     role.askedAt = this.#now();
+    role.askedOf = 0n;
     role.askSent = false;
     role.heldSinceAsk = role.told === "held" && !this.#dead.has(l + role.heard);
     role.lost = false;
@@ -1606,7 +1631,7 @@ class World {
     if (this.#stopping) return true;
     if (verb !== "read") return false;
     const now = this.#now();
-    if (holdOpen.body === "release") return now - notAllowedAt < FIRST_WAIT_MS;
+    if (holdOpen.body === "release" && now - notAllowedAt < FIRST_WAIT_MS) return true;
     return now - supersededAt < FIRST_WAIT_MS && holdOpen.at < supersededAt;
   }
 
@@ -1653,7 +1678,7 @@ class World {
     }
   }
 
-  #judgeClaim({ l, key, claims }: Call, repeats: boolean): void {
+  #judgeClaim({ l, key, claims, ifEpoch }: Call, repeats: boolean): void {
     const role = this.#roles[l];
     const isSince = (this.#lastSent.get(key) ?? 0) >= role.wordAt;
     if (!this.#beaten) {
@@ -1695,6 +1720,10 @@ class World {
       }
     }
     if (role.asked !== "hard" || claims === "hard") role.askSent = true;
+    if (claims === "hard" && role.askedOf > 0n && ifEpoch !== role.askedOf) {
+      this.#fail("epoch", `a claim of ${l} by force names another epoch than the try before it`);
+    }
+    if (claims === "hard") role.askedOf = ifEpoch ?? 0n;
     role.claimed = claims;
     role.causes += 1;
   }
@@ -2140,6 +2169,10 @@ class World {
         role.askUnclear ||= role.told === "lost";
       }
     }
+    if (stands && answer?.result === "lease" && this.#endsTheWish(call, answer)) {
+      role.asked = undefined;
+      role.askUnclear = false;
+    }
     const saysWho = verb === "read" || verb === "claim";
     if (saysWho && answer !== undefined && !isUnavailable) role.whoAt = now;
     this.#judgeHolder(call, env, answer, stands);
@@ -2196,6 +2229,15 @@ class World {
     const word = answer?.result ?? "an answer that cannot be read";
     this.#say(() => `     ${verb} ${l}: ${word}`);
     this.#comes(`${verb} ${l}: ${word}`);
+  }
+
+  #endsTheWish({ l, key }: Call, { holder, holder_epoch }: LeaseShown): boolean {
+    const role = this.#roles[l];
+    const waits = (this.#notUntil.get(keyOf("claim", l)) ?? 0) > this.#now();
+    const isAskedSince = (this.#lastSent.get(key) ?? 0) > role.askedAt;
+    const keeps = holder?.session === OTHER_SESSION && holder.holder_state === "live";
+    const isBeyond = role.asked !== "hard" || (role.askedOf > 0n && holder_epoch > role.askedOf);
+    return waits && isAskedSince && keeps && !holder.handed_back && isBeyond;
   }
 
   #judgeLoss({ verb, key, l, epoch, copy }: Call, stands: boolean, counts: boolean): void {
@@ -2538,9 +2580,12 @@ class World {
 
   #judgeEnd(verb: "receipt" | "refuse", m: Stored): void {
     const record = this.#record.get(m.name);
-    if (verb === "receipt" && record !== "handled") {
+    const isBroken = m.kind === "broken";
+    if (verb === "receipt" && (isBroken || record !== "handled")) {
       this.#fail("no loss", `a receipt ends ${m.name}, and the host has no record of it`);
-    } else if (verb === "refuse" && m.kind !== "broken" && record !== "never") {
+    } else if (verb === "refuse" && isBroken && record === undefined) {
+      this.#fail("no loss", `a refusal ends ${m.name}, and the host has not heard of it`);
+    } else if (verb === "refuse" && !isBroken && record !== "never") {
       this.#fail("no loss", `a refusal ends ${m.name}, which the host did not refuse`);
     }
   }

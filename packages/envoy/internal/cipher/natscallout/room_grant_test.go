@@ -159,7 +159,7 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 
 func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	t.Parallel()
-	kinds := hubServiceKinds(t)
+	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSDispatch)
 	reaches := func(entry string) bool {
 		fields := strings.Fields(entry)

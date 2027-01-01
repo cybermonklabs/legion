@@ -134,6 +134,7 @@ func madeLines() []string {
 		"made stream KV_envoy_merge_state",
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
+		"made stream KV_envoy_session_records",
 		"made stream KV_envoy_waiting_items",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
@@ -207,6 +208,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream KV_envoy_merge_state is missing",
 		"stream KV_envoy_webhook_redelivery is missing",
 		"stream KV_envoy_presence is missing",
+		"stream KV_envoy_session_records is missing",
 		"stream KV_envoy_waiting_items is missing",
 		"stream ENVOY_CI_COPIES is missing",
 		"consumer dispatch-ci on stream ENVOY_CI_COPIES is missing",
@@ -568,10 +570,14 @@ func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 func TestTopologyUsageRefusalsDoNotPrintSeed(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
-	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}} {
+	for _, args := range [][]string{
+		{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed},
+		{"apply", "--servers", "nats://127.0.0.1:4222", "--seed-file", "fixture", "--stores", seed},
+		{"check", "--servers", "nats://127.0.0.1:4222", "--seed-file", "fixture", "--stores", "ENVOY_MEASURE," + seed},
+	} {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 2, command.Command(context.Background(), args, &stdout, &stderr))
-		require.NotContains(t, stdout.String()+stderr.String(), seed)
+		require.False(t, strings.Contains(stdout.String()+stderr.String(), seed), "the command exposed the test seed")
 	}
 }
 

@@ -782,9 +782,9 @@ func writeOtherIssues(t *testing.T, run *consumer, project string, first, count 
 func tracePage(t *testing.T, run *consumer, name string) tracedPage {
 	t.Helper()
 	tracer := &timedTracer{}
-	run.deps.Pool = storetest.Traced(t, run.database.Pool, tracer, nil)
+	run.usePool(storetest.Traced(t, run.database.Pool, tracer, nil))
 	run.pass(t)
-	run.deps.Pool = run.database.Pool
+	run.usePool(run.database.Pool)
 	page := tracedPage{name: name, statements: tracer.Statements()}
 	t.Logf("%s sent %d statements", name, len(page.statements))
 	return page

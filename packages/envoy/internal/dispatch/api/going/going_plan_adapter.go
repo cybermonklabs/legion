@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,10 +20,11 @@ import (
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	Reply     string               `json:"reply,omitempty"`
-	Plan      *goingplan.Plan      `json:"plan,omitempty"`
-	Undoable  bool                 `json:"undoable"`
-	Reversals []goingplan.UndoLine `json:"reversals,omitempty"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
+	Reply     string                   `json:"reply,omitempty"`
+	Plan      *goingplan.Plan          `json:"plan,omitempty"`
+	Undoable  bool                     `json:"undoable"`
+	Reversals []goingplan.UndoLine     `json:"reversals,omitempty"`
 }
 
 func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -42,9 +44,8 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	login := model.CanonicalLogin(caller.ID)
-	run, err := goingrun.Read(ctx, pool, id, login)
+	ctx := r.Context()
+	run, replies, err := goingrun.ReadReplied(ctx, s.Deps.Store.Pool, id, caller)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
@@ -53,7 +54,7 @@ func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
-	answer, err := s.goingRunFor(ctx, run, caller)
+	answer, err := s.goingRunFor(ctx, run, replies, caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
@@ -61,29 +62,29 @@ func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 	return answer, true
 }
 
-func (s *Server) goingRunFor(ctx context.Context, run goingrun.Run, caller model.Actor) (goingRunWithPlan, error) {
+func (s *Server) goingRunFor(ctx context.Context, run goingrun.Run, replies []string, caller model.Actor) (goingRunWithPlan, error) {
 	pool := s.Deps.Store.Pool
+	reader, err := s.GoingPlanReader(ctx, pool, caller)
+	if err != nil {
+		return goingRunWithPlan{}, err
+	}
 	plan, err := goingplan.PlanOf(ctx, pool, run.ID, model.CanonicalLogin(caller.ID))
 	if err != nil {
 		return goingRunWithPlan{}, err
 	}
 	if plan != nil {
-		if plan, err = s.ReleasedGoingPlan(ctx, caller, plan); err != nil {
+		if plan, err = reader.Released(ctx, plan); err != nil {
 			return goingRunWithPlan{}, err
 		}
 	}
-	landings, err := goingplan.Landings(ctx, pool, run.ID)
+	landings, err := reader.Landings(ctx, run.ID)
 	if err != nil {
 		return goingRunWithPlan{}, err
 	}
 	var reversals []goingplan.UndoLine
 	undoable := false
 	if len(landings) != 0 {
-		reader, err := s.GoingPlanReader(ctx, pool, caller)
-		if err == nil {
-			reversals, undoable, err = goingRunReversals(ctx, reader, landings, goingrun.Ended(run.State))
-		}
-		if err != nil {
+		if reversals, undoable, err = goingRunReversals(ctx, reader, landings, goingrun.Ended(run.State)); err != nil {
 			return goingRunWithPlan{}, err
 		}
 	}
@@ -91,27 +92,29 @@ func (s *Server) goingRunFor(ctx context.Context, run goingrun.Run, caller model
 		unknown := core.GoingEndUnknown
 		run.StopReason = &unknown
 	}
-	reply, plan, err := s.readableGoingWords(ctx, caller, &run, plan)
+	reply, plan, err := s.readableGoingWords(ctx, caller, reader, &run, replies, plan)
 	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable, Reversals: reversals}, err
 }
 
-func (s *Server) readableGoingWords(ctx context.Context, caller model.Actor, run *goingrun.Run, plan *goingplan.Plan) (string, *goingplan.Plan, error) {
-	pool := s.Deps.Store.Pool
-	replies, err := goingrun.Replies(ctx, pool, run.ID)
-	if err != nil || len(replies) == 0 && plan == nil && run.StopReason == nil {
-		return "", plan, err
+func (s *Server) readableGoingWords(ctx context.Context, caller model.Actor, reader *core.PlanBackend, run *goingrun.Run, replies []string,
+	plan *goingplan.Plan) (string, *goingplan.Plan, error) {
+	if len(replies) == 0 && plan == nil && run.StopReason == nil {
+		return "", nil, nil
 	}
-	sights, err := s.GoingRunSights(ctx, caller, []string{run.ID})
+	sightsOf := s.GoingRunSights
+	if reader.HidesNoWords() {
+		sightsOf = s.ListedRunSights
+	}
+	sights, err := sightsOf(ctx, caller, []string{run.ID})
 	if err != nil {
 		return "", nil, err
 	}
 	sight, said := sights[run.ID], slices.Clone(replies)
+	if reader.HidesNoWords() && !sight.Hidden {
+		return strings.Join(replies, "\n\n"), plan, nil
+	}
 	if run.StopReason != nil {
 		said = append(said, *run.StopReason)
-	}
-	reader, err := s.GoingPlanReader(ctx, pool, caller)
-	if err != nil {
-		return "", nil, err
 	}
 	reader.Run = run.ID
 	hides, err := reader.NamesHidden(ctx, run.Words, said)

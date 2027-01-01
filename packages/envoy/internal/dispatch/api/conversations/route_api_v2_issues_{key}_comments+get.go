@@ -23,9 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listIssueCommentsV2,
 		Going:    goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body"},
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       issueCommentsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    issueCommentsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
+		Refusals: core.ListRefusals(core.IssueMissingRefusal),
 	}
 })

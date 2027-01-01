@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-const writeTime = 45 * time.Second
+// WriteTime is the deadline of one call to the text model, from the moment its request goes out.
+const WriteTime = 45 * time.Second
 
 // Writer writes the words of a plan that a person did not give, such as a new issue's title.
 type Writer struct {
@@ -41,6 +42,9 @@ type ModelFault struct {
 
 func (f ModelFault) Error() string { return "the model: " + string(f.Fault) + ": " + f.Detail }
 
+// RefusalLogFields names the fault, and leaves out the detail.
+func (f ModelFault) RefusalLogFields() []any { return []any{"model_fault", string(f.Fault)} }
+
 // Write answers the model's reply to input under system, within bound, the tokens the call
 // spent, and the time it waited for the pacer.
 func (w *Writer) Write(ctx context.Context, bound Bound, system, input string) (Written, error) {
@@ -63,7 +67,7 @@ func (w *Writer) Write(ctx context.Context, bound Bound, system, input string) (
 	model := w.Model
 	model.Effort = bound.Effort
 	result, err := agentloop.Call(ctx, agentloop.CallRequest{
-		Model: model, System: system, Input: messages, NoCache: true, OutputTokens: bound.OutputTokens, Time: writeTime,
+		Model: model, System: system, Input: messages, NoCache: true, OutputTokens: bound.OutputTokens, Time: WriteTime,
 	})
 	if err != nil {
 		return written, err

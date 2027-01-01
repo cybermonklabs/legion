@@ -73,7 +73,6 @@ const server = Bun.serve({
       });
     }
     if (pathname === "/api/v1/inbox") return Response.json([]);
-    if (pathname === "/api/v1/credential-requests") return Response.json({ pending: [] });
     if (pathname === "/api/v1/me/replies") {
       return Response.json({ rows: [], total: 0, limit: 0, offset: 0, as_of: AT });
     }

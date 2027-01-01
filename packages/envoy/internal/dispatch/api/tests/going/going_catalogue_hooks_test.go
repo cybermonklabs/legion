@@ -26,6 +26,7 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 	contract := testserver.NewTourContract(t)
 	issue := tour.Issue(t)
 	ask := tour.Ask(t, issue)
+	comment := tour.Comment(t, issue)
 	for _, call := range []struct {
 		action    string
 		arguments map[string]any
@@ -39,6 +40,10 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 			"/api/v2/asks/" + ask + "/followers/" + apitest.TourRecipient, http.StatusOK},
 		{"dispatch_unfollow", map[string]any{"ask": ask}, "DELETE /api/v2/asks/{id}/followers/{session_id}",
 			"/api/v2/asks/" + ask + "/followers/" + apitest.TourRecipient, http.StatusNoContent},
+		{"dispatch_follow", map[string]any{"comment": comment}, "PUT /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + apitest.TourRecipient, http.StatusOK},
+		{"dispatch_unfollow", map[string]any{"comment": comment}, "DELETE /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + apitest.TourRecipient, http.StatusNoContent},
 		{"dispatch_resolve_ask", map[string]any{"ask": ask, "kind": "retracted", "reason": "The tour has its answer elsewhere."},
 			"PUT /api/v2/asks/{id}/state", "/api/v2/asks/" + ask + "/state", http.StatusOK},
 	} {
@@ -106,7 +111,7 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 		}
 		return response
 	}
-	for name, catalogue := range map[string]core.GoingCatalogue{"v1": api.ServerGoingForTest(tour.Served), "v2": api.ServerGoingV2ForTest(tour.Served)} {
+	for name, catalogue := range map[string]core.GoingCatalogue{"v2": api.ServerGoingV2ForTest(tour.Served)} {
 		t.Run(name+" board move", func(t *testing.T) {
 			for _, move := range [][2]string{{issue, other}, {other, issue}} {
 				perform(t, catalogue, http.StatusOK, "dispatch_issue_update", map[string]any{"issue": move[0], "before": move[1]})

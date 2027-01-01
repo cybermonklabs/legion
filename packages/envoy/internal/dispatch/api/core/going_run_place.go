@@ -2,9 +2,12 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/url"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,9 +56,10 @@ func goingPlaceSources(place *goingrun.Context) goingSources {
 // A place is a source of its run, so no route names one that its person lost. An issue key that
 // no issue holds is judged by the project its prefix names, so a place may name an issue not yet
 // created; a key that an issue held once (below its project's next number) and no issue holds now
-// is lost, as the issue that stood under it may stand in a project its person cannot read.
+// is lost, as the issue that stood under it may stand in a project its person cannot read. A place
+// in a project that does not exist is dropped as a hidden one is, so that its answer tells neither.
 func (s *Server) HideLostPlaces(ctx context.Context, reader model.Actor, places ...**goingrun.Context) error {
-	return hideLostPlaces(places, func(wanted goingSources) (goingSources, error) {
+	return hideLostPlaces(ctx, s.Deps.Store.Pool, places, func(wanted goingSources) (goingSources, error) {
 		return s.HiddenSources(ctx, reader, wanted)
 	})
 }
@@ -63,12 +67,12 @@ func (s *Server) HideLostPlaces(ctx context.Context, reader model.Actor, places 
 // HideLostPlacesSeenBy is HideLostPlaces for a request whose viewer is resolved already. It
 // judges no session.
 func (s *Server) HideLostPlacesSeenBy(ctx context.Context, reader model.Actor, viewer model.Viewer, places ...**goingrun.Context) error {
-	return hideLostPlaces(places, func(wanted goingSources) (goingSources, error) {
+	return hideLostPlaces(ctx, s.Deps.Store.Pool, places, func(wanted goingSources) (goingSources, error) {
 		return hiddenRows(ctx, s.Deps.Store.Pool, reader, viewer, wanted)
 	})
 }
 
-func hideLostPlaces(places []**goingrun.Context, hiddenOf func(goingSources) (goingSources, error)) error {
+func hideLostPlaces(ctx context.Context, q Queryer, places []**goingrun.Context, hiddenOf func(goingSources) (goingSources, error)) error {
 	wanted := make(goingSources)
 	for _, place := range places {
 		maps.Copy(wanted, goingPlaceSources(*place))
@@ -80,13 +84,53 @@ func hideLostPlaces(places []**goingrun.Context, hiddenOf func(goingSources) (go
 	if err != nil {
 		return err
 	}
+	absent, err := absentPlaceProjects(ctx, q, wanted)
+	if err != nil {
+		return err
+	}
 	for _, place := range places {
 		for source := range goingPlaceSources(*place) {
-			if hidden[source] {
+			if hidden[source] || absent[placeProjectOf(source)] {
 				*place = nil
 				break
 			}
 		}
 	}
 	return nil
+}
+
+func placeProjectOf(source goingSource) string {
+	switch source.kind {
+	case sourceProject:
+		return source.id
+	case sourcePlace:
+		project, _, _ := strings.Cut(source.id, "-")
+		return project
+	}
+	return ""
+}
+
+func absentPlaceProjects(ctx context.Context, q Queryer, wanted goingSources) (map[string]bool, error) {
+	var keys []string
+	for source := range wanted {
+		if project := placeProjectOf(source); project != "" {
+			keys = append(keys, project)
+		}
+	}
+	absent := make(map[string]bool)
+	if len(keys) == 0 {
+		return absent, nil
+	}
+	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) as k(key) where not exists (select from projects p where p.key = k.key)`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read which projects of the places exist: %w", err)
+	}
+	keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which projects of the places exist: %w", err)
+	}
+	for _, key := range keys {
+		absent[key] = true
+	}
+	return absent, nil
 }

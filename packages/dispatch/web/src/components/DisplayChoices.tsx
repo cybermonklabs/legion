@@ -2,6 +2,7 @@ import { Radio, RadioGroup } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { CountSignal } from "./CountSignal";
 import type { DisplayMenuOption, DisplayMenuSection } from "./DisplayMenu";
 
 function Choice({
@@ -24,7 +25,9 @@ function Choice({
   };
   return (
     <Radio
-      detail={detail}
+      detail={
+        detail === undefined || typeof detail === "string" ? detail : <CountSignal {...detail} />
+      }
       label={label}
       onClick={chosen ? pressChosen : undefined}
       onKeyDown={

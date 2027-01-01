@@ -133,17 +133,12 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 	arguments := callArguments(targets, state.each.policy)
 	delete(arguments, "actor")
 	maps.Copy(arguments, state.each.withheld)
-	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), api.ServerGoingForTest(rig.Served)} {
-		call, row, err := unreadableStateCallAt(catalogue, routes, state.each.tool, arguments, built.missing)
-		if err != nil {
-			return built, err
-		}
-		if built.row != "" && row != built.row {
-			return built, fmt.Errorf("its /api/v2 call names the row %s and its /api/v1 call %s", built.row, row)
-		}
-		built.row = row
-		built.calls = append(built.calls, call)
+	call, row, err := unreadableStateCallAt(api.ServerGoingV2ForTest(rig.Served), routes, state.each.tool, arguments, built.missing)
+	if err != nil {
+		return built, err
 	}
+	built.row = row
+	built.calls = append(built.calls, call)
 	testserver.CapabilityRig{Check: rig, Call: rig}.RequireRowsHeld(t, state.Name(), built.row)
 	route := built.calls[0].route
 	if targets[built.calls[0].argument] != built.row {

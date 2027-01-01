@@ -44,3 +44,9 @@ func newIssuesDeps(input IssuesDepsInput) (core.IssuesDeps, error) {
 		ParentStatusRule:             input.ParentStatusRule,
 	}, nil
 }
+
+// NewIssueSettingsRefusal is the refusal NewDeps makes of the two new-issue settings, the label's first.
+func NewIssueSettingsRefusal(label, session string) error {
+	_, err := newIssuesDeps(IssuesDepsInput{NewIssueLabel: label, NewIssueSession: session})
+	return err
+}

@@ -291,7 +291,7 @@ export function usePriorityWrites(
   const gone = useRef(false);
   const conflicts = useWriteSelection("priority-text-conflicts", [EVERY_WRITE], textConflicts);
   const read = useQuery({ ...prioritiesQuery(), enabled: false });
-  const stored = read.data?.priorities;
+  const stored = read.data?.items;
   const reads = queryClient.getQueryState(prioritiesQuery().queryKey)?.dataUpdateCount ?? 0;
   const drawn = useRef({ data: read.data, reads });
   useEffect(() => {

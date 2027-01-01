@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the command bar reads an open ask that nobody has answered, the item that its answer is written from now says "nobody has answered it yet". An answered ask already said who answered it and when. Before, the open ask said only "open", so an answer to "is there an open question on this issue" could leave out that nobody had answered it.
+time: 2027-01-01T04:33:17Z
+custom:
+  Issue: INFRA-1588

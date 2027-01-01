@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeDeploymentForAPI,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, goingWordsBlankRefusal, core.ValuePastBoundRefusal, bodyProjectMalformedRefusal, goingRunMissingRefusal,
-			core.ActingSessionMismatchRefusal,
+			core.ProjectMissingRefusal, core.IssueMissingRefusal, core.ActingSessionMismatchRefusal,
 			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
 			{Condition: apicode.RunStartWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.GoingRunModeUnknown, Code: apicode.RunModeUnknown},
@@ -38,6 +38,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.GoingRunPredecessorNotEnded, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingRunQueueAtLimit, Code: apicode.GoingRunQueueFull},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

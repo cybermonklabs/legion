@@ -34,7 +34,7 @@ type OfferState =
   | { readonly kind: "filing"; readonly run: string; readonly words: string }
   | UnconfirmedPress;
 
-export interface NewIssueOffer extends Offer {
+export interface NewIssueOffer extends Offer<ReactNode> {
   // Files the words in the approval mode the bar's control shows.
   readonly file: (mode: ApprovalMode | undefined) => void;
 }

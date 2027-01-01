@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -454,6 +455,14 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 	for _, store := range topology.Declared() {
 		declared := streamAsCreated(store.Config())
 		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
+		if store.CarriesStreamID() {
+			identity := h.stream(t, store.Name()).Metadata[bus.StreamIDMetadataKey]
+			if identity == "" {
+				t.Errorf("%s holds no identity", describe(store.Name(), ""))
+			}
+			declared.Metadata = bus.OwnMetadata(declared.Metadata, 1)
+			declared.Metadata[bus.StreamIDMetadataKey] = identity
+		}
 		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
 		for _, consumer := range store.Consumers {
 			config := consumerAsCreated(consumer.Config)

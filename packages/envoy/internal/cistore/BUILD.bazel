@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:build_tags memory,testhooks
+# gazelle:build_tags cistore_check_written,memory,testhooks
 # gazelle:exclude heap_bound_test.go
 
 go_library(
@@ -29,6 +29,9 @@ go_library(
         "verify_held.go",
         "verify_watch.go",
         "write.go",
+        "written.go",
+        "written_check.go",
+        "written_check_tagged.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cistore",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -60,6 +63,7 @@ go_test(
         "ci_window_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
+        "decode_once_test.go",
         "e2e_helpers_test.go",
         "e2e_test.go",
         "empty_suite_test.go",
@@ -136,6 +140,8 @@ go_test(
         "write_loss_recovery_test.go",
         "writer_hooks_test.go",
         "writer_test.go",
+        "written_check_test.go",
+        "written_test.go",
         "wrong_last_sequence_zero_test.go",
     ],
     data = [

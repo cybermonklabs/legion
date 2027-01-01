@@ -13,7 +13,7 @@ import {
   RECORDED_MESSAGE,
   sessionMail,
 } from "../test/confirmed-host";
-import { onPassClock, rowProbe, settle } from "../test/extension-harness";
+import { onPassClock, rowLogSink, rowProbe, settle } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import {
   bringTo,
@@ -360,6 +360,32 @@ describe("a message whose person was told of a Stop does not come back", () => {
         expect(host.shown(WORDS)).toHaveLength(1);
         expect(recorded(host.journal())).toBe("failed");
       })()
+  );
+
+  test(
+    "messages that go back while Dispatch refuses the sign-in of the session leave one line in the log",
+    inRow(async () => {
+      const lines: string[] = [];
+      rowLogSink(({ message }) => {
+        if (message.includes("went back to the listener")) lines.push(message);
+      });
+      const dispatch = service();
+      const mails = [personMail(), personMail({ attempt: 2 })];
+      for (const raw of mails) dispatch.storesFailed(raw, STOP_NOT_SAVED);
+      dispatch.refusesReads = { status: 401, code: "UNAUTHENTICATED" };
+      const host = await bootRecordedHost("one-line", new ConfirmedJournal(), { dispatch });
+      const goesBack = async (raw: string, sequence: number): Promise<void> => {
+        const inbox = host.relay(sequence, raw, { delivered: 2 });
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["nak"]);
+      };
+      for (const raw of [...mails, ...mails]) await goesBack(raw, mails.indexOf(raw) + 1);
+      expect(lines).toHaveLength(1);
+
+      dispatch.silent = true;
+      for (const raw of mails) await goesBack(raw, mails.indexOf(raw) + 1);
+      expect(lines).toHaveLength(2);
+    })
   );
 
   test(

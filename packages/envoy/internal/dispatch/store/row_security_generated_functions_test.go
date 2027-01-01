@@ -64,6 +64,7 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_reports") },
 		RowSecurityGoingAutoReviewSQL,
 		RowSecurityNodeChangedSQL,
+		RowSecurityLeftToFillSQL,
 	} {
 		text, err := render()
 		if err != nil {
@@ -79,6 +80,9 @@ func generatedStatements(t *testing.T) []string {
 				statements = append(statements, trigger)
 			}
 		}
+	}
+	for _, function := range onePlanFunctions {
+		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
 	return statements
 }

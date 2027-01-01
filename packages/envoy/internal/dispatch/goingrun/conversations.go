@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -46,12 +48,15 @@ type PlanCount struct {
 	At      time.Time `json:"at"`
 }
 
-// WaitingPlansOf is a statement over $1, a person's canonical login, and $2, the seconds a
-// conversation is kept (KeptSeconds). It answers each kept run of theirs that waits for them on its
-// newest plan, in these columns: the run, its conversation, the person's words, the page they asked
-// on, the plan's number and version, how many changes the plan holds, how many of them wait, how
-// many issues they name, and when the plan was proposed.
-const WaitingPlansOf = `
+// WaitingPlansOf is a statement over $1, a person's canonical login, $2, the seconds a conversation is kept
+// (KeptSeconds), $3, whether its reader is at the person's own sign-in (access.AtOwnSignIn), and $4, its reader's
+// writer mark (access.WriterMark), with viewer the reader's resolved visibility argument (access.ResolveArgumentSQL).
+// It answers each kept run of theirs that waits for them on its newest plan and that the reader may read, as a read
+// of the run would answer it, in these columns: the run, its conversation, the person's words, the page they asked
+// on, the plan's number and version, how many changes the plan holds, how many of them wait, how many issues they
+// name, and when the plan was proposed.
+func WaitingPlansOf(viewer string) string {
+	return `
 	select r.id::text as run_id, coalesce(r.conversation_id, r.id)::text as conversation, r.words, r.context,
 	       p.plan, p.version, ` + planChanges + ` as changes, ` + planWaiting + ` as waiting, ` + planIssues + ` as issues,
 	       ` + planAt + ` as at
@@ -60,7 +65,9 @@ const WaitingPlansOf = `
 		select n.run_id, n.plan, n.version from going_plans n where n.run_id = r.id order by n.plan desc limit 1
 	) p
 	where r.author_login = $1 and r.state = 'waiting'
-	  and ` + keptRun + `$2)`
+	  and ` + keptWindow + `$2)
+	  and ` + seenRun(viewer, "$3", "$4")
+}
 
 const (
 	planChanges = `(select count(*)::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan)`
@@ -97,14 +104,21 @@ const conversationColumns = runColumns + `, m.id::text, f.words, f.context, m.at
 	   'changes', ` + planChanges + `, 'waiting', ` + planWaiting + `, 'issues', ` + planIssues + `, 'at', ` + planAt + `)
 	 from going_plans p where p.run_id = r.id order by p.plan desc limit 1)`
 
-const conversationsOf = `
-	select coalesce(c.conversation_id, c.id) as id, count(*)::int as turns, ` + lastSavedTurn + ` as at
-	from going_runs c
-	where c.author_login = $1 and c.state is not null
-	group by 1
-	having ` + lastSavedTurn + ` > now() - make_interval(secs => $2)`
-
-const waitingConversationsOf = conversationsOf + ` and bool_or(c.state = 'waiting')`
+func conversationsOf(waiting bool) string {
+	also := ``
+	if waiting {
+		also = ` and bool_or(c.state = 'waiting')`
+	}
+	return `
+	select m.id, m.turns, m.at from (
+		select coalesce(c.conversation_id, c.id) as id, count(*)::int as turns, ` + lastSavedTurn + ` as at
+		from going_runs c
+		where c.author_login = $1 and c.state is not null
+		group by 1
+		having ` + lastSavedTurn + ` > now() - make_interval(secs => $2)` + also + `
+	) m` + conversationNewest("$1") + `
+	where ` + seenRun("(select viewer from seeing)", "$4", "$5")
+}
 
 func conversationNewest(login string) string {
 	return `
@@ -116,27 +130,27 @@ func conversationNewest(login string) string {
 	join going_runs r on r.id = newest.id`
 }
 
-// ConversationsOf answers the person's kept conversations, the one whose last turn was saved
-// most recently first, at most limit of them after offset, with how many they hold in all. With
-// waiting, it answers only those whose newest run waits for the person on its plan: one for each
-// plan that WaitingPlansOf answers, since only the newest run of a conversation can wait, a
-// follow-up continuing only a run that ended.
-func ConversationsOf(ctx context.Context, q store.Queryer, login string, waiting bool, limit, offset int) ([]Conversation, int, error) {
-	listed := conversationsOf
-	if waiting {
-		listed = waitingConversationsOf
+// ConversationsOf answers the caller's kept conversations that they may read (ConversationOf), the one whose last turn was saved most recently first, at most limit of them after
+// offset, with how many they hold in all. With waiting, it answers only those whose newest run waits for the person
+// on its plan: one for each plan that WaitingPlansOf answers, since only the newest run of a conversation can wait,
+// a follow-up continuing only a run that ended.
+func ConversationsOf(ctx context.Context, q store.Queryer, caller model.Actor, waiting bool, limit, offset int) ([]Conversation, int, error) {
+	args, err := listedBy(caller)
+	if err != nil {
+		return nil, 0, err
 	}
+	listed := `with seeing as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as viewer),
+		m as (` + conversationsOf(waiting) + `)`
 	var total int
-	if err := q.QueryRow(ctx, `select count(*) from (`+listed+`) m`, login, kept.Seconds()).Scan(&total); err != nil {
+	if err := q.QueryRow(ctx, listed+` select count(*) from m`, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count the person's conversations: %w", err)
 	}
-	rows, err := q.Query(ctx, `
-		with m as (`+listed+`)
+	rows, err := q.Query(ctx, listed+`
 		select `+conversationColumns+`
 		from m `+conversationNewest("$1")+`
 		order by m.at desc, m.id desc
-		limit $3 offset $4
-	`, login, kept.Seconds(), limit, offset)
+		limit $6 offset $7
+	`, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the person's conversations: %w", err)
 	}
@@ -146,19 +160,26 @@ func ConversationsOf(ctx context.Context, q store.Queryer, login string, waiting
 	return conversations, total, err
 }
 
-// ConversationOf answers the person's kept conversation id, the ID of its first run, with its
+// ConversationOf answers the caller's kept conversation id, the ID of its first run, with its
 // newest runs (at most ConversationTurns of them), the oldest first. Another person's, a removed
-// and a missing conversation, and the ID of a later run, all return pgx.ErrNoRows.
-func ConversationOf(ctx context.Context, q store.Queryer, id, login string) (Conversation, []Turn, error) {
+// and a missing conversation, the ID of a later run, and a conversation whose newest run the caller
+// may not read (visibleRun's rule, which holds every earlier turn too), all return pgx.ErrNoRows.
+func ConversationOf(ctx context.Context, q store.Queryer, id string, caller model.Actor) (Conversation, []Turn, error) {
+	args, err := readBy(id, caller)
+	if err != nil {
+		return Conversation{}, nil, err
+	}
+	login := model.CanonicalLogin(caller.ID)
 	conversation, err := scanConversation(q.QueryRow(ctx, `
-		with m as (
+		with seeing as materialized (select `+access.ResolveArgumentSQL("$4")+` as viewer), m as (
 			select r.id, (select count(*)::int from going_runs c where coalesce(c.conversation_id, c.id) = r.id and c.author_login = $2) as turns,
 			  (select `+lastSavedTurn+` from going_runs c where coalesce(c.conversation_id, c.id) = r.id) as at
-			from going_runs r where `+visibleRun+` and coalesce(r.conversation_id, r.id) = r.id
+			from going_runs r where `+keptRun+` and coalesce(r.conversation_id, r.id) = r.id
 		)
 		select `+conversationColumns+`
 		from m `+conversationNewest("$2")+`
-	`, id, login, kept.Seconds()))
+		where `+seenRun("(select viewer from seeing)", "$5", "$6")+`
+	`, args...))
 	if err != nil {
 		return Conversation{}, nil, err
 	}

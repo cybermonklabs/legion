@@ -220,11 +220,12 @@ func TestShortCardSupersedesTheSamePersonsEarlierQuestion(t *testing.T) {
 func TestShortCardWaitsForAFreeModelSlot(t *testing.T) {
 	t.Parallel()
 	model := &apitest.HeldWindowAnswerer{Entered: make(chan apitest.HeldCardModelCall, 33)}
-	h, db, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: model})
 	var logins []string
 	for i := range 33 {
 		logins = append(logins, fmt.Sprintf("window-%d@example.test", i))
 	}
+	queueing := &personSlotTries{person: logins[32]}
+	h, db, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: model, Tracer: queueing})
 	apitest.SeedPeople(t, db, logins...)
 	var held []apitest.HeldCardModelCall
 	defer func() {
@@ -237,14 +238,16 @@ func TestShortCardWaitsForAFreeModelSlot(t *testing.T) {
 		held = append(held, testwait.Receive(t, "a reserved model slot", model.Entered))
 	}
 	startWindowCard(t, h, logins[32], "Does this card wait for a slot?")
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	select {
-	case call := <-model.Entered:
-		held = append(held, call)
-		t.Fatal("33rd card reached the model while all 32 slots were held")
-	case <-timer.C:
-	}
+	testwait.Eventually(t, "the 33rd card to take its person's slot, the step before the model's", func() bool { return queueing.sent.Load() > 0 })
+	apitest.AwaitParked(t, "the 33rd card", queueing.card.Load(), "select", "going.takeShortCardSlot", func() string {
+		select {
+		case call := <-model.Entered:
+			held = append(held, call)
+			return "33rd card reached the model while all 32 slots were held"
+		default:
+			return ""
+		}
+	})
 	held[0].Reply <- struct{}{}
 	queued := testwait.Receive(t, "the queued card to take the freed slot", model.Entered)
 	held = append(held, queued)

@@ -62,7 +62,7 @@ func listedCatalogue(t *testing.T) goingapi.Catalogue {
 			Description: "Comment on a project document or one of its quotes.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
 	}, nil, map[string]json.RawMessage{
 		"EditOp":           json.RawMessage(`{"type":"object","properties":{"op":{"type":"string"},"find":{"type":"string"},"with":{"type":"string"},"markdown":{"type":"string"},"after":{"type":"string"},"before":{"type":"string"},"occurrence":{"type":["integer","null"]}}}`),
-		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"}}}`),
+		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"},"blocks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"token":{"type":"string"}}}}}}`),
 		"CommentInput": json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"anchor":{"anyOf":[{"$ref":"#/components/schemas/AnchorInput"},{"type":"null"}]},` +
 			`"suggestion":{"type":["object","null"],"properties":{"replace_with":{"type":"string"}}}}}`),
 		"AnchorInput": json.RawMessage(`{"type":"object","required":["artifact"],"properties":{"artifact":{"type":"string"},"quote":{"type":["string","null"]},"occurrence":{"type":["integer","null"]}}}`),
@@ -292,5 +292,68 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 	outcome, err := PlanChosen(t.Context(), unsure, Request{Words: "make an agent follow the ask about the login provider on DEMO-1", Page: going.Page{Project: "DEMO"}}, catalogue)
 	if want := "Which agent session: “Login worker” or “Docs writer”?"; err != nil || outcome.Question != want {
 		t.Errorf("plan = %+v (%v), want the question %q", outcome, err, want)
+	}
+}
+
+func servedRows(total, limit, from, to int, row func(n int) string) string {
+	rows := make([]string, 0, to-from)
+	for n := from; n < to; n++ {
+		rows = append(rows, row(n))
+	}
+	return `{"items":[` + strings.Join(rows, ",") + `],"total":` + strconv.Itoa(total) + `,"limit":` + strconv.Itoa(limit) + `,"offset":` + strconv.Itoa(from) + `}`
+}
+
+func TestAnAnswerReadsEveryPageOfThePeople(t *testing.T) {
+	t.Parallel()
+	person := func(n int) string {
+		return `{"login":"person-` + strconv.Itoa(1000+n) + `@example.test","name":"Reader ` + strconv.Itoa(n) + `"}`
+	}
+	first := servedRows(230, 200, 0, 200, person)
+	source := &readsSource{bodies: map[string]string{
+		"/api/v2/users?limit=200":            first,
+		"/api/v2/users?limit=200&offset=0":   first,
+		"/api/v2/users?limit=200&offset=199": servedRows(230, 200, 199, 230, person),
+	}}
+	people, everyone, err := answerSource{source}.People(t.Context())
+	if err != nil || !everyone || len(people) != 230 || people[229].Email != "person-1229@example.test" {
+		t.Fatalf("an answer reads %d people, every one %t, %v; want all 230 of two pages", len(people), everyone, err)
+	}
+}
+
+func TestAListOfMoreRecordsThanOnePageHoldsIsReadPageByPage(t *testing.T) {
+	t.Parallel()
+	comment := func(n int) string {
+		return `{"id":"c-` + strconv.Itoa(n) + `","body":"Remark ` + strconv.Itoa(n) + `"}`
+	}
+	first := servedRows(60, 50, 0, 50, comment)
+	source := &readsSource{bodies: map[string]string{
+		"/api/v2/issues/DEMO-7/comments?limit=50":           first,
+		"/api/v2/issues/DEMO-7/comments?limit=50&offset=0":  first,
+		"/api/v2/issues/DEMO-7/comments?limit=50&offset=49": servedRows(60, 50, 49, 60, comment),
+	}}
+	f := &filler{ctx: t.Context(), source: answerSource{source}}
+	found := &finding{noun: "comment"}
+	list := goingapi.Operation{Name: issueCommentsList, Method: "GET", Pattern: "/api/v2/issues/{key}/comments", Of: "/api/v2/comments/{id}", Noun: "comment",
+		Label: "body", Query: []goingapi.Parameter{{Name: "limit"}, {Name: "offset"}}}
+	if err := f.readList(found, listRead{list: list, values: map[string]string{"key": "DEMO-7"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(found.entries) != 60 || found.entries[59].id != "c-59" || found.more {
+		t.Fatalf("the list read gives %d of the 60 comments, more %t; want every one of its two pages", len(found.entries), found.more)
+	}
+	long := &readsSource{bodies: map[string]string{}}
+	for page := range recordPages {
+		from := page * (recordsRead - 1)
+		long.bodies["/api/v2/issues/DEMO-7/comments?limit=50&offset="+strconv.Itoa(from)] = servedRows(300, 50, from, from+50, comment)
+	}
+	bounded := &filler{ctx: t.Context(), source: answerSource{long}}
+	cut := &finding{noun: "comment"}
+	if err := bounded.readList(cut, listRead{list: list, values: map[string]string{"key": "DEMO-7"}}); err != nil {
+		t.Fatal(err)
+	}
+	bounded.found = map[string]*finding{"path:id": cut}
+	ask := bounded.slotAsk(slot{id: "path:id", noun: "comment"})
+	if read := recordsRead + (recordPages-1)*(recordsRead-1); len(cut.entries) != read || !cut.more || !strings.Contains(ask, "I read the first "+strconv.Itoa(read)+",") || !strings.Contains(ask, "there are more") {
+		t.Errorf("a list of 300 comments gives %d, more %t, and asks %q; want the first %d and a question that says there are more", len(cut.entries), cut.more, ask, read)
 	}
 }

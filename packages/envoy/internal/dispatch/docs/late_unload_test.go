@@ -796,7 +796,7 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 			r.unloaded <- struct{}{}
 		}
 	}
-	go func() { r.closed <- service.srv.CloseRoom(r.room, true) }()
+	go func() { r.closed <- service.srv.closeRoom(context.Background(), r.room, true) }()
 	testwait.Receive(t, "the first room to reach its unload", entering)
 
 	r.socket = admitSocket(t, server.URL, r.room, "the socket that loads the second room")
@@ -843,7 +843,10 @@ func (r *reloadedRoom) closeUnderHeldDeparture() func() {
 	held, letDeparture := r.holdDeparture()
 	_ = r.socket.Close()
 	r.awaitHeld(held, "the second room's browser")
-	if err := r.awaitSecondClose(r.service.srv.CloseRoom); err != nil {
+	closeRoom := func(room string, force bool) error {
+		return r.service.srv.closeRoom(context.Background(), room, force)
+	}
+	if err := r.awaitSecondClose(closeRoom); err != nil {
 		r.t.Fatalf("close the second room: %v", err)
 	}
 	r.awaitUnload("the second room")

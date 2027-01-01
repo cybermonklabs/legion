@@ -382,7 +382,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	}
 	run := &windowRunLoop{clock: clocktest.New(windowTestStart)}
 	r.clock = run.clock
-	r.waiting = func(at time.Time, _ bool) { run.waits.Add(at) }
+	setWaiting(t, r, func(at time.Time, _ bool) { run.waits.Add(at) })
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {

@@ -3,12 +3,10 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -440,8 +437,8 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	if check := productionCheck(t, rig.pool, "LEGION-208"); !check.Open() || !check.LookOpen {
 		t.Fatalf("the check after the implementer's claim failed while the root runs again = %+v, want its look still open", check)
 	}
-	if !containsNotice(noticeKinds(t, rig.pool, "LEGION-208"), "worker-died") {
-		t.Fatalf("notices %v after the implementer's claim failed, want worker-died: the failure is the run's", noticeKinds(t, rig.pool, "LEGION-208"))
+	if containsNotice(noticeKinds(t, rig.pool, "LEGION-208"), "worker-died") {
+		t.Fatalf("notices %v after the implementer's claim failed, want no worker-died: the run stands at admitted, which the implementer does not work", noticeKinds(t, rig.pool, "LEGION-208"))
 	}
 
 	rig.apply("pending", intake.CheckReport{Issue: "LEGION-208", Look: 1, OpenedAt: checkOpened, Verdict: "pending", Summary: "not deployed yet"})
@@ -844,23 +841,11 @@ const lookServedAnswer = `{"issue": "LEGION-209", "verification_artifact_id": "v
 	`"negative_control": "An eval whose show differs at the head fails the check.", "serves": ["dispatch://LEGION-209/spec#b-r-evals"], ` +
 	`"compared_with": [{"kind": "branch", "branch": "main", "merge_commit": "merge-43"}], "pass_stands": {"answer": "no", "reason": "no_result"}}]}`
 
-func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
+func servedResults(t *testing.T, served string) dispatch.IssueResults {
 	t.Helper()
-	const token = "dispatch-test-token"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v1/issues/"+issue+"/results" || r.Header.Get("Authorization") != "Bearer "+token {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, served)
-	}))
-	defer server.Close()
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-	results, err := dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)
-	if err != nil {
-		t.Fatalf("read the results of %s from Dispatch's answer: %v", issue, err)
+	var results dispatch.IssueResults
+	if err := json.Unmarshal([]byte(served), &results); err != nil {
+		t.Fatalf("decode Dispatch's answer: %v", err)
 	}
 	return results
 }
@@ -885,7 +870,7 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 			{BlockID: "c-before", ArtifactID: "verification", When: dispatch.CheckBeforeMerge},
 			{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge},
 		}, listed: []string{"c-after"}},
-		{name: "a read the Dispatch client decoded whose check's run holds HTML entities", served: lookServedAnswer, listed: []string{"v10"}},
+		{name: "a decoded read whose check's run holds HTML entities", served: lookServedAnswer, listed: []string{"v10"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -899,7 +884,7 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 			putProductionCheck(t, rig.pool, seeded)
 			switch {
 			case tc.served != "":
-				putLookBootCheckAnswer(t, rig.pool, child, "", record.CheckReadAnswer{Results: servedResults(t, child.Key, tc.served)})
+				putLookBootCheckAnswer(t, rig.pool, child, "", record.CheckReadAnswer{Results: servedResults(t, tc.served)})
 			case tc.read != nil || tc.failure != "":
 				putLookBootCheckRead(t, rig.pool, child, tc.failure, tc.read)
 			}

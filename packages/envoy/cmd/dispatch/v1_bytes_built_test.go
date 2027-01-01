@@ -23,7 +23,7 @@ import (
 // DISPATCH_BASE_SERVER names, booted second, answer each read below with the same status, the same
 // headers that carry the answer (v1AnswerHeaders) and the same body bytes, gzip answers compared
 // once decoded, for the corpus's owner, who may read its private project, and for its outsider, who
-// may not. The reads: both waiting counts, the private project's among them, which the sight gate
+// may not. The reads: a project's waiting count, the private project's among them, which the sight gate
 // answers the outsider as a project that does not exist (sightPath), though an ask handed to him
 // waits on him there; the references read, with since= and without; the event log, at the present
 // and at a cut; and the issue read of a public issue with explicit components, of one that inherits
@@ -170,7 +170,6 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	atCut := "as_of=" + url.QueryEscape(cut)
 	atHistoric := "as_of=" + url.QueryEscape(v1CompareCut)
 	reads := []v1CompareRead{
-		{name: "the waiting count", path: "/api/v1/me/asks/waiting-count"},
 		{name: "the public project's waiting count", path: "/api/v1/projects/" + corpus.PublicProject + "/asks/waiting-count"},
 		hiddenCount,
 		{name: "a missing project's waiting count", path: "/api/v1/projects/NOPE/asks/waiting-count"},

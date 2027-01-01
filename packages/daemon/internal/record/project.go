@@ -616,6 +616,17 @@ func (g TreeGate) ToldOpen() bool {
 	return g.openBy(ToldStanding)
 }
 
+// PublishedOpen is the readiness the pull request check reads: a later draft does not close it while
+// the approval of an earlier version stands, so a draft removes no queued pull request. A verdict, a
+// basis or a carried copy decides as GateOpen does, as Dispatch or the ancestor answers for those.
+func (g TreeGate) PublishedOpen() bool {
+	return g.openBy(func(gate DesignGate) bool {
+		underDraft := gate.Verdict == nil && gate.Basis == nil && !gate.Carried && gate.EverOpened &&
+			gate.ApprovedVersion != nil && *gate.ApprovedVersion < gate.LatestVersion
+		return GateOpen(gate) || underDraft
+	})
+}
+
 func (g TreeGate) openBy(open func(DesignGate) bool) bool {
 	for _, step := range g.Required() {
 		if row, registered := g.Rows[step]; !registered || !open(row) {

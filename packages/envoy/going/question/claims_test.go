@@ -280,6 +280,38 @@ func TestEachClaimIsJudgedAloneAndTheRefusalNamesEachUnsupportedOne(t *testing.T
 	}
 }
 
+func TestAClaimPastTheThirtySecondIsJudgedOrRefusedToo(t *testing.T) {
+	const claims = 40
+	var facts, text []string
+	for n := range claims {
+		facts = append(facts, fmt.Sprintf("Worker finished %d tasks.", n+1))
+		text = append(text, fmt.Sprintf("- it ran %d jobs", n+1))
+	}
+	for _, c := range []struct {
+		name    string
+		limit   int
+		refused int
+		judged  []int
+	}{
+		{"with calls to spare", 0, 1, []int{32, 1, 1, 1, 1, 1, 1, 1, 1}},
+		{"in the last call", 1, claims - claimsAsked, []int{32}},
+	} {
+		run := &fakeRun{denied: "40 jobs", limit: c.limit}
+		a := newAnswer(run, Request{Words: "how did the workers do", Now: noon})
+		a.facts = facts
+		refused, err := a.unsupported(t.Context(), strings.Join(text, "\n"))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(refused) != c.refused || refused[len(refused)-1].Says != "- it ran 40 jobs" {
+			t.Errorf("%s: %d claims are refused: %s; want %d, the fortieth among them", c.name, len(refused), refusalOf(refused), c.refused)
+		}
+		if !slices.Equal(run.judged, c.judged) {
+			t.Errorf("%s: the claims went to the decision model in groups of %v, want %v", c.name, run.judged, c.judged)
+		}
+	}
+}
+
 func TestAnAnswerCutOffBeforeItsEndIsNeverTheReply(t *testing.T) {
 	cut := going.ProseFault{Fault: agentloop.FaultLength, Status: 200}
 	run := ferryRun("The deployment is safe", "[FERRY-7](1) is about winter.")

@@ -38,25 +38,23 @@ func checkRewrittenHistoryStaysSmall(t *testing.T, rewrite func(*madeText)) {
 	database := storetest.Open(t)
 	versioned := NewPgVersioned(database)
 	artifactID := createDocument(t, database, "history")
-	made := newMadeText(madeParagraphs, madeWordsInParagraph)
-	written := func(*pmdoc.Node) *pmdoc.Node {
-		t.Helper()
-		lines := make([]string, len(made.paragraphs))
-		for index, words := range made.paragraphs {
-			lines[index] = "Part " + strings.Join(words, " ") + "."
-		}
-		tree, err := pmdoc.Parse(strings.Join(lines, "\n\n") + "\n")
-		if err != nil {
-			t.Fatalf("parse the made text: %v", err)
-		}
-		return tree
-	}
 	started := time.Now()
-	last := rewriteStored(t, versioned, artifactID, 0, written)
-	for number := 1; number <= madeRewrites; number++ {
-		rewrite(made)
-		last = rewriteStored(t, versioned, artifactID, number, written)
-		compactStored(t, versioned, database, artifactID)
+	rows := make(chan madeRow)
+	go sendRewrites(t.Context(), rows, rewrite)
+	var last *pmdoc.Node
+	appended := 0
+	for row := range rows {
+		if row.err != nil {
+			t.Fatalf("write rewrite %d: %v", appended, row.err)
+		}
+		if _, err := versioned.AppendUpdate(context.Background(), artifactID, row.update); err != nil {
+			t.Fatalf("append rewrite %d: %v", appended, err)
+		}
+		if appended > 0 {
+			compactStored(t, versioned, database, artifactID)
+		}
+		last = row.tree
+		appended++
 	}
 	stored := storedUpdateBytes(t, database, artifactID)
 	t.Logf("%d rewrites left %d bytes and took %v", madeRewrites, stored, time.Since(started))
@@ -73,48 +71,79 @@ func checkRewrittenHistoryStaysSmall(t *testing.T, rewrite func(*madeText)) {
 	}
 }
 
-func rewriteStored(t *testing.T, versioned *PgVersioned, artifactID string, number int, next func(held *pmdoc.Node) *pmdoc.Node) *pmdoc.Node {
+type madeRow struct {
+	update []byte
+	tree   *pmdoc.Node
+	err    error
+}
+
+func sendRewrites(ctx context.Context, rows chan<- madeRow, rewrite func(*madeText)) {
+	defer close(rows)
+	made := newMadeText(madeParagraphs, madeWordsInParagraph)
+	doc := newDocumentCopy(crdt.WithClientID(rewriteClient(0)))
+	for number := range madeRewrites + 1 {
+		if number > 0 {
+			rewrite(made)
+			doc = doc.Clone(documentCopyOptions(maxUpdateItems, crdt.WithClientID(rewriteClient(number)))...)
+			crdt.RunGC(doc)
+		}
+		var row madeRow
+		if row.tree, row.err = pmdoc.Parse(made.markdown()); row.err == nil {
+			row.update, row.err = writtenRow(doc, func(*pmdoc.Node) *pmdoc.Node { return row.tree })
+		}
+		select {
+		case rows <- row:
+		case <-ctx.Done():
+			return
+		}
+		if row.err != nil {
+			return
+		}
+	}
+}
+
+func rewriteStored(t *testing.T, versioned *PgVersioned, artifactID string, number int, next func(held *pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	ctx := context.Background()
 	loaded, err := versioned.Load(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("load the document for rewrite %d: %v", number, err)
 	}
-	row, tree := rewrittenRow(t, loaded.Update, number, next)
+	doc := newDocumentCopy(crdt.WithClientID(rewriteClient(number)))
+	if err := decodeStoredState(doc, loaded.Update); err != nil {
+		t.Fatalf("open the document for rewrite %d: %v", number, err)
+	}
+	row, err := writtenRow(doc, next)
+	if err != nil {
+		t.Fatalf("write rewrite %d: %v", number, err)
+	}
 	if _, err := versioned.AppendUpdate(ctx, artifactID, row); err != nil {
 		t.Fatalf("append rewrite %d: %v", number, err)
 	}
-	return tree
 }
 
-func rewrittenRow(t *testing.T, state []byte, number int, next func(held *pmdoc.Node) *pmdoc.Node) (row []byte, tree *pmdoc.Node) {
-	t.Helper()
-	doc := newDocumentCopy(crdt.WithClientID(crdt.ClientID(1<<31 + number)))
-	if len(state) > 0 {
-		if err := decodeStoredState(doc, state); err != nil {
-			t.Fatalf("open the document for rewrite %d: %v", number, err)
-		}
-	}
+func rewriteClient(number int) crdt.ClientID { return crdt.ClientID(1<<31 + number) }
+
+func writtenRow(doc *crdt.Doc, next func(held *pmdoc.Node) *pmdoc.Node) ([]byte, error) {
 	before := doc.StateVector()
 	fragment := doc.GetXmlFragment(fragmentName)
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
 		var held *pmdoc.Node
-		if len(state) > 0 {
+		if len(before) > 0 {
 			var err error
 			if held, err = treeOfTransaction(txn, fragment); err != nil {
 				return err
 			}
 		}
-		tree = next(held)
-		valid, err := pmdoc.ValidateDocument(tree, "a rewrite")
+		valid, err := pmdoc.ValidateDocument(next(held), "a rewrite")
 		if err != nil {
 			return err
 		}
 		return pmdoc.UpdateDocument(txn, fragment, valid, held)
 	}); err != nil {
-		t.Fatalf("write rewrite %d: %v", number, err)
+		return nil, err
 	}
-	return crdt.EncodeStateAsUpdateV1(doc, before), tree
+	return crdt.EncodeStateAsUpdateV1(doc, before), nil
 }
 
 func compactStored(t *testing.T, versioned *PgVersioned, database *store.Store, artifactID string) {
@@ -130,6 +159,14 @@ func compactStored(t *testing.T, versioned *PgVersioned, database *store.Store, 
 type madeText struct {
 	random     *rand.Rand
 	paragraphs [][]string
+}
+
+func (m *madeText) markdown() string {
+	lines := make([]string, len(m.paragraphs))
+	for index, words := range m.paragraphs {
+		lines[index] = "Part " + strings.Join(words, " ") + "."
+	}
+	return strings.Join(lines, "\n\n") + "\n"
 }
 
 func newMadeText(paragraphs, words int) *madeText {

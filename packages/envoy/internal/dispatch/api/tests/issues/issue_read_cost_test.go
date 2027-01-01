@@ -550,7 +550,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 
 	for _, member := range []string{
 		"blocks", "comment_count", "open_asks", "children", "progress",
-		"design_gates", "reach", "referenced_by_count", "legion",
+		"design_gates", "reach", "referenced_by_count", "legion", "pull_request", "approval_gate", "conversation_nodes",
 	} {
 		member := member
 		rows = append(rows, costRow{

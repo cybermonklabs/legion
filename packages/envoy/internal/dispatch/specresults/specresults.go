@@ -12,7 +12,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cipheroauth"
@@ -69,11 +68,6 @@ func (files Files) Refusal(repository, commit string) string {
 		repository, commit, problems, files.First)
 }
 
-func CheckRunCommitRefusal(headSHA, checkRun, run, runSHA string) string {
-	return fmt.Sprintf("GitHub names commit %s for %s, and %s tested commit %s: the check run is no job of this run",
-		headSHA, checkRun, run, runSHA)
-}
-
 type workflowJobs struct {
 	Problem     string   `json:"problem,omitempty"`
 	Matrix      []string `json:"matrix,omitempty"`
@@ -83,20 +77,17 @@ type workflowJobs struct {
 
 type Reads struct {
 	once      sync.Once
-	checkRuns *bytelru.Cache[string, []byte]
 	checks    *bytelru.Cache[string, []byte]
 	workflows *bytelru.Cache[string, []byte]
 }
 
 const (
-	specCheckRunCacheBytes = 1 << 20
 	specChecksCacheBytes   = 16 << 20
 	specWorkflowCacheBytes = 4 << 20
 )
 
 func (c *Reads) init() {
 	c.once.Do(func() {
-		c.checkRuns = bytelru.New[string, []byte](specCheckRunCacheBytes)
 		c.checks = bytelru.New[string, []byte](specChecksCacheBytes)
 		c.workflows = bytelru.New[string, []byte](specWorkflowCacheBytes)
 	})
@@ -141,17 +132,6 @@ func readCached[T any](cache *bytelru.Cache[string, []byte], key string, read fu
 		cache.Put(key, encoded)
 	}
 	return value, nil
-}
-
-func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (githubapp.CheckRun, error) {
-	c.init()
-	return readCached(c.checkRuns, reader.full+"#"+strconv.FormatInt(id, 10), func() (githubapp.CheckRun, error) {
-		token, err := reader.installationToken(ctx)
-		if err != nil {
-			return githubapp.CheckRun{}, err
-		}
-		return reader.github.CheckRun(ctx, token, reader.owner, reader.name, id)
-	})
 }
 
 func (c *Reads) FilesAt(ctx context.Context, reader *Repository, commit string) (Files, error) {
@@ -537,27 +517,11 @@ func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResul
 func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, project, repository string) (bool, error) {
 	var isDefault bool
 	if err := q.QueryRow(ctx, `
-		select exists (select 1 from projects where key = $1 and `+defaultRepositoryIs("$2")+`)`,
+		select exists (select 1 from projects where key = $1 and lower(default_repo) = lower($2))`,
 		project, repository).Scan(&isDefault); err != nil {
 		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
 	}
 	return isDefault, nil
-}
-
-func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, repository string) ([]string, error) {
-	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs("$1")+` order by key`, repository)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
-	}
-	return projects, nil
-}
-
-func defaultRepositoryIs(repository string) string {
-	return `lower(default_repo) = lower(` + repository + `)`
 }
 
 func Results(ctx context.Context, q store.Queryer, project, commit, check string) ([]model.SpecCheckResult, error) {

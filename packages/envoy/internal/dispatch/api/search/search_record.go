@@ -38,6 +38,11 @@ func RegisterSearchDegraded(registry *metrics.Registry) *metrics.Counter {
 		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackNoEmbedder},
 		{contracts.SearchDegradedMeaningTimeout, ""},
 		{contracts.SearchDegradedIndexesBuilding, ""},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseGraphMissing},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseGraphCold},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseReachFailed},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseGraphHeld},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseFilterBudget},
 	} {
 		counter.Declare(core.SearchDegradedLabels(mark[0], mark[1])...)
 	}

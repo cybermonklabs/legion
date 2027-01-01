@@ -1,0 +1,11 @@
+# nats-mailrules-stored-omits-recomputed-gap: only changed carries the gap after a lost-base call or a finished marked list.
+# package: ./internal/catchup/mailrules/
+# must fail: TestChangedAndStoredBringTheRecomputedGapButTerminalAnswersDoNot
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -249,4 +249,4 @@
+ func ListAnswerGap(status string, baseLost, endedWholeWanted bool, held *Gap) *Gap {
+-	if status != "changed" && status != "stored" || !baseLost && !endedWholeWanted || held == nil {
++	if status != "changed" || !baseLost && !endedWholeWanted || held == nil {
+ 		return nil
+ 	}

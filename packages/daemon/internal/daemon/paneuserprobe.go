@@ -105,12 +105,12 @@ func (l *launchProbe) beforeLaunch(ctx context.Context) error {
 }
 
 func (l *launchProbe) warning() string {
-	return "legion daemon: the boot probe of the pane user ended before it answered or finished, or this daemon could not read its self-test helper's /proc entry while that helper ran, either of which a pane can make happen, so it proves no fault and the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault, finishes and reads that entry (docs/deployment.md, \"Running panes as their own user\"): " + l.why.Error()
+	return "legion daemon: the boot probe of the pane user ended before it answered or finished, or this daemon could not read its self-test helper's /proc entry while that helper ran, either of which a pane can make happen, so it proves no fault and the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault, finishes and reads that entry: " + l.why.Error()
 }
 
 const defaultPaneProbeBound = 30 * time.Second
 
-const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployment.md gives in \"The `runtime.tmux` block\" — NOPASSWD and SETENV on `legion worker-shim` as that user, and nothing else"
+const paneUserSudoRule = "give the daemon's own user the sudo rule — NOPASSWD and SETENV on `legion worker-shim` as that user, and nothing else"
 
 type paneUserProbe struct {
 	host     paneuser.Switch
@@ -280,7 +280,7 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 	if len(dropped) == 0 {
 		return nil
 	}
-	return fmt.Errorf("runtime.tmux.pane_user is %s, and sudo dropped %s from the environment a pane of this deployment runs under: where an env_delete list dropped them, sudo's built-in one among them, which holds PYTHONPATH, TERMINFO and other names no rule need name, let them through with `Defaults:<daemon user> env_delete -= \"%s\"`, or take them out of the daemon's own environment or runtime.tmux.pane_env, which works whatever dropped them, the dynamic linker's TMPDIR and LD_LIBRARY_PATH among them (docs/deployment.md, \"Running panes as their own user\", names what else drops a name)",
+	return fmt.Errorf("runtime.tmux.pane_user is %s, and sudo dropped %s from the environment a pane of this deployment runs under: where an env_delete list dropped them, sudo's built-in one among them, which holds PYTHONPATH, TERMINFO and other names no rule need name, let them through with `Defaults:<daemon user> env_delete -= \"%s\"`, or take them out of the daemon's own environment or runtime.tmux.pane_env, which works whatever dropped them, the dynamic linker's TMPDIR and LD_LIBRARY_PATH among them",
 		p.account.Name, strings.Join(dropped, ", "), strings.Join(dropped, " "))
 }
 

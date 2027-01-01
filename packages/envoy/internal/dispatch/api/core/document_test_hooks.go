@@ -3,24 +3,28 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type DocumentTestHooks interface {
 	ResidentRooms() []string
+	HoldRoomLimit(full bool) error
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]pmdoc.BlockValues, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
-	HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error
 	ReleaseRoomPersistenceHold(artifactID string) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
@@ -40,6 +44,8 @@ type DocumentTestHooks interface {
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	SchemaRechecks() (docs.SchemaRecheckCounts, error)
+	SetRoomFaults(settings roombus.FaultSettings) error
+	RoomFaultState() roombus.FaultState
 }
 
 func (s *Server) RequireDocumentTestHooks(w http.ResponseWriter, r *http.Request) (DocumentTestHooks, bool) {
@@ -70,6 +76,7 @@ func WriteDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 		errors.Is(err, docs.ErrTaskProgressPauseNotArmed), errors.Is(err, docs.ErrCompactionPauseNotArmed):
 		WriteError(w, r, apicode.PauseNotArmed, err.Error())
 	default:
-		WriteError(w, r, apicode.TestHookFailed, err.Error())
+		slog.Warn("dispatch: a document test hook failed", apirefusal.LogFields(err)...)
+		WriteError(w, r, apicode.TestHookFailed, cmp.Or(unreadableDocumentWords(err), "the document test hook failed"))
 	}
 }

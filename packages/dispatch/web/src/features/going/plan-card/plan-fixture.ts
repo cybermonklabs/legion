@@ -140,6 +140,7 @@ export const broadcastCall = callRow(
     { editable: true, in: "body", name: "session_ids", type: "array", value: ["s-ana", "s-ben"] },
   ],
   {
+    leaves: "sent",
     says: "Send a message to agent sessions: body Standup moves to ten.; delivery aside; session ids s-ana, s-ben",
     undoable: false,
   }

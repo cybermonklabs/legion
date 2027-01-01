@@ -32,7 +32,7 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
 			handler, database := testserver.NewTestHandlerWithStore(t)
-			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 				"key": "DEFAULT", "name": "Default project",
 			}, "alice"); response.Code != http.StatusCreated {
 				t.Fatalf("create the default project: status=%d body=%s", response.Code, response.Body.String())

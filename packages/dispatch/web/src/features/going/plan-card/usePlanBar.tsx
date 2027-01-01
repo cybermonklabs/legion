@@ -723,15 +723,6 @@ function undoOpenOf(live: Run): boolean {
   return live.phase === "result" && live.run?.undoable === true;
 }
 
-function waitsForChanges(live: Run, canChange: boolean): boolean {
-  return (
-    !canChange &&
-    live.phase === "landing" &&
-    live.run?.state === "queued" &&
-    live.plan?.state === "approved"
-  );
-}
-
 function replacedRun(run: ChangeRun | undefined): boolean {
   if (run?.state !== "stopped" || run.undoable === true) return false;
   return runReplaced(run.id) || reasonCode(run.stop_reason ?? "") === "SUPERSEDED";
@@ -741,9 +732,12 @@ function lostLine(live: Run): string | undefined {
   return live.lost ?? (live.local.reconnecting ? RECONNECTING_WORDS : undefined);
 }
 
-function footOf(run: ChangeRun | undefined, phase: RunPhase): string | undefined {
+// A question waits for its answer only while no later turn answered it.
+function footOf(run: ChangeRun | undefined, phase: RunPhase, answered = false): string | undefined {
   if (run?.state !== "done" || (phase !== "question" && phase !== "result")) return undefined;
-  return phase === "question" && asksBack(run.reply ?? "") ? "Waits for your answer" : "Done";
+  return !answered && phase === "question" && asksBack(run.reply ?? "")
+    ? "Waits for your answer"
+    : "Done";
 }
 
 function stoppedAtBound(run: ChangeRun | undefined): true | undefined {
@@ -755,11 +749,13 @@ function endedAtOf(run: ChangeRun | undefined): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
+// answered: a later turn follows this one, so its question is answered.
 export function restingModel(
   live: Run,
   login: string | undefined,
   toBox: () => void,
-  turns: readonly string[]
+  turns: readonly string[],
+  answered = false
 ): RunModel {
   const { local, plan, run } = live;
   const restingStatus: Status = {
@@ -767,7 +763,7 @@ export function restingModel(
     reply: live.reply,
     signIn: signInEnded(run?.stop_reason ?? ""),
     undo: live.undo,
-    waits: false,
+    waits: live.waitsForChanges,
   };
   return {
     approve: live.approve,
@@ -790,7 +786,7 @@ export function restingModel(
       live.failure === undefined
         ? undefined
         : { action: undefined, bound: stoppedAtBound(run), own: live.own, text: live.failure.text },
-    foot: footOf(run, live.phase),
+    foot: footOf(run, live.phase, answered),
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
     noteAction: undefined,
@@ -817,7 +813,7 @@ export function restingModel(
     undoRun: live.undoRun,
     values: live.values,
     undoable: run?.undoable === true,
-    waitsForChanges: false,
+    waitsForChanges: live.waitsForChanges,
     words: turns[0] ?? run?.words ?? "",
     worked: run?.used.working_ms,
     writing: local.writing === undefined ? undefined : closeOpenMarks(local.writing),
@@ -863,7 +859,9 @@ function EarlierTurn({
     onUndo();
     live.undoRun();
   };
-  return <view.TurnView model={{ ...restingModel(live, login, toBox, said), undoRun }} turn={id} />;
+  return (
+    <view.TurnView model={{ ...restingModel(live, login, toBox, said, true), undoRun }} turn={id} />
+  );
 }
 
 export function usePlanBar(input: PlanBarInput): PlanBar {
@@ -1352,7 +1350,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       }
       const replaced = ending !== undefined && ended.replaced;
       if (replaced) markReplaced(ending);
-      const keep = ended.undoable || replaced || was === "result" || was === "question";
+      // A discarded plan keeps its turn too: the words that made it stand under the turn they
+      // answered, with "Discarded" in the plan's place, and the next words are a turn of their own.
+      const keep =
+        ended.undoable || replaced || was === "result" || was === "question" || was === "rejected";
       const choices =
         request.choices === undefined || ending === undefined
           ? request.choices
@@ -1778,7 +1779,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     lostWords === undefined
       ? notKept
       : [lostWords, notKept].filter((one) => one !== undefined).join(" ");
-  const kept = waitsForChanges(live, input.canChange);
+  const kept = live.waitsForChanges;
   const typedWords = draft.trim() !== "";
   const onPlan = phase === "review" ? planEnter(stateOf(read, drawn)) : undefined;
   const hint = focusHint(

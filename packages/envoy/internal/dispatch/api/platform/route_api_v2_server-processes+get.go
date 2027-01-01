@@ -19,10 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
 		Handler:  (&Server{Server: s}).listServerProcesses,
 		Resource: "server-processes", Kind: core.KindCollectionForAPI,
-		Query:       serverProcessesQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[serverProcess]{}},
-		List:        core.ListBoundsForAPI{Whole: true},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: core.RefusalProblem,
+		Query:    serverProcessesQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[serverProcess]{}},
+		List:     core.ListBoundsForAPI{Whole: true},
+		Refusals: core.ListRefusals(),
 	}
 })

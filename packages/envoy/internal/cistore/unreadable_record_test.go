@@ -133,6 +133,29 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 	}
 }
 
+func TestARecordDamagedOnTheServersDiskIsNeverMissing(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example.repo", "93", "7777777777777777777777777777777777777793"}
+	other := head{"Example-Org", h.repo, h.number, h.sha}
+	server, url := testnats.Start(t)
+	store, ctx := openStore(t, bustest.Connect(t, url)), testwait.Context(t)
+	if err := record(store, other.check("build", 941, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+		t.Fatalf("record %s: %v", other.key(), err)
+	}
+	entry, err := store.kv().GetFromLeader(ctx, other.key())
+	if err != nil {
+		t.Fatalf("read %s: %v", other.key(), err)
+	}
+	server.FlipStored(t, "KV_"+bus.CIStateBucket, entry.Value())
+	conn := testnats.Connect(t, url)
+	reader, writer := settlerReader(t, conn), dispatchWriter(t, conn)
+	for _, read := range listedRecordReads {
+		if answer, err := read.read(ctx, reader, writer, h); !errors.Is(err, bus.ErrUnreadableSubject) || answer != "" {
+			t.Errorf("%s over a record that is damaged on the server's disk = %q (%v), want bus.ErrUnreadableSubject", read.name, answer, err)
+		}
+	}
+}
+
 // TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead: a repository of the same owner and a fork hold
 // a pull request at the asked commit, and the leader lists the record of each and finds no message
 // there. No read of the asked repository's records depends on them, nor does the note of one of its

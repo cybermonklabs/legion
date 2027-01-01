@@ -93,7 +93,7 @@ func (a *answer) readMe(ctx context.Context) error {
 	mine := func(rows []userRead) bool {
 		return slices.ContainsFunc(rows, func(person userRead) bool { return strings.EqualFold(person.Login, a.me) })
 	}
-	people, err := readPages(ctx, a, pageList[userRead]{label: "Read the people", path: "/api/v2/users", limit: peoplePage, pages: peoplePages,
+	people, err := readPages(ctx, a.get, pageList[userRead]{label: "Read the people", path: "/api/v2/users", limit: peoplePage, pages: peoplePages,
 		key: func(person userRead) string { return strings.ToLower(person.Login) }, enough: mine}, paged[userRead]{})
 	if err != nil {
 		return err
@@ -545,7 +545,7 @@ func documentPage(path string) (string, string, bool) {
 }
 
 func (a *answer) readProjects(ctx context.Context, pages int) error {
-	read, err := readPages(ctx, a, pageList[projectRead]{label: "Read the projects", path: "/api/v2/projects", limit: projectsPage, pages: pages,
+	read, err := readPages(ctx, a.get, pageList[projectRead]{label: "Read the projects", path: "/api/v2/projects", limit: projectsPage, pages: pages,
 		key: func(project projectRead) string { return project.Key }}, a.projectsRead)
 	if err != nil {
 		return err
@@ -728,7 +728,7 @@ func (a *answer) rosterPages(ctx context.Context) (paged[rosterRow], error) {
 	if a.rosterRead != nil {
 		return *a.rosterRead, nil
 	}
-	read, err := readPages(ctx, a, rosterList(), paged[rosterRow]{})
+	read, err := readPages(ctx, a.get, rosterList(), paged[rosterRow]{})
 	if err != nil {
 		return read, err
 	}
@@ -1744,8 +1744,8 @@ func (a *answer) scope() string {
 }
 
 func (a *answer) namesProject(project projectRead) bool {
-	return namesProject(a.request.Words, project) ||
-		slices.ContainsFunc(a.request.Earlier, func(turn Turn) bool { return namesProject(turn.Words, project) })
+	return text.NamesProject(a.request.Words, project.Key, project.Name) ||
+		slices.ContainsFunc(a.request.Earlier, func(turn Turn) bool { return text.NamesProject(turn.Words, project.Key, project.Name) })
 }
 
 var (
@@ -1797,7 +1797,7 @@ func (a *answer) projectsPart() bool {
 func (a *answer) projectOfWords() string {
 	named := pickOther
 	for _, project := range a.projects {
-		if !namesProject(a.request.Words, project) {
+		if !text.NamesProject(a.request.Words, project.Key, project.Name) {
 			continue
 		}
 		if named != pickOther {
@@ -1806,31 +1806,6 @@ func (a *answer) projectOfWords() string {
 		named = project.Key
 	}
 	return named
-}
-
-func namesProject(words string, project projectRead) bool {
-	lower := strings.ToLower(words)
-	for _, name := range []string{project.Key, project.Name} {
-		name = strings.ToLower(strings.TrimSpace(name))
-		if name == "" {
-			continue
-		}
-		for from := 0; ; {
-			at := strings.Index(lower[from:], name)
-			if at < 0 {
-				break
-			}
-			at += from
-			end := at + len(name)
-			before := at == 0 || !isWordByte(lower[at-1])
-			after := end == len(lower) || !isWordByte(lower[end])
-			if before && after {
-				return true
-			}
-			from = at + 1
-		}
-	}
-	return false
 }
 
 type listed struct {
@@ -1875,7 +1850,7 @@ func (a *answer) readList(ctx context.Context, what, project string) (listed, er
 		values.Set("state", "open")
 	}
 	out := listed{of: what + " " + scopeWords(project)}
-	read, err := readPages(ctx, a, pageList[map[string]any]{label: label, path: base, values: values, limit: listPage, pages: listPages, key: rowKey}, paged[map[string]any]{})
+	read, err := readPages(ctx, a.get, pageList[map[string]any]{label: label, path: base, values: values, limit: listPage, pages: listPages, key: rowKey}, paged[map[string]any]{})
 	if err != nil || len(read.steps) == 0 {
 		return out, err
 	}

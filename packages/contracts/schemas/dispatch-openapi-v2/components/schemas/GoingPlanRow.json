@@ -27,14 +27,11 @@
     "created": {
       "type": "string"
     },
-    "delivery_state": {
-      "enum": [
-        "pending",
-        "sent",
-        "queued",
-        "failed"
-      ],
-      "type": "string"
+    "delivered": {
+      "items": {
+        "$ref": "#/components/schemas/GoingPlanDelivered"
+      },
+      "type": "array"
     },
     "editable": {
       "items": {
@@ -52,6 +49,13 @@
       "type": "string"
     },
     "item": {
+      "type": "string"
+    },
+    "leaves": {
+      "enum": [
+        "stays",
+        "sent"
+      ],
       "type": "string"
     },
     "needs": {
@@ -94,9 +98,6 @@
         "unknown"
       ],
       "type": "string"
-    },
-    "stays": {
-      "type": "boolean"
     },
     "tool": {
       "type": "string"

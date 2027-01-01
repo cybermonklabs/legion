@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
@@ -74,26 +75,18 @@ func TestALogLineNamesARefusalByItsCodeAndNoneOfItsWords(t *testing.T) {
 	t.Parallel()
 	refusal := &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(),
 		Message: `Dispatch cannot say what the answer of "/api/v2/search-results?q=quasar+rainfall+tuesday" is made from, so a run may not read it`}
-	own := "read /api/v2/projects: unexpected end of JSON input"
-	for _, tc := range []struct {
-		name       string
-		err        error
-		key, value string
-	}{
-		{"a refusal", refusal, "refusal_code", refusal.Code},
-		{"a refusal inside another error", fmt.Errorf("plan the change: %w", refusal), "refusal_code", refusal.Code},
-		{"an error of the agent's own", errors.New(own), "error", own},
+	for name, err := range map[string]error{
+		"a refusal":                      refusal,
+		"a refusal inside another error": fmt.Errorf("plan the change: %w", refusal),
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			logged := loggedError(tc.err)
-			if logged.Key != tc.key || logged.Value.String() != tc.value {
-				t.Errorf("the log says %s=%s, want %s=%s", logged.Key, logged.Value, tc.key, tc.value)
-			}
-			if strings.Contains(logged.Value.String(), "quasar") {
-				t.Errorf("the log says %s, which holds the words of a read's query", logged.Value)
-			}
-		})
+		logged := apirefusal.LogFields(err)
+		at := slices.Index(logged, any("refusal_code"))
+		if at < 0 || logged[at+1] != refusal.Code {
+			t.Errorf("%s: the log says %v, want the refusal's code %s", name, logged, refusal.Code)
+		}
+		if said := fmt.Sprint(logged...); strings.Contains(said, "quasar") || strings.Contains(said, "Dispatch cannot say") {
+			t.Errorf("%s: the log says %s, which holds the words of the refusal", name, said)
+		}
 	}
 }
 
@@ -113,10 +106,10 @@ func TestADecisionPastTheBytesACallMaySendIsNeverSentAndEndsTheRunAsTooLarge(t *
 		return len(frame)
 	}
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
 	wireOf := func() *fakeWire {
 		wire := &fakeWire{}

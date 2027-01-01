@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -105,7 +106,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	hidden := repo.commit(set.with(crafted{"0007_rights_of_the_second_role.up.sql": set["0007_rights_of_the_second_role.up.sql"] +
 		"do $$ begin execute 'alter default priv' || 'ileges in schema public gr' || 'ant update on tables to " + app + "'; end $$;\n"}))
 	repo.setMain(hidden)
-	if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: hidden, release: hidden, cut: cut, version: cutVersion, guards: declared, dumped: dumped}); err == nil ||
+	if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: hidden, release: hidden, cut: cut, version: cutVersion, guards: declared, dumped: dumped}); !errors.As(err, new(undecided)) ||
 		!strings.Contains(err.Error(), app+"=arw/") || !strings.Contains(err.Error(), app+"=ar/") {
 		t.Errorf("a cut whose files give a default right that no declared statement gives answers %v; want a refusal that names both", err)
 	}
@@ -295,6 +296,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"alter table t add constraint c_not_null not null c not valid",
 		"create function g() returns integer language sql begin atomic select 1; end",
 		"alter function g() rename to h",
+		"truncate public.t",
 		"grant select (c) on t to reader",
 		"grant usage on schema public to reader",
 		"grant execute on function f() to reader",
@@ -370,7 +372,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"do $$ begin execute format('grant connect on database %I to public', current_database()); end $$",
 		"do $$ begin execute format('alter role %I set lock_timeout = 9000', current_user); end $$",
 	} {
-		if err := refusal(statement); err == nil || !strings.Contains(err.Error(), file+": "+statement) {
+		if err := refusal(statement); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), file+": "+statement) {
 			t.Errorf("the cut takes %q, or names it wrongly: %v", statement, err)
 		}
 		if err := refusal(statement, statement); err != nil {

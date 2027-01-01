@@ -5,11 +5,11 @@
 # must fail: TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress/as-answered
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -29,6 +29,7 @@
- 		Publish: []string{
- 			kvSubjects + native.PresenceBucket + ".>",
- 			jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
-+			native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>",
- 		},
- 		Subscribe: []string{CatchupStoreInbox + ".>"},
- 	})
+@@ -26,6 +26,7 @@
+ 	publish := []string{
+ 		kvSubjects + native.PresenceBucket + ".>",
+ 		jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
++		native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>",
+ 		kvSubjects + topology.SessionRecordsBucket + ".>",
+ 		native.SessionListPrefix + "*",
+ 		native.DeadLetterPrefix + "*.*",

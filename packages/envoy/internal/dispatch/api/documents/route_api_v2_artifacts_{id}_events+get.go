@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:        core.ListBoundsForAPI{Default: core.MaxEventPage, Max: core.MaxEventPage},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
 		IDs:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.PositionRefusal, core.EventIDsPastCapRefusal)...),
+		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.PositionRefusal, core.EventIDsPastCapRefusal, core.EventTypesInvalidRefusal)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

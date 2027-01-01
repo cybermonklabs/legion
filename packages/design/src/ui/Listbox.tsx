@@ -54,6 +54,7 @@ export type ListboxOptionProps = Omit<
   readonly detail?: string;
   readonly mark: ListboxMark;
   readonly selected: boolean;
+  readonly shortcut?: string;
 };
 
 const OPTION =
@@ -61,6 +62,27 @@ const OPTION =
 
 const ROW =
   "relative isolate min-h-7! pointer-coarse:min-h-9! any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
+
+export type ListboxRowProps = Omit<
+  ComponentPropsWithRef<"div">,
+  "aria-selected" | "role" | "tabIndex"
+> & {
+  readonly active: boolean;
+};
+
+export function ListboxRow({ active, className, ...props }: ListboxRowProps) {
+  return (
+    <div
+      {...props}
+      aria-selected={active}
+      className={`${ROW} ${className ?? OPTION}`}
+      data-active={active ? "" : undefined}
+      data-design-focus=""
+      role="option"
+      tabIndex={-1}
+    />
+  );
+}
 
 export type ListboxActionProps = Omit<ComponentPropsWithRef<"button">, "children" | "type"> & {
   readonly children: ReactNode;
@@ -92,6 +114,7 @@ export function ListboxOption({
   detail,
   mark,
   selected,
+  shortcut,
   ...props
 }: ListboxOptionProps) {
   const palette = usePaletteMark();
@@ -99,6 +122,7 @@ export function ListboxOption({
     <button
       {...props}
       {...palette}
+      aria-keyshortcuts={shortcut ?? props["aria-keyshortcuts"]}
       aria-selected={selected}
       className={`${ROW} ${className ?? OPTION}`}
       data-active={active ? "" : undefined}
@@ -110,9 +134,14 @@ export function ListboxOption({
         {mark === "plus" ? "+" : selected ? <Icon name="check" /> : ""}
       </span>
       {children}
-      {detail === undefined ? null : (
+      {detail === undefined && shortcut === undefined ? null : (
         <span {...palette} className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">
           {detail}
+          {shortcut === undefined ? null : (
+            <span aria-hidden="true" className={detail === undefined ? undefined : "ml-2"}>
+              {shortcut}
+            </span>
+          )}
         </span>
       )}
     </button>

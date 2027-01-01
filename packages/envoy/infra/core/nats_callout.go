@@ -23,6 +23,15 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 	"ping_interval: \"20s\"\n" +
 	"ping_max: 2\n"
 
+// RoutePingInterval is the ping interval each clustered hub writes into its NATS cluster block, so
+// that the routes between its servers keep it beside the callout's shorter client ping (a route
+// falls back to the top-level ping_interval).
+const RoutePingInterval = "30s"
+
+// RoutePingMax is the number of unanswered pings after which a clustered hub's server closes a route
+// as stale, written beside RoutePingInterval.
+const RoutePingMax = 2
+
 const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
 const privateProjectsTagComment = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n"

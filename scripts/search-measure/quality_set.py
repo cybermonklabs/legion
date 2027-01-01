@@ -133,7 +133,7 @@ _DIAGNOSTIC_SOURCES = frozenset((
     "read-set", "run", "sample", "saved run", "score", "search", "search quality", "set", "set artifacts",
     "judge_prompt", "set judge", "stored second judge",
     "--bearer-file", "--commit", "--file", "--gateway-token-file", "--judge-model", "--judge-prompt",
-    "--leave-out-cases", "--model-under-test", "--second-judge", "--show-prompt",
+    "--leave-out-cases", "--model-under-test", "--read-pace", "--second-judge", "--show-prompt",
     "DISPATCH_TOKEN_FILE", "INFRA-8556/ruling-search-cases.json@1",
 ))
 _DIAGNOSTIC_SOURCE_SHAPE = re.compile(
@@ -190,7 +190,6 @@ judge shares a family with a model under test
 missing answer
 missing saved run
 name at least one aimed class with --aim
-production requires DISPATCH_URL and DISPATCH_TOKEN_FILE
 production --pace must be at least 1 second and finite
 query ID not in the set
 query not in the set
@@ -204,6 +203,33 @@ supply a saved run for each required mode
 transport error
 unknown aimed class
 unknown model or route
+a mode has no --mark and the gate has no --no-mark
+a search of the main side shows the mark at work
+a run lacks the reads of run --commit
+an item may have lacked a current vector since before the first search
+cannot read /healthz
+cannot read the search coverage
+Dispatch answers the search coverage only to a credential that sees every project, and this credential does not: give one that does
+cannot read the search records
+expected a plain request header
+expected another file than --out
+expected finite nonnegative seconds
+expected MODE:shape-ends=VALUE or MODE:step=NAME
+expected a --no-mark reason in plain words
+no search of the change's side shows the mark at work
+production requires DISPATCH_URL
+searches carry more than one pipeline_version
+--paired-header and --mark need --commit
+the paired header needs --paired-label and --paired-out
+the gate mixes paired and separate runs
+the search coverage names no total
+the two sides of a paired run do not match
+/healthz names another commit than --commit
+a mode without a mark needs two sides with different pipeline versions
+an answered search has no search record 30 s after the last search; no file was written: run this mode again, and keep the other mode's files while /healthz names the same commit
+the modes of a paired gate send different headers
+without --bearer-file the searches go through dispatch proxy to DISPATCH_URL
+without DISPATCH_TOKEN_FILE the searches go through dispatch proxy to DISPATCH_URL
 """.splitlines()) - {""}
 _DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
     r"expected [0-9]+ scored wordings, found [0-9]+|"
@@ -212,7 +238,8 @@ _DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
     r"header declares set version -?[0-9]+|expected mode (?:full|keywords_only)|HTTP status [1-5][0-9]{2}|"
     r"part \(a\) requires 300 queries, found [0-9]+|Ungraded items \([0-9]+\)|"
     r"the leave-out list leaves no held-out query of set version [0-9]+ to score|"
-    r"set version [0-9]+ requires a held-out query from people to score"
+    r"set version [0-9]+ requires a held-out query from people to score|"
+    r"dispatch proxy answered PROXY_[A-Z_]{1,60}"
 )
 
 

@@ -15,37 +15,37 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
-	editSuggests      = "edit:suggests"
-	editDirect        = "edit:direct"
-	editWhere         = "edit:where"
-	editDo            = "edit:do:"
-	editBlock         = "edit:block"
-	editBlockOf       = "block:"
-	editHow           = "edit:how"
-	editSeveral       = "edit:several"
-	editTo            = "edit:to:"
-	moveSure          = 0.1
-	movesAsked        = 3
-	movesShown        = 4
-	moveClear         = 2
-	editMove          = "edit:move"
-	doChange          = "change"
-	doRemove          = "remove"
-	doMove            = "move"
-	severalSure       = 0.5
-	whereBefore       = "before:"
-	whereEnd          = "end"
-	whereMissing      = "missing"
-	howDirect         = "direct"
-	howSuggest        = "suggest"
-	blockRunes        = 300
-	documentShown     = 8000
-	issueComment      = "/api/v2/issues/{key}/comments"
-	projectNote       = "/api/v2/artifacts/{id}/comments"
-	blockEditsPattern = "/api/v2/artifacts/{id}/block-edits"
+	editSuggests  = "edit:suggests"
+	editDirect    = "edit:direct"
+	editWhere     = "edit:where"
+	editDo        = "edit:do:"
+	editBlock     = "edit:block"
+	editBlockOf   = "block:"
+	editHow       = "edit:how"
+	editSeveral   = "edit:several"
+	editTo        = "edit:to:"
+	moveSure      = 0.1
+	movesAsked    = 3
+	movesShown    = 4
+	moveClear     = 2
+	editMove      = "edit:move"
+	doChange      = "change"
+	doRemove      = "remove"
+	doMove        = "move"
+	severalSure   = 0.5
+	whereBefore   = "before:"
+	whereEnd      = "end"
+	whereMissing  = "missing"
+	howDirect     = "direct"
+	howSuggest    = "suggest"
+	blockRunes    = 300
+	documentShown = 8000
+	issueComment  = "/api/v2/issues/{key}/comments"
+	projectNote   = "/api/v2/artifacts/{id}/comments"
 )
 
 const suggestsQuestion = "Does `request` ask to change the words of a document: to suggest, propose or make new wording for it, or " +
@@ -90,9 +90,10 @@ type document struct {
 }
 
 type documentRange struct {
-	ID   string `json:"id"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
+	ID    string `json:"id"`
+	From  int    `json:"from"`
+	To    int    `json:"to"`
+	Token string `json:"token"`
 }
 
 type block struct {
@@ -175,16 +176,18 @@ func (f *filler) edit() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	raw, found, err := f.source.Read(f.ctx, at, url.Values{"include": {"text,blocks"}})
-	if err != nil {
+	var raw json.RawMessage
+	found := false
+	if err := reading(f.ctx, f.writes, "Read "+at, func() (string, error) {
+		var err error
+		raw, found, err = f.source.Read(f.ctx, at, url.Values{"include": {"text,blocks"}})
+		return "", err
+	}); err != nil {
 		return false, err
 	}
 	var doc document
 	if !found || json.Unmarshal(raw, &doc) != nil {
 		return false, ask("I could not read %s. Which document do you mean?", f.shownOr(name, "that document"))
-	}
-	if err := f.note("Read " + at); err != nil {
-		return false, err
 	}
 	if doc.ID == "" {
 		doc.ID = f.path[name]
@@ -594,15 +597,15 @@ func joinBlocks(near block, first, second string) string {
 }
 
 func (f *filler) directEdit(doc document, blocks []block, change documentChange, places []place, inserted, summary string) error {
-	operation, held := f.catalogue.Named(http.MethodPost + " " + blockEditsPattern)
-	if !held || doc.Version < 1 || len(blocks) == 0 {
+	at := slices.IndexFunc(f.catalogue.Operations(), func(operation goingapi.Operation) bool { return operation.Edits == goingapi.EditBlocks })
+	if at < 0 || doc.Version < 1 || len(blocks) == 0 {
 		return f.editByOps(doc, blocks, change, places, inserted, summary)
 	}
 	edits, mapped := blockEditsOf(doc, suggestedPlaces(blocks, change.gap, places, inserted))
 	if !mapped {
 		return f.editByOps(doc, blocks, change, places, inserted, summary)
 	}
-	f.operation, f.path, f.query = operation, map[string]string{"id": doc.ID}, map[string]goingapi.QueryValues{}
+	f.operation, f.path, f.query = f.catalogue.Operations()[at], map[string]string{"id": doc.ID}, map[string]goingapi.QueryValues{}
 	f.body = map[string]any{"version": float64(doc.Version), "edits": edits}
 	if doc.DeleteCount != 0 {
 		f.body["delete_count"] = float64(doc.DeleteCount)
@@ -694,6 +697,9 @@ func (f *filler) editByOps(doc document, blocks []block, change documentChange, 
 		}
 	}
 	f.body["ops"] = ops
+	if guarded := blockPreconditions(doc.Blocks); len(guarded) != 0 {
+		f.body["precondition"] = map[string]any{"blocks": guarded}
+	}
 	if doc.DeleteCount != 0 {
 		f.body["delete_count"] = float64(doc.DeleteCount)
 	}
@@ -701,6 +707,19 @@ func (f *filler) editByOps(doc document, blocks []block, change documentChange, 
 		f.body["summary"] = summary
 	}
 	return nil
+}
+
+func blockPreconditions(read []documentRange) []any {
+	seen := make(map[string]bool, len(read))
+	var guarded []any
+	for _, r := range read {
+		if r.ID == "" || r.Token == "" || seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		guarded = append(guarded, map[string]any{"id": r.ID, "token": r.Token})
+	}
+	return guarded
 }
 
 func (f *filler) suggest(doc document, places []place, summary, called string) error {
@@ -736,19 +755,46 @@ func (f *filler) suggest(doc document, places []place, summary, called string) e
 }
 
 func occurrence(markdown string, b block) (int, bool) {
-	index, count := 0, 0
-	for from := 0; b.words != "" && from < len(markdown); {
-		at := strings.Index(markdown[from:], b.words)
-		if at < 0 {
-			break
-		}
-		if from+at < b.at {
-			index++
-		}
-		count++
-		from += at + 1
+	if b.words == "" {
+		return 0, false
 	}
-	return index, count > 1
+	parsed, err := pmdoc.Parse(markdown)
+	if err != nil {
+		return 0, false
+	}
+	doc, err := pmdoc.ValidateDocument(parsed, "count a quote's places")
+	if err != nil {
+		return 0, false
+	}
+	rendered, offsets, err := doc.RenderWithBlockOffsets()
+	if err != nil || rendered != markdown {
+		return 0, false
+	}
+	var holder *pmdoc.BlockOffset
+	for index, offset := range offsets {
+		if offset.From <= b.at && b.at < offset.To && (holder == nil || offset.To-offset.From < holder.To-holder.From) {
+			holder = &offsets[index]
+		}
+	}
+	if holder == nil {
+		return 0, false
+	}
+	span, err := doc.BlockRange(holder.ID)
+	if err != nil {
+		return 0, false
+	}
+	finder := doc.QuoteFinder()
+	places, err := finder.NearestFirst(b.words, span.From)
+	if err != nil {
+		return 0, false
+	}
+	for _, place := range places {
+		if span.From <= place.From && place.To <= span.To {
+			index, count, found := finder.OccurrenceOf(b.words, place)
+			return index, found && count > 1
+		}
+	}
+	return 0, false
 }
 
 func (b block) wordsOf(markdown string) string {

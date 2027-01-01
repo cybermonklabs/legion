@@ -31,6 +31,8 @@ type PlanBackend struct {
 	mentionsKnown bool
 	ticked        []string
 	tickedKnown   bool
+	landingsOf    string
+	landings      []goingplan.Landing
 }
 
 func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {
@@ -56,11 +58,17 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 
 func (s *Server) ReleasedGoingPlan(ctx context.Context, caller model.Actor, plan *goingplan.Plan) (*goingplan.Plan, error) {
 	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
-	if err == nil {
-		err = reader.Release(ctx, plan)
+	if err != nil {
+		return nil, err
 	}
+	return reader.Released(ctx, plan)
+}
+
+// Released is plan as its reader may read it now (Release, TellForAPI), or nil when the reader may not read it.
+func (b *PlanBackend) Released(ctx context.Context, plan *goingplan.Plan) (*goingplan.Plan, error) {
+	err := b.Release(ctx, plan)
 	if err == nil {
-		err = reader.TellForAPI(ctx, plan)
+		err = b.TellForAPI(ctx, plan)
 	}
 	var refused goingplan.Refusal
 	switch {
@@ -70,6 +78,27 @@ func (s *Server) ReleasedGoingPlan(ctx context.Context, caller model.Actor, plan
 		return nil, err
 	}
 	return plan, nil
+}
+
+// Landings is what each row of run's plans did (goingplan.Landings), read once for this reader.
+func (b *PlanBackend) Landings(ctx context.Context, run string) ([]goingplan.Landing, error) {
+	if b.landingsOf == run {
+		return b.landings, nil
+	}
+	landings, err := goingplan.Landings(ctx, b.Q, run)
+	if err != nil {
+		return nil, err
+	}
+	b.landingsOf, b.landings = run, landings
+	return landings, nil
+}
+
+// HidesNoWords is whether this reader sees every row (access.SeesEveryRow), so that no word of a run can name what it
+// may not see and a read of the run asks no word to hide. What a run was made from may still be deleted since, which
+// ListedRunSights says for this reader too. A restricted member sees only the projects that name it, also while every
+// project is public, so its reads still hide.
+func (b *PlanBackend) HidesNoWords() bool {
+	return access.SeesEveryRow(b.viewer)
 }
 
 func (s *Server) RefusedGoingPlans(ctx context.Context, caller model.Actor, runs []string) (map[string]bool, error) {

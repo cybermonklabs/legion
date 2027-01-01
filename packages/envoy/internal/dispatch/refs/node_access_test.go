@@ -17,13 +17,13 @@ import (
 )
 
 var (
-	accessOutsider = model.Actor{Kind: "user", ID: "bob", Viewer: &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}}
+	accessOutsider = model.Actor{Kind: "user", ID: "bob", Viewer: &model.Viewer{AtOwnSignIn: true, Open: true, AnyPrivate: true, Sees: []string{"PUB"}}}
 	accessInsider  = model.Actor{Kind: "user", ID: "alice",
-		Viewer: &model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
+		Viewer: &model.Viewer{Person: "alice", AtOwnSignIn: true, Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
 	restrictedOutsider = model.Actor{Kind: "user", ID: "frank",
-		Viewer: &model.Viewer{Person: "frank", Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}}
+		Viewer: &model.Viewer{Person: "frank", AtOwnSignIn: true, Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}}
 	restrictedInsider = model.Actor{Kind: "user", ID: "erin",
-		Viewer: &model.Viewer{Person: "erin", Restricted: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
+		Viewer: &model.Viewer{Person: "erin", AtOwnSignIn: true, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
 )
 
 const (

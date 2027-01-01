@@ -115,7 +115,7 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			writePull(landed, nil)
 			waiting := func() workflowstore.TaskSlot {
 				t.Helper()
-				for _, slot := range heldTaskWorkflow(t, contract, waiter.TaskWorkflowRig).Tasks {
+				for _, slot := range waiter.HeldWorkflow(t, contract).Tasks {
 					if slot.ID == "wait" && !slot.Cancelled {
 						return slot
 					}
@@ -268,12 +268,4 @@ func TestPlanDependencyNotifiesOnlyRetainedLocalWaiter(t *testing.T) {
 		len(notices) != 1 || !strings.Contains(notices[0], issue.Need("target")) || strings.Contains(notices[0], issue.Need("unused")) {
 		t.Fatalf("durable notices = %v, err=%v, want one for the retained dependency on %s", notices, err, issue.Need("target"))
 	}
-}
-
-func heldTaskWorkflow(t *testing.T, contract *testserver.TourContract, rig testserver.TaskWorkflowRig) workflowstore.TaskWorkflow {
-	t.Helper()
-	response := apitest.WantStatus(t, "read the issue's task workflow",
-		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
-	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
-	return *apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).TaskWorkflow
 }

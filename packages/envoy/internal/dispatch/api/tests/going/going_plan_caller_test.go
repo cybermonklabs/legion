@@ -284,6 +284,7 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", "", false},
 		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", "", false},
 		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed", false},
+		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else", false},
 		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", core.GoingRowRefusedWordsForTest, false},
 		{"STATE_STALE", "the issue's state moved", apicode.StateStale, "failed", "the issue's state moved", true},
 	} {
@@ -315,13 +316,14 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []struct {
-		name   string
-		code   apicode.Code
-		reason string
+		name, words string
+		code        apicode.Code
+		reason      string
 	}{
-		{"a refusal that passes by itself", apicode.DocNewerContent, "a newer build wrote an element of the document"},
-		{"a busy issue", apicode.EditQueueFull, "the issue is busy"},
-		{"a fault of the server", apicode.InternalError, core.GoingRowUnwrittenWordsForTest},
+		{"a refusal that passes by itself", "a newer build wrote an element of the document", apicode.DocNewerContent, "a newer build wrote an element of the document"},
+		{"a busy issue", "the issue is busy", apicode.EditQueueFull, "the issue is busy"},
+		{"a fault of the server", "internal server error", apicode.InternalError, core.GoingRowUnwrittenWordsForTest},
+		{"a holder that could not be asked", "whether session s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, core.GoingRowRefusedWordsForTest},
 	} {
 		for _, behind := range []struct {
 			name, state, reason string
@@ -341,7 +343,7 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 				apitest.RequireCommandStatus(t, "approve both closes", w.Review(t, path, w.ReadPlan(t, path),
 					apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
 				before := w.Issues(t)
-				w.AnswerWritesTo(first, refusal.code, refusal.reason)
+				w.AnswerWritesTo(first, refusal.code, refusal.words)
 				for range 2 {
 					w.PlannerCarriesOut(t, lastTryAtOnce)
 					if rows := w.ReadPlan(t, path).Rows; rows[0].State != "approved" || rows[1].State != "approved" {
@@ -405,4 +407,29 @@ func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *test
 	if writes.Load() != 2 {
 		t.Fatalf("the planner sent %d writes, want a refused one and the last", writes.Load())
 	}
+}
+
+// A change that names the issue an earlier change creates is skipped with the plan's own words
+// where that change is done and made none.
+func TestCommandBarSkipsAChangeWhoseEarlierCreateMadeNoIssue(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
+	child := w.NewChild(t, "Put the fare chart at the gangway", parent)
+	path, _ := w.Propose(t, "Create a beacon test, then move the fare chart under it",
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
+			"project": apitest.CommandWitnessProject, "parent": parent, "title": "Test the navigation beacon"}),
+		agentwire.PlanChange{Tool: agentwire.ToolDispatch, Needs: []int{0}, Arguments: apitest.CommandJSON(t, map[string]any{
+			"method": http.MethodPatch, "path": "/api/v2/issues/" + child, "body": map[string]any{"parent": "$0"}})})
+	apitest.RequireCommandStatus(t, "approve both changes", w.Review(t, path, w.ReadPlan(t, path),
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	before := w.Issues(t)
+	apitest.SeedExec(t, w.Db, "end the create with no issue", `update going_plan_rows set state = 'done' where run_id = $1::uuid and row = 0`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+	w.PlannerCarriesOut(t, 0)
+	const want = "required change 0 made no record"
+	if row := w.Reaches(t, path, "done").Plan.Rows[1]; row.State != "skipped" || row.Reason != want {
+		t.Errorf("the change that needs the issue is %s %q, want it skipped with %q", row.State, row.Reason, want)
+	}
+	w.Unchanged(t, before)
 }

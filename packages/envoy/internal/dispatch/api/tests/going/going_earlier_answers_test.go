@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -102,15 +103,52 @@ func TestAnAnswerLeftOutOnceStaysOutForTheWholeConversation(t *testing.T) {
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 	c := w.Converse(t, w.Bob)
+	var decided struct {
+		sync.Mutex
+		bodies []string
+	}
+	deciding := func() *apitest.ScriptedDecisions {
+		decided.Lock()
+		defer decided.Unlock()
+		decided.bodies = nil
+		return &apitest.ScriptedDecisions{Seen: func(body []byte) {
+			decided.Lock()
+			defer decided.Unlock()
+			decided.bodies = append(decided.bodies, string(body))
+		}}
+	}
+	decisionInput := func() (int, string) {
+		decided.Lock()
+		defer decided.Unlock()
+		return len(decided.bodies), strings.Join(decided.bodies, "\n")
+	}
+	notes := func() string {
+		var kept string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(note, E'\n'), '') from going_run_steps where run_id = $1::uuid`, c.Last).Scan(&kept); err != nil {
+			t.Fatal(err)
+		}
+		return kept
+	}
 	c.Ask(t, "harbour code east gate", apitest.HarbourAnswer, &apitest.ScriptedDecisions{})
 	const again = "As I said, it is " + apitest.HarbourCode + "."
-	if input := c.Ask(t, "say that again", again, &apitest.ScriptedDecisions{}); !strings.Contains(input, apitest.HarbourAnswer) {
+	if input := c.Ask(t, "say that again", again, deciding()); !strings.Contains(input, apitest.HarbourAnswer) {
 		t.Fatalf("the second question was not given the first answer:\n%s", input)
 	}
+	if calls, input := decisionInput(); !strings.Contains(input, apitest.HarbourCode) {
+		t.Fatalf("control: while bob may read the project, the second question's %d decision calls were not given the first answer:\n%s", calls, input)
+	}
+	t.Logf("the second question keeps the notes:\n%s", notes())
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	const after = "The winter timetable is on its way."
 	for turn := 3; turn <= 11; turn++ {
-		input := c.Ask(t, "what is FERRY-1 about", after, &apitest.ScriptedDecisions{})
+		input := c.Ask(t, "what is FERRY-1 about", after, deciding())
+		if calls, decisions := decisionInput(); calls == 0 || strings.Contains(decisions, apitest.HarbourCode) {
+			t.Fatalf("question %d made %d decision calls, and they were given what bob lost before question 3: %t\n%s",
+				turn, calls, strings.Contains(decisions, apitest.HarbourCode), decisions)
+		}
+		if kept := notes(); strings.Contains(kept, apitest.HarbourCode) {
+			t.Fatalf("question %d keeps notes that hold what bob lost before question 3:\n%s", turn, kept)
+		}
 		if strings.Contains(input, apitest.HarbourCode) {
 			t.Fatalf("question %d of the conversation was given what bob lost before question 3:\n%s", turn, input)
 		}
@@ -120,7 +158,7 @@ func TestAnAnswerLeftOutOnceStaysOutForTheWholeConversation(t *testing.T) {
 	}
 }
 
-func TestAFollowUpThroughATokenIsGivenOnlyWhatTheTokenReads(t *testing.T) {
+func TestATokenFollowsUpNoRunThatItMayNotRead(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
@@ -129,8 +167,15 @@ func TestAFollowUpThroughATokenIsGivenOnlyWhatTheTokenReads(t *testing.T) {
 	c := w.Converse(t, w.Alice)
 	c.Ask(t, "harbour code east gate", apitest.HarbourAnswer, &apitest.ScriptedDecisions{})
 	c.RequireEarlierAnswer(t, "from alice's browser", true)
-	c.As = w.TokenFor(t, apitest.CommandWitnessProject)
-	c.RequireEarlierAnswer(t, "through a token for "+apitest.CommandWitnessProject+" alone", false)
+	before := apitest.CountRows(t, w.Db, `select count(*) from going_runs`)
+	res := apitest.DispatchRequest(t, w.TokenFor(t, apitest.CommandWitnessProject), http.MethodPost, apitest.CommandBarRuns,
+		apiMoveGoing.GoingRunInputForTest{Words: "and who wrote it", Line: "ask", Continues: c.Last}, "")
+	if res.Code != http.StatusNotFound || !strings.Contains(res.Body.String(), "GOING_RUN_NOT_FOUND") || strings.Contains(res.Body.String(), apitest.HarbourCode) {
+		t.Errorf("a token for %s alone follows up alice's run: %d %s, want 404 GOING_RUN_NOT_FOUND", apitest.CommandWitnessProject, res.Code, res.Body)
+	}
+	if after := apitest.CountRows(t, w.Db, `select count(*) from going_runs`); after != before {
+		t.Errorf("%d runs began for a token that may not read the run it follows", after-before)
+	}
 }
 
 func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
@@ -192,12 +237,12 @@ func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
 	for pattern, want := range map[string]core.GoingReadRowsFieldsForTest{
 		"/api/v2/artifacts/{id}/comments":          {Item: core.SourceDocumentForTest, Kind: core.SourceCommentForTest, Id: "id"},
 		"/api/v2/issues/{key}/asks":                {Kind: core.SourceAskForTest, Replies: core.SourceCommentForTest, Id: "id"},
-		"/api/v2/agents/{session_id}/messages":     {Kind: core.SourceMessageForTest, Id: "id", Unheld: true, Open: true},
-		"/api/v2/agents":                           {Kind: core.SourceSessionForTest, Id: "session_id", Unheld: true, Open: true},
-		"/api/v2/agents/states":                    {Kind: core.SourceSessionForTest, Id: "session_id", Unheld: true, Open: true},
-		"/api/v2/agents/pods":                      {Kind: core.SourceSessionForTest, Id: "session_id", Unheld: true, Open: true},
-		"/api/v2/known-sessions":                   {Kind: core.SourceSessionForTest, Id: "session_id", Unheld: true, Open: true},
-		"/api/v2/me/inbox":                         {Id: "id", Unheld: true, Open: true, Own: true},
+		"/api/v2/agents/{session_id}/messages":     {Kind: core.SourceMessageForTest, Id: "id", Open: true},
+		"/api/v2/agents":                           {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
+		"/api/v2/agents/states":                    {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
+		"/api/v2/agents/pods":                      {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
+		"/api/v2/known-sessions":                   {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
+		"/api/v2/me/inbox":                         {Id: "id", Open: true, Own: true},
 		"/api/v2/me/definitions":                   {Id: "id", Own: true},
 		"/api/v2/members":                          {Id: "email", Open: true},
 		"/api/v2/search-records":                   {Id: "id"},

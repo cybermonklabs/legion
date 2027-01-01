@@ -78,7 +78,7 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 		t.Fatalf("lapsed membership: %v, want SIGNIN_UNAVAILABLE", err)
 	}
 	refusal = nil
-	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
+	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login, Credential: core.PersonCredentialForTest}, grant,
 		going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}, false); !errors.As(err, &refusal) || refusal.Code != apicode.SigninUnavailable {
 		t.Fatalf("review of a run whose person's membership lapsed: %v, want SIGNIN_UNAVAILABLE", err)
 	}

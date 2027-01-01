@@ -165,7 +165,7 @@ func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (s
 	if err != nil {
 		return "", err
 	}
-	_, _ = fmt.Fprintf(log, "schema: the lines one dump-and-load round trip of %s absorbed (-) and added (+):\n", label)
+	_, _ = fmt.Fprintf(log, "schema: one dump and load of %s removed (-) and added (+) these lines. Each database of the comparison gets the same dump and load, so these lines are no failure:\n", label)
 	writeWholeDiff(log, label, own, label+" after the round trip", schema)
 	return schema, nil
 }

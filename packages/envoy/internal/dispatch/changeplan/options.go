@@ -13,6 +13,7 @@ const (
 	unassigned = "unassigned"
 	anyone     = "any"
 	none       = "none"
+	unlisted   = "unlisted"
 	group      = "*"
 )
 
@@ -34,14 +35,27 @@ func encoded(value any) json.RawMessage {
 }
 
 func (p *planner) personOptions(whenNobody string) map[string]string {
-	options := map[string]string{nobody: whenNobody}
-	for _, person := range p.people {
+	options := peopleOptions(p.people, p.everyone, p.request.Person)
+	options[nobody] = whenNobody
+	return options
+}
+
+func peopleOptions(people []Person, everyone bool, writer string) map[string]string {
+	options := map[string]string{}
+	for _, person := range people {
 		options[person.Email] = strings.TrimSpace(person.Name + " " + person.Email)
-		if person.Email == p.request.Person {
+		if person.Email == writer {
 			options[person.Email] += ", the person who wrote `request` (me, myself, I)"
 		}
 	}
+	if !everyone {
+		options[unlisted] = "Somebody that `request` names who is none of these: not every person could be read for the person who wrote `request`."
+	}
 	return options
+}
+
+func unlistedAsk() error {
+	return ask("I cannot read every person for you, and the one that you name is not among those I read. Whom do you mean?")
 }
 
 func priorityOptions() map[string]string {

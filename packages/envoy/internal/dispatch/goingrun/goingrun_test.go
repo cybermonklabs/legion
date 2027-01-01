@@ -16,10 +16,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	_ "github.com/sjawhar/envoy/internal/dispatch/refs" // Register the graph's author-private reads as the server does.
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+func atSignIn(login string) model.Actor {
+	return model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}}
+}
 
 func createTestRun(t *testing.T, pool *store.Pool, login string) Run {
 	t.Helper()
@@ -45,7 +50,7 @@ func createRunIn(ctx context.Context, pool *store.Pool, login, project string, c
 	}
 	defer tx.Rollback(ctx)
 	run, err := Create(ctx, tx, NewRun{
-		ID: uuid.NewString(), Login: login, Words: "Pelicans in spring", Context: hints, Level: "standard", Mode: "ask", Continues: continues,
+		ID: uuid.NewString(), Asker: atSignIn(login), Words: "Pelicans in spring", Context: hints, Level: "standard", Mode: "ask", Continues: continues,
 	}, Grant{Kind: "header", Login: login})
 	if err != nil {
 		return Run{}, err
@@ -80,7 +85,7 @@ func TestFollowUpRequiresTheOwnersLatestEndedRun(t *testing.T) {
 	if _, err := createRun(ctx, pool, "alice", &first.ID); !errors.Is(err, ErrNotEnded) {
 		t.Fatalf("follow a queued run: %v", err)
 	}
-	if err := Stop(ctx, pool, first.ID, "alice", "stopped by its person"); err != nil {
+	if err := Stop(ctx, pool, first.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 		t.Fatal(err)
 	}
 	followUp, err := createRun(ctx, pool, "alice", &first.ID)
@@ -138,6 +143,62 @@ func TestARunWhoseWorkStopsThreeTimesEnds(t *testing.T) {
 	}
 	if state != "failed" || !strings.HasPrefix(reason, "AGENT_KILLED: ") {
 		t.Fatalf("the run is %s, %q; want failed, with the reason that its work stopped", state, reason)
+	}
+}
+
+// TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim: an agent holds two runs whose leases
+// ended, as a step that gave up its lease leaves them, and one whose lease is live. Each time it
+// exits, the live run goes back to the queue with nothing counted against it, and the other two
+// stay for the next claim, which counts each as a stop of its work. So the claim after the third
+// exit ends both AGENT_KILLED and takes the live run, as the server's stop for a deploy does too.
+func TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		crashed bool
+	}{{"the agent exited", true}, {"the server stopped it for a deploy", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, pool := t.Context(), storetest.Open(t).Pool
+			ended := []string{createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID}
+			live := createTestRun(t, pool, "carol").ID
+			for exit := range 3 {
+				instance := fmt.Sprintf("agent-%d", exit)
+				for _, id := range append(slices.Clone(ended), live) {
+					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed == nil || claimed.ID != id {
+						t.Fatalf("claim %d of %s: %+v, %v; want %s", exit+1, instance, claimed, err, id)
+					}
+				}
+				execTest(t, pool, `update going_runs set lease_ends_at = statement_timestamp() - interval '1 second' where id = any($1::uuid[])`, ended)
+				if freed, alone, err := ReleaseInstance(ctx, pool, instance, tc.crashed); err != nil || freed != 3 || alone {
+					t.Fatalf("release %s: %d freed, alone %t, %v; want its 3 runs freed", instance, freed, alone, err)
+				}
+			}
+			for range ended {
+				if claimed, err := Claim(ctx, pool, "agent-last", 0); err != nil || claimed != nil {
+					t.Fatalf("the claim after three exits took %+v, %v; want each run whose lease ended three times ended", claimed, err)
+				}
+			}
+			if claimed, err := Claim(ctx, pool, "agent-last", 0); err != nil || claimed == nil || claimed.ID != live {
+				t.Fatalf("the claim after the ended runs took %+v, %v; want the run whose lease was live at each exit", claimed, err)
+			}
+			for _, id := range ended {
+				var state, reason string
+				if err := pool.QueryRow(ctx, `select state, coalesce(stop_reason, '') from going_runs where id = $1`, id).Scan(&state, &reason); err != nil {
+					t.Fatal(err)
+				}
+				if state != "failed" || reason != killedUnended {
+					t.Errorf("run %s is %s, %q; want failed, %q", id, state, reason, killedUnended)
+				}
+			}
+			var kills int
+			if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, live).Scan(&kills); err != nil {
+				t.Fatal(err)
+			}
+			if kills != 0 {
+				t.Errorf("the run whose lease was live at each of three exits counts %d stops of its work, want none", kills)
+			}
+		})
 	}
 }
 
@@ -235,7 +296,7 @@ func TestOnlyTheLiveLeaseCanWriteARun(t *testing.T) {
 	if err := Finish(ctx, pool, run.ID, live.LeaseToken, End{State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	state, frames, err := Frames(ctx, pool, run.ID, "alice", 1)
+	state, frames, _, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 	if err != nil || state != "done" || len(frames) != 1 || frames[0].Name != "end" || frames[0].Sequence != 2 {
 		t.Fatalf("state and frames after step: %q %+v %v", state, frames, err)
 	}
@@ -249,7 +310,7 @@ func TestRunRetainsFirstStepAndFirstTextTimes(t *testing.T) {
 	claimed := claimTestRun(t, pool, "worker", run.ID)
 	read := func() Run {
 		t.Helper()
-		result, err := Read(ctx, pool, run.ID, "alice")
+		result, err := Read(ctx, pool, run.ID, atSignIn("alice"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -315,7 +376,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				if err := Finish(failCommit, pool, run.ID, claimed.LeaseToken, End{State: "done"}); !errors.Is(err, refused) {
 					t.Fatalf("injected terminal commit failure: %v", err)
 				}
-				state, frames, err := Frames(ctx, pool, run.ID, "alice", 1)
+				state, frames, _, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 				if err != nil || state != "working" || len(frames) != 0 || records.Len() != 0 {
 					t.Fatalf("failed commit escaped: state=%q frames=%+v err=%v records=%s", state, frames, err, &records)
 				}
@@ -326,7 +387,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 					t.Fatalf("repeated finish: %v", err)
 				}
 			case "stop":
-				if err := Stop(ctx, pool, run.ID, "alice", "stopped by its person"); err != nil {
+				if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 					t.Fatal(err)
 				}
 			case "recover":
@@ -340,13 +401,13 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				if err := Recover(ctx, pool); err != nil {
 					t.Fatal(err)
 				}
-				_, frames, err := Frames(ctx, pool, run.ID, "alice", 1)
+				_, frames, _, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 				var end struct{ Offers []string }
 				if err != nil || len(frames) != 1 || json.Unmarshal(frames[0].Data, &end) != nil || !slices.Equal(end.Offers, []string{"continue"}) {
 					t.Fatalf("recovery did not offer continue: %+v %v", frames, err)
 				}
 			}
-			if err := Stop(ctx, pool, run.ID, "alice", "repeat stop"); err != nil {
+			if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "repeat stop"); err != nil {
 				t.Fatal(err)
 			}
 			lines := strings.Split(strings.TrimSpace(records.String()), "\n")
@@ -362,7 +423,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 			if strings.Contains(records.String(), "Pelicans in spring") || strings.Contains(records.String(), "private answer") {
 				t.Errorf("terminal record contains private run text: %s", &records)
 			}
-			ended, err := Read(ctx, pool, run.ID, "alice")
+			ended, err := Read(ctx, pool, run.ID, atSignIn("alice"))
 			if err != nil || ended.State != wantOutcome || ended.FinishedAt == nil {
 				t.Fatalf("read the committed terminal run: %+v %v", ended, err)
 			}
@@ -411,14 +472,14 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 		if tc.reversal != "" {
 			execTest(t, pool, `update going_plan_landings set reversal = $2::jsonb where run_id = $1`, run.ID, tc.reversal)
 		}
-		if err := Stop(t.Context(), pool, run.ID, login, "ended"); err != nil {
+		if err := Stop(t.Context(), pool, run.ID, atSignIn(login), "ended"); err != nil {
 			t.Fatal(err)
 		}
 		next, err := createRun(t.Context(), pool, login, &run.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		turns, err := EarlierTurns(t.Context(), pool, next.ID, login, 8)
+		turns, err := EarlierTurns(t.Context(), pool, next.ID, atSignIn(login), 8)
 		if err != nil || len(turns) != 1 || turns[0].Changed != tc.changed || turns[0].Dropped != tc.dropped {
 			t.Errorf("%s: earlier turns = %+v, %v; want changed %t and dropped %t", tc.name, turns, err, tc.changed, tc.dropped)
 		}
@@ -557,14 +618,14 @@ func TestAnEarlierTurnHoldsEveryReplyOfItsRun(t *testing.T) {
 	execTest(t, pool, `insert into going_run_events (run_id, sequence, name, data) values
 		($1, 1, 'reply', jsonb_build_object('text', 'The first answer.')),
 		($1, 2, 'reply', jsonb_build_object('text', 'The question back.'))`, run.ID)
-	if err := Stop(t.Context(), pool, run.ID, login, "ended"); err != nil {
+	if err := Stop(t.Context(), pool, run.ID, atSignIn(login), "ended"); err != nil {
 		t.Fatal(err)
 	}
 	next, err := createRun(t.Context(), pool, login, &run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	turns, err := EarlierTurns(t.Context(), pool, next.ID, login, 8)
+	turns, err := EarlierTurns(t.Context(), pool, next.ID, atSignIn(login), 8)
 	if err != nil || len(turns) != 1 {
 		t.Fatalf("earlier turns = %+v, %v; want one", turns, err)
 	}

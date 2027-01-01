@@ -3,7 +3,6 @@ package delivery
 import (
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -122,30 +121,38 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 	return parseMergeBotDayQuery(w, r, core.V2Query[mergeBotDayQuery](r))
 }
 
-func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
-	owner, name, err := core.ParseSourceRepo(query.Repo)
+func parseReportRepo(w http.ResponseWriter, r *http.Request, raw string) (repo string, ok bool) {
+	owner, name, err := core.ParseSourceRepo(raw)
 	if err != nil {
-		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
+		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, raw))
+		return "", false
+	}
+	return owner + "/" + name, true
+}
+
+func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
+	repo, ok = parseReportRepo(w, r, query.Repo)
+	if !ok {
 		return "", time.Time{}, false
 	}
-	day, err = time.Parse(time.DateOnly, query.Day)
+	day, err := time.Parse(time.DateOnly, query.Day)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
 		return "", time.Time{}, false
 	}
-	return owner + "/" + name, day, true
+	return repo, day, true
 }
 
-func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
+func mergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {
-		members = append(members, mergeBotMemberV2Of(member, viewer))
+		members = append(members, mergeBotMemberV2Of(member, sight))
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
-		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Rank, viewer),
+		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Number, left.Rank, sight),
 			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact, OwnReadiness: left.OwnReadiness}
-		if mergeBotSees(viewer, left.Rank) {
+		if !sight.hidden[left.Number] {
 			answer.Check = left.Check
 		}
 		leftOut = append(leftOut, answer)
@@ -160,18 +167,18 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 	}
 }
 
-func mergeBotMemberV2Of(member mergebot.Member, viewer model.Viewer) mergeBotMemberV2 {
-	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: mergeBotRankV2Of(member.Rank, viewer)}
+func mergeBotMemberV2Of(member mergebot.Member, sight mergeBotSight) mergeBotMemberV2 {
+	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: mergeBotRankV2Of(member.Number, member.Rank, sight)}
 }
 
-func mergeBotRankV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) mergeBotRankV2 {
-	if !mergeBotSees(viewer, rank) {
+func mergeBotRankV2Of(number int, rank mergewindow.DeliveryRank, sight mergeBotSight) mergeBotRankV2 {
+	if sight.hidden[number] {
 		return mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
 	}
 	return mergeBotRankV2{
 		Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
 		Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
-		Ranked: mergeBotRankedV2Of(rank, viewer),
+		Ranked: mergeBotRankedV2Of(rank, sight.viewer),
 	}
 }
 
@@ -184,11 +191,4 @@ func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mer
 		return mergeBotRankBaseV2{Issue: b.Issue, Project: b.Project, Board: b.Board, CreatedAt: b.CreatedAt.UTC()}
 	}
 	return &mergeBotRankedV2{Own: base(own), Effective: base(effective)}
-}
-
-func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
-	if rank.IssueKey == "" && rank.Project == "" {
-		return true
-	}
-	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
 }

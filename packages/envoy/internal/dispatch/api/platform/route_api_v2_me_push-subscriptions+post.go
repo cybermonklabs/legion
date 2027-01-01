@@ -13,7 +13,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/me/push-subscriptions", Caller: core.CallerRule{Kind: core.CallerBrowserSignInForAPI},
+		Method: http.MethodPost, Pattern: "/me/push-subscriptions", Caller: core.CallerRule{Kind: core.CallerBrowserSignInForAPI}, Versions: core.OnlyV2ForAPI,
 		Going: goingapi.Declared{LeftOut: "a push subscription belongs to the browser that made it"},
 		Sight: core.SightOwnForAPI,
 		Description: "Turn on push for this browser's endpoint. The request's Origin names the address where the browser subscribed. " +
@@ -33,6 +33,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.PushDeviceLabelTooLong, Code: apicode.InvalidBody},
 			{Condition: apicode.PushBodyInput, Code: apicode.InvalidBody},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

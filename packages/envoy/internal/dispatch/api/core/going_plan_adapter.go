@@ -25,25 +25,36 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the plan of a command run")
 	body, err := a.storePlan(ctx, request)
 	if err != nil {
-		var refused *apirefusal.AgentRefusal
-		var invalid goingplan.Refusal
-		switch {
-		case errors.As(err, &refused):
-			return agentwire.CallAnswer{}, refused
-		case errors.As(err, &invalid):
-			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallRefused, "%v", err)
-		default:
-			return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-		}
+		return agentwire.CallAnswer{}, a.planCallRefusal(request.Run, err)
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
+func (a *AgentListener) planCallRefusal(run string, err error) *apirefusal.AgentRefusal {
+	if refused, ok := errors.AsType[*apirefusal.AgentRefusal](err); ok {
+		return refused
+	}
+	words, failed := a.planWords(run, err)
+	if failed != nil {
+		return failed
+	}
+	return GoingAgentRefusal(apicode.AgentCallRefused, "%s", words)
+}
+
+// planWords is err's text where a plan wrote the whole of it, else the worker error in its place.
+func (a *AgentListener) planWords(run string, err error) (string, *apirefusal.AgentRefusal) {
+	if words, own := goingplan.RefusalText(err); own {
+		return words, nil
+	}
+	return "", a.S.GoingWorkerError(agentwire.CallCall, run, err)
+}
+
 func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallRequest) ([]byte, error) {
 	var (
-		body []byte
-		plan *goingplan.Plan
-		held bool
+		body  []byte
+		plan  *goingplan.Plan
+		held  bool
+		asker model.Actor
 	)
 	err := goingrun.WithLeasedPlan(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		if err := store.AllowIdle(ctx, tx, GoingCallTime); err != nil {
@@ -53,8 +64,9 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if refused != nil {
 			return 0, refused
 		}
+		asker = caller.Actor
 		login := model.CanonicalLogin(caller.Actor.ID)
-		run, err := goingrun.Read(ctx, tx, request.Run, login)
+		run, err := goingrun.ReadLeased(ctx, tx, request.Run, login)
 		if err != nil {
 			return 0, err
 		}
@@ -83,7 +95,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 				return 0, err
 			}
 		}
-		carry, err := goingCarryOf(ctx, tx, run.Continues, run.Words, login)
+		carry, err := goingCarryOf(ctx, tx, run.Continues, run.Words, caller.Actor)
 		if err != nil {
 			return 0, err
 		}
@@ -128,7 +140,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 	if held {
 		return body, nil
 	}
-	reviewed, err := a.autoReview(ctx, request, plan)
+	reviewed, err := a.autoReview(ctx, request, asker, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +192,7 @@ var goingRowParts = map[string]string{
 	"rows.row": goingPartShape, "rows.tool": goingPartShape, "rows.class": goingPartShape, "rows.state": goingPartShape,
 	"rows.needs": goingPartShape, "rows.created": goingPartShape, "rows.item": goingPartShape, "rows.issue": goingPartShape,
 	"rows.fields": goingPartShape, "rows.undoable": goingPartShape, "rows.editable": goingPartShape, "rows.also": goingPartShape,
-	"rows.unchanged":      goingPartShape,
+	"rows.unchanged": goingPartShape, "rows.leaves": goingPartShape, "rows.delivered.outcome": goingPartShape, "rows.delivered.count": goingPartShape, "rows.retry": goingPartShape, "rows.outcome_unknown": goingPartShape, "rows.changed_since_approval": goingPartShape,
 	"rows.review.outcome": goingPartShape, "rows.review.reason": goingPartShape, "rows.review.needs_row": goingPartShape,
 	"rows.claim.kind": goingPartShape, "rows.claim.id": goingPartShape,
 	"rows.values.in": goingPartShape, "rows.values.name": goingPartShape, "rows.values.label": goingPartShape, "rows.values.type": goingPartShape,

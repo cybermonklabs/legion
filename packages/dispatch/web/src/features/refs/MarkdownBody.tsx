@@ -1,6 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useContext, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
@@ -8,7 +15,7 @@ import { useNamedScrollers } from "../../components/scroll-box-names";
 import { AgoWords } from "./dispatch-time";
 import { ItemChip } from "./ItemChip";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
-import { paintInlineMarkdown } from "./paint-inline-markdown";
+import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -18,12 +25,13 @@ import { RecordIssue } from "./role-holders";
 import { buildDispatchReference, buildReferencePath } from "./routes";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
-import type { TextSource } from "./text-references";
+import { isSessionMessage, type TextSource } from "./text-references";
 import { TIME_AGO_ATTRIBUTE, TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
   ATTACH_BATCH,
   type BeforeMarkdownAttach,
+  MarkdownPortals,
   type PaintMarkdown,
   type TransformReferenceAnchors,
   useRenderedMarkdown,
@@ -279,6 +287,7 @@ type MarkdownBodyProps = {
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
   keepsPlace?: boolean;
+  localizeAgentTimestamps?: boolean;
   markdown: string;
   namesScrollers?: boolean;
   pictures?: "framed";
@@ -297,9 +306,9 @@ type MarkdownBodyProps = {
   | {
       variant: "editor";
       editor: {
+        Boxes: ComponentType<{ children: ReactNode }>;
         className: string;
         paint: PaintMarkdown;
-        wrap: (body: ReactNode) => ReactNode;
       };
     }
   | { variant?: "block" | "inline"; editor?: never }
@@ -316,6 +325,7 @@ function PaintedBody({
   knownIssueKeys,
   elementTiming,
   keepsPlace,
+  localizeAgentTimestamps = false,
   markdown,
   namesScrollers = true,
   pictures,
@@ -396,14 +406,17 @@ function PaintedBody({
     setChipAnchors(chips.length === 0 ? NO_CHIPS : chips);
     return chips.length === 0 ? anchors : others;
   }, []);
+  const localizeTimestamps = !asEditor && (localizeAgentTimestamps || isSessionMessage(source));
+  const inlinePaint = localizeTimestamps ? paintAgentInlineMarkdown : paintInlineMarkdown;
   const { drawnReferences, isFallback, isPending, isSource, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInlineMarkdown : (editor?.paint ?? paintBlock),
+    inline ? inlinePaint : (editor?.paint ?? paintBlock),
     {
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
+      localizeAgentTimestamps: !inline && localizeTimestamps,
       pictures: inline ? "inline" : (pictures ?? "block"),
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,
@@ -429,7 +442,11 @@ function PaintedBody({
       ]
     : null;
   useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
-  const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
+  const links = (
+    <RecordIssue.Provider value={source?.issue}>
+      <MarkdownPortals {...portals} />
+    </RecordIssue.Provider>
+  );
 
   if (inline) {
     return (
@@ -461,7 +478,7 @@ function PaintedBody({
     </div>
   );
   if (editor !== undefined) {
-    return editor.wrap(block);
+    return <editor.Boxes>{block}</editor.Boxes>;
   }
   return (
     <>

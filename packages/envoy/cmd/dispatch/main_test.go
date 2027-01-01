@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -753,6 +755,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 			t.Fatalf("load envoy config: %v", err)
 		}
 		serverURL := envoyConfig.Dispatch.ServerURL
+		giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
 		verifier, err := brokerTokenVerifier(boot, storetest.Open(t), serverURL)
 		if err != nil {
 			t.Fatalf("build the broker token verifier: %v", err)
@@ -1186,7 +1189,7 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	database := storetest.Open(t)
 	succeededAt := time.Date(2026, 11, 18, 3, 4, 5, 678901000, time.FixedZone("UTC+2", 2*60*60))
 	failedAt := succeededAt.Add(90 * time.Second)
-	cause := "GET https://api.github.com/repos/acme/deploy/installation: status 503: unavailable"
+	cause := githubreads.Failure{Kind: githubreads.NoAnswer}.Public()
 	recorded := loadedGitHubReadCopy(t, []githubreads.Recorded{
 		{Read: githubreads.ArchitectureImport, At: succeededAt, Succeeded: true},
 		{Read: githubreads.DeliveryReconcile, At: failedAt, Cause: cause},
@@ -1235,6 +1238,26 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		"delivery_reconcile":  entry("unknown", nil, nil),
 		"ci_reconcile":        entry("off", nil, nil),
 	})
+}
+
+// TestHealthzNamesNothingOfAPrivateProjectWhereAGitHubReadFailed: each read's stored cause holds words that
+// name an issue, as a server of an earlier release stores them. Anyone may read /healthz, so it answers
+// that the read failed, and when, and none of those words.
+func TestHealthzNamesNothingOfAPrivateProjectWhereAGitHubReadFailed(t *testing.T) {
+	t.Parallel()
+	failedAt := time.Date(2026, 12, 7, 3, 4, 5, 0, time.UTC)
+	var rows []githubreads.Recorded
+	runs, want := map[githubreads.Read]bool{}, map[string]map[string]any{}
+	for _, read := range githubreadstest.Reads() {
+		rows = append(rows, githubreads.Recorded{Read: read, At: failedAt, Cause: "read the Legion state of VAULT-1: status 503"})
+		runs[read] = true
+		want[string(read)] = map[string]any{"state": "failed", "at": failedAt.Format(time.RFC3339Nano), "cause": "The read failed."}
+	}
+	_, health := probeGitHubReads(t, storetest.Open(t), &gitHubReads{recordCopy: loadedGitHubReadCopy(t, rows), runs: runs})
+	if strings.Contains(string(health.GitHub), "VAULT") {
+		t.Errorf("healthz names VAULT's issue: %s", health.GitHub)
+	}
+	requireGitHubReads(t, "with the words of an earlier release stored", health.GitHub, want)
 }
 
 func loadedGitHubReadCopy(t *testing.T, rows []githubreads.Recorded) *githubreads.Copy {
@@ -1415,7 +1438,8 @@ func TestHealthzBoundsColdOutages(t *testing.T) {
 			if err != nil {
 				t.Fatal("the test database URL does not parse")
 			}
-			var stopped atomic.Bool
+			var stopped outage
+			t.Cleanup(func() { stopped.Store(false) })
 			stalled := make(chan struct{}, 1)
 			upstream := dsn.Host
 			dsn.Host = listenPostgresProxy(t, func(client net.Conn) {
@@ -1481,7 +1505,7 @@ func TestHealthzBoundsColdOutages(t *testing.T) {
 	}
 }
 
-func blackholePostgres(t *testing.T, upstream string, blackholed *atomic.Bool) string {
+func blackholePostgres(t *testing.T, upstream string, blackholed *outage) string {
 	t.Helper()
 	return listenPostgresProxy(t, func(client net.Conn) {
 		proxyPostgresConnection(client, upstream, blackholed)
@@ -1517,20 +1541,24 @@ func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration, delayE
 	t.Helper()
 	dials := new(slowPostgresDials)
 	address := listenPostgresProxy(t, func(client net.Conn) {
-		slowPostgresConnection(client, upstream, dialDelay, delayEveryDial, dials)
+		slowPostgresConnection(t.Context(), client, upstream, dialDelay, delayEveryDial, dials)
 	})
 	return address, dials
 }
 
 const maxPostgresFirstMessage = 4 + 10_000
 
-func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
+func slowPostgresConnection(ctx context.Context, client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
 	defer client.Close()
 	first := readPostgresFirstMessage(client)
 	switch action := slowPostgresFirstMessage(first); action {
 	case postgresForward, postgresDelay:
 		if delayEveryDial || action == postgresDelay {
-			testwait.Pause(dialDelay)
+			select {
+			case <-time.After(dialDelay):
+			case <-ctx.Done():
+				return
+			}
 			dials.delayed.Add(1)
 		} else {
 			dials.undelayed.Add(1)
@@ -1597,7 +1625,7 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 	}
 	switch startup := startup.(type) {
 	case *pgproto3.StartupMessage:
-		if startup.Parameters["application_name"] == "dispatch-health" {
+		if strings.HasPrefix(startup.Parameters["application_name"], "dispatch-health") {
 			return postgresDelay
 		}
 		return postgresForward
@@ -1610,49 +1638,63 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 	}
 }
 
-func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool) {
+type outage struct {
+	mu   sync.Mutex
+	over chan struct{}
+}
+
+func (o *outage) Store(on bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	switch {
+	case on && o.over == nil:
+		o.over = make(chan struct{})
+	case !on && o.over != nil:
+		close(o.over)
+		o.over = nil
+	}
+}
+
+func (o *outage) Load() bool { return o.ending() != nil }
+
+func (o *outage) ending() <-chan struct{} {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.over
+}
+
+func (o *outage) await() {
+	for over := o.ending(); over != nil; over = o.ending() {
+		<-over
+	}
+}
+
+func proxyPostgresConnection(client net.Conn, upstream string, blackholed *outage) {
 	defer client.Close()
-	holdWhileBlackholed(blackholed)
+	blackholed.await()
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
 	}
 	defer server.Close()
 	done := make(chan struct{}, 2)
-	go pumpUntilBlackholed(server, client, blackholed, done)
-	go pumpUntilBlackholed(client, server, blackholed, done)
+	go pumpOutsideAnOutage(server, client, blackholed, done)
+	go pumpOutsideAnOutage(client, server, blackholed, done)
 	<-done
 }
 
-func holdWhileBlackholed(blackholed *atomic.Bool) {
-	for blackholed.Load() {
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<- struct{}) {
+func pumpOutsideAnOutage(dst, src net.Conn, blackholed *outage, done chan<- struct{}) {
 	defer func() { done <- struct{}{} }()
 	buffer := make([]byte, 32*1024)
 	for {
-		if blackholed.Load() {
-			time.Sleep(20 * time.Millisecond)
-			continue
-		}
-		if err := src.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
-			return
-		}
 		read, err := src.Read(buffer)
+		blackholed.await()
 		if read > 0 {
-			holdWhileBlackholed(blackholed)
 			if _, err := dst.Write(buffer[:read]); err != nil {
 				return
 			}
 		}
 		if err != nil {
-			var timeout net.Error
-			if errors.As(err, &timeout) && timeout.Timeout() {
-				continue
-			}
 			return
 		}
 	}
@@ -1720,14 +1762,10 @@ func TestMain(m *testing.M) {
 		serveIAPFixture()
 		os.Exit(0)
 	}
-	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
-	if set && lazyTemplates != "1" && lazyTemplates != "filled" {
-		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+	lazyTemplates, lazy := os.LookupEnv(lazyTemplatesEnv)
+	if lazy && lazyTemplates != "1" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
-	}
-	eager, filled := !set, []storetest.Filled{restoreTemplate}
-	if lazyTemplates == "filled" {
-		eager, filled = true, nil
 	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
@@ -1735,6 +1773,10 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	var filled []storetest.Filled
+	if !lazy {
+		filled = selectedTemplates()
+	}
 	storetest.LetStoresSitIdle()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
@@ -1742,7 +1784,7 @@ func TestMain(m *testing.M) {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return testwait.Run(m)
-			}, eager, filled...)
+			}, !lazy, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
@@ -2648,9 +2690,9 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 	t.Helper()
 	var writes keywordFillWrites
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from duty_holds where name = 'search-text-versions-fill'),
+		select (select count(*) from duty_holds where name = $1),
 		       (select count(*) from search_text_versions),
-		       (select count(*) from search_text_versions_fill)`).Scan(&writes.holds, &writes.rows, &writes.cursors); err != nil {
+		       (select count(*) from search_text_versions_fill)`, textversions.HoldName).Scan(&writes.holds, &writes.rows, &writes.cursors); err != nil {
 		t.Fatalf("read the hold, the rows and the cursor row of the keyword fill: %v", err)
 	}
 	return writes
@@ -2725,20 +2767,22 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		writeKeywordFillComments(t, database, 50)
-		const standbyRetry = 500 * time.Millisecond
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
-			"DISPATCH_SEARCH_FILL":                    "off",
-			"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": standbyRetry.String(),
+			"DISPATCH_SEARCH_FILL": "off", "DISPATCH_PPROF_PORT": "0",
 		}})
 		process.waitHealthy(t)
 		awaitRegistryAdmission(t, database, process)
+		process.awaitLoggedLine(t, keywordFillDeferredLine)
+		if filling := process.goroutinesIn(t, functionName(textversions.Run)); len(filling) != 0 {
+			t.Errorf("with DISPATCH_SEARCH_FILL=off the process runs the keyword fill:\n%s", strings.Join(filling, "\n\n"))
+		}
+		if started := process.startedJobs(t); slices.Contains(started, jobs[jobKeywordFill].name) {
+			t.Errorf("with DISPATCH_SEARCH_FILL=off the process started the keyword fill: %q", started)
+		}
 		writeKeywordFillComments(t, database, 50)
-		testwait.Span(t, 3*standbyRetry, "No test state can show that the fill never started. "+
-			"The child process is outside synctest. The off path writes nothing after its deferral "+
-			"line that a later action could read. A fill that starts anyway tries for the hold "+
-			"immediately and retries within one standby interval.")
-		requireNoKeywordFillWrite(t, database, "at the end of the watch")
-		process.awaitLinesQueuedSoFar(t)
+		process.Terminate(t)
+		process.WaitExit(t, "SIGTERM")
+		requireNoKeywordFillWrite(t, database, "after the process with the fill off exited")
 		if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 {
 			t.Fatalf("the process logged the deferral %d times; want once:\n%s", len(lines), process.Output.String())
 		}
@@ -2756,9 +2800,15 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		before := writeKeywordFillComments(t, database, 50)
-		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "on"}})
+		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "on", "DISPATCH_PPROF_PORT": "0"}})
 		process.waitHealthy(t)
 		process.awaitLoggedLine(t, keywordFillTookLine)
+		if filling := process.goroutinesIn(t, functionName(textversions.Run)); len(filling) == 0 {
+			t.Error("the goroutines of a process that fills name no keyword fill, so the read of the process with the fill off shows nothing")
+		}
+		if started := process.startedJobs(t); !slices.Contains(started, jobs[jobKeywordFill].name) {
+			t.Errorf("the jobs of a process that fills name no keyword fill, so the list of the process with the fill off shows nothing: %q", started)
+		}
 		after := writeKeywordFillComments(t, database, 50)
 		textversionstest.AwaitRowsUntil(t, database, append(before, after...), nil)
 		if writes := readKeywordFillWrites(t, database); writes.holds == 0 || writes.rows == 0 || writes.cursors == 0 {
@@ -2840,16 +2890,25 @@ var quickSearchFillEnv = map[string]string{
 func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	lockKeywordFillCursorTable(t, database)
+	reads := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		for name := range config.ConnConfig.RuntimeParams {
+			if strings.EqualFold(name, "application_name") {
+				delete(config.ConnConfig.RuntimeParams, name)
+			}
+		}
+		config.ConnConfig.RuntimeParams["application_name"] = keywordFillReadsApplication
+	})
+	holder := lockKeywordFillCursorTable(t, database)
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE ` + pgerrcode.LockNotAvailable + `)`
 
-	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), reads.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", pgerrcode.LockNotAvailable, "lock timeout", quickSearchFill)
-	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
+	requireTheServerEndsTheRead(t, benchtime.EveryRun, reads, "search_text_versions_fill", pgerrcode.LockNotAvailable, "lock timeout", quickSearchFill)
+	requireNoKeywordFillCursorLockWait(t, holder, "after the reads returned", keywordFillReadsApplication)
 
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
+	databaseURL := databaseURLOf(t, database)
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: namedApplication(quickSearchFillEnv, keywordFillBootApplication)})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
 	want := keywordFillDeferredLine.with("search_text_versions_rows", "none", "search_text_versions_fill_rows", "unknown",
@@ -2858,7 +2917,7 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
 		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}
-	requireNoKeywordFillCursorLockWait(t, database, "after the booted process logged the deferral")
+	requireNoKeywordFillCursorLockWait(t, holder, "after the booted process logged the deferral", keywordFillReadsApplication, keywordFillBootApplication)
 }
 
 func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) {
@@ -2882,6 +2941,24 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	}
 }
 
+func TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds(t *testing.T) {
+	t.Parallel()
+	keywordFillTableReadsAtADeploymentsBounds(t, benchtime.EveryRun)
+}
+
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock times the boot's read of the
+// keyword fill's cursor table at a deployment's bounds, once with the table locked and once with a
+// read that runs on, against the client's deadline on the machine's clock. It needs no seeded
+// database, only a Postgres server in DISPATCH_TEST_DATABASE_URL, and its gate is
+// DISPATCH_BENCH_TIMING: it skips without it.
+// TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds makes the same reads at the same
+// bounds in each CI run of dispatch_test, with the client's deadline on a frozen clock. dispatch_test
+// leaves this test out with -test.skip, and dispatch_measurements, which is no test target, runs it
+// from Bazel in the shell's environment (go_test_by_hand):
+//
+//	DISPATCH_TEST_DATABASE_URL=<postgres server> DISPATCH_BENCH_TIMING=1 \
+//	  bazel run //packages/envoy/cmd/dispatch:dispatch_measurements
+//
 //nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
 func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
@@ -2892,7 +2969,7 @@ func keywordFillTableReadsAtADeploymentsBounds(t *testing.T, lane benchtime.Lane
 		name, code, timeout string
 		prepare             func(t *testing.T, database *store.Store)
 	}{
-		{"a locked cursor table", pgerrcode.LockNotAvailable, "lock timeout", lockKeywordFillCursorTable},
+		{"a locked cursor table", pgerrcode.LockNotAvailable, "lock timeout", func(t *testing.T, database *store.Store) { lockKeywordFillCursorTable(t, database) }},
 		{"a cursor table read that runs on", pgerrcode.QueryCanceled, "statement timeout", slowKeywordFillCursorTable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -2903,7 +2980,7 @@ func keywordFillTableReadsAtADeploymentsBounds(t *testing.T, lane benchtime.Lane
 	}
 }
 
-func lockKeywordFillCursorTable(t *testing.T, database *store.Store) {
+func lockKeywordFillCursorTable(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -2914,6 +2991,7 @@ func lockKeywordFillCursorTable(t *testing.T, database *store.Store) {
 	if _, err := holder.Exec(ctx, `lock table public.search_text_versions_fill in access exclusive mode`); err != nil {
 		t.Fatalf("lock search_text_versions_fill: %v", err)
 	}
+	return holder
 }
 
 func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
@@ -2931,12 +3009,13 @@ func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
 func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
 	t.Helper()
 	traced := &readBounds{read: "select exists(select 1 from public." + table + ")", setting: strings.ReplaceAll(timeout, " ", "_")}
-	var deadline bootClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	var base bootClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	var started time.Time
 	if lane == benchtime.OnTheClock {
-		deadline = clock.Real()
+		base = clock.Real()
 		started = time.Now()
 	}
+	deadline := &armedDeadlines{bootClock: base}
 	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, deadline, table, bounds)
 	var took time.Duration
 	if lane == benchtime.OnTheClock {
@@ -2951,6 +3030,9 @@ func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *st
 		t.Errorf("the read of %s ran under %s = %q; want a bound above 0 and shorter than the client's deadline, %v, so that the server ends the read first",
 			table, traced.setting, traced.value, bounds.client)
 	}
+	if len(deadline.armed) != 1 || deadline.armed[0] != bounds.client {
+		t.Errorf("the read of %s armed the client's deadlines %v; want one, %v", table, deadline.armed, bounds.client)
+	}
 	state := store.ReadSQLState(err)
 	if !state.Is(code) || !strings.Contains(state.PgError().Message, "due to "+timeout) {
 		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
@@ -2961,6 +3043,16 @@ func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *st
 			t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), bounds.client)
 		}
 	}
+}
+
+type armedDeadlines struct {
+	bootClock
+	armed []time.Duration
+}
+
+func (c *armedDeadlines) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.armed = append(c.armed, d)
+	return c.bootClock.WithTimeout(ctx, d)
 }
 
 type readBounds struct {
@@ -2984,18 +3076,21 @@ func (b *readBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 
 func (b *readBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func requireNoKeywordFillCursorLockWait(t *testing.T, database *store.Store, when string) {
+const (
+	keywordFillReadsApplication = "dispatch-test-keyword-fill-reads"
+	keywordFillBootApplication  = "dispatch-keyword-fill-boot"
+)
+
+func requireNoKeywordFillCursorLockWait(t *testing.T, holder pgx.Tx, when string, applications ...string) {
 	t.Helper()
-	var waiting int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from pg_locks
-		 where database = (select oid from pg_database where datname = current_database())
-		   and relation = 'public.search_text_versions_fill'::regclass
-		   and not granted`).Scan(&waiting); err != nil {
-		t.Fatalf("read the lock waits on search_text_versions_fill: %v", err)
-	}
-	if waiting != 0 {
-		t.Fatalf("%s, %d backends still wait for a lock on search_text_versions_fill; want none", when, waiting)
+	for _, application := range applications {
+		waiting, err := storetest.LockWaitersFrom(context.Background(), holder, application)
+		if err != nil {
+			t.Fatalf("read the sessions of %s still waiting on the lock on search_text_versions_fill: %v", application, err)
+		}
+		if waiting != 0 {
+			t.Fatalf("%s, %d backends of %s still wait for the lock on search_text_versions_fill; want none", when, waiting, application)
+		}
 	}
 }
 

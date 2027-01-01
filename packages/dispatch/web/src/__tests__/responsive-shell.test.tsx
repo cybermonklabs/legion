@@ -14,6 +14,7 @@ import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { tabComesBackTo } from "./held-press";
+import { answerMyInbox } from "./network";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -99,12 +100,12 @@ const issue: IssueDetails = {
 
 const originalApi = {
   getInbox: api.getInbox,
-  getAsksWaitingCount: api.getAsksWaitingCount,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
+  getMyInbox: api.getMyInbox,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
   listAgentStates: api.listAgentStates,
@@ -185,7 +186,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
-  api.getAsksWaitingCount = async () => ({ count: waiting });
+  api.getMyInbox = (query) => answerMyInbox(query, waiting);
   api.listProjects = async () => [
     {
       created_at: "2026-09-10T00:00:00Z",
@@ -255,8 +256,7 @@ test("the outline issue page on a phone holds no Search control in its header", 
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
   try {
-    const details = await screen.findByTestId("issue-details-control");
-    const row = details.parentElement;
+    const row = (await screen.findByTestId("issue-header")).querySelector("[data-identity-block]");
     expect(row?.querySelector('[aria-label="Open navigation"]')).not.toBeNull();
     expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
   } finally {
@@ -273,8 +273,7 @@ test("the issue page beside the rail starts its header row with the project, not
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
   try {
-    const details = await screen.findByTestId("issue-details-control");
-    const row = details.parentElement;
+    const row = (await screen.findByTestId("issue-header")).querySelector("[data-identity-block]");
     expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
     expect(row?.querySelector('[aria-label="Open navigation"]')).toBeNull();
     expect(row?.firstElementChild?.textContent?.startsWith("CORE")).toBe(true);
@@ -619,6 +618,20 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
   ).toBeTruthy();
 });
 
+function stubOutlineReads(): { mockRestore(): void }[] {
+  return [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: issue.key,
+      legion_registry: "ok",
+      people: [],
+    }),
+  ];
+}
+
 function openMenuBeforeInbox(): { bar: () => HTMLElement | null; read: () => Promise<void> } {
   const inbox = Promise.withResolvers<InboxRow[]>();
   api.getInbox = () => inbox.promise;
@@ -634,15 +647,47 @@ function openMenuBeforeInbox(): { bar: () => HTMLElement | null; read: () => Pro
   };
 }
 
-async function pressMenuAsSafari(user: UserEvent): Promise<void> {
-  const menu = await screen.findByRole("button", { name: "Open navigation" });
-  menu.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
-  await user.click(menu);
+async function opensDrawerAsSafari(user: UserEvent, opener: HTMLElement): Promise<void> {
+  opener.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+  await user.click(opener);
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus()
   );
+}
+
+async function pressMenuAsSafari(user: UserEvent): Promise<void> {
+  await opensDrawerAsSafari(user, await screen.findByRole("button", { name: "Open navigation" }));
   expect(document.querySelector("[data-inbox-phone-bar]")).toBeNull();
 }
+
+test.each([
+  { at: "/", bar: "[data-inbox-phone-bar]", on: "the Inbox" },
+  {
+    at: "/issues/CORE-1/conversation?issue_page=new",
+    bar: "[data-issue-header]",
+    on: "the new issue page",
+  },
+])(
+  "Open navigation on $on, pressed as Safari presses it, gets the focus back when Escape closes the drawer",
+  async ({ at, bar }) => {
+    const user = userEvent.setup();
+    api.getInbox = async () => [];
+    const reads = stubOutlineReads();
+    const opener = () =>
+      document.querySelector<HTMLElement>(`${bar} [aria-label='Open navigation']`);
+    try {
+      renderShellAt(390, 0, 0, [], at);
+      await waitFor(() => expect(opener()).not.toBeNull());
+      await opensDrawerAsSafari(user, opener() as HTMLElement);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+      expect(opener()).toHaveFocus();
+    } finally {
+      cleanup();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
 
 test.each(["while the drawer is open", "once Escape has closed it"])(
   "Menu, pressed as Safari presses it before the Inbox is read, gives the focus to the Inbox bar's Open navigation when the Inbox comes %s",
@@ -929,18 +974,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
       return answer.promise;
     }
   );
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
-  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: issue.key,
-    legion_registry: "ok",
-    people: [],
-  });
+  const outlineReads = stubOutlineReads();
   try {
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
@@ -970,7 +1004,6 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   } finally {
     cleanup();
     client.clear();
-    collaborators.mockRestore();
     for (const read of outlineReads) read.mockRestore();
   }
 });
@@ -984,7 +1017,7 @@ function answerInboxAndSettings(): void {
   api.getDeliverySettings = async () => null;
   api.getLegionDaemon = async () => null;
   api.getPushPublicKey = async () => ({ public_key: null });
-  api.getSignIns = async () => ({ signins: [] });
+  api.getSignIns = async () => [];
   api.listAgentTokens = async () => [];
   api.listProjectArchitectureSources = async () => [];
   api.listProjectDefaultAssignees = async () => [];

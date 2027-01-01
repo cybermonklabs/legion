@@ -74,7 +74,7 @@ func TestAProjectWordInTheWordsOfARunHidesNothing(t *testing.T) {
 	if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res); run.Reply != reply || run.StopReason == nil || *run.StopReason != stopped {
 		t.Errorf("the stopped run reads %s, want the reply %q and the reason %q", res.Body, reply, stopped)
 	}
-	events := strings.Join(replayEvents(t, w.Alice, asked, "", ""), "\n")
+	events := strings.Join(replayEvents(t, w.Alice, asked, ""), "\n")
 	for _, said := range []string{called, reply, stopped} {
 		if !strings.Contains(events, said) {
 			t.Errorf("the stopped run replays %q, without %q", events, said)
@@ -155,7 +155,7 @@ func TestLosingAProjectThePlannerOnlyListedLeavesThePlansAndTheUndo(t *testing.T
 				t.Helper()
 				path, run, work := claimPlanned(t, w, planner, says, instance)
 				if tc.lists {
-					if projects, err := work.Projects(ctx); err != nil || !slices.ContainsFunc(projects, func(project string) bool { return strings.HasPrefix(project, "VAULT ") }) {
+					if projects, _, err := work.Projects(ctx); err != nil || !slices.ContainsFunc(projects, func(project string) bool { return strings.HasPrefix(project, "VAULT ") }) {
 						t.Fatalf("control: the planner lists the projects %q, %v, without VAULT", projects, err)
 					}
 				}
@@ -248,11 +248,11 @@ func TestWhatAReaderLostSightOfStillHidesThePlanOrTheReply(t *testing.T) {
 		const field, prose = "Read the issues", "Read the VAULT issues"
 		w.Tell(t, path, goingrun.Frame{Name: "call", Data: apitest.CommandJSON(t, map[string]string{"label": field, "project": "VAULT"})}, calledFrame(t, prose))
 		w.Stop(t, path)
-		if events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n"); !strings.Contains(events, field) || !strings.Contains(events, prose) {
+		if events := strings.Join(replayEvents(t, w.Alice, path, ""), "\n"); !strings.Contains(events, field) || !strings.Contains(events, prose) {
 			t.Fatalf("control: before the loss the run replays %q, want %q and %q", events, field, prose)
 		}
 		w.LeaveVault(t, private)
-		if events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n"); strings.Contains(events, field) || !strings.Contains(events, prose) {
+		if events := strings.Join(replayEvents(t, w.Alice, path, ""), "\n"); strings.Contains(events, field) || !strings.Contains(events, prose) {
 			t.Errorf("after alice lost VAULT the run replays %q; want %q, whose project field is VAULT, withheld and %q shown", events, field, prose)
 		}
 	})

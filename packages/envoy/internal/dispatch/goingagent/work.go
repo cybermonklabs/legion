@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	"net/http"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -25,6 +26,20 @@ var (
 	errWaits         = errors.New("the plan waits for its person again")
 	errRowsUnwritten = errors.New("the approved changes are not all written")
 )
+
+type rowUnwritten struct {
+	change  int
+	refusal *agentwire.Error
+}
+
+func (e rowUnwritten) Error() string {
+	return fmt.Sprintf("%v: change %d: %v", errRowsUnwritten, e.change, e.refusal)
+}
+
+func (e rowUnwritten) Unwrap() []error { return []error{errRowsUnwritten, e.refusal} }
+
+// RefusalLogFields names the approved change that waits.
+func (e rowUnwritten) RefusalLogFields() []any { return []any{"change", e.change} }
 
 const (
 	codeModelCallTime      = "MODEL_CALL_TIME"
@@ -35,7 +50,6 @@ const (
 	codeOutputTokens       = "OUTPUT_TOKEN_BUDGET"
 
 	replyFrame = "reply"
-	callFrame  = "call"
 	savedNote  = "Noted what was read"
 )
 
@@ -55,6 +69,7 @@ type Work struct {
 	a       *Agent
 	run     agentwire.ClaimedRun
 	step    int
+	open    int
 	tokens  atomic.Int64
 	model   atomic.Int64
 	pace    atomic.Int64
@@ -68,6 +83,9 @@ type Work struct {
 	holding bool
 	held    []heldRead
 	looked  map[string]agentloop.Decision
+
+	sightMu sync.Mutex
+	seen    *memberSight
 }
 
 // NewWork builds the work of one claimed run, with the steps it already saved counted. Its sources
@@ -103,11 +121,12 @@ func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state, Used: w.used(started)}
 	switch {
 	case errors.Is(err, errRowsUnwritten):
-		a.log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, loggedError(err))
+		a.log().Warn("dispatch: approved command-bar changes wait to be written", append([]any{"run", run.ID}, apirefusal.LogFields(err)...)...)
 		end.State = agentwire.StateUnfinished
 	case err != nil:
 		end.State, end.Reason = ending(err)
-		a.log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, loggedError(err))
+		a.log().Warn("dispatch: a command-bar change did not finish",
+			append([]any{"run", run.ID, "state", end.State, "reason", end.Reason}, apirefusal.LogFields(err)...)...)
 	}
 	a.finish(ctx, end)
 }
@@ -131,19 +150,9 @@ func (a *Agent) finish(ctx context.Context, end agentwire.EndRequest) {
 	defer done()
 	if err := a.Wire.End(ending, end); err != nil {
 		if refusal := refusalOf(err); refusal.Code != apicode.AgentStaleLease.FrameName() {
-			a.log().Error("dispatch: end a command-bar run", "run", end.Run, loggedError(err))
+			a.log().Error("dispatch: end a command-bar run", append([]any{"run", end.Run}, apirefusal.LogFields(refusal)...)...)
 		}
 	}
-}
-
-// loggedError is what a log line says of err: the code alone of a refusal, whose message can quote
-// a read's path and query or the words of a plan, and the error itself otherwise.
-func loggedError(err error) slog.Attr {
-	var refusal *agentwire.Error
-	if errors.As(err, &refusal) {
-		return slog.String("refusal_code", refusal.Code)
-	}
-	return slog.Any("error", err)
 }
 
 func (w *Work) request(kind string) agentwire.CallRequest {
@@ -226,7 +235,7 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 		case refusal.Code == apicode.AgentRowWaits.FrameName():
 			return "", errWaits
 		case passing(refusal):
-			return "", fmt.Errorf("%w: change %d: %w", errRowsUnwritten, row.Row+1, refusal)
+			return "", rowUnwritten{change: row.Row + 1, refusal: refusal}
 		default:
 			return "", refusal
 		}
@@ -399,7 +408,7 @@ func (w *Work) keep(ctx context.Context, outcome changeplan.Outcome) (string, er
 		w.step, w.run.Rows, w.run.RowsWait = request.Step, plan.Run, plan.RowsWait
 		return w.carryOut(ctx)
 	case refusal.Code == apicode.AgentCallRefused.FrameName():
-		w.a.log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "refusal_code", refusal.Code)
+		w.a.log().Warn("dispatch: a planned change was refused", append([]any{"run", w.run.ID}, apirefusal.LogFields(refusal)...)...)
 		return agentwire.StateDone, w.Reply(ctx, refusedReply)
 	default:
 		return "", refusal
@@ -411,9 +420,28 @@ func (w *Work) Reply(ctx context.Context, words string) error {
 	return w.show(ctx, "Replied", replyFrame, map[string]string{"text": words})
 }
 
-// Note shows the person one line about what the run just did, and saves it as a step.
+// Starts shows the person the line of a read of the plan as it begins, in the present tense, as
+// the reads of a question show theirs; the Note that follows ends the line.
+func (w *Work) Starts(ctx context.Context, label string) error {
+	step, err := questionWork{w}.starts(ctx, label)
+	if err == nil {
+		w.open = step
+	}
+	return err
+}
+
+// Note shows the person one line about what the run just did, in the past tense, and saves it as a
+// step. It ends the line of the read that Starts began, where one is open.
 func (w *Work) Note(ctx context.Context, label string) error {
-	return w.show(ctx, label, callFrame, map[string]string{"label": label})
+	ended := question.EndedStep(label, 0, 0, question.Read{Status: http.StatusOK})
+	if w.open != 0 {
+		ended.Step, ended.Call, w.open = w.open, 1, 0
+	}
+	encoded, err := json.Marshal(ended)
+	if err != nil {
+		return err
+	}
+	return w.modelStep(ctx, label, agentwire.Frame{Name: question.FrameStep, Data: encoded})
 }
 
 func (w *Work) show(ctx context.Context, note, frame string, data map[string]string) error {

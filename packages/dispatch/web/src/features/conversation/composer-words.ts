@@ -85,6 +85,8 @@ export const OFFER_LABELS = {
   takeHere: "Use it here",
 } as const;
 
+export const OFFER_REFUSAL = "Use your draft or discard it before you send.";
+
 export const CHANGED_EDIT_LEAD =
   "This comment changed since you wrote your edit. The field shows the comment as it reads now. Your edit is kept here:";
 

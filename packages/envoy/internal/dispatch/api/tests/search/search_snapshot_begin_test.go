@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -71,7 +72,7 @@ func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 	query := url.Values{"q": {"lighthouse"}}
 	parameters := searchParametersOf(t, served.Server, query)
 	response := serveSearchRoute(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
-	meaning, _ := core.MeaningStatementForForTest(core.SearchParametersStatementsForTest(parameters), parameters.Project, core.SearchParametersFilteredForTest(parameters))
+	meaning, _ := core.MeaningStatementForForTest(core.SearchStatementsSearchMeaningFormsForTest(core.SearchParametersStatementsForTest(parameters)), parameters.Project, core.SearchParametersFilteredForTest(parameters))
 	openings := trace.routeOpenings(t, "the meaning statement", searchStatementUnknown(parameters, response), meaning)
 	want := trace.methodOpening(t, "beginMeaningRead", func(ctx context.Context) (pgx.Tx, error) {
 		bound, _ := api.ServerSearchBoundsForTest(served, ctx)
@@ -361,7 +362,7 @@ func (s *searchBeginTrace) methodOpening(t *testing.T, method string, begin func
 		t.Fatalf("begin a transaction with %s: %v", method, err)
 	}
 	opened := len(s.statements())
-	conn := tx.Conn()
+	conn := store.ConnForTest(tx)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the transaction %s opened: %v", method, err)
 	}

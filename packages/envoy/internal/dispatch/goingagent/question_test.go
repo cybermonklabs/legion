@@ -444,10 +444,10 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
 	change := map[string]bool{"op:label_add": true}
 	asks := map[string]bool{"asks": true}
@@ -504,8 +504,8 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			if plan >= 0 != tc.plans || replied >= 0 != tc.replies || tc.plans && tc.replies && replied > plan {
 				t.Errorf("the run planned at %d and replied at %d, want a plan %t and a reply %t before it:\n%s", plan, replied, tc.plans, tc.replies, strings.Join(said, "\n"))
 			}
-			if tc.plans && !tc.replies && slices.ContainsFunc(wire.seen(), func(e event) bool { return e.frames != nil }) {
-				t.Errorf("a run whose words ask only for a change showed frames:\n%s", strings.Join(said, "\n"))
+			if tc.plans && !tc.replies && slices.ContainsFunc(wire.seen(), func(e event) bool { return e.frames != nil && !startsOnly(e.frames.Frames) }) {
+				t.Errorf("a run whose words ask only for a change showed frames beside the starts of its reads:\n%s", strings.Join(said, "\n"))
 			}
 			var decisions []map[string]agentloop.Question
 			for _, e := range wire.seen() {
@@ -546,10 +546,10 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 func TestTheAnswerBesideAPlanThatAsksThePersonKnowsItsQuestion(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
 	wire := &fakeWire{}
 	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
@@ -753,4 +753,14 @@ func TestAQuestionsReadOfSeveralIdsSendsAndSavesEachOfThem(t *testing.T) {
 	if len(saved) != 1 || !strings.Contains(saved[0], "session-impl-01") || !strings.Contains(saved[0], "session-impl-02") {
 		t.Errorf("the run saved %v, want one read step with both ids", saved)
 	}
+}
+
+func startsOnly(frames []agentwire.Frame) bool {
+	for _, frame := range frames {
+		var step question.StepData
+		if frame.Name != question.FrameStep || json.Unmarshal(frame.Data, &step) != nil || step.State != question.StepRunning {
+			return false
+		}
+	}
+	return true
 }

@@ -330,7 +330,7 @@ func (r *retroOutboxRig) completionRoute() func(machine *supervise.Machine, req 
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Project: "legion", DispatchProject: "LEGION",
 		Pool: r.pool, Handlers: []intake.Handler{r.facts}, Record: r.records, Grants: grants,
-		Dispatch: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}, Log: quietLogger(),
+		Dispatch: &fleetHandoffs{}, Log: quietLogger(),
 	}).Handler
 	return func(machine *supervise.Machine, req api.HandoffCompleteRequest) (int, string) {
 		r.t.Helper()

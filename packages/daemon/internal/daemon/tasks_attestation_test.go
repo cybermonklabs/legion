@@ -580,29 +580,43 @@ func attestationPull(r *tasksRig, branch, head, base string) (*pgx.Conn, int) {
 	if pull.Number == 0 || pull.ID <= 0 || pull.URL == "" {
 		t.Fatalf("the joined pull has no provider identity: %+v", pull)
 	}
+	db := attestationProvider(r)
+	recordAttestationPull(r, db, pull.Number, pull.ID, title, branch, head, base)
+	return db, pull.Number
+}
+
+// attestationProvider opens the scratch provider mirror. The scratch Dispatch has no installed GitHub
+// delivery consumer, so tests record the fixture's provider observations there.
+func attestationProvider(r *tasksRig) *pgx.Conn {
+	t := r.t
+	t.Helper()
 	db, err := pgx.Connect(t.Context(), r.dispatch.database)
 	if err != nil {
 		t.Fatalf("connect to the scratch provider mirror: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close(testwait.Context(t)) })
-	// The scratch Dispatch has no installed GitHub delivery consumer. Record
-	// the fixture's provider observation, then bind the pull through the plan.
 	_, err = db.Exec(t.Context(), `insert into project_repository_ids (project, repo, repository_id)
 		values ($1, $2, $3) on conflict (project, repo) do update set repository_id = excluded.repository_id`,
 		r.cfg.Project, liveRepo, attestationRepositoryID)
 	if err != nil {
 		t.Fatalf("record the provider's repository identity: %v", err)
 	}
-	_, err = db.Exec(t.Context(), `insert into pull_request_heads
+	return db
+}
+
+func recordAttestationPull(r *tasksRig, db *pgx.Conn, number int, id int64, title, branch, head, base string) {
+	t := r.t
+	t.Helper()
+	_, err := db.Exec(t.Context(), `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
 		 attribution_source, attribution_complete, event_at, checked_at,
 		 verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
 		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(), $1, $3, now(), $9, $10)`,
-		liveRepo, pull.Number, head, branch, base, r.key, title, pull.URL, attestationRepositoryID, pull.ID)
+		liveRepo, number, head, branch, base, r.key, title, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number),
+		attestationRepositoryID, id)
 	if err != nil {
-		t.Fatalf("record the joined pull's exact provider head: %v", err)
+		t.Fatalf("record pull #%d's exact provider head %s: %v", number, head, err)
 	}
-	return db, pull.Number
 }
 
 func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after string) {

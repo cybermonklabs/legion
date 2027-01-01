@@ -158,6 +158,7 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={shown.closed_at !== null}
       issue={shown}
       priorityWrite={priorityWrite}

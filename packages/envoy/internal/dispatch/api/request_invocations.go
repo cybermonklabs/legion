@@ -100,7 +100,7 @@ func (s *server) resolveInvocationKey(ctx context.Context, owner string, input *
 }
 
 func (s *server) claimInvocationStep(ctx context.Context, owner string, input *invocationInput, logicalKey, requestDigest, method, path string) (claim core.RequestKeyClaim, inserted bool, err error) {
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	tx, err := s.Deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return claim, false, fmt.Errorf("begin an invocation step claim: %w", err)

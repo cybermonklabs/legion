@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -48,8 +49,6 @@ type GoingRunRefusedFieldsForTest struct {
 
 type GoingRunRefusedKeyForTest = goingRunRefusedKey
 
-type GoingToolRouteForTest = goingToolRoute
-
 func GoingUndoRefusalsForTest(route core.ApiRoute) []apicode.Code {
 	p, facts := mountedPolicy(route), routeFactsOf(route)
 	return slices.Concat(handlerOnlyRefusalCodes(p, facts), operationCodes(p, facts), slowWriteLayerCodes(), []apicode.Code{apicode.DatabaseUnavailable})
@@ -60,8 +59,6 @@ var ServerAutoReviewOptInForTest = (*server).AutoReviewOptIn
 func ServerGoingAPIForTest(v *server) goingapi.Catalogue { return v.GoingAPI }
 
 func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
-
-var GoingToolRoutesForTest = goingToolRoutes
 
 func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused {
 	return &goingRunRefused{key: f.Key, login: f.Login}
@@ -101,12 +98,12 @@ func ServerNewIssueOverrideForTest(v *server) *atomic.Pointer[core.NewIssueSetti
 	return &v.Hooks.NewIssueOverride
 }
 
-var ServerReadFirstLineForTest = func(apiMoveServer *server, arg0 context.Context, arg1 changeplan.Decide, arg2 changeplan.Request) apigoing.GoingLineForTest {
-	return apigoing.ServerReadFirstLineForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, arg1, arg2)
+var ServerReadFirstLineForTest = func(apiMoveServer *server, arg0 context.Context, reader model.Actor, arg1 changeplan.Decide, arg2 changeplan.Request) apigoing.GoingLineForTest {
+	return apigoing.ServerReadFirstLineForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, reader, arg1, arg2)
 }
 
-var ServerReadGoingRequestForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string) (apigoing.GoingRequest, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingRequest(arg0, arg1)
+var ServerReadGoingRequestForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string, arg2 model.Actor) (apigoing.GoingRequest, error) {
+	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingRequest(arg0, arg1, arg2)
 }
 
 var ServerReadGoingStreamAtForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string, arg2 int, arg3 *time.Time) ([]apiMoveCore.GoingEvent, apigoing.GoingRunState, error) {

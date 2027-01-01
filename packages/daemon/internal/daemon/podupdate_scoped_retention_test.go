@@ -568,7 +568,7 @@ func TestScopedPodUpdateReportsVolumeRecovery(t *testing.T) {
 			}
 			rig.s.cfg.CodexIssues = []string{podUpdateIssue}
 			if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := rig.records.MarkProcessed(ctx, tx, codexAdmissionSource(rig.s.cfg.Project), podUpdateIssue)
+				_, err := rig.records.MarkProcessed(ctx, tx, CodexAdmissionSource(rig.s.cfg.Project), podUpdateIssue)
 				return err
 			}); err != nil {
 				t.Fatalf("seed the recorded scoped admission: %v", err)
