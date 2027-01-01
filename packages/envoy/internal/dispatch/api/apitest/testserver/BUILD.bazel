@@ -276,6 +276,7 @@ go_library(
         "route_callers_shared.go",
         "route_layers.go",
         "route_owner_lock.go",
+        "route_switch.go",
         "routes_table.go",
         "routes_v2_tour.go",
         "routes_v2_tour_access.go",
