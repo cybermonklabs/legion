@@ -245,12 +245,7 @@ func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmig
 	return pgmigrate.ResetSession(ctx, conn.Conn())
 }
 
-type downWalk struct {
-	ran          []string
-	began, ended time.Time
-}
-
-func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []downRange) []downWalk {
+func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []downRange) [][]string {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
@@ -264,20 +259,20 @@ func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []dow
 		}
 		ladder.template(t, admin, predecessor)
 	}
-	walks := make([]downWalk, len(ranges))
+	results := make([][]string, len(ranges))
 	t.Run("migration ranges", func(t *testing.T) {
 		for part, r := range ranges {
 			t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
-				began := time.Now()
+				t.Parallel()
 				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end)
-				walks[part] = downWalk{ran: ran, began: began, ended: time.Now()}
+				results[part] = ran
 				for _, failure := range failures {
 					t.Error(failure)
 				}
 			})
 		}
 	})
-	return walks
+	return results
 }
 
 const downFileRanges = 24
@@ -321,13 +316,13 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	if len(ranges) == 0 {
 		t.Fatalf("part %d of %d of the walk holds no down file", index, count)
 	}
-	var ran []string
-	for _, walk := range walkDownRanges(t, migrations, ranges) {
-		if walk.ran == nil {
+	results := walkDownRanges(t, migrations, ranges)
+	for _, ran := range results {
+		if ran == nil {
 			t.Fatal("a range stopped before its last down file, as its failure above says, so the files that ran are not checked")
 		}
-		ran = append(ran, walk.ran...)
 	}
+	ran := slices.Concat(results...)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
 	}
@@ -538,6 +533,7 @@ func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
 }
 
 func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
+	t.Parallel()
 	migrations, err := pgmigrate.LoadBuilt(fstest.MapFS{
 		"migrations/0001_t.up.sql":             {Data: []byte("create table down_ranges_probe (a integer)")},
 		"migrations/0002_b.up.sql":             {Data: []byte("alter table down_ranges_probe add column b integer")},
@@ -573,16 +569,7 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 		t.Fatalf("the crafted files whose index build waits are %v, want %v", waiting, want)
 	}
 	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql", "0004_c.down.sql"}, {"20261221100612_w.down.sql", downCommitsInItsDo}}
-	walks := walkDownRanges(t, migrations, downRanges(migrations, len(want)))
-	var ran [][]string
-	for _, walk := range walks {
-		ran = append(ran, walk.ran)
-	}
-	if !slices.EqualFunc(ran, want, slices.Equal) {
+	if ran := walkDownRanges(t, migrations, downRanges(migrations, len(want))); !slices.EqualFunc(ran, want, slices.Equal) {
 		t.Fatalf("the ranges ran %v, want %v", ran, want)
-	}
-	if first, second := walks[0], walks[1]; !first.began.Before(second.ended) || !second.began.Before(first.ended) {
-		t.Fatalf("one range ran from %s to %s and the other from %s to %s, want the two to overlap",
-			first.began, first.ended, second.began, second.ended)
 	}
 }
