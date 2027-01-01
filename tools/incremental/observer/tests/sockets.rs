@@ -19,7 +19,8 @@ const ODD: &str = env!("CARGO_BIN_EXE_odd");
 /// when others came and went between two reads of the kernel's table: what else such a table lacks, nobody can say.
 fn tables(at: &Path, twice: bool) {
     std::fs::create_dir_all(at).expect("the directory");
-    let numbers = || (1..=60).chain(twice.then_some(60));
+    // More than the recorder asks for at once in any way: what one read gives is whole, and then nobody is missing in it.
+    let numbers = || (1..=700).chain(twice.then_some(700));
     let inet = |state: &str, wide: usize| {
         let row = |n: u64| {
             format!("{n:4}: 0100007F:0001 00000000:0000 {state} 00000000:00000000 00:00000000 00000000 0 0 {n} 2 0 0")
