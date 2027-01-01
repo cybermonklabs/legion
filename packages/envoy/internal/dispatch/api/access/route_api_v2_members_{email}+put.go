@@ -17,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"as is any other caller. A restricted member sees only the projects whose lists name them. Each write records " +
 			"the registration, also when the person is that kind already or has signed in already, and an email nobody has " +
 			"signed in with gets its member, which the person's first sign-in takes. A registration invites its email to " +
-			"sign in with Google from outside the Workspace, and stands until DELETE /api/v2/members/{email} removes it. " +
+			"sign in with Google from outside the Workspace, and stands until PATCH /api/v2/people/{email} with " +
+			"member_kind null removes it. " +
 			"member_kind restricted is refused 409 RESTRICTED_MEMBER_UNAVAILABLE in this release, before the write takes " +
 			"any lock or changes the person: a later release makes a restricted member, and from then a person who owns a " +
 			"project or an access group is not made restricted: 409 MEMBER_OWNS, naming each such project the " +

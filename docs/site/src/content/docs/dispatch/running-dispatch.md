@@ -181,23 +181,23 @@ start, naming what is wrong.
   ends a sign-in an invitation admitted while it was on. An email is invited while a project's
   access list names it, directly or through a group the list names, or while an administrator's
   registration of it stands (`PUT /api/v2/members/{email}`, removed with
-  `DELETE /api/v2/members/{email}`). Owning a project invites nobody. Google must have verified the
-  email, and Dispatch binds the address to the Google account (its `sub`) that signs in. Only
-  somebody new becomes a restricted member: a person with no record yet is restricted from their
-  first sign-in, a person an administrator registered keeps the kind registered, and a full member
-  no administrator registered is refused ("a full member of Dispatch"), with nothing written, as is
-  their first passkey enrollment. The hourly confirmation reads the invitation again, and once the
-  last invitation goes it ends every session of the address. Only `hd` admits an address of the
-  Workspace: an address on `DISPATCH_SIGNIN_DOMAIN`, on a domain
-  `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` names, or on a subdomain of either, signs in through the
-  Workspace rule alone, invited or not.
+  `PATCH /api/v2/people/{email}` and `{"member_kind": null}`). Owning a project invites nobody.
+  Google must have verified the email, and Dispatch binds the address to the Google account (its
+  `sub`) that signs in. Only somebody new becomes a restricted member: a person with no record yet
+  is restricted from their first sign-in, a person an administrator registered keeps the kind
+  registered, and a full member no administrator registered is refused ("a full member of
+  Dispatch"), with nothing written, as is their first passkey enrollment. The hourly confirmation
+  reads the invitation again, and once the last invitation goes it ends every session of the
+  address. Only `hd` admits an address of the Workspace: an address on `DISPATCH_SIGNIN_DOMAIN`, on
+  a domain `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` names, or on a subdomain of either, signs in through
+  the Workspace rule alone, invited or not.
 
   When an administrator removes the full registration of a person outside the Workspace
-  (`DELETE /api/v2/members/{email}`), every login of theirs ends: each browser session, each
-  personal token, their agents' machine logins and each unused passkey link. They stay a full
-  member who can no longer sign in, not a restricted one, and only a new registration lets them in
-  again. The removal is refused while they own a project or an access group. The removal of a
-  Workspace colleague's registration ends no login.
+  (`PATCH /api/v2/people/{email}` with `{"member_kind": null}`), every login of theirs ends: each
+  browser session, each personal token, their agents' machine logins and each unused passkey link.
+  They stay a full member who can no longer sign in, not a restricted one, and only a new
+  registration lets them in again. The removal is refused while they own a project or an access
+  group. The removal of a Workspace colleague's registration ends no login.
 
   Set `DISPATCH_SIGNIN_DOMAIN` to the organization's **primary** domain: Google puts the primary
   domain in `hd` for every account of the organization, whichever domain its address is on. A

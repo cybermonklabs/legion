@@ -59,14 +59,14 @@ func accessTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/members/{email}", Status: http.StatusOK,
+			Method: http.MethodPatch, Pattern: "/people/{email}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				const registered = "registered@example.com"
 				response := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/members/"+registered, map[string]any{"member_kind": "full"}, "alice")
 				if response.Code != http.StatusOK {
 					t.Fatalf("register the email: %d %s", response.Code, response.Body.String())
 				}
-				return TourRequest{Path: map[string]string{"email": registered}, As: alice}
+				return TourRequest{Path: map[string]string{"email": registered}, Body: map[string]any{"member_kind": nil}, As: alice}
 			},
 			Missing: []TourMissing{{Param: "email", Value: "nobody@example.com", Code: apicode.MemberNotFound}},
 		},

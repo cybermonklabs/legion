@@ -971,14 +971,15 @@ func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	}
 }
 
-// An administrator removes a registration (DELETE /api/v2/members/{email}). The removal of an
-// outside person's full registration ends every login of theirs: their browser sessions, with their
-// refresh token and confirmation, each personal token, their agents' machine logins and each unused
-// passkey link. They stay a full member whom no invitation signs in: while a list still names them,
-// an invited sign-in's settlement refuses them (access.ErrFullMemberStays) until an administrator
-// registers them again. A colleague's removal ends no login: a colleague no sign-in stamped goes
-// with the registration, and a stamped one stays, full and unregistered. A removal that would leave
-// an owner with no kind, or an outside owner with no login, changes nothing.
+// An administrator removes a registration (PATCH /api/v2/people/{email} with member_kind null). The
+// removal of an outside person's full registration ends every login of theirs: their browser
+// sessions, with their refresh token and confirmation, each personal token, their agents' machine
+// logins and each unused passkey link. They stay a full member whom no invitation signs in: while a
+// list still names them, an invited sign-in's settlement refuses them (access.ErrFullMemberStays)
+// until an administrator registers them again. A colleague's removal ends no login: a colleague no
+// sign-in stamped goes with the registration, and a stamped one stays, full and unregistered. A
+// removal that would leave an owner with no kind, or an outside owner with no login, changes nothing.
+// A write that names no member_kind changes nothing.
 func TestAnAdminRemovesARegistration(t *testing.T) {
 	t.Parallel()
 	const (
@@ -996,7 +997,7 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 			http.StatusOK, apicode.Code{})
 	}
 	remove := func(login, email string) *httptest.ResponseRecorder {
-		return f.Send(t, http.MethodDelete, "/api/v2/members/"+email, nil, login)
+		return f.Send(t, http.MethodPatch, "/api/v2/people/"+email, map[string]any{"member_kind": nil}, login)
 	}
 	type row struct {
 		kind                  string
@@ -1068,8 +1069,13 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 	apitest.WantAccess(t, "an email no row holds", remove(apitest.AccessAdmin, "nobody@example.com"), http.StatusNotFound, apicode.MemberNotFound)
 	apitest.WantAccess(t, "a member no administrator registered", remove(apitest.AccessAdmin, apitest.AccessFull), http.StatusNotFound, apicode.MemberNotFound)
 	apitest.WantAccess(t, "an email that names nobody", remove(apitest.AccessAdmin, "no-email"), http.StatusBadRequest, apicode.MemberInput)
+	apitest.WantAccess(t, "a body that names no member_kind", f.Send(t, http.MethodPatch, "/api/v2/people/"+outside, map[string]any{}, apitest.AccessAdmin),
+		http.StatusBadRequest, apicode.MemberInput)
 	if got, ok := read(apitest.AccessFull); !ok || got != (row{kind: "full", signedOut: true}) {
 		t.Errorf("the member no administrator registered reads %+v (%t) after the refused removal, want full and unregistered", got, ok)
+	}
+	if got, ok := read(outside); !ok || !got.registered {
+		t.Errorf("the outside person reads %+v (%t) after a write that named no member_kind, want still registered", got, ok)
 	}
 
 	// The outside person signed in, listed on SHARED, with a session, two tokens and an unused link.
@@ -1119,8 +1125,15 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 		t.Errorf("the outside person's invited sign-in once registered again settles with %v, want nil", err)
 	}
 
-	// A colleague no sign-in stamped goes with the registration.
-	register(fresh)
+	// A colleague no sign-in stamped goes with the registration, which the PATCH's member_kind full made.
+	registeredFresh := f.Send(t, http.MethodPatch, "/api/v2/people/"+fresh, map[string]any{"member_kind": "full"}, apitest.AccessAdmin)
+	apitest.WantAccess(t, "the administrator registers a colleague nobody signed in as", registeredFresh, http.StatusOK, apicode.Code{})
+	if got := apitest.DecodeBody[answer](t, registeredFresh); got.Email != fresh || got.MemberKind == nil || *got.MemberKind != "full" || got.LoginsEnded {
+		t.Errorf("the registration answers %s %v, logins ended %t; want %s full with no login ended", got.Email, got.MemberKind, got.LoginsEnded, fresh)
+	}
+	if got, ok := read(fresh); !ok || got != (row{kind: "full", registered: true, signedOut: true}) {
+		t.Errorf("the colleague reads %+v (%t) after the registration, want full and registered", got, ok)
+	}
 	gone := remove(apitest.AccessAdmin, fresh)
 	apitest.WantAccess(t, "the administrator removes an unstamped registration", gone, http.StatusOK, apicode.Code{})
 	if got := apitest.DecodeBody[answer](t, gone); got.Email != fresh || got.MemberKind != nil || got.LoginsEnded {

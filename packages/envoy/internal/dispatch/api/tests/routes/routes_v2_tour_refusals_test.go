@@ -29,6 +29,15 @@ import (
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
+	"PATCH /api/v2/people/{email}": {
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
+		{Name: "a body that names no member_kind", Change: func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+			request.Body = map[string]any{}
+			return request
+		}, Code: apicode.MemberInput},
+		{Name: "an unknown kind", Change: refusalBody("member_kind", "guest"), Code: apicode.MemberInput},
+		{Name: "a restricted kind", Change: refusalBody("member_kind", "restricted"), Code: apicode.RestrictedMemberUnavailable},
+	},
 	"POST /api/v2/people/{email}/passkey-links": {
 		{Name: "an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
 		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},

@@ -354,7 +354,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	outsider := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "outsider@example.com", Credential: core.PersonCredentialForTest, Proven: true}, Human: true})
 	alice, restricted, outside := &model.Viewer{Person: "alice@example.com"}, &model.Viewer{Person: "alice@example.com", Restricted: true},
 		&model.Viewer{Person: "outsider@example.com"}
-	memberKind := `{"member_kind":"full"}`
+	memberKind, memberRemoval := `{"member_kind":"full"}`, `{"member_kind":null}`
 	email := map[string]string{"email": "bob@example.com"}
 	issueCreateToken := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopeIssueCreate}, TokenID: "t"}}})
 	controllerToken := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-controller", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
@@ -665,13 +665,13 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "an administrator's personal token that holds person alone", caller: personToken, viewer: alice, path: email, body: memberKind,
 				refusal: apicode.OAuthScopeRequired, challenge: approveChallenge},
 		}},
-		{"DELETE /api/v2/members/{email}", []callerCase{
-			{why: "an administrator at a browser", caller: person, viewer: alice, path: email, admitted: true},
-			{why: "a full member at a browser whom the administrators do not list", caller: outsider, viewer: outside, path: email,
+		{"PATCH /api/v2/people/{email}", []callerCase{
+			{why: "an administrator at a browser", caller: person, viewer: alice, path: email, body: memberRemoval, admitted: true},
+			{why: "a full member at a browser whom the administrators do not list", caller: outsider, viewer: outside, path: email, body: memberRemoval,
 				refusal: apicode.AdminRequired},
-			{why: "an administrator's personal token that holds person and approve", caller: approveToken, viewer: alice, path: email,
+			{why: "an administrator's personal token that holds person and approve", caller: approveToken, viewer: alice, path: email, body: memberRemoval,
 				refusal: apicode.AdminRequired},
-			{why: "an administrator's personal token that holds person alone", caller: personToken, viewer: alice, path: email,
+			{why: "an administrator's personal token that holds person alone", caller: personToken, viewer: alice, path: email, body: memberRemoval,
 				refusal: apicode.OAuthScopeRequired, challenge: approveChallenge},
 		}},
 	}
