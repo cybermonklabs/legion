@@ -57,12 +57,17 @@ func (rig *PrivateProjectRig) FileAsk(t *testing.T, id string) string {
 	var ask string
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		with file as (
-			insert into artifacts (session_id, slug, name, kind, created_by)
-			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-			returning id)
-		insert into asks (id, artifact_id, author, question)
-		select coalesce(nullif($2, '')::uuid, gen_random_uuid()), id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
-		returning id::text`, apitest.ConversationSession, id).Scan(&ask); err != nil {
+			insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
+			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text), 1)
+			returning id, created_by
+		), opened as (
+			insert into asks (id, artifact_id, author, question)
+			select coalesce(nullif($2, '')::uuid, gen_random_uuid()), id, created_by, 'Which photo goes on the cover?' from file
+			returning id, artifact_id, author, question, state, created_at
+		)
+		insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
+		select artifact_id, 1, 'ask.opened', author, to_jsonb(opened), false, created_at
+		from opened returning payload->>'id'`, apitest.ConversationSession, id).Scan(&ask); err != nil {
 		t.Fatalf("store an ask on a conversation's file: %v", err)
 	}
 	return ask
