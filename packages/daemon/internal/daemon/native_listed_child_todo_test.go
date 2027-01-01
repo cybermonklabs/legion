@@ -1198,7 +1198,7 @@ func TestAListingCannotSpendARunningChildsTodo(t *testing.T) {
 			}
 			queue.life, queue.ready, queue.lifecycleHandlers = ctx, make(chan struct{}), admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 			w.taskIssues, w.life = queue, ctx
-			r := listedTodoRig{t: t, w: w, queue: queue, todo: snapshot}
+			r := listedTodoRig{t: t, w: w, queue: queue, todo: snapshot, seq: snapshot.Revision}
 			nextRun := func(when string) {
 				t.Helper()
 				got := readIssue(t, w.pool, writeChild)

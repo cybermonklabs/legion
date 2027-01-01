@@ -515,7 +515,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 		parent    string
 	}{
 		{name: "the bound session", keeps: true},
-		{name: "the bound session of a linked root", keeps: true, parent: "LEGION-70"},
+		{name: "the bound session of a root that a task binds", keeps: true, parent: "LEGION-70"},
 		{name: "a bound legacy production tester", role: claim.RoleTester, keeps: true},
 		{name: "an ended legacy production launch", role: claim.RoleTester, change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "another session", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Session = "ses-other" }},
@@ -616,6 +616,9 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: task, TaskKey: task, Current: true,
 					TeamProject: project, TeamRun: take.TeamRun, Launches: []dispatch.WorkflowLaunch{shown},
 					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: string(role)}}},
+			}
+			if tc.parent != "" {
+				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: tc.parent, TaskKey: "default/child"}
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("Content-Type", "application/json")

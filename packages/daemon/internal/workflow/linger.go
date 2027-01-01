@@ -1398,7 +1398,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		checked = checked && history.issue == fact.Issue && history.seq == fact.Seq && issue.LastDispatchSeq >= history.after
 		closed := ClosedHere(*issue) && issue.Behind(fact.Seq)
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
-			closed = issue.Phase == phase.Done && issue.Status == record.DoneStatus
+			closed = false
 		}
 		return intake.Result{Unspent: reach == stopShownDone && !held && closed && !checked}, nil
 	}

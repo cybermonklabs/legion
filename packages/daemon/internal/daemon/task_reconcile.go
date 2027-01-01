@@ -1403,6 +1403,9 @@ func taskDeliveredCommits(snapshot dispatch.WorkflowSnapshot) []string {
 }
 
 func (w *workflowRuntime) heldTaskCloseWorkers(ctx context.Context, snapshot dispatch.WorkflowSnapshot, verified bool) ([]intake.TaskCloseWorker, error) {
+	if snapshot.Parent != nil {
+		return nil, nil
+	}
 	workers, err := w.heldTaskCloseRetros(ctx, snapshot)
 	if err != nil {
 		return nil, err
