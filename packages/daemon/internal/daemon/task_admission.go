@@ -326,7 +326,7 @@ func takesAncestorReopen(recorded record.Issue, fact intake.DispatchIssue, proje
 		return false
 	}
 	if recorded.Parent == nil {
-		return recorded.Readmittable() && fact.Parent == "" && fact.HandedOver
+		return recorded.Readmittable() && fact.Parent == ""
 	}
 	return !claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Phase == phase.Done && *recorded.Parent == fact.Parent
 }
