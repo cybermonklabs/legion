@@ -359,7 +359,21 @@ func (h *hub) follower(t *testing.T) int {
 	return -1
 }
 
-func (h *hub) stop(t *testing.T, i int, afterContinue func()) (continueAfter func(time.Duration)) {
+func (h *hub) serverIDs(t *testing.T) []string {
+	t.Helper()
+	var ids []string
+	for member := range h.monitors {
+		var info struct {
+			ID string `json:"server_id"`
+		}
+		require.NoError(t, h.monitor(member, "/varz", &info))
+		require.NotEmpty(t, info.ID, "member n%d's server ID", member+1)
+		ids = append(ids, info.ID)
+	}
+	return ids
+}
+
+func (h *hub) stop(t *testing.T, i int, afterContinue func(error)) (continueAfter func(time.Duration)) {
 	t.Helper()
 	process := h.members[i].Cmd.Process
 	require.NoError(t, process.Signal(syscall.SIGSTOP))
@@ -367,12 +381,13 @@ func (h *hub) stop(t *testing.T, i int, afterContinue func()) (continueAfter fun
 	var continued sync.Once
 	resume := func() {
 		continued.Do(func() {
-			if err := process.Signal(syscall.SIGCONT); err != nil {
+			err := process.Signal(syscall.SIGCONT)
+			if err != nil {
 				t.Errorf("continue member n%d: %v", i+1, err)
-				return
+			} else {
+				t.Logf("$ kill -CONT <member n%d>", i+1)
 			}
-			t.Logf("$ kill -CONT <member n%d>", i+1)
-			afterContinue()
+			afterContinue(err)
 		})
 	}
 	var mu sync.Mutex
@@ -504,10 +519,8 @@ func (h *hub) awaitCluster(t *testing.T) {
 	})
 	admin := h.connect(t, user("admin"), h.urls[0])
 	defer admin.conn.Close()
-	const placement = "REALHUB_PLACEMENT"
-	config, err := json.Marshal(nats.StreamConfig{
-		Name: placement, Subjects: []string{"realhub.placement"}, Storage: nats.FileStorage, Replicas: 3,
-	})
+	placement := threeCopyPlacementProbe()
+	config, err := json.Marshal(placement)
 	require.NoError(t, err)
 	reads := testnats.NewReadLimit()
 	request := func(subject string, body []byte) string {
@@ -531,10 +544,10 @@ func (h *hub) awaitCluster(t *testing.T) {
 		if err != nil {
 			return err.Error(), false
 		}
-		if refused := request(jsAPI+"STREAM.CREATE."+placement, config); refused != "" {
+		if refused := request(jsAPI+"STREAM.CREATE."+placement.Name, config); refused != "" {
 			return refused, false
 		}
-		if refused := request(jsAPI+"STREAM.DELETE."+placement, nil); refused != "" {
+		if refused := request(jsAPI+"STREAM.DELETE."+placement.Name, nil); refused != "" {
 			return "delete the placement probe's stream: " + refused, false
 		}
 		after, err := h.settledRoutes()
@@ -543,6 +556,32 @@ func (h *hub) awaitCluster(t *testing.T) {
 		}
 		return "", true
 	})
+}
+
+func threeCopyPlacementProbe() nats.StreamConfig {
+	return nats.StreamConfig{
+		Name: "REALHUB_PLACEMENT", Subjects: []string{"realhub.placement"}, Storage: nats.FileStorage, Replicas: 3,
+	}
+}
+
+func (h *hub) expectPeerOffline(t *testing.T, member int) {
+	t.Helper()
+	placement := threeCopyPlacementProbe()
+	admin := h.connect(t, user("admin"), h.urls[member])
+	defer admin.conn.Close()
+	msg := admin.request(t, jsAPI+"STREAM.CREATE."+placement.Name, placement)
+	var reply struct {
+		Error *struct {
+			Code        int    `json:"code"`
+			ErrorCode   int    `json:"err_code"`
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(msg.Data, &reply))
+	require.NotNil(t, reply.Error, "placement probe accepted a three-copy stream while the peer was stopped")
+	require.Equal(t, 400, reply.Error.Code)
+	require.Equal(t, 10005, reply.Error.ErrorCode)
+	require.Contains(t, reply.Error.Description, "peer offline")
 }
 
 func (h *hub) settledRoutes() (string, error) {
@@ -595,7 +634,7 @@ func (h *hub) reload(t *testing.T, i int, before, after string) {
 	h.members[i].WaitForOutput(t, "Reloaded server configuration")
 }
 
-func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
+func (h *hub) reloadPoolSize(t *testing.T, i, size int, allowRoutes func()) {
 	t.Helper()
 	pooled := func(member int) ([]uint64, error) {
 		routes, err := h.routes(member, "")
@@ -614,10 +653,22 @@ func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 		}
 		rids, err := pooled(member)
 		require.NoError(t, err)
+		require.NotEmpty(t, rids, "member n%d had no pooled routes to n%d before the reload", member+1, i+1)
 		before[member] = rids
 	}
 	// Changing metadata tells the broker to broadcast a fresh STATSZ on reload.
 	h.reload(t, i, "cluster {\n", fmt.Sprintf("server_metadata: { test: \"pool_reload\" }\ncluster {\n  pool_size: %d\n", size))
+	for member := range before {
+		testwait.Until(t, fmt.Sprintf("member n%d's old pooled routes to n%d closed", member+1, i+1), func() (string, bool) {
+			rids, err := pooled(member)
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("pooled routes still registered: %v", rids), len(rids) == 0
+		})
+	}
+	t.Logf("both peers drained their old pools to member n%d", i+1)
+	allowRoutes()
 	for member := range before {
 		testwait.Until(t, fmt.Sprintf("member n%d's %d pooled routes to n%d registered again", member+1, size, i+1), func() (string, bool) {
 			rids, err := pooled(member)

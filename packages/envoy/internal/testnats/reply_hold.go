@@ -4,11 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"maps"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -280,17 +280,18 @@ func (h *ReplyHold) relay(client net.Conn) {
 	h.mu.Lock()
 	cut := h.cut
 	h.mu.Unlock()
-	if cut {
+	if cut || (h.routeStats != nil && h.routeStats.draining.Load()) {
 		_ = client.Close()
 		return
 	}
-	server, err := net.Dial("tcp", h.target)
+	dialer := net.Dialer{Deadline: h.routeDeadline}
+	server, err := dialer.Dial("tcp", h.target)
 	if err != nil {
 		_ = client.Close()
 		return
 	}
 	h.mu.Lock()
-	if h.cut {
+	if h.cut || (h.routeStats != nil && h.routeStats.draining.Load()) {
 		h.mu.Unlock()
 		_ = client.Close()
 		_ = server.Close()
@@ -427,9 +428,12 @@ func (h *ReplyHold) close() {
 // letting the other traffic through. The cluster must advertise the relayed addresses
 // and disable route compression so ReadMessage can read complete operations.
 type RouteStatsHold struct {
-	mu      sync.Mutex
-	subject string
-	held    map[net.Conn]heldRouteStats
+	draining atomic.Bool
+
+	mu        sync.Mutex
+	subject   string
+	held      map[net.Conn]heldRouteStats
+	forwarded map[string]struct{}
 }
 
 type heldRouteStats struct {
@@ -447,9 +451,16 @@ func (h *RouteStatsHold) Hold(serverID string) {
 	defer h.mu.Unlock()
 	h.subject = "$SYS.SERVER." + serverID + ".STATSZ"
 	h.held = make(map[net.Conn]heldRouteStats)
+	h.draining.Store(true)
 }
 
-func (h *RouteStatsHold) Held() int {
+// AllowRoutes lets new sockets register after the surviving brokers report that
+// the old pools drained. The pinned system routes still carry metadata traffic.
+func (h *RouteStatsHold) AllowRoutes() {
+	h.draining.Store(false)
+}
+
+func (h *RouteStatsHold) Held() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	peers := make(map[string]struct{}, len(h.held))
@@ -458,23 +469,30 @@ func (h *RouteStatsHold) Held() int {
 			peers[frame.peer] = struct{}{}
 		}
 	}
-	return len(peers)
+	return slices.Sorted(maps.Keys(peers))
 }
 
-func (h *RouteStatsHold) Release() (int, error) {
+func (h *RouteStatsHold) Forwarded() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	released := 0
-	var failures []error
+	return slices.Sorted(maps.Keys(h.forwarded))
+}
+
+func (h *RouteStatsHold) Release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held == nil {
+		return
+	}
+	h.forwarded = make(map[string]struct{})
 	for dst, frame := range h.held {
 		if _, err := dst.Write(frame.frame); err != nil {
-			failures = append(failures, err)
-		} else {
-			released++
+			_ = dst.Close()
+		} else if frame.peer != "" {
+			h.forwarded[frame.peer] = struct{}{}
 		}
 	}
-	h.subject, h.held = "", nil
-	return released, errors.Join(failures...)
+	h.held = nil
 }
 
 func (h *RouteStatsHold) relay(client, server net.Conn) {
@@ -544,6 +562,15 @@ func (h *RouteStatsHold) writeRouteFrame(dst net.Conn, peer *string, fields []st
 	defer h.mu.Unlock()
 	if subject != h.subject {
 		_, err := dst.Write(frame)
+		return err
+	}
+	if h.held == nil {
+		// A pinned route that closed during the outage carries the next real
+		// STATSZ on its replacement after the member resumes.
+		_, err := dst.Write(frame)
+		if err == nil && peer != nil {
+			h.forwarded[*peer] = struct{}{}
+		}
 		return err
 	}
 	held := heldRouteStats{frame: frame}
