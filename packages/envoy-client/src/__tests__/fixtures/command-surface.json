@@ -2912,7 +2912,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects/CORE/related",
+          "path": "/api/v2/projects/CORE/related-searches?include=other_projects",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

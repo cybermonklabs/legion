@@ -299,6 +299,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
+    "cut_copies_test": _part(
+        ["cut_copies"],
+        check = _SKIPS_CHECK,
+        parallel = 2,
+    ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
         check = _SKIPS_CHECK,
