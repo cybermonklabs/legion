@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   denied,
   doc,
@@ -20,6 +21,8 @@ import {
   text,
 } from "./document-delete-lifecycle-fixture";
 import { DELETE_CHANGE_NOT_SAVED, DELETE_NOT_KEPT } from "./document-delete-write";
+
+pressEachControlAtItsOwnPlace();
 
 const queuedLegacyDeletes = ["v1", "v2"].flatMap((version) =>
   (["write", "document-delete"] as const).flatMap((kind) =>

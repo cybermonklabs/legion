@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   denied,
   dialog,
@@ -34,6 +35,8 @@ import {
   unauthorized,
 } from "./document-delete-lifecycle-fixture";
 import { DeleteModeRefused, DocumentDeleteUnconfirmed } from "./document-delete-write";
+
+pressEachControlAtItsOwnPlace();
 
 const transitions = [
   "show",
@@ -129,6 +132,7 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
     try {
       await prepare(h, state, outcome === "older" ? 1 : 0);
       const canceled = state === "canceled";
+      const closed = canceled || state === "stopped";
       const terminalRefusal =
         state === "refused" || state === "unconfirmed" || state === "stopped" || canceled;
       const terminalPhase =
@@ -155,12 +159,13 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
           } else if (state === "sending" || checking || state === "not sent") {
             const open = screen.getByRole("dialog");
             const copy = open.textContent;
-            await h.pressBusy(screen.getByTestId(header), "host");
+            const busy = h.behindDialog(screen.getByTestId(header), "Deleting…");
+            expect(busy).toHaveAttribute("aria-disabled", "true");
             expect(dialog()).toBe(open);
             expect(open.textContent).toBe(copy);
             unchanged();
           } else {
-            if (!canceled) await h.close();
+            if (!closed) await h.close();
             const count = h.requestCount();
             const recoverable = outcome === "recoverable";
             h.holdCheck();
@@ -199,10 +204,10 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
         }
         case "confirm":
           if (state === "sending" || checking || state === "not sent") {
-            await h.pressBusy(screen.getByRole("dialog"), "dialog");
+            await h.pressBusy(screen.getByRole("dialog"));
             unchanged();
           } else if (terminalRefusal) {
-            if (!canceled) await h.close();
+            if (!closed) await h.close();
             h.setRead(mode);
             await h.open();
             h.hold();
@@ -270,7 +275,7 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
               expectCommitted(h, old?.key);
               expect(pending()).not.toBeInTheDocument();
             }
-            if (canceled) expectRefusal(h, "A", "indicator", reason);
+            if (closed) expectRefusal(h, terminalPhase, "indicator", reason);
             else if (terminalRefusal) {
               expect(h.row()).toMatchObject({ claimed: true });
               const shown = within(screen.getByTestId(header)).getByRole("alert");
@@ -320,7 +325,7 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
           break;
         }
         case "dialog retry":
-          if (terminalRefusal && !canceled) {
+          if (terminalRefusal && !closed) {
             h.setRead(mode);
             await h.confirm();
             expect(h.deletes()).toHaveLength(2);
@@ -375,12 +380,13 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
             await h.readAbort;
             await h.drain();
             h.releaseCheck(mode());
-            await h.stop();
+            h.behindDialog(h.notice(), "Stop trying");
+            await h.close();
+            expect(screen.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
             h.release();
             await h.drain();
-            expect(h.latest()?.kind).toBe("refused");
-            next = "X";
-            expectRefusal(h, "X", "view", doc.issue_key ?? undefined);
+            next = "A";
+            expectRefusal(h, "A", "indicator", doc.issue_key ?? undefined);
           } else if (state === "sending") {
             h.hold();
             await h.stop();
@@ -398,7 +404,7 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
             } else {
               await h.answer(missing());
               next = "U";
-              expectRefusal(h, "U", "view");
+              expectRefusal(h, "U", "indicator");
             }
             h.release();
             await h.drain();
@@ -461,7 +467,7 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
             expect(h.row()).toMatchObject({ key: old?.key, status: "sending" });
             expect(h.hasWireReply()).toBe(true);
           } else if (terminalRefusal) {
-            expectRefusal(h, terminalPhase, canceled ? "indicator" : "view", reason);
+            expectRefusal(h, terminalPhase, closed ? "indicator" : "view", reason);
           } else {
             expect(dialog()).not.toBeInTheDocument();
             expect(h.rows()).toEqual([]);
@@ -496,7 +502,8 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
             expectCommitted(h, old?.key);
           }
           if (canceled) expectRefusal(h, "A", "indicator", doc.issue_key ?? undefined);
-          else if (terminalRefusal) expectRefusal(h, terminalPhase, "view", reason);
+          else if (terminalRefusal)
+            expectRefusal(h, terminalPhase, closed ? "indicator" : "view", reason);
           break;
         case "sign-out succeeds":
           if (state === "not sent")

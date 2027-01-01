@@ -269,6 +269,7 @@ export function harness(documentDeleteHint = false) {
       <PendingWritesIndicator />
     </QueryClientProvider>
   );
+  let bodyBeforePage = new Set(Array.from(document.body.children));
   let view = render(tree());
   function show(next: boolean) {
     host = next;
@@ -283,17 +284,18 @@ export function harness(documentDeleteHint = false) {
     await requestConfirmation();
     expect(dialog()).toBeVisible();
   }
-  async function pressBusy(owner: HTMLElement, location: "dialog" | "host") {
-    const buttons = within(owner).getAllByRole("button", { name: "Deleting…" });
-    const controls = buttons.filter(
-      (button) => (button.closest("[role=dialog]") !== null) === (location === "dialog")
-    );
-    expect(controls, `busy Delete buttons in the ${location}`).toHaveLength(1);
-    const control = controls[0];
-    if (control === undefined) throw new Error(`No busy Delete button in the ${location}`);
+  async function pressBusy(box: HTMLElement) {
+    const control = within(box).getByRole("button", { name: "Deleting…" });
     expect(control).toHaveAttribute("aria-disabled", "true");
     await user.click(control);
     await drain();
+  }
+  function behindDialog(owner: HTMLElement, name: string) {
+    expect(dialog()).toBeVisible();
+    expect(within(owner).queryByRole("button", { name })).not.toBeInTheDocument();
+    const control = within(owner).getByRole("button", { name, hidden: true });
+    expect(control.closest("[role=dialog]")).toBeNull();
+    return control;
   }
   async function confirm(name: "Delete" | "Confirm again" = "Delete") {
     const box = dialog();
@@ -349,6 +351,10 @@ export function harness(documentDeleteHint = false) {
     await drain();
   }
   async function stop() {
+    if (dialog() !== null) {
+      behindDialog(currentNotice(), "Stop trying");
+      await close();
+    }
     const control = within(currentNotice()).getByRole("button", { name: "Stop trying" });
     expect(control).toBeVisible();
     await user.click(control);
@@ -369,6 +375,7 @@ export function harness(documentDeleteHint = false) {
     client = signedInClient();
     writes = writesOf(client);
     unlisten = observePage();
+    bodyBeforePage = new Set(Array.from(document.body.children));
     view = render(tree());
     act(() => {
       if (heldAtStartup) writes.holdFor("alice");
@@ -379,7 +386,9 @@ export function harness(documentDeleteHint = false) {
   async function coldLoad(kept: SavedRows, heldAtStartup = false) {
     const fresh = keptTab();
     for (const [name, raw] of kept) fresh.storage.setItem(name, raw);
-    view.container.remove();
+    for (const node of Array.from(document.body.children)) {
+      if (!bodyBeforePage.has(node)) node.remove();
+    }
     abandoned.push({ view, writes, unlisten, tab });
     resetWriteStorage();
     tab = fresh;
@@ -444,6 +453,8 @@ export function harness(documentDeleteHint = false) {
     open,
     requestConfirmation,
     pressBusy,
+    behindDialog,
+    notice: currentNotice,
     confirm,
     close,
     show,
@@ -694,6 +705,7 @@ export async function prepare(h: Harness, state: State, count = 0) {
   }
   expect(h.hasWireReply()).toBe(false);
   if (state === "committed") expectCommitted(h, h.deletes()[0]?.key);
+  else if (state === "stopped") expectRefusal(h, "X", "indicator");
   else {
     expect(h.row()).toMatchObject({ status: "refused", sent: true, claimed: true });
     expect(within(screen.getByRole("dialog")).getByRole("alert")).toBeVisible();

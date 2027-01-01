@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { KEYED_SEND_ATTEMPT_MS } from "../writes/keyed-write";
 import {
   denied,
@@ -24,6 +25,8 @@ import {
   target,
   text,
 } from "./document-delete-lifecycle-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 test("a fresh check refusal does not hide an earlier claimed Delete", () =>
   onFakeClock(async () => {
@@ -437,7 +440,7 @@ test.each([7, 8])("Confirm again saves count 7 but compares against live count %
       });
       expect(h.queued[0]).toEqual(approved);
       expect(h.requestCount()).toBe(1);
-      await h.pressBusy(screen.getByRole("dialog"), "dialog");
+      await h.pressBusy(screen.getByRole("dialog"));
       expect(snapshotRows()).toEqual(approved);
       h.release();
       await h.drain();

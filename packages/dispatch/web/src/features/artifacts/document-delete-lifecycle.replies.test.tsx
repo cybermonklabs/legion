@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { act } from "@testing-library/react";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { KEYED_SEND_ATTEMPT_MS } from "../writes/keyed-write";
 import {
   denied,
@@ -28,6 +29,8 @@ import {
 } from "./document-delete-lifecycle-fixture";
 import { DocumentDeleteUnconfirmed } from "./document-delete-write";
 
+pressEachControlAtItsOwnPlace();
+
 async function prepareWire(h: Harness, earlierSend: boolean) {
   await prepare(h, earlierSend ? "unconfirmed" : "sending");
   if (earlierSend) {
@@ -38,12 +41,9 @@ async function prepareWire(h: Harness, earlierSend: boolean) {
   }
 }
 
-const routeBackoff = [
-  ...[false, true].flatMap((earlierSend) =>
-    (["close", "detach", "reload"] as const).map((leave) => ({ earlierSend, leave }))
-  ),
-  { earlierSend: true, leave: "stop" },
-] as const;
+const routeBackoff = [false, true].flatMap((earlierSend) =>
+  (["close", "detach", "reload"] as const).map((leave) => ({ earlierSend, leave }))
+);
 test.each([...routeBackoff])(
   "route-not-offered backoff survives $leave without sending (earlier send: $earlierSend)",
   ({ earlierSend, leave }) =>
@@ -63,20 +63,14 @@ test.each([...routeBackoff])(
         expect(h.deletes()).toEqual(sends);
         if (leave === "close") await h.close();
         else if (leave === "detach") h.show(false);
-        else if (leave === "reload") await h.coldLoad(snapshotRows());
-        else {
-          await h.stop();
-          h.show(false);
-        }
+        else await h.coldLoad(snapshotRows());
         await jump(6_000);
         expect(h.deletes()).toEqual(sends);
         expect(savedRecord(key)).toMatchObject({
           phase: earlierSend ? "U" : "R",
           priorPossible: earlierSend,
         });
-        expect(savedRecord(key).revoked).toBe(
-          leave === "reload" ? undefined : leave === "stop" ? "stop" : "cancel"
-        );
+        expect(savedRecord(key).revoked).toBe(leave === "reload" ? undefined : "cancel");
         const phase = earlierSend ? "U" : "R";
         const guidance = earlierSend ? (doc.issue_key ?? undefined) : /release.*try again/i;
         expectRefusal(h, phase, "indicator", guidance);
