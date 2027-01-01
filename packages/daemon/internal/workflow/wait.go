@@ -146,12 +146,42 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if e.now().Before(run.Wait.WakeAt) {
 		return intake.Result{}, fmt.Errorf("wait %s is not due until %s", fact.ID, run.Wait.WakeAt)
 	}
-	ended, err := endRunWait(ctx, tx, e.store, run, record.WaitTimeCame, "wait-due:"+fact.ID, e.now())
-	if err != nil || !ended {
+	stopped, err := store.ClaimStopHolds(ctx, tx, run.Claim)
+	if err != nil {
 		return intake.Result{}, err
 	}
-	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
-	return intake.Result{}, e.wakeFromWait(ctx, tx, issue, run, text)
+	if stopped {
+		return intake.Result{}, wait.Errorf("the time of wait %s came, and it stands until the stop of %s is lifted", fact.ID, run.Claim)
+	}
+	return intake.Result{}, e.endWaitAtItsTime(ctx, tx, issue, run)
+}
+
+func (e *Engine) endWaitAtItsTime(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run) error {
+	ended, err := endRunWait(ctx, tx, e.store, run, record.WaitTimeCame, "wait-due:"+run.Wait.ID, e.now())
+	if err != nil || !ended {
+		return err
+	}
+	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", run.Wait.ID, run.Wait.WaitingOn)
+	return e.wakeFromWait(ctx, tx, issue, run, text)
+}
+
+// EndStoppedWait ends the wait of a claim in the write that lifts the claim's stop, if its time came or its blockers
+// finished while the stop held. Neither comes a second time, so nothing later would end it.
+func (e *Engine) EndStoppedWait(ctx context.Context, tx pgx.Tx, key string, token claim.Token) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	run, stands, err := StandingWait(ctx, e.store, tx, *issue, token)
+	switch {
+	case err != nil || !stands:
+		return err
+	case !e.now().Before(run.Wait.WakeAt):
+		return e.endWaitAtItsTime(ctx, tx, issue, run)
+	case len(run.Wait.Blockers) > 0:
+		return e.endFinishedBlockerWaits(ctx, tx, []blockedWait{{issue: issue, run: run}})
+	}
+	return nil
 }
 
 func (e *Engine) wakeFromWait(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run, text string) error {
@@ -205,6 +235,13 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		return err
 	}
 	for _, wait := range finished {
+		stopped, err := store.ClaimStopHolds(ctx, tx, wait.run.Claim)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			continue
+		}
 		ended, err := endRunWait(ctx, tx, e.store, wait.run, record.WaitBlockersFinished, "blockers:"+wait.run.Wait.ID, e.now())
 		if err != nil {
 			return err

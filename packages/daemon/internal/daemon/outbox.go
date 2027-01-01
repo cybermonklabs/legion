@@ -3530,6 +3530,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil {
 			return err
 		}
+		if stopped && payload.WaitID != "" && !carriesPersonWait(payload) {
+			current, err := r.waitTimeCurrent(ctx, issue.Key, token, payload.WaitID)
+			if err != nil {
+				return err
+			}
+			if current {
+				return wait.Errorf("the word that wait %s ended waits until the stop of %s is lifted", payload.WaitID, token)
+			}
+		}
 		if stopped {
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)

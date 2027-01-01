@@ -1198,9 +1198,10 @@ func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, sto
 // the one the lift read: a stop recorded after it (RecordClaimStartStop, or a later stop's own mark) still holds.
 //
 // A start at or before the stop finished without acting, so a lift queues again the step of an architect that such a
-// start would have brought (QueueStoppedSteps), and the look at the news. The step comes first: its start tells the news.
+// start would have brought, and the word of another role's wait that ended meanwhile (QueueStoppedSteps), and the look at
+// the news. The step comes first: its start tells the news.
 func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64) error {
-	steps := s.stoppedStepsOf(token)
+	steps := s.stoppedSteps.Load()
 	lift := func(ctx context.Context, tx pgx.Tx) error {
 		var issue, tree string
 		err := tx.QueryRow(ctx, `update claims set stopped_start_row = 0
@@ -1225,7 +1226,7 @@ func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64
 		return nil
 	}
 	if steps != nil {
-		return TransactKept(ctx, s.pool, "lift the stop of an architect", lift)
+		return TransactKept(ctx, s.pool, "lift the stop of an agent", lift)
 	}
 	return Transact(ctx, s.pool, lift)
 }

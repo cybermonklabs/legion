@@ -641,8 +641,12 @@ func (w *workflowRuntime) queueNewsAgain(ctx context.Context, tx pgx.Tx, tree st
 
 // queueStoppedStep queues again the step of a root's architect that a stop cancelled, in the write that lifts the stop
 // (store.QueueStoppedSteps). Once that write is stored, the issue's workflow is read again: a wait of the architect that
-// ended under the stop has its word queued by that read (reconcilePersonWaits).
+// ended under the stop has its word queued by that read (reconcilePersonWaits). Another role's wait is the run's own, and
+// that write ends it.
 func (w *workflowRuntime) queueStoppedStep(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) error {
+	if _, agent, ok := token.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
+		return w.engine.EndStoppedWait(ctx, tx, issue, token)
+	}
 	sent, err := w.engine.ArchitectStoppedEntry(ctx, tx, issue, token)
 	if err != nil {
 		return err
