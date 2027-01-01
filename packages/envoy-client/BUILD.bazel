@@ -427,7 +427,10 @@ envoy_bun_test_parts(
     size = "small",
     srcs = _DISPATCH_STDIN,
     api = True,
-    bun_args = ["--timeout", "45000"] + ["./" + file for file in _DISPATCH_STDIN],
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _DISPATCH_STDIN],
     candidates = _TEST_SUPPORT,
     data = _TEST_DATA,
     parts = [
@@ -436,14 +439,35 @@ envoy_bun_test_parts(
         ("refusal_after_separate", "stdin refusal matrix after .* [(]separate[)]"),
         ("refusal_after_inline", "stdin refusal matrix after .* [(]inline[)]"),
     ] + [
-        ("kept_%s_%s_%s" % (order, form, part), "stdin kept matrix %s .* [(]%s[)] part %s" % (order, form, part))
-        for order in ["before", "after"]
-        for form in ["separate", "inline"]
-        for part in ["1", "2"]
+        (
+            "kept_%s_%s_%s" % (order, form, part),
+            "stdin kept matrix %s .* [(]%s[)] part %s" % (order, form, part),
+        )
+        for order in [
+            "before",
+            "after",
+        ]
+        for form in [
+            "separate",
+            "inline",
+        ]
+        for part in [
+            "1",
+            "2",
+        ]
     ] + [
-        ("outside_%s_%s" % (order, shape), "stdin outside matrix %s .* [(]%s[)]" % (order, shape))
-        for order in ["before", "after"]
-        for shape in ["literal", "quoted"]
+        (
+            "outside_%s_%s" % (order, shape),
+            "stdin outside matrix %s .* [(]%s[)]" % (order, shape),
+        )
+        for order in [
+            "before",
+            "after",
+        ]
+        for shape in [
+            "literal",
+            "quoted",
+        ]
     ] + [
         ("cli", "(the command against a server that records every request |dispatch ask, the control of |usage refusals and stdin input errors )"),
     ],
