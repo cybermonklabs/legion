@@ -348,8 +348,12 @@ step_admission() {
       ! word_only_in "$text" "[${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]" "tab === ${quoted_word}" ||
         printf 'test material: the Decisions view of the conversation tree' ;;
     packages/dispatch/e2e/conversation-views.e2e.ts | packages/dispatch/web/src/features/issue/IssuePage.test.tsx)
-      ! word_only_in "$text" "[${dq}Decisions${dq}, ${quoted_word}]" "[${quoted_word}, ${dq}Decisions${dq}]" "[data-tree-view=${quoted_word}]" ||
+      ! word_only_in "$text" "[${dq}Decisions${dq}, ${quoted_word}]" "[${quoted_word}, ${dq}Decisions${dq}]" "[data-tree-view=${quoted_word}]" \
+        "[${dq}td${dq}, ${quoted_word}, ${dq}Decisions${dq}]" ||
         printf 'test material: the Decisions view of the issue page' ;;
+    packages/dispatch/web/src/lib/browser-timings.ts | packages/dispatch/web/src/lib/browser-timings.test.ts)
+      ! word_only_in "$text" "ANSWER_PANELS = [${dq}conversation${dq}, ${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}, ${dq}plan${dq}]" ||
+        printf 'the Decisions tab among the panels an answer form stands in (ANSWER_PANELS)' ;;
     packages/dispatch/web/src/features/conversation-tree/views/DecisionsView.test.tsx)
       ! word_only_in "$text" "drawView(${quoted_word}" ||
         printf 'test material: the Decisions view of the conversation tree' ;;
@@ -640,6 +644,8 @@ readonly -a admitted_texts=(
   ": ([$planted_word, issueKey, view] as const),"
   "expect(client.getQueryState([$planted_word, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}paused${dq});"
   "{ field: ${dq}designGate${dq}, step: $planted_word, old: ${dq}closed${dq}, new: ${dq}open${dq} },"
+  "[${dq}td${dq}, $planted_word, ${dq}Decisions${dq}],"
+  "const ANSWER_PANELS = [${dq}conversation${dq}, ${dq}spec${dq}, ${dq}verification${dq}, $planted_word, ${dq}plan${dq}]"
 )
 for admitted_text in "${admitted_texts[@]}"; do
   plant_step packages/dispatch/web/src/__tests__/planted-admitted-texts.test.ts "  $admitted_text"
