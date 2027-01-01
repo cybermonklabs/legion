@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -130,6 +132,7 @@ func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
 	for _, stage := range []string{"installed", "predecessor"} {
 		t.Run(stage, func(t *testing.T) {
 			database := openTestStore(t)
+			facts.LoadHandWrittenRows(t, database.Pool)
 			seedRacedChildren(t, database)
 			if stage == "predecessor" {
 				down, err := RowSecurityPrimaryKeyReadDownSQL()
