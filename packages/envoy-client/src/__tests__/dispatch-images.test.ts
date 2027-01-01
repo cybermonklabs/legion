@@ -1248,7 +1248,7 @@ describe("asks check their pictures before any upload", () => {
     expect(server.dryRuns[0]).not.toHaveProperty("pictures");
     expect(server.dryRuns[0]).not.toHaveProperty("question");
     expect(server.patched).toHaveLength(1);
-    expect(server.patched[0]?.pictures).toEqual([
+    expect(server.patched[0]?.["pictures"]).toEqual([
       { name: "south.png", ref: "dispatch://DSP-41/artifact/south-png-2@v1" },
     ]);
     expect(server.patched[0]).not.toHaveProperty("question");
@@ -1269,7 +1269,7 @@ describe("asks check their pictures before any upload", () => {
     expect(server.dryRuns[0]).toMatchObject({ uploads: [{ name: "south.png" }] });
     expect(server.dryRuns[0]).not.toHaveProperty("delete_count");
     expect(server.patched).toHaveLength(1);
-    expect(server.patched[0]?.delete_count).toBe(2);
+    expect(server.patched[0]?.["delete_count"]).toBe(2);
   });
 
   test.each([
@@ -1313,7 +1313,7 @@ describe("asks check their pictures before any upload", () => {
 
     expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2", `PATCH ${ASK_WRITE}`]);
     expect(server.patched).toHaveLength(1);
-    expect(server.patched[0]?.pictures).toEqual([]);
+    expect(server.patched[0]?.["pictures"]).toEqual([]);
     expect(server.patched[0]).not.toHaveProperty("question");
     expect(server.uploads).toEqual([]);
   });
@@ -1394,7 +1394,7 @@ describe("asks check their pictures before any upload", () => {
     expect(verdict).toEqual({ kind: "passed" });
     expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2", `PATCH ${EDIT_DRY_RUN}`]);
     expect(server.dryRuns).toHaveLength(1);
-    expect(server.dryRuns[0]?.pictures).toEqual([]);
+    expect(server.dryRuns[0]?.["pictures"]).toEqual([]);
     expect(server.dryRuns[0]).not.toHaveProperty("uploads");
     expect(server.patched).toEqual([]);
   });
@@ -1409,7 +1409,7 @@ describe("asks check their pictures before any upload", () => {
     expect(server.requests).toEqual([`GET ${ASK_READ}`, `PATCH ${ASK_WRITE}`]);
     expect(server.patched).toHaveLength(1);
     expect(server.patched[0]).not.toHaveProperty("pictures");
-    expect(server.patched[0]?.question).toBe(`${REWORDED}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
+    expect(server.patched[0]?.["question"]).toBe(`${REWORDED}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
   });
 
   test("edit-ask of a standalone ask at a named delete count still carries its stored reference and picture lines", async () => {

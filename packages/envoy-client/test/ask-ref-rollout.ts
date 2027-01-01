@@ -5,9 +5,9 @@ import { join, resolve } from "node:path";
 import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { startDispatchStack } from "./dispatch-stack";
 
-const previous = process.env.ASK_ROLLOUT_PREVIOUS ?? "";
-const previousSHA = process.env.ASK_ROLLOUT_PREVIOUS_SHA;
-const candidateSHA = process.env.ASK_ROLLOUT_CANDIDATE_SHA;
+const previous = process.env["ASK_ROLLOUT_PREVIOUS"] ?? "";
+const previousSHA = process.env["ASK_ROLLOUT_PREVIOUS_SHA"];
+const candidateSHA = process.env["ASK_ROLLOUT_CANDIDATE_SHA"];
 assert.ok(
   previous && previousSHA && candidateSHA,
   "set the previous checkout and both expected revisions"
@@ -22,7 +22,7 @@ assert.equal(revision(previous), previousSHA);
 assert.equal(revision(candidate), candidateSHA);
 assert.notEqual(candidateSHA, previousSHA);
 const work = await mkdtemp(join(tmpdir(), "ask-ref-rollout-"));
-process.env.LEGION_PROOF_DEADLINE_MS = String(Date.now() + 720_000);
+process.env["LEGION_PROOF_DEADLINE_MS"] = String(Date.now() + 720_000);
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
   "base64"
@@ -65,7 +65,7 @@ try {
       // The CLI's settings name the server the stack runs now, which an upgrade changes.
       const env = () =>
         dispatchCliEnvironment({
-          path: process.env.PATH,
+          path: process.env["PATH"],
           state: join(work, server, "cli"),
           session: "session-ask-rollout",
           url: stack.url,

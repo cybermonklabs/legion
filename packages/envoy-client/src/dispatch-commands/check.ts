@@ -781,10 +781,10 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   // already shows the address its upload gets, which the create or edit's dry run works out.
   if (
     (tool === "dispatch_ask" || tool === "dispatch_edit_ask") &&
-    typeof checkedArgs.question === "string" &&
+    typeof checkedArgs["question"] === "string" &&
     pictures.length > 0
   ) {
-    const problem = askWordingProblem(checkedArgs.question, checkedArgs.options);
+    const problem = askWordingProblem(checkedArgs["question"], checkedArgs.options);
     if (problem !== undefined) problems.push(problem);
   }
   return {

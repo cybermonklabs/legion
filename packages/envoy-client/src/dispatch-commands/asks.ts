@@ -377,15 +377,15 @@ async function serverTakesDryRun(
     throw error;
   });
   if (index === undefined) return false;
-  const routes = "payload" in index ? asObject(index.payload)?.items : undefined;
+  const routes = "payload" in index ? asObject(index.payload)?.["items"] : undefined;
   if (!Array.isArray(routes)) throw new Error("Dispatch did not return its v2 route list.");
   return routes.some((value) => {
     const route = asObject(value);
     return (
-      route?.method === method &&
-      route.path === path &&
-      Array.isArray(route.query) &&
-      route.query.includes("dry_run")
+      route?.["method"] === method &&
+      route["path"] === path &&
+      Array.isArray(route["query"]) &&
+      route["query"].includes("dry_run")
     );
   });
 }
