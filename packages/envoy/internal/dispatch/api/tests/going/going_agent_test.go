@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -278,16 +279,58 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	if _, err := client.Step(ctx, step); err != nil {
 		t.Fatal(err)
 	}
-	reply, _ := json.Marshal(map[string]string{"text": read + " was returned; " + unread + " was not; UTF-8 is not an issue."})
+	reply, _ := json.Marshal(map[string]string{"text": read + " was returned; " + unread + " was not; UTF-8 is not an issue.\n\n" +
+		"1. By status:\n   ```draw\n   {\"kind\":\"chart\"}\n\nThat is all of it."})
 	step.Step, step.Kind, step.Body = 2, agentwire.StepModel, json.RawMessage(`{}`)
 	step.Frames = []agentwire.Frame{{Name: "reply", Data: reply}}
 	if _, err := client.Step(ctx, step); err != nil {
 		t.Fatal(err)
 	}
 	var text string
-	want := "[" + read + "](dispatch://" + read + ") was returned; " + unread + " was not; UTF-8 is not an issue."
-	if err := db.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = 'reply'`, id).Scan(&text); err != nil || text != want {
-		t.Fatalf("stored reply = %q, %v; want %q", text, err, want)
+	if err := db.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = 'reply'`, id).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	linked := "[" + read + "](dispatch://" + read + ") was returned; " + unread + " was not; UTF-8 is not an issue.\n\n"
+	if !strings.HasPrefix(text, linked) || strings.Contains(text, "dispatch://"+unread) {
+		t.Errorf("stored reply links an unread issue or loses the read issue: %q", text)
+	}
+	if strings.Contains(text, "```") || strings.Contains(text, `{"kind":`) {
+		t.Errorf("stored reply retains the drawn block: %q", text)
+	}
+	ranges := dispatchtext.CodeRanges(text)
+	for _, prose := range []string{"By status:", "That is all of it."} {
+		if at := strings.Index(text, prose); at < 0 || strings.Count(text, prose) != 1 || dispatchtext.InCode(ranges, at) {
+			t.Errorf("stored reply loses, repeats or makes code of %q: %q", prose, text)
+		}
+	}
+	const toolReply = `{"text":"Reading.\r\n> ~~~draw\r> ~~~\rX","tools":["read_progress"]}`
+	const otherFrame = `{"text":"> ~~~draw\r\n> ~~~\rX"}`
+	frames := []struct{ name, sent, stored string }{
+		{"reply", `{"text":"Open work:\r\n\r\n- Ask Ana first.\rThen wait.","note":"as\r\nsent\r"}`,
+			`{"text":"Open work:\n\n- Ask Ana first.\nThen wait.","note":"as\r\nsent\r"}`},
+		{"reply", `{"text":"` + read + ` was returned.\r\n` + unread + ` was not.\r"}`,
+			`{"text":"[` + read + `](dispatch://` + read + `) was returned.\n` + unread + ` was not.\n"}`},
+		{"reply", toolReply, toolReply},
+		{"text", otherFrame, otherFrame},
+	}
+	step.Step, step.Frames = 3, nil
+	for _, frame := range frames {
+		step.Frames = append(step.Frames, agentwire.Frame{Name: frame.name, Data: json.RawMessage(frame.sent)})
+	}
+	saved, err := client.Step(ctx, step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at, frame := range frames {
+		var name, data string
+		var same bool
+		if err := db.Pool.QueryRow(ctx, `select name, data::text, data = $3::text::jsonb from going_run_events where run_id = $1 and sequence = $2`,
+			id, saved.Sequence-int64(len(frames)-1-at), frame.stored).Scan(&name, &data, &same); err != nil {
+			t.Fatal(err)
+		}
+		if name != frame.name || !same {
+			t.Errorf("the %s frame %s is stored as %s %s, want %s", frame.name, frame.sent, name, data, frame.stored)
+		}
 	}
 }
 

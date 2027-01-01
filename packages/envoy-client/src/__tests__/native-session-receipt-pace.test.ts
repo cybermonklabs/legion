@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { gapIdOf } from "../../test/native/hex-id";
 import {
+  A,
+  after,
+  handles,
+  mailOf,
+  pageOf,
+  placesOf,
+  takesReceipt,
+} from "../../test/native/replaced-bench";
+import {
   ack,
   copy,
   currentReceipt,
@@ -184,7 +193,7 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     expectAfter(rig, 8_000, 2, 2);
   });
 
-  test("a place whose receipt was lost with the connection waits after an answer to a receipt that did not name it", () => {
+  test("a place whose receipt was lost with the connection goes at once after an answer to a receipt that did not name it", () => {
     const rig = finish(started(), 1, 2);
     ack(rig);
     expect([sent(rig), placed(rig)]).toEqual([2, 2]);
@@ -197,6 +206,46 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
       })
     );
     say(rig, 0).word("x", "handled");
-    expectAfter(rig, 5_000, 4, 2);
+    expect([sent(rig), placed(rig)]).toEqual([4, 2]);
   });
+
+  test("a wait that the service names goes on over a new connection, also for such a place", () => {
+    const rig = finish(started(), 1);
+    refuse(rig, { code: "unavailable", retry_after_ms: 8_000 });
+    reconnect(finish(rig, 2)).answer("mail", page(copies));
+    expectAfter(rig, 8_000, 2, 2);
+  });
+
+  test("the pause after other_mailbox goes on too: a new connection lets one receipt go, and the next one waits", () => {
+    const other = { code: "other_mailbox", mailbox_id: "m2" };
+    const rig = refuse(finish(started(), 1), other).answer("mail", page(copies));
+    expect(sent(rig)).toBe(1);
+    reconnect(rig).answer("mail", page(copies));
+    expect([sent(rig), placed(rig)]).toEqual([2, 1]);
+    refuse(rig, other).answer("mail", page(copies));
+    expectAfter(finish(rig, 2), 10_000, 3, 2);
+  });
+});
+
+test("HB12: a confirmed place that the answer about another mailbox shows lower goes again with growing pauses", () => {
+  const rig = after({ [A]: { status: "taken" } });
+  const own = [mailOf(session, 1), mailOf(session, 2)];
+  rig.answer("mail", pageOf({ [A]: 1, [session]: 2 }, [mailOf(A, 1), ...own]));
+  handles(rig, "own1", "own2");
+  while (rig.state.attempts.some(({ kind }) => kind === "receipt")) takesReceipt(rig);
+  expect(rig.state.mailbox.answered?.seq).toBe(2n);
+  handles(rig, "A1");
+  const before = sent(rig);
+  const places = new Map([...currentReceipt(rig).places, ...at(1)]);
+  const lower = () => rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places });
+  lower();
+  for (const [nth, ms] of [5_000, 10_000].entries()) {
+    const from = rig.now;
+    rig.advance(from + ms - 1);
+    expect(sent(rig)).toBe(before + nth);
+    rig.advance(from + ms);
+    expect(sent(rig)).toBe(before + nth + 1);
+    expect(placesOf(rig)).toEqual({ A: 1, own: 2 });
+    lower();
+  }
 });

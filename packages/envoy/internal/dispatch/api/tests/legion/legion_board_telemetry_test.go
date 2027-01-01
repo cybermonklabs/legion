@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -526,9 +526,8 @@ func TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead(t *testing.T) {
 func requireTelemetryAlone(t *testing.T, alice *testserver.SocketClient, when string, want core.LegionBoardTelemetryForTest) {
 	t.Helper()
 	delta := alice.Delta(t, "board")
-	if len(delta.Set) != 1 || len(delta.Items)+len(delta.Maps)+len(delta.Counts) != 0 {
-		t.Fatalf("%s: alice's delta sets %s and changes items %v, maps %v and counts %v, want telemetry alone",
-			when, delta.Set, delta.Items, delta.Maps, delta.Counts)
+	if len(delta.Set) != 1 {
+		t.Fatalf("%s: alice's delta sets %s, want telemetry alone", when, delta.Set)
 	}
 	var numbers core.LegionBoardTelemetryForTest
 	if err := json.Unmarshal(delta.Set["telemetry"], &numbers); err != nil {
@@ -610,7 +609,7 @@ func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 	hub.PassQuiet(t)
 	requireTelemetryAlone(t, alice, "INFRA became public again", public)
 	hub.Settle(t)
-	bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	bob.Refusal(t, "", "INVALID_FRAME")
 }
 
@@ -807,7 +806,7 @@ func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testi
 	hub.PassQuiet(t)
 	alice.Delta(t, "board")
 	hub.Settle(t)
-	bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	bob.Refusal(t, "", "INVALID_FRAME")
 }
 

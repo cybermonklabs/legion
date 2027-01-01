@@ -1,14 +1,14 @@
-import { Checkbox } from "@legion/design/ui";
+import { Checkbox, Count } from "@legion/design/ui";
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
 import { LabelsGroup } from "../../components/list/labels";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
+import { issueIsUnread, UnreadDot } from "../../components/list/UnreadDot";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
@@ -40,7 +40,6 @@ import {
   type Item,
   matchesFilters,
 } from "./issues-table-model";
-import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
 declare module "@tanstack/react-table" {
   interface ColumnMeta<TData extends RowData, TValue> {
@@ -178,7 +177,7 @@ const renderings = (
         {showTitleDetails ? (
           <span className="flex flex-wrap items-center gap-1">
             {row.original.issue.open_asks > 0 ? (
-              <AttentionBadge count={row.original.issue.open_asks} />
+              <Count attention value={row.original.issue.open_asks} />
             ) : null}
             <ProgressChips progress={row.original.issue.progress} />
             <UnreachableRouteMarker issue={row.original.issue} />
@@ -215,13 +214,6 @@ const renderings = (
         </span>
       );
     },
-  },
-  epic: {
-    header: "Epic",
-    accessorFn: (item) => item.epic,
-    cell: ({ getValue }) => (
-      <span className={`line-clamp-2 ${textSecondaryOnCanvas}`}>{getValue<string>()}</span>
-    ),
   },
   assignee: {
     header: "Assignee",
@@ -265,7 +257,7 @@ const renderings = (
     accessorFn: (item) => item.issue.open_asks,
     sortDescFirst: true,
     cell: ({ getValue }) =>
-      getValue<number>() === 0 ? null : <AttentionBadge count={getValue<number>()} />,
+      getValue<number>() === 0 ? null : <Count attention value={getValue<number>()} />,
   },
   created: {
     header: "Created",
@@ -397,7 +389,6 @@ export function issueTableLayout(
   const yielding = named.flatMap(([id, { leaves }]) =>
     leaves === undefined ? [] : [[id, leaves] as const]
   );
-  const wrapped = set.flatMap(([id, { leaves }]) => (leaves === undefined ? [] : [id]));
   const registryPins = ISSUE_TABLE_COLUMNS.pins;
   const layout: LayoutColumns = {
     ...ISSUE_TABLE_COLUMNS,
@@ -427,7 +418,6 @@ export function issueTableLayout(
     },
     fits: { ...ISSUE_TABLE_COLUMNS.fits, ...Object.fromEntries(fitted) },
     ...(yielding.length === 0 ? {} : { yields: Object.fromEntries(yielding) }),
-    ...(wrapped.length === 0 ? {} : { wholeHeaders: wrapped }),
     ...(pins === undefined || registryPins === undefined
       ? {}
       : { pins: { ...registryPins, wide: { ...registryPins.wide, columns: pins } } }),
@@ -480,7 +470,7 @@ export function useIssueTableColumns(
           ...(picks?.order === undefined ? {} : { order: picks.order }),
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
-          ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(layout.yields?.[column.id] === undefined ? {} : { wrap: true }),
           ...(column.id === "select" ? { fillsByTouch: true } : {}),
         },
       };

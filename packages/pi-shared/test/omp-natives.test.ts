@@ -1,8 +1,21 @@
 import { expect, test } from "bun:test";
-import { chmod, copyFile, mkdir, realpath, symlink, writeFile } from "node:fs/promises";
+import { closeSync, constants, openSync } from "node:fs";
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  realpath,
+  rename,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import * as path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { resolveBinary } from "./omp-natives";
+import { settled } from "@legion/test-fixtures/wait";
+import * as ompNatives from "./omp-natives";
+import { backingStages, reopenHeld, resolveBinary } from "./omp-natives";
 
 const directory = temporaryDirectories("omp-natives-resolve");
 
@@ -195,3 +208,248 @@ for (const row of [
     expect(await resolveBinary(entry)).toBe(path.join(dir, "omp.real"));
   });
 }
+
+async function linkedInstall(first: File = binary, second: File = binary) {
+  const wrapper = path.join(await realpath(directory("repair-wrapper")), "omp");
+  const entry = path.join(await realpath(directory("repair-entry")), "omp");
+  await writeFile(wrapper, wrapperText, { mode: 0o755 });
+  await symlink(wrapper, entry);
+  await place(first, `${wrapper}.real`);
+  await place(second, `${entry}.real`);
+  return { entry, backing: `${wrapper}.real`, fallback: `${entry}.real` };
+}
+
+function errorCode(error: unknown): unknown {
+  if (!(error instanceof Error)) return undefined;
+  return (error as NodeJS.ErrnoException).code ?? errorCode(error.cause);
+}
+
+const normalStages = ["lstat", "held", "read", "final"];
+const executeOnlyStages = ["lstat", "held", "final"];
+const replaced = "changed while it was checked";
+const permissionMode = { kind: "binary", mode: 0o111 } as const;
+
+for (const row of [
+  { name: "execute-only", stages: executeOnlyStages, permission: true },
+  {
+    name: "execute-only-swap-after-hold",
+    stages: executeOnlyStages,
+    permission: true,
+    refuses: replaced,
+  },
+  { name: "readable", stages: normalStages },
+  { name: "stable", stages: normalStages },
+  { name: "replace-link", stages: ["lstat"], refuses: replaced },
+  { name: "replace-file", stages: ["lstat"], refuses: replaced },
+  { name: "execute-only-replaced", stages: ["lstat"], permission: true, refuses: replaced },
+  { name: "replace-fifo", stages: ["lstat"], refuses: replaced },
+  { name: "swap-after-hold", stages: normalStages, refuses: replaced },
+  { name: "swap-back-after-hold", stages: normalStages },
+  { name: "denied-readable", stages: ["lstat", "held"], permissionError: true },
+  { name: "unreadable-second", permission: true, permissionError: true },
+] as const) {
+  test.skipIf("permission" in row && process.geteuid?.() === 0)(
+    `resolver repair: ${row.name}`,
+    async () => {
+      const second = row.name === "unreadable-second";
+      const firstFile = second ? script : "permission" in row ? permissionMode : binary;
+      const { entry, backing, fallback } = await linkedInstall(
+        firstFile,
+        second ? permissionMode : binary
+      );
+      const original = `${backing}.original`;
+      const stages: string[] = [];
+      const fallbackStages: string[] = [];
+      let dataError: unknown;
+      const before = await lstat(backing, { bigint: true });
+      if ("permission" in row) {
+        const executable = second ? fallback : backing;
+        expect(Bun.spawnSync([executable]).exitCode).toBe(0);
+        expect(
+          errorCode(
+            await Promise.resolve()
+              .then(() => closeSync(openSync(executable, "r")))
+              .catch((error: unknown) => error)
+          )
+        ).toBe("EACCES");
+      }
+      if (row.name === "readable") {
+        await chmod(backing, 0o111);
+        await chmod(backing, 0o755);
+      }
+      backingStages.observe = async (stage, candidate) => {
+        if (stage === "identity") return;
+        if (candidate === fallback) {
+          fallbackStages.push(stage);
+          return;
+        }
+        expect(candidate).toBe(backing);
+        stages.push(stage);
+        if (stage === "lstat" && row.name === "replace-link") {
+          await rename(backing, original);
+          await symlink(original, backing);
+          const followed = await stat(backing, { bigint: true });
+          expect([followed.dev, followed.ino]).toEqual([before.dev, before.ino]);
+          expect(
+            errorCode(
+              await Promise.resolve()
+                .then(() => closeSync(openSync(backing, constants.O_RDONLY | constants.O_NOFOLLOW)))
+                .catch((error: unknown) => error)
+            )
+          ).toBe("ELOOP");
+        } else if (
+          (stage === "lstat" &&
+            (row.name === "replace-file" || row.name === "execute-only-replaced")) ||
+          (stage === "held" && row.name === "execute-only-swap-after-hold")
+        ) {
+          await rename(backing, original);
+          await place(firstFile, backing);
+          expect((await lstat(backing, { bigint: true })).ino).not.toBe(before.ino);
+        } else if (stage === "lstat" && row.name === "replace-fifo") {
+          await rename(backing, original);
+          expect(Bun.spawnSync(["mkfifo", backing]).exitCode).toBe(0);
+        } else if (
+          stage === "held" &&
+          (row.name === "swap-after-hold" || row.name === "swap-back-after-hold")
+        ) {
+          await rename(backing, original);
+          await place(script, backing);
+        } else if (stage === "read" && row.name === "swap-back-after-hold") {
+          await rename(backing, `${backing}.script`);
+          await rename(original, backing);
+        }
+      };
+      if (row.name === "denied-readable") {
+        backingStages.openData = () =>
+          Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" }));
+      } else if (row.name === "execute-only-swap-after-hold") {
+        backingStages.openData = async (fd, candidate) => {
+          try {
+            return await reopenHeld(fd, candidate);
+          } catch (error) {
+            dataError = error;
+            throw error;
+          }
+        };
+      }
+      try {
+        let resolution = resolveBinary(entry);
+        if (row.name === "replace-fifo") {
+          let answered = false;
+          const answer = resolution.finally(() => {
+            answered = true;
+          });
+          resolution = settled(
+            "the resolver's answer for a FIFO put in place of omp.real",
+            answer
+          ).catch((error: unknown) => {
+            // The resolver has not answered: with Bun 1.4.4, main's resolver holds the FIFO open
+            // for reading and waits for bytes that no writer sends. Opening the FIFO for writing
+            // and closing it again ends that read with no bytes; ENXIO means no reader holds it.
+            // The wait's own error stays the thrown one; a failed writer open is added to it.
+            if (!answered) {
+              try {
+                closeSync(openSync(backing, constants.O_WRONLY | constants.O_NONBLOCK));
+              } catch (opened) {
+                if (errorCode(opened) !== "ENXIO") {
+                  const gaveUp = error instanceof Error ? error.message : String(error);
+                  throw new Error(
+                    `${gaveUp}; the writer open that would release it failed: ${String(opened)}`,
+                    {
+                      cause: error,
+                    }
+                  );
+                }
+              }
+            }
+            throw error;
+          });
+        }
+        if ("refuses" in row) {
+          await expect(resolution).rejects.toThrow(row.refuses);
+        } else if ("permissionError" in row) {
+          const error = await resolution.catch((error: unknown) => error);
+          expect(errorCode(error)).toBe("EACCES");
+          if (second) {
+            expect(String(error)).toContain(fallback);
+            expect(String(error)).not.toContain("/proc/self/fd/");
+          }
+        } else {
+          expect(await resolution).toBe(backing);
+        }
+        if (row.stages !== undefined) expect(stages).toEqual([...row.stages]);
+        if (!second) expect(fallbackStages).toEqual([]);
+        if (row.name === "execute-only-swap-after-hold") {
+          expect(errorCode(dataError)).toBe("EACCES");
+        }
+      } finally {
+        delete backingStages.observe;
+        delete backingStages.openData;
+      }
+    }
+  );
+}
+
+for (const blocked of [true, false]) {
+  test.skipIf(blocked && process.geteuid?.() === 0)(
+    `resolver repair: ${blocked ? "blocked" : "searchable"}-dotdot`,
+    async () => {
+      const root = await realpath(directory("repair-dotdot"));
+      const denied = path.join(root, "blocked");
+      const entry = path.join(root, "omp");
+      await mkdir(denied, { mode: blocked ? 0o600 : 0o700 });
+      await writeFile(entry, wrapperText, { mode: 0o755 });
+      await place(binary, `${entry}.real`);
+      const raw = `${denied}/../omp`;
+      try {
+        expect((await stat(path.resolve(raw))).isFile()).toBe(true);
+        if (blocked) {
+          expect(errorCode(await stat(raw).catch((error: unknown) => error))).toBe("EACCES");
+          expect(errorCode(await resolveBinary(raw).catch((error: unknown) => error))).toBe(
+            "EACCES"
+          );
+        } else {
+          expect((await stat(raw)).isFile()).toBe(true);
+          expect(await resolveBinary(raw)).toBe(`${entry}.real`);
+        }
+      } finally {
+        await chmod(denied, 0o700);
+      }
+    }
+  );
+}
+
+test("resolver repair: plain-entry", async () => {
+  const entry = path.join(await realpath(directory("repair-plain")), "omp");
+  await place(binary, entry);
+  expect(await resolveBinary(entry)).toBe(entry);
+});
+
+test("resolver repair: full-width identity", () => {
+  const same = { dev: 1n, ino: 9007199254740992n };
+  const diff = { dev: 1n, ino: 9007199254740993n };
+  expect(Number(same.ino)).toBe(Number(diff.ino));
+  expect(ompNatives.sameIdentity(same, diff)).toBe(false);
+  expect(ompNatives.sameIdentity(same, { ...same })).toBe(true);
+});
+
+test("resolver repair: resolver compares bigint identities", async () => {
+  const { entry, backing } = await linkedInstall();
+  const types: string[] = [];
+  backingStages.observe = (stage, candidate, detail) => {
+    if (stage !== "identity") return;
+    expect(candidate).toBe(backing);
+    types.push(
+      typeof detail?.snap.ino,
+      typeof detail?.held.ino,
+      typeof detail?.snap.dev,
+      typeof detail?.held.dev
+    );
+  };
+  try {
+    expect(await resolveBinary(entry)).toBe(backing);
+    expect(types).toEqual(["bigint", "bigint", "bigint", "bigint"]);
+  } finally {
+    delete backingStages.observe;
+  }
+});

@@ -53,8 +53,119 @@ func TestWindowRulesReadTheCheckAppsAndTheMergeQueue(t *testing.T) {
 		answer.etag, answer.body, answer.status = row.etag, row.body, row.status
 		mu.Unlock()
 		got, err := r.readRules(t.Context(), repo, "main")
-		if err != nil || !reflect.DeepEqual(got.checkApps, row.apps) || got.mergeQueue != row.mergeQueue {
-			t.Fatalf("%s: Apps %v and merge_queue %t (%v); want %v and %t", row.name, got.checkApps, got.mergeQueue, err, row.apps, row.mergeQueue)
+		if err != nil || !got.Checks.Read || !reflect.DeepEqual(got.Checks.CheckApps, row.apps) || got.Checks.MergeQueue != row.mergeQueue {
+			t.Fatalf("%s: Apps %v and merge_queue %t (%v); want %v and %t", row.name, got.Checks.CheckApps, got.Checks.MergeQueue, err, row.apps, row.mergeQueue)
+		}
+	}
+}
+
+// TestBranchRulesReaderVersionsTheRulesNotTheValidator holds the reader's Version to the rules
+// GitHub answers: a 304 keeps it; another token's read of the same rules, which GitHub answers
+// with another ETag, keeps it; changed rules change it; and a failed read answers its error, not
+// the last rules, while the next read still revalidates them.
+func TestBranchRulesReaderVersionsTheRulesNotTheValidator(t *testing.T) {
+	t.Parallel()
+	const ci = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}}]`
+	const merge = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":15368},{"context":"merge-bot","integration_id":5341240}]}}]`
+	type answer struct {
+		sent, etag, body string
+		status           int
+	}
+	var mu sync.Mutex
+	var answers []answer
+	serve := func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(answers) == 0 {
+			t.Errorf("unexpected rules read: %s", req.URL)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		a := answers[0]
+		answers = answers[1:]
+		if sent := req.Header.Get("If-None-Match"); sent != a.sent {
+			t.Errorf("the read sent validator %q, want %q", sent, a.sent)
+		}
+		if a.etag != "" {
+			w.Header().Set("ETag", a.etag)
+		}
+		w.WriteHeader(a.status)
+		_, _ = w.Write([]byte(a.body))
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/rules/branches/{branch}", serve)
+	reader := NewBranchRulesReader(fake.newTestClient(), nil)
+	read := func(name string, wantErr bool, next answer) (version string) {
+		t.Helper()
+		mu.Lock()
+		answers = []answer{next}
+		mu.Unlock()
+		got, err := reader.ReadBranchRules(t.Context(), "acme/widgets", "main")
+		mu.Lock()
+		left := len(answers)
+		mu.Unlock()
+		switch {
+		case left != 0:
+			t.Fatalf("%s: the read did not reach GitHub", name)
+		case wantErr && (err == nil || got.Checks.Read || got.Checks.Version != "" || len(got.Required) != 0):
+			t.Fatalf("%s: a failed read answered %+v, %v; want its error and no rules", name, got, err)
+		case wantErr:
+			return ""
+		case err != nil || !got.Checks.Read || got.Checks.Version == "" || got.Ref != "main":
+			t.Fatalf("%s: %+v, %v; want read rules of main with a version", name, got, err)
+		}
+		return got.Checks.Version
+	}
+	first := read("the first read", false, answer{etag: `"a"`, body: ci, status: http.StatusOK})
+	if got := read("a 304", false, answer{sent: `"a"`, status: http.StatusNotModified}); got != first {
+		t.Fatalf("a 304 changed the version from %q to %q", first, got)
+	}
+	if got := read("the same rules under a new validator", false, answer{sent: `"a"`, etag: `"b"`, body: ci, status: http.StatusOK}); got != first {
+		t.Fatalf("the same rules under another ETag changed the version from %q to %q", first, got)
+	}
+	read("a failed read", true, answer{sent: `"b"`, body: `{"message":"temporarily unavailable"}`, status: http.StatusServiceUnavailable})
+	if got := read("a 304 after a failed read", false, answer{sent: `"b"`, status: http.StatusNotModified}); got != first {
+		t.Fatalf("a 304 after a failed read changed the version from %q to %q", first, got)
+	}
+	changed := read("changed rules", false, answer{sent: `"b"`, etag: `"c"`, body: merge, status: http.StatusOK})
+	if changed == first {
+		t.Fatalf("changed rules kept the version %q", first)
+	}
+	other := newFakeGitHub(t)
+	other.installID = fake.installID + 1
+	other.handle("GET /repos/acme/widgets/rules/branches/{branch}", serve)
+	reader.github = other.newTestClient()
+	if got := read("another token's read of the same rules", false, answer{etag: `"other-token"`, body: merge, status: http.StatusOK}); got != changed {
+		t.Fatalf("another token's read of the same rules gave version %q, want %q", got, changed)
+	}
+}
+
+// A repository's ruleset delivery wakes the repository its payload names, where its subject is that
+// repository's: acme/a.b and acme/a_b share one subject, since a subject's segment sanitizes the
+// dot, so the subject alone cannot tell which of the two changed. An organization's delivery wakes
+// each repository of the organization.
+//
+// Fails where the wake takes the first repository whose subject matches, so a.b's delivery wakes
+// nothing or a_b, or where a payload's repository wakes under another repository's subject.
+func TestARulesetWakeWakesTheRepositoryThePayloadNames(t *testing.T) {
+	t.Parallel()
+	repos := []string{"acme/a.b", "acme/a_b", "other/c"}
+	for _, row := range []struct {
+		topic string
+		repo  string
+		want  []string
+	}{
+		{"notifications.github.acme.a_b.readiness", "acme/a.b", []string{"acme/a.b"}},
+		{"notifications.github.acme.a_b.readiness", "acme/a_b", []string{"acme/a_b"}},
+		{"notifications.github.other.c.readiness", "acme/a.b", nil},
+		{"notifications.github.acme.~organization.readiness", "", []string{"acme/a.b", "acme/a_b"}},
+	} {
+		payload := map[string]string{"kind": "ruleset", "repo": row.repo}
+		if row.repo == "" {
+			payload = map[string]string{"kind": "ruleset", "org": "acme"}
+		}
+		if got := windowRulesetSource(repos, row.topic, payload).wakes; !reflect.DeepEqual(got, row.want) {
+			t.Errorf("%s naming %q woke %v, want %v", row.topic, row.repo, got, row.want)
 		}
 	}
 }

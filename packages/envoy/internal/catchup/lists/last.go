@@ -103,8 +103,8 @@ func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64
 	var number uint64
 	if r.finished != nil && r.finished.LogID == r.Log.Name {
 		number = r.finished.Number
-	} else if r.row.LogID == r.Log.Name {
-		number = r.row.LogSeq
+	} else {
+		number = r.rowNumber()
 	}
 	if !c.holder {
 		if !duty.done {
@@ -117,12 +117,13 @@ func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64
 			return nil, nil
 		}
 	}
-	if err := k.AwaitGroup(ctx, c.store, number); err != nil {
+	reads := k.logReadsOf(c)
+	if err := k.awaitGroup(ctx, reads, c.store, number); err != nil {
 		return nil, err
 	}
 	select {
-	case k.last <- struct{}{}:
-		defer func() { <-k.last }()
+	case reads.last <- struct{}{}:
+		defer func() { <-reads.last }()
 	case <-ctx.Done():
 		return nil, &TryAgain{Why: "others ask for their last entry too", Err: ctx.Err(), Crowded: true}
 	}

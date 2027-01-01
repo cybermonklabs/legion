@@ -43,16 +43,22 @@ func runReleaseCommand(t *testing.T, env map[string]string, args ...string) (int
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
+	return exitCode(t, cmd, err, out.String()+errOut.String()), out.String(), errOut.String()
+}
+
+// exitCode ends the test for a command that a signal ended, whose ExitCode is -1: read as a code,
+// that is a refusal to a test that wants any code but 0.
+func exitCode(t testing.TB, cmd *exec.Cmd, err error, output string) int {
+	t.Helper()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return 0, out.String(), errOut.String()
+		return 0
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
-		return exit.ExitCode(), out.String(), errOut.String()
-	default:
-		t.Fatalf("%v: %v\n%s%s", args, err, &out, &errOut)
-		return -1, "", ""
+		return exit.ExitCode()
 	}
+	t.Fatalf("%v ended without an exit code: %v\n%s", cmd.Args, err, output)
+	return -1
 }
 
 func requireConfigCheck(t *testing.T, env map[string]string, code int, want ...string) (string, string) {
@@ -73,10 +79,13 @@ func TestConfigCheckNamesEveryUnknownAndRemovedDispatchVariableInOneRun(t *testi
 	t.Parallel()
 	env := map[string]string{
 		"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue",
-		"DISPATCH_MERGE_BOT_RETRY_RECORD": "secretvalue",
+		"DISPATCH_MERGE_BOT_RETRY_RECORD":       "secretvalue",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "secretvalue",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "secretvalue",
 	}
 	want := []string{
 		"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown", "DISPATCH_MERGE_BOT_RETRY_RECORD: unknown",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: unknown", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: unknown",
 	}
 	for _, row := range removedSettings {
 		env[row.Name] = "secretvalue"
@@ -146,6 +155,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_LISTEN_FD":                         {"invalid-secret", nil},
 	"DISPATCH_PPROF_PORT":                        {"invalid-secret", nil},
 	"DISPATCH_MAX_DOC_CONNECTIONS":               {"invalid-secret", nil},
+	"DISPATCH_OPEN_DOCUMENTS_LIMIT":              {"invalid-secret", nil},
 	"DISPATCH_OUTBOX_LANE_WINDOW":                {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_BUDGET":                 {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_PROCESSES":              {"invalid-secret", nil},
@@ -158,6 +168,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS":        {"http://invalid-secret.example", nil},
 	"DISPATCH_TRUSTED_PROXY_RANGES":              {"invalid-secret", nil},
 	"NATS_URLS":                                  {"http://invalid-secret.example", nil},
+	"DISPATCH_NATIVE_NATS_URLS":                  {"http://invalid-secret.example", nil},
 	"NATS_NKEY_SEED":                             {"invalid-secret", nil},
 	"NATS_SERVICE_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
@@ -173,12 +184,11 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_PROFILES":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
 	"DISPATCH_MERGE_GROUP_CANCELS":               {"invalid-secret", nil},
 	"DISPATCH_CANCEL_APP_CLIENT_ID":              {"", map[string]string{"DISPATCH_CANCEL_APP_ID": "4242", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
 	"DISPATCH_CANCEL_APP_ID":                     {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
@@ -233,6 +243,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
 	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":          {"invalid-secret", nil},
+	"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND":    {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": {"invalid-secret", nil},
 	"DISPATCH_MEANING_PREWARM_SCOPE":             {"invalid-secret", nil},
@@ -439,6 +450,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
+	"DISPATCH_NATIVE_NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
+		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, as in NATS_URLS"},
 }
 
 var configCheckSignInGoverning = []string{
@@ -1386,15 +1399,13 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	for _, name := range []string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_BOT_MODES", "DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS"} {
 		t.Run(name, func(t *testing.T) {
 			env := map[string]string{
-				"DATABASE_URL":                          "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-				"DISPATCH_MERGE_WINDOW_REPOS":           "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":      peer.URL,
-				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":      "acme/widgets=3",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "dispatch-approval",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456",
-				"DISPATCH_MERGE_BOT_MODES":              "acme/widgets=print",
-				"DISPATCH_MERGE_BOT_GROUP_SIZES":        "acme/widgets=4",
-				"DISPATCH_MERGE_BOT_STACKS":             "acme/widgets",
+				"DATABASE_URL":                     "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
+				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
+				"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=print",
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
+				"DISPATCH_MERGE_BOT_STACKS":        "acme/widgets",
 			}
 			env[name] = configCheckCases[name].value
 			requireReleaseCommandRefusal(t, env, name+": invalid\n")
@@ -1412,8 +1423,6 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	const (
 		repos = "DISPATCH_MERGE_WINDOW_REPOS"
 		caps  = "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"
-		check = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"
-		appID = "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
 		modes = "DISPATCH_MERGE_BOT_MODES"
 		sizes = "DISPATCH_MERGE_BOT_GROUP_SIZES"
 		stack = "DISPATCH_MERGE_BOT_STACKS"
@@ -1423,15 +1432,13 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		env  map[string]string
 		want []string
 	}{
-		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
-		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID, check, repos}},
-		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, caps, repos}},
+		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value}, []string{caps, repos}},
+		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets"}, []string{caps, repos}},
+		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0"}, []string{caps, repos}},
+		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4"}, []string{caps, repos}},
+		{"a repository that is no owner/name", map[string]string{caps: "widgets=3"}, []string{caps, repos}},
+		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3"}, []string{caps, repos}},
+		{"a queue cap beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3"}, []string{caps, repos}},
 		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes, repos}},
 		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes, repos}},
 		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos}},

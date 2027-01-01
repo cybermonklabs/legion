@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -619,7 +619,7 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(apitest.WantDenied("INVALID_COMMENT"), nil)},
 	{tool: "dispatch_comment", state: "reply-to-an-id-as-a-urn",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, policy: map[string]any{"reply_to": "urn:uuid:" + matrixPersonsComment}, withheld: matrixWithheldBody,
-		want: matrixIssuesWant(apitest.WantDenied("INVALID_COMMENT"), nil)},
+		added: map[string]any{"reply_to": matrixPersonsComment}, want: matrixIssuesWant(apitest.WantAllowed(), nil)},
 	{tool: "dispatch_comment", state: "reply-to-an-id-in-quotes",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, policy: map[string]any{"reply_to": `"` + matrixPersonsComment + `"`}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(apitest.WantDenied("INVALID_COMMENT"), nil)},

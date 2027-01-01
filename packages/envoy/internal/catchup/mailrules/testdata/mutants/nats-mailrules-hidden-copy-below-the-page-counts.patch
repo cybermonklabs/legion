@@ -1,0 +1,17 @@
+# nats-mailrules-hidden-copy-below-the-page-counts: a hidden copy below the place where the reader's page begins counts as one that this reader has passed.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPassedCopyThatWasWithheldIsRemembered/that_the_session_itself_had_passed
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -46,7 +46,10 @@
+ // Only the session's own place takes numbers out of Withheld, and OthersPassedUnseen once it has passed that. A receipt
+ // of its own for an older page can still come after those of others, and only Withheld knows then what that page hid.
+ func MovePlace(record MailboxNumbers, place Position, by string) MailboxNumbers {
+-	begins := record.PlaceFor(by != "").Seq
++	begins := record.OthersPlace.Seq
++	if by == "" {
++		begins = record.Place.Seq
++	}
+ 	moved, unseen := &record.Place, &record.PassedUnseen
+ 	if by != "" {
+ 		moved, unseen = &record.OthersPlace, &record.OthersPassedUnseen

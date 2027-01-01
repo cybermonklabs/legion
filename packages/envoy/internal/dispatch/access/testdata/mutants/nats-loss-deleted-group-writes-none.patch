@@ -3,14 +3,12 @@
 # must fail: TestEachWayToLoseAProjectWritesItsNote/a_group_is_deleted
 --- a/packages/envoy/internal/dispatch/access/groups_testhooks.go
 +++ b/packages/envoy/internal/dispatch/access/groups_testhooks.go
-@@ -241,10 +241,5 @@
- 	if err := accessrule.RecordReachedProjects(ctx, tx, projects, admitted); err != nil {
+@@ -230,7 +230,7 @@
+ 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
  		return nil, err
  	}
--	for _, project := range projects {
--		if err := noteLostProject(ctx, tx, project, admitted); err != nil {
--			return nil, err
--		}
--	}
+-	if err := loseProjects(ctx, tx, projects, admitted); err != nil {
++	if err := loseProjects(ctx, tx, projects, admitted[:0]); err != nil {
+ 		return nil, err
+ 	}
  	return appended, nil
- }
