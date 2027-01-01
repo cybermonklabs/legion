@@ -1797,7 +1797,7 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	reached := make(chan struct{})
 	released, release := apitest.HeldUntilReleased(t)
 	var held atomic.Bool
-	rig.Served.AfterCloseSettlement = func(_ context.Context, key string) {
+	rig.Served.Hooks.AfterCloseSettlement = func(_ context.Context, key string) {
 		if key == issue.Key && held.CompareAndSwap(false, true) {
 			close(reached)
 			<-released
@@ -1836,9 +1836,9 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 }
 
 // TestEveryBookkeepingTransactionOfADaemonWriteIsFenced: each bookkeeping transaction below, which
-// a daemon write opens with the commit mark taken off (store.WithoutBeforeCommit), still runs the
-// fence's step, and one that wrote is refused under a raise with the fence's STALE_EPOCH and stores
-// nothing.
+// a daemon write opens aside from the request (store.AsideFromRequest) or whose record holds no
+// write, still runs the fence's step, and one that wrote is refused under a raise with the fence's
+// STALE_EPOCH and stores nothing.
 //
 //   - writeNearCopyCheckApart's, insertRelatedChecks' and persistSuggestions', the records of the
 //     near-copy gate, of the related-item check and of the items the check offered, that an issue
@@ -2117,7 +2117,7 @@ func TestARefusalAtCommitLeavesTheKeyToTheNewLeader(t *testing.T) {
 			"project": fenceTestProject, "title": "The part of the work that closes first", "parent": parent, "force": true,
 		})).Key
 		var steps []int
-		rig.Served.StatusChangeAfterStep = func(_ context.Context, step int) {
+		rig.Served.Hooks.StatusChangeAfterStep = func(_ context.Context, step int) {
 			steps = append(steps, step)
 			if len(steps) == 1 {
 				requireFenceAnswer(t, "the new leader's raise between two steps", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
@@ -2688,7 +2688,7 @@ func TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock(t *testing.T) {
 	apitest.RequireTaken(t, "the daemon's publication of itself as the controller at FENCEA/1", rig.Serve(publication(1, 1)), http.StatusOK)
 
 	reached, release := rig.step.arm(t)
-	setting := rig.sent(daemonWrite(http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", 1, nil))
+	setting := rig.sent(daemonWrite(http.MethodPatch, "/api/v2/projects/"+project, 1, map[string]any{"proven_sessions": true}))
 	testwait.Receive(t, "the admitted setting's transaction to hold the gate", reached)
 	raiseServer, raisePID := rig.oneConnectionServer(t)
 	raise := sentThrough(raiseServer, rig.raiseBy(t, project, 2))

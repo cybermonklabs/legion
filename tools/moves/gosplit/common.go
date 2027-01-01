@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/format"
 	"go/token"
 	"io"
@@ -211,6 +212,25 @@ func importBlock(specs []spec, local string) string {
 		fail("format the import declaration: " + err.Error())
 	}
 	return string(block)
+}
+
+func buildConstraint(file *ast.File) string {
+	for _, g := range file.Comments {
+		for _, c := range g.List {
+			if c.Pos() < file.Package && constraint.IsGoBuild(c.Text) {
+				return c.Text
+			}
+		}
+	}
+	return ""
+}
+
+func partHeader(tags, pkg string) string {
+	clause := "package " + pkg + "\n"
+	if tags == "" {
+		return clause
+	}
+	return tags + "\n\n" + clause
 }
 
 func importLines(fset *token.FileSet, file *ast.File) (pkg, end int) {

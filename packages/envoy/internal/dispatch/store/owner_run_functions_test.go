@@ -25,12 +25,19 @@ var ownerRunFunctions = []string{
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"delivery_mirror_attribution",
+	"delivery_mirror_deploy",
+	"delivery_pull_requests_changed",
 	"delivery_rank_commit_inputs",
 	"delivery_rank_issue_revision",
 	"delivery_rank_link_revision",
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
+	"delivery_run_jobs_changed",
+	"delivery_runs_changed",
+	"delivery_session_groups_changed",
+	"delivery_settings_changed",
 	"embedding_windows_dequeue",
 	"embedding_windows_enqueue",
 	"events_session_projects_inserted",
@@ -42,6 +49,11 @@ var ownerRunFunctions = []string{
 	"meaning_vectors_owner_hidden",
 	"meaning_vectors_queue_repeats",
 	"meaning_vectors_queue_text_change",
+	"merge_bot_mirror_mark",
+	"merge_bot_mirror_marker",
+	"merge_bot_mirror_queue_read",
+	"merge_window_mirror_queue",
+	"note_search_items_unwritten",
 	"priority_members_recompute",
 	"search_upkeep_artifact_versions_mark",
 	"search_upkeep_artifacts_mark",
@@ -172,7 +184,7 @@ func TestALateReplacementLeavesAFunctionToItsOwner(t *testing.T) {
 	before := publicFunctionRights(t, database, replaced)
 	runLate := func(name string) string {
 		t.Helper()
-		execFixture(t, t.Context(), database, "run "+name+" after every migration", readMigrationText(t, name))
+		execScript(t, t.Context(), database, "run "+name+" after every migration", readMigrationText(t, name))
 		return publicFunctionRights(t, database, replaced)
 	}
 	const up, down = "20261222230008_meaning_vectors_hides_queue_no_repair.up.sql", "20261222230008_meaning_vectors_hides_queue_no_repair.down.sql"
@@ -205,7 +217,7 @@ func TestTheFreshnessMigrationKeepsHowItsFunctionRuns(t *testing.T) {
 			{"down", "left(new.last_error, 1000)"},
 			{"up", "The last delivery reconcile failed."},
 		} {
-			execFixture(t, t.Context(), database, "run the "+file.direction+" file", readMigrationText(t, "20261230134816_delivery_freshness_error_text."+file.direction+".sql"))
+			execScript(t, t.Context(), database, "run the "+file.direction+" file", readMigrationText(t, "20261230134816_delivery_freshness_error_text."+file.direction+".sql"))
 			var asOwner, public bool
 			var settings []string
 			var text string
@@ -257,14 +269,14 @@ func TestTheFreshnessMigrationReplacesOnlyTheTextItKnows(t *testing.T) {
 			t.Fatalf("the body that the %s file replaces holds no return to put a line before:\n%s", direction, known)
 		}
 		replace("have another change add a line to the body", changed)
-		if _, err := database.Pool.Exec(ctx, file); err == nil || !strings.Contains(err.Error(), "the body of delivery_settings_changed() is not the one that") {
+		if err := runScript(ctx, database, file); err == nil || !strings.Contains(err.Error(), "the body of delivery_settings_changed() is not the one that") {
 			t.Errorf("the %s file on a body with one more line: %v, want it to say that the body is not the one it replaces", direction, err)
 		}
 		if after := body(); after != changed {
 			t.Errorf("the %s file wrote over a body with one more line:\n%s", direction, after)
 		}
 		replace("take the line out again", known)
-		execFixture(t, ctx, database, "run the "+direction+" file on the body it knows", file)
+		execScript(t, ctx, database, "run the "+direction+" file on the body it knows", file)
 	}
 }
 

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch review` records a review of a project document that is not attached to an issue:
+  `dispatch review --project <KEY> --artifact <document> --version <n> --verdict approved`, with
+  `--artifact` a document id, slug or filename. The command takes one of an issue and a project,
+  and refuses a project without `--artifact`; a refusal names each rule the call breaks.
+time: 2026-12-31T18:30:42Z
+custom:
+  Issue: INFRA-10487

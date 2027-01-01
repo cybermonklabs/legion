@@ -36,6 +36,7 @@ import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
 import { TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
+import { TreeMentionFailures } from "./TreeMentionFailures";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
@@ -930,6 +931,13 @@ function TreeRowView({
             />
           ) : (
             <ByLine issueKey={issueKey} note={note} row={row} />
+          )}
+          {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
+            <TreeMentionFailures
+              attempts={row.node.failed_deliveries}
+              issueKey={issueKey}
+              row={row}
+            />
           )}
           {closed === undefined ? null : <ClosedLine closed={closed} />}
           {closed === undefined || closed.reason.trim() === "" ? null : (
