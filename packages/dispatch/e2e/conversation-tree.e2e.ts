@@ -1053,6 +1053,88 @@ for (const what of ["post", "question", "requirement", "check"] as const) {
   });
 }
 
+function asksSentBy(tab: Page): string[] {
+  const sent: string[] = [];
+  tab.on("request", (request) => {
+    if (request.method() !== "PATCH") return;
+    if (new URL(request.url()).pathname.startsWith("/api/v2/asks/")) {
+      sent.push(request.postData() ?? "");
+    }
+  });
+  return sent;
+}
+
+// SLOW(>=2s): a seeded issue, two pages on one page clock, a held save, a field open past two minutes, a closed page and their reads.
+test("tree-edit-open-tab: words typed into a saved question in a tab whose field stays open past two minutes are sent by no other tab; once that tab is closed without a word to the others, the other tab stores them", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  const id = await ownRow(seeded.key, "question", "Who reads the log last?");
+  const path = `/issues/${seeded.key}/conversation?conversation=tree`;
+  const [first, whole] = ["The first words.", "The first words. Then more words."];
+  await page.clock.install();
+  await page.goto(path);
+  await expect(rowOf(page, id)).toBeVisible();
+  const typing = await page.context().newPage();
+  await typing.setViewportSize(DESK);
+  await typing.goto(path);
+  await expect(rowOf(typing, id)).toBeVisible();
+  const fromWatcher = asksSentBy(page);
+  const fromTyping = asksSentBy(typing);
+  const release = Promise.withResolvers<void>();
+  let held = 0;
+  await typing.route(/\/api\/v2\/asks\//u, async (route) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    held += 1;
+    if (held === 1) await release.promise;
+    return route.continue();
+  });
+  const editor = typing.locator(`[data-tree-editor="${id}"]`);
+  const open = async () => {
+    await rowOf(typing, id).locator("[data-tree-words]").click();
+    await typing.keyboard.press("e");
+    await expect(editor).toBeFocused();
+  };
+
+  await typing.bringToFront();
+  await open();
+  await editor.fill(first);
+  await typing.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect.poll(() => held, "the first save hangs").toBe(1);
+  await open();
+  await editor.fill(whole);
+  release.resolve();
+  await expect.poll(() => storedText(seeded.key, id), "the first words are stored").toBe(first);
+  for (const ms of [130_000, 10_000, 10_000]) await page.clock.fastForward(ms);
+  await page.waitForTimeout(1_000);
+  expect(
+    fromWatcher.filter((body) => body.includes(whole)),
+    "the other tab sends nothing of the open field"
+  ).toEqual([]);
+  expect(await storedText(seeded.key, id)).toBe(first);
+  await expect(editor).toHaveValue(whole);
+
+  await typing.evaluate(() =>
+    window.addEventListener("pagehide", (event) => event.stopImmediatePropagation(), {
+      capture: true,
+    })
+  );
+  await typing.close({ runBeforeUnload: false });
+  await expect
+    .poll(
+      async () => {
+        await page.clock.fastForward(2_000);
+        return storedText(seeded.key, id);
+      },
+      { message: "the other tab stores the words of the closed tab", timeout: 30_000 }
+    )
+    .toBe(whole);
+  expect(fromWatcher.filter((body) => body.includes(whole))).toHaveLength(1);
+  expect(fromTyping.filter((body) => body.includes(whole))).toEqual([]);
+});
+
 for (const what of ["post", "question"] as const) {
   for (const count of [2, 3] as const) {
     // SLOW(>=2s): a seeded issue, three pages, a save held for 5.5 s, two edits of one row and their reads.
