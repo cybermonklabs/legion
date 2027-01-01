@@ -10,6 +10,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
+/// A test that Bazel starts has a pipe as its standard input. A work that is not `piped` is born with the descriptors of the
+/// test, and an inherited pipe is a gap in each record, as it should be. So each test program reads from `/dev/null` before
+/// its first test, wherever it runs.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static NO_INPUT: extern "C" fn() = {
+    extern "C" fn no_input() {
+        let null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) };
+        if null > 0 {
+            unsafe { libc::dup2(null, 0) };
+            unsafe { libc::close(null) };
+        }
+    }
+    no_input
+};
+
 /// The file of a program of this package, by what its `CARGO_BIN_EXE_` says. Cargo says the whole path. Bazel says one from where the
 /// test starts, and a link is there.
 pub fn program(at: &str) -> &'static str {
