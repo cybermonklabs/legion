@@ -617,6 +617,9 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 		}
 	case nextReply:
 		w.reply(w.a)
+	case nextLateReply:
+		w.pass(t)
+		w.reply(w.a)
 	case nextAge:
 		w.aged = true
 		w.age(t)

@@ -4524,10 +4524,19 @@ A try at the role service puts that service's own cause (`rolesend.UnconfirmedCa
 Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
 A tried row without a cause means that a send may have begun and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
 So a try that sends nothing, since nobody holds the role or its holder lacks the mode, writes its cause together with its time (`stampTry`).
-Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
+After a lost answer another copy of that comment goes under the mention's key to a session that can have the mention, which then drops the copy, and under its own key to every other session (`decideRoleIntentCopy`, `decidePostIntentCopy`, `mayHaveReached`).
+A session can have it where the attempt names it, or where it held the role at the send.
+`delivery_intents.holder_at_send` says who that was, by Dispatch's own read right before the send: a session, the empty text where the read found nobody, or null where it had no answer or an older build sent.
+A try whose answer was lost keeps its value through the later ones (`stampTry`).
+The column decides copies alone: it gives nobody the right to reply, and no delivery line shows it.
+Where it is null, any session can have the mention, so each copy goes under the mention's key, until a later try is kept.
+A session that gets such a copy and takes the role later drops the mention when that comes, and has the text alone.
+Where nobody held the role, or a later try was kept, the mention goes to the role's next holder, so a copy goes under its own key, and a session that has the mention after all sees the comment twice.
 That holds for a mention of the copy's own event alone, since an edit's copy has another text.
 At `service` the copy for the session that holds the role waits while an attempt of the role is pending, whomever that attempt names, since the role service takes the next try to that session (`copyWaitsForIntentAttempt`).
-While the role service keeps a mention, the session that holds the role and takes its mode gets no copy of its own, since the mention comes to it (`keptMentionComesTo`).
+While the role service keeps a mention, the session that held the role at the send gets no copy of its own while it still holds the role and takes the mention's mode, since the mention comes to it (`keptMentionComesTo`).
+A session that took the role later gets its copy, and may see the comment twice: the holder before it can have read the kept mention, which nothing tells Dispatch.
+While a Retry is on its way, no copy goes to any session, since the session that it reaches can give the role up before the attempt names it (`retryUnderWay`).
 The copy for the issue's role still goes, under its own key: that session may never be back, and kept mail has an order within one role alone.
 `internal/dispatch/rolesend` holds the rules that both sides follow.
 Each try of one attempt has the

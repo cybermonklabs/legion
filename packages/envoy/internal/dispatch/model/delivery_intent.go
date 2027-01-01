@@ -37,6 +37,12 @@ import (
 // LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that
 // was tried, nil means that a send may have begun and nothing was recorded after it (rolesend.EarlierCause).
 //
+// HolderAtSend is who held the role of a post for a role when the relay last tried it, by the relay's own read
+// before the send. It is empty where the read found nobody, and nil where the read had no answer, for a post to
+// no role, and in a row of an older build. A try whose answer was lost keeps its value through the tries after
+// it. It serves the decision on the comment's other copies alone: it gives nobody the right to reply, and no
+// answer names it as a recipient.
+//
 // PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
 // selects an intent, and the relay sets it where it cannot decode the intent's post, attempt or event
 // IntentMaxRetryAge after its commit. The relay decides expiry from the first-try time that its claim
@@ -62,6 +68,7 @@ type DeliveryIntent struct {
 	ClaimedAt      *time.Time
 	FirstTriedAt   *time.Time
 	LastError      *string
+	HolderAtSend   *string
 	CreatedAt      time.Time
 	SettledAt      *time.Time
 	PastBound      bool
