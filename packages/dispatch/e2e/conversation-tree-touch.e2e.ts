@@ -803,7 +803,7 @@ async function readBack(page: Page, created: readonly string[]): Promise<void> {
 }
 
 test.describe("on a phone 390 px wide", () => {
-  test.use({ viewport: { height: 844, width: 390 } });
+  test.use({ conversation: "rule", viewport: { height: 844, width: 390 } });
 
   // SLOW(>=2s): one page load of an empty tree; three rows written by touch and keys, then a reload.
   test("tree-touch-blank-empty: in an empty tree one tap on the blank line puts the caret in a new row within the tap; two typed rows and a pasted one are each created once and read back after a reload", async ({

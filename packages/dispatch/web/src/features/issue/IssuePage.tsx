@@ -694,7 +694,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-spec-panel"
         shown={activeTab === "spec"}
       >
-        {activeTab === "spec" && specToolbar !== undefined ? (
+        {specToolbar !== undefined ? (
           <SpecToolbar
             isClosed={isClosed}
             onShowDiffChange={setSpecShowDiff}

@@ -5,9 +5,10 @@ import { barAction, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
-import { expectView, openView, viewPanel } from "./issue-views";
+import { expectView, openView, viewPanel, viewTab } from "./issue-views";
 import { onBody, openIssue } from "./keyboard-issue";
 import { expect, type Request, test } from "./test";
+import { commentBox } from "./undo-reading";
 import { asUser } from "./users";
 
 const session = {
@@ -240,7 +241,7 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
     await expect(page.getByText("Existing message 29")).toBeVisible();
     const tabs = page.getByRole("tablist", { exact: true, name: "Issue detail" });
     const conversation = tabs.getByRole("tab", { name: "Conversation" });
-    const children = tabs.getByRole("tab", { name: "Children" });
+    const next = tabs.getByRole("tab", { exact: true, name: "Spec" });
     const scrolled = () => page.evaluate(() => window.scrollY);
     for (const [place, pressed] of [
       [90, false],
@@ -248,7 +249,7 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
     ] as const) {
       if (pressed) {
         await page.evaluate(() => window.scrollTo(0, 0));
-        await children.hover();
+        await next.hover();
         await page.mouse.down();
         await page.mouse.move(4, 4);
         await page.mouse.up();
@@ -257,14 +258,74 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
       await page.evaluate((to) => window.scrollTo(0, to), place);
       await expect.poll(scrolled).toBe(place);
       await page.keyboard.press("ArrowRight");
-      await expect(children).toBeFocused();
+      await expect(next).toBeFocused();
       await page.keyboard.press("Enter");
-      await expect(children).toHaveAttribute("aria-selected", "true");
+      await expect(next).toHaveAttribute("aria-selected", "true");
       await page.keyboard.press("ArrowLeft");
       await page.keyboard.press("Enter");
       await expect(conversation).toHaveAttribute("aria-selected", "true");
       await expect.poll(scrolled, `the place, pressed outside first: ${pressed}`).toBe(place);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a long spec, an unsent comment, a load of the spec's first version at a block, a
+// press, a chord and Back.
+test("a press or the chord on the open Spec tab changes nothing: its address with the version and the block, the place read, the page Back goes to and the unsent comment stay", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the spec.`);
+  const { key } = await createIssue({
+    project: "CORE",
+    spec: `${lines.join("\n\n")}\n\n:::requirement{#r1}\nThe log keeps each write.\n:::\n`,
+    title: "Press the open tab",
+  });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/issues/${key}/conversation`);
+    await commentBox(page).fill("An unsent thought.");
+    const address = `/issues/${key}/artifacts/spec?v=1#b-r1`;
+    await page.goto(address);
+    await expectView(page, "Spec");
+    await expect(viewPanel(page, "Spec").getByTestId("version-view")).toContainText(
+      "Line 60 of the spec."
+    );
+    const read = () =>
+      page.evaluate(() => ({
+        address: location.pathname + location.search + location.hash,
+        steps: history.length,
+        y: Math.round(window.scrollY),
+      }));
+    const settled = async () => {
+      let now = await read();
+      await expect(async () => {
+        now = await read();
+        await nextFrames(page);
+        expect(await read()).toEqual(now);
+      }).toPass();
+      return now;
+    };
+    await page.evaluate(() => window.scrollTo(0, 400));
+    const before = await settled();
+    expect(before.address).toBe(address);
+    expect(before.y, "the page is scrolled").toBeGreaterThan(0);
+
+    await viewTab(page, "Spec").dispatchEvent("click");
+    expect(await settled(), "after a press on the open Spec tab").toEqual(before);
+    await focusThePage(page);
+    await page.keyboard.press("t");
+    await page.keyboard.press("s");
+    expect(await settled(), "after t s on the open Spec tab").toEqual(before);
+
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+    await expectView(page, "Conversation");
+    await expect(commentBox(page)).toHaveValue("An unsent thought.");
   } finally {
     await context.close();
   }
