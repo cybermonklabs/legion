@@ -1,11 +1,11 @@
-import { Button, ChoiceChips, PaletteScope } from "@legion/design/ui";
+import { Button, ChoiceChips } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskUrgency } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { refusedFor } from "../../components/held-press";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette } from "../../components/tooltips";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
 
@@ -35,20 +35,19 @@ export function ComposerAskSettings({
   readonly sending: boolean;
   readonly urgency: AskUrgency;
 }): ReactNode {
-  const tooltips = useTooltips();
   return (
     <div className="min-w-0 space-y-3">
       <fieldset disabled={refusal !== undefined}>
         <legend className={`text-sm font-medium ${textSecondaryOnSurface}`}>Urgency</legend>
         <div className="mt-1">
-          <PaletteScope name={tooltips ? null : "page"}>
+          <PagePalette>
             <ChoiceChips
               choices={URGENCIES}
               onChange={onUrgencyChange}
               smallOnPhone
               value={urgency}
             />
-          </PaletteScope>
+          </PagePalette>
         </div>
       </fieldset>
       <ComposerAllowMultiple

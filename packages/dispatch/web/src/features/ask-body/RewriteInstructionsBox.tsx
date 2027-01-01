@@ -1,4 +1,4 @@
-import { Chip, GrowingTextarea, MD_CLEARANCE_FOR_28, PaletteScope } from "@legion/design/ui";
+import { Chip, GrowingTextarea, MD_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { CONTROL } from "../../components/control-names";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText, pageHairBorder } from "../../theme/classes";
 import {
@@ -107,7 +107,7 @@ export function RewriteInstructionsBox({
         {REWRITE_INSTRUCTIONS_WORDS.label}
       </label>
       {}
-      <PaletteScope name={tooltips ? null : "page"}>
+      <PagePalette>
         <GrowingTextarea
           aria-describedby={notice === null ? undefined : `${id}-refusal`}
           aria-invalid={(!running && refusal !== null) || undefined}
@@ -139,7 +139,7 @@ export function RewriteInstructionsBox({
             </span>
           ) : null}
         </div>
-      </PaletteScope>
+      </PagePalette>
       {notice === null ? null : (
         <p
           className={`text-xs ${running ? muted : tooltips ? dangerText : ON_PAGE.failed}`}

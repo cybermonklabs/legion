@@ -1394,7 +1394,7 @@ func (h *held) start(x item) {
 		reason = "host_refused"
 	}
 	if c.breaks("names another reason in a refusal") {
-		reason = "another reason"
+		reason = "another_reason"
 	}
 	h.inWork[x.copy.Copy] = true
 	if c.breaks("sends a receipt before the host's record") {
