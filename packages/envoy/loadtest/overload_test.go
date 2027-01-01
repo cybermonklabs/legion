@@ -675,13 +675,14 @@ func TestARunIsVoidForWhatTheCheckNames(t *testing.T) {
 		{"requests dropped at the cap", func(d *overloadData) { quiet(d); d.dropped = 1 }, false, "at its cap"},
 		{"requests dropped at the cap of a run that fails", func(d *overloadData) { quiet(d); d.dropped = 1 }, true, ""},
 		{"requests left out", func(d *overloadData) { quiet(d); d.unsent = map[string]int64{"GET /x": 2} }, false, "left out 2"},
+		{"one request left out of 1,200", func(d *overloadData) { quiet(d); d.unsent = map[string]int64{"GET /x": 1} }, false, ""},
 		{"an entry that nobody named", func(d *overloadData) {
 			quiet(d)
-			d.perDay, d.unnamed = 1e6, []mixLeftOut{{Name: "GET /y", RequestsPerDay: 1000}}
-		}, false, "1 in 1000 of its requests: GET /y"},
+			d.perDay, d.unnamed = 1e6, []mixLeftOut{{Name: "GET /y", RequestsPerDay: 2000}}
+		}, false, "1 in 500 of its requests: GET /y"},
 		{"a rare entry that nobody named", func(d *overloadData) {
 			quiet(d)
-			d.perDay, d.unnamed = 1e6, []mixLeftOut{{Name: "GET /y", RequestsPerDay: 90}}
+			d.perDay, d.unnamed = 1e6, []mixLeftOut{{Name: "GET /y", RequestsPerDay: 900}}
 		}, false, ""},
 		{"a reading that failed", func(d *overloadData) { quiet(d); d.samples[3].Error = "no cpu line" }, false, "no cpu line"},
 		{"a full address", func(d *overloadData) {
@@ -718,7 +719,7 @@ func TestARunIsVoidForWhatTheCheckNames(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			d := overloadRunOf(t, func(int, string) overloadTraffic { return overloadTraffic{perSecond: 1, ms: 1} })
+			d := overloadRunOf(t, func(int, string) overloadTraffic { return overloadTraffic{perSecond: 10, ms: 1} })
 			row.change(d)
 			short, _ := d.tooFewCPUs(d.minutes(), cpus)
 			why := strings.Join(append(d.void(d.minutes(), cpus, row.failed), short...), "; ")

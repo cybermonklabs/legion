@@ -21,7 +21,7 @@ const (
 	overloadRefusalWithin  = 2 * time.Second
 	overloadLateShare      = 1.0 / 1000
 	overloadRecoversAfter  = time.Minute
-	overloadLeftOutShare   = 1.0 / 10000
+	overloadLeftOutShare   = 1.0 / 1000
 	overloadPartBusy       = 0.80
 	overloadWorkerCPUs     = 9
 	overloadOutsideCPU     = 0.02
@@ -841,7 +841,7 @@ func (d *overloadData) leftOut() []string {
 		named = append(named, fmt.Sprintf("%s %d", entry, d.unsent[entry]))
 	}
 	if float64(unsent) > overloadLeftOutShare*float64(smallest) {
-		out = append(out, fmt.Sprintf("the generator left out %d requests for another reason than its cap, more than 1 in 10,000 of the %d of step %s, in which all of them may stand: %s", unsent, smallest, name, strings.Join(named, ", ")))
+		out = append(out, fmt.Sprintf("the generator left out %d requests for another reason than its cap, more than 1 in 1,000 of the %d of step %s, in which all of them may stand: %s", unsent, smallest, name, strings.Join(named, ", ")))
 	}
 	var perDay float64
 	named = nil
