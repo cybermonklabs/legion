@@ -104,7 +104,7 @@ var ServerRelatedSearchForTest = func(s *server, ctx context.Context, tx pgx.Tx,
 	return searchkit.Of(s.Server).RelatedSearch(ctx, tx, statement, project, viewer, picked, matches, excluded, trees, vectors, meaning...)
 }
 
-var ServerRunMeaningSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, embedding *searchkit.QueryEmbedding) (displaymodel.SearchResponse, error) {
+var ServerRunMeaningSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, embedding *searchkit.QueryEmbedding) (searchkit.SearchPageForTest, error) {
 	return searchkit.Of(s.Server).RunMeaningSearch(ctx, parameters, embedding)
 }
 
