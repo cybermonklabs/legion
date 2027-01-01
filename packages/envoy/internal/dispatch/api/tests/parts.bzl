@@ -208,10 +208,10 @@ _PARTS = {
         "hidden_full_answers",
         "hidden_full_routes",
         "hidden_mark_rows",
+        "hidden_keyword_answers",
         "hidden_meaning_answers",
         "hidden_meaning_stopped",
         "hidden_other_answers",
-        "hidden_plain_answers",
         "hidden_token_answers",
         "index_builds",
         "index_missing",
@@ -249,30 +249,6 @@ _PARTS = {
         "reader_cost",
         "word_counts",
     ]
-} | {
-    group + "_test": _part(
-        [group],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:4",
-            "resources:memory:9600",
-        ],
-    )
-    for group in [
-        "hidden_answers",
-    ]
-} | {
-    # In the larger run, where these tests share one machine, the longest pass their minute when eight
-    # run at once.
-    "walk_templates_test": _part(
-        ["walk_templates"],
-        check = _SKIPS_CHECK,
-        parallel = 4,
-        tags = [
-            "cpu:4",
-            "resources:memory:9600",
-        ],
-    ),
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -399,6 +375,14 @@ _PARTS = {
         tools = [
             "bun",
             "git",
+        ],
+    ),
+    "hidden_answers_test": _part(
+        ["hidden_answers"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
         ],
     ),
     "hidden_targets_test": _part(
@@ -798,6 +782,15 @@ _PARTS = {
         tags = ["resources:memory:1500"],
     ),
     # Its tests are those of the files with this ending, so a new one needs no marker file.
+    "walk_templates_test": _part(
+        ["walk_templates"],
+        check = _SKIPS_CHECK,
+        parallel = 4,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
     "xid_window_test": _part(
         [],
         env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
