@@ -26,12 +26,13 @@ func censusRequest() CensusRequest {
 
 func register(t *testing.T, db DB, caller Caller, now time.Time) string {
 	t.Helper()
-	id, err := Register(t.Context(), db, caller, censusRequest(), now)
+	id, err := newID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(id) != 32 {
-		t.Fatalf("the request id %q is not 128 random bits in hex", id)
+	created, err := Register(t.Context(), db, caller, id, censusRequest(), now)
+	if err != nil || !created {
+		t.Fatalf("Register = %v, %v, want the request recorded", created, err)
 	}
 	return id
 }
@@ -270,12 +271,96 @@ func TestRegisterRefusesAScopeOutsideTheGrantsCensusList(t *testing.T) {
 		"another workflow":   {Repository: exampleRepo, Workflow: ".github/workflows/runbook.yaml", Branch: "main", Event: "workflow_dispatch"},
 		"another repository": {Repository: "example-org/other-repo", Workflow: ".github/workflows/envoy.yaml", Branch: "main", Event: "workflow_dispatch"},
 	} {
-		if _, err := Register(t.Context(), db, caller, CensusRequest{Version: 1, Scope: scope}, morning); !errors.Is(err, ErrScopeRefused) {
+		if _, err := Register(t.Context(), db, caller, "0123456789abcdef0123456789abcdef", CensusRequest{Version: 1, Scope: scope}, morning); !errors.Is(err, ErrScopeRefused) {
 			t.Errorf("%s: Register = %v, want ErrScopeRefused", name, err)
 		}
 	}
 	if n := countRows(t, db, "hosted_ci_census_requests"); n != 0 {
 		t.Errorf("refused registrations stored %d rows", n)
+	}
+}
+
+// The job draws its census request's id, so the same call again must count once: it records nothing
+// more and answers the same request. The id names no request of another scope or of another identity,
+// and an id of another form is refused.
+func TestRegisterUnderTheSameIDCountsOnce(t *testing.T) {
+	t.Parallel()
+	db := openPool(t)
+	a := censusCaller(t, "30000001")
+	id := register(t, db, a, morning)
+	if created, err := Register(t.Context(), db, a, id, censusRequest(), morning.Add(time.Second)); err != nil || created {
+		t.Errorf("the same registration again = %v, %v, want accepted and not recorded", created, err)
+	}
+	if n := countRows(t, db, "hosted_ci_census_requests"); n != 1 {
+		t.Errorf("two registrations under one id stored %d rows, want 1", n)
+	}
+	other := censusRequest()
+	other.Scope.Workflow = ".github/workflows/runbook.yaml"
+	var refusal *InputError
+	if _, err := Register(t.Context(), db, a, id, censusRequest(), morning); err != nil {
+		t.Errorf("control: the same scope again = %v, want accepted", err)
+	}
+	a.Grant.Census = append(a.Grant.Census, CensusScope{Repository: exampleRepo, Workflow: other.Scope.Workflow})
+	if _, err := Register(t.Context(), db, a, id, other, morning); !errors.As(err, &refusal) {
+		t.Errorf("the id again for another scope = %v, want an *InputError", err)
+	}
+	if _, err := Register(t.Context(), db, censusCaller(t, "30000002"), id, censusRequest(), morning); !errors.Is(err, ErrRequestNotFound) {
+		t.Errorf("another identity under the id = %v, want ErrRequestNotFound", err)
+	}
+	for _, malformed := range []string{"", "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef", "0123456789abcdef0123456789abcdeg"} {
+		if _, err := Register(t.Context(), db, a, malformed, censusRequest(), morning); !errors.As(err, &refusal) {
+			t.Errorf("the id %q = %v, want an *InputError", malformed, err)
+		}
+	}
+	if n := countRows(t, db, "hosted_ci_census_requests"); n != 1 {
+		t.Errorf("the refused registrations left %d rows, want the first one alone", n)
+	}
+}
+
+// Put opens a request and answers its state, the same call again answers it again, and with the
+// receipt the producer publishes it once: a request bound to no census, another member, or another
+// identity publishes nothing, and the same receipt again is accepted and not recorded.
+func TestPutOpensReadsAndClosesACensus(t *testing.T) {
+	t.Parallel()
+	db := openPool(t)
+	a, b := censusCaller(t, "30000001"), censusCaller(t, "30000002")
+	first, second := "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	ctx := t.Context()
+	if _, _, err := Put(ctx, db, b, second, CensusRequest{Version: 1, Scope: exampleScope, Receipt: json.RawMessage(`{}`)}, morning); !errors.Is(err, ErrRequestNotFound) {
+		t.Errorf("a receipt under an id no request holds = %v, want ErrRequestNotFound", err)
+	}
+	if created, err := Register(ctx, db, b, second, censusRequest(), morning); err != nil || !created {
+		t.Fatalf("Register = %v, %v", created, err)
+	}
+	if _, _, err := Put(ctx, db, b, second, CensusRequest{Version: 1, Scope: exampleScope, Receipt: json.RawMessage(`{}`)}, morning); !errors.Is(err, ErrNotProducer) {
+		t.Errorf("a receipt of a request bound to no census = %v, want ErrNotProducer", err)
+	}
+	opened, created, err := Put(ctx, db, a, first, censusRequest(), morning.Add(time.Second))
+	if err != nil || !created || opened.State != StateProduce || !slices.Equal(slices.Sorted(slices.Values(opened.RequestIDs)), []string{first, second}) {
+		t.Fatalf("the first open = %+v, %v, %v, want produce of both requests, recorded", opened, created, err)
+	}
+	if again, created, err := Put(ctx, db, a, first, censusRequest(), morning.Add(2*time.Second)); err != nil || created || again.State != StateProduce || again.CensusID != opened.CensusID {
+		t.Errorf("the same open again = %+v, %v, %v, want produce of the same census, not recorded", again, created, err)
+	}
+	body := receiptBytes(t, exampleReceipt(opened.CensusID, opened.RequestIDs...))
+	closing := CensusRequest{Version: 1, Scope: exampleScope, Receipt: body}
+	if _, _, err := Put(ctx, db, b, second, closing, morning.Add(3*time.Second)); !errors.Is(err, ErrNotProducer) {
+		t.Errorf("the follower's receipt = %v, want ErrNotProducer", err)
+	}
+	if _, _, err := Put(ctx, db, b, first, closing, morning.Add(3*time.Second)); !errors.Is(err, ErrRequestNotFound) {
+		t.Errorf("another identity under the producer's id = %v, want ErrRequestNotFound", err)
+	}
+	for _, publish := range []struct {
+		name    string
+		created bool
+	}{{"the first receipt", true}, {"the same receipt again", false}} {
+		closed, created, err := Put(ctx, db, a, first, closing, morning.Add(4*time.Second))
+		if err != nil || created != publish.created || closed.State != StateComplete || closed.CensusID != opened.CensusID || len(closed.Receipt) == 0 {
+			t.Errorf("%s = %+v, %v, %v, want complete, recorded %t", publish.name, closed, created, err, publish.created)
+		}
+	}
+	if follower, created, err := Put(ctx, db, b, second, censusRequest(), morning.Add(5*time.Second)); err != nil || created || follower.State != StateComplete {
+		t.Errorf("the follower's open after the receipt = %+v, %v, %v, want complete, not recorded", follower, created, err)
 	}
 }
 

@@ -149,10 +149,12 @@ type Scope struct {
 	Event      string `json:"event"`
 }
 
-// CensusRequest registers a caller for the census of a scope.
+// CensusRequest is the body of the census call: it opens caller's census request for a scope, reads
+// its state again, and, with Receipt, publishes the census's receipt as its producer.
 type CensusRequest struct {
-	Version int   `json:"version"`
-	Scope   Scope `json:"scope"`
+	Version int             `json:"version"`
+	Scope   Scope           `json:"scope"`
+	Receipt json.RawMessage `json:"receipt,omitempty"`
 }
 
 // Answer is the read of a census request: produce, pending, complete or unavailable.

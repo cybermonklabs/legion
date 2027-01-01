@@ -982,8 +982,6 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	case routing.BodyUpload:
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy,
 			apicode.InvalidBody, apicode.CapExceededTooLarge)
-	case core.BodyBytes:
-		codes = append(codes, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
 	}
 	switch facts.Body {
 	case routing.BodyStateUnion:

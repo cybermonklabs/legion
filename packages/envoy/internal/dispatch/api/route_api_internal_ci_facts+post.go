@@ -10,8 +10,9 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/hosted-ci/facts", Caller: core.Caller{Kind: core.CallerHostedCI}, Versions: core.OnlyV2,
-		Sight: core.SightDeployment,
+		Method: http.MethodPost, Pattern: "/ci/facts", Caller: core.Caller{Kind: core.CallerHostedCI}, Versions: core.OnlyInternal,
+		Internal: core.InternalAddress{Programs: []core.Program{core.HostedCI}},
+		Sight:    core.SightDeployment,
 		Description: "Read the stored outcome of one workflow run attempt, or of one job of it, as Dispatch's CI intake stored it " +
 			"from the CI copy stream: terminal only for a completed state of that exact run, attempt and job, inside the copy's " +
 			"coverage, with no conflict, no mismatch and no newer attempt; pending while it may still complete; and unknown, with a " +
@@ -20,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch reads no GitHub API for it. " + hostedCIAdmissionText + " A repository the caller's grant does not read is " +
 			"403 HOSTED_CI_CALLER_REFUSED naming the rule read, and one whose copy this deployment cannot vouch for (no run the CI intake " +
 			"stored names it in exactly that lower case) is 409 HOSTED_CI_NOT_SERVED. " +
-			"A field that breaks the contract is 400 HOSTED_CI_INPUT.",
+			"A field that breaks the contract is 400 HOSTED_CI_INPUT. It reads and writes nothing else, so a repeat reads again.",
 		Handler: (&server{Server: s}).postHostedCIFacts, Resource: "facts", Kind: core.KindCollection,
 		Body:  core.RequestBody{Kind: core.BodyJSON, Type: hostedci.FactsRequest{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: hostedci.Facts{}},

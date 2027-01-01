@@ -717,16 +717,6 @@ const SCOPED_BODY = [
     match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
-  {
-    match: routes([
-      ["POST", "/api/v2/hosted-ci/facts"],
-      ["POST", "/api/v2/hosted-ci/census/requests"],
-    ]),
-    fields: exclusions([
-      "ref repository workflow scope.branch scope.event scope.repository scope.workflow",
-      "GitHub Actions run selectors a GitHub-hosted job sends, not person-written prose",
-    ]),
-  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);
@@ -763,10 +753,6 @@ const SCOPED_QUERY = [
       ["obsolete_receipt", "the obsolete report receipt's nonzero UUID"],
       ["result", "the launch retirement result (checkout_mismatch)"]
     ),
-  },
-  {
-    match: routes([["PUT", "/api/v2/hosted-ci/census/{census_id}/receipt"]]),
-    fields: exclusions(["request_id", "the census request id the receipt's producer names"]),
   },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;

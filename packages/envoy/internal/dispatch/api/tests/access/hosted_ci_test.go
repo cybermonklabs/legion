@@ -33,8 +33,8 @@ const (
 	hostedCISessions       = "example-org/example-sessions"
 	hostedCIWorkflow       = ".github/workflows/envoy.yaml"
 	hostedCIJobWorkflowRef = "example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main"
-	hostedCIFactsPath      = "/api/v2/hosted-ci/facts"
-	hostedCIRequestsPath   = "/api/v2/hosted-ci/census/requests"
+	hostedCIFactsPath      = "/api/internal/ci/facts"
+	hostedCICensusPath     = "/api/internal/ci/censuses/"
 	hostedCIRunID          = 30000101
 )
 
@@ -250,114 +250,118 @@ func hostedCIReceipt(censusID string, members []string) map[string]any {
 	}
 }
 
-func (rig hostedCIRig) register(t *testing.T, token string) string {
-	t.Helper()
-	response := apitest.AgentRequest(t, rig.handler, http.MethodPost, hostedCIRequestsPath, map[string]any{"version": 1, "scope": hostedCIScope(hostedCIWorkflow)}, token)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("the registration answered %d %s, want 201", response.Code, response.Body.String())
+func hostedCICensusCall(receipt map[string]any) map[string]any {
+	call := map[string]any{"version": 1, "scope": hostedCIScope(hostedCIWorkflow)}
+	if receipt != nil {
+		call["receipt"] = receipt
 	}
-	registered := apitest.DecodeBody[struct {
-		RequestID string `json:"request_id"`
-	}](t, response)
-	if len(registered.RequestID) != 32 {
-		t.Fatalf("the registration answered the request id %q, want 32 hex characters", registered.RequestID)
-	}
-	return registered.RequestID
+	return call
 }
 
-func (rig hostedCIRig) read(t *testing.T, token, requestID string) hostedci.Answer {
+// census sends the census call under the job's request id with body and wants status.
+func (rig hostedCIRig) census(t *testing.T, token, id string, body any, status int) hostedci.Answer {
 	t.Helper()
-	response := apitest.AgentRequest(t, rig.handler, http.MethodGet, hostedCIRequestsPath+"/"+requestID, nil, token)
-	if response.Code != http.StatusOK {
-		t.Fatalf("the read of %s answered %d %s, want 200", requestID, response.Code, response.Body.String())
+	response := apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+id, body, token)
+	if response.Code != status {
+		t.Fatalf("the census call under %s answered %d %s, want %d", id, response.Code, response.Body.String(), status)
 	}
 	return apitest.DecodeBody[hostedci.Answer](t, response)
 }
 
-func receiptPath(censusID, requestID string) string {
-	return "/api/v2/hosted-ci/census/" + censusID + "/receipt?request_id=" + requestID
-}
-
-// Two dispatched jobs of one workflow share one census: the first to read is elected producer of a
-// census that binds both, the other waits on it, only the producer publishes, a receipt that breaks
-// the contract is 400 and one not sent as JSON is 415, the first publication is 201, the same
-// receipt again is 200 and another is 409, and the follower then reads the published receipt. A job
-// reads no other job's request, a scope outside its grant is 403 naming the rule census, and a
-// census past its deadline is 410.
-func TestHostedJobsShareOneCensusThatOnlyItsProducerPublishes(t *testing.T) {
-	t.Parallel()
-	rig := newHostedCIRig(t, hostedCIGranted)
-	producer, follower := rig.mint(t, "workflow_dispatch", "30000201", nil), rig.mint(t, "workflow_dispatch", "30000202", nil)
-	first, second := rig.register(t, producer), rig.register(t, follower)
-	produce := rig.read(t, producer, first)
-	if produce.State != hostedci.StateProduce || produce.CensusID == "" || !slices.Equal(slices.Sorted(slices.Values(produce.RequestIDs)), slices.Sorted(slices.Values([]string{first, second}))) {
-		t.Fatalf("the first read answered %+v, want produce binding both requests", produce)
-	}
-	census := produce.CensusID
-	requireHostedCIRefusal(t, "a job reading another job's request",
-		apitest.AgentRequest(t, rig.handler, http.MethodGet, hostedCIRequestsPath+"/"+first, nil, follower), http.StatusNotFound, "HOSTED_CI_CENSUS_NOT_FOUND", "")
-	if pending := rig.read(t, follower, second); pending.State != hostedci.StatePending || pending.CensusID != census {
-		t.Fatalf("the follower's read answered %+v, want pending on %s", pending, census)
-	}
-	receipt := hostedCIReceipt(census, []string{first, second})
-	requireHostedCIRefusal(t, "the follower publishing",
-		apitest.AgentRequest(t, rig.handler, http.MethodPut, receiptPath(census, second), receipt, follower), http.StatusForbidden, "HOSTED_CI_CALLER_REFUSED", "rule producer")
-	requireHostedCIRefusal(t, "a receipt of another version",
-		apitest.AgentRequest(t, rig.handler, http.MethodPut, receiptPath(census, first), map[string]any{"version": 2}, producer), http.StatusBadRequest, "HOSTED_CI_RECEIPT_INVALID", "version 1")
-	requireHostedCIRefusal(t, "a census Dispatch does not hold",
-		apitest.AgentRequest(t, rig.handler, http.MethodPut, receiptPath("0123456789abcdef0123456789abcdef", first), receipt, producer), http.StatusNotFound, "HOSTED_CI_CENSUS_NOT_FOUND", "")
-	plain := apitest.NewAgentRequest(t, http.MethodPut, receiptPath(census, first), receipt, producer)
-	plain.Header.Set("Content-Type", "text/plain")
-	sentPlain := httptest.NewRecorder()
-	rig.handler.ServeHTTP(sentPlain, plain)
-	requireHostedCIRefusal(t, "a receipt that is not sent as JSON", sentPlain, http.StatusUnsupportedMediaType, "JSON_CONTENT_TYPE", "")
-	for _, publish := range []struct {
-		name    string
-		status  int
-		created bool
-	}{{"the first publication", http.StatusCreated, true}, {"the same receipt again", http.StatusOK, false}} {
-		response := apitest.AgentRequest(t, rig.handler, http.MethodPut, receiptPath(census, first), receipt, producer)
-		answer := apitest.DecodeBody[struct {
-			CensusID string `json:"census_id"`
-			Created  bool   `json:"created"`
-		}](t, response)
-		if response.Code != publish.status || answer.CensusID != census || answer.Created != publish.created {
-			t.Fatalf("%s answered %d %s, want %d created %t", publish.name, response.Code, response.Body.String(), publish.status, publish.created)
-		}
-	}
-	changed := hostedCIReceipt(census, []string{first, second})
-	changed["finished_at"] = "2026-12-30T10:00:06Z"
-	requireHostedCIRefusal(t, "another receipt",
-		apitest.AgentRequest(t, rig.handler, http.MethodPut, receiptPath(census, first), changed, producer), http.StatusConflict, "HOSTED_CI_RECEIPT_CONFLICT", "")
-	complete := rig.read(t, follower, second)
+func requireReceipt(t *testing.T, what string, answer hostedci.Answer, receipt map[string]any) {
+	t.Helper()
 	var published, sent any
 	sentBytes, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(complete.Receipt, &published); err != nil || json.Unmarshal(sentBytes, &sent) != nil || complete.State != hostedci.StateComplete || !reflect.DeepEqual(published, sent) {
-		t.Fatalf("the follower's read after publication answered %+v (%v), want complete with the published receipt", complete, err)
+	if err := json.Unmarshal(answer.Receipt, &published); err != nil || json.Unmarshal(sentBytes, &sent) != nil || answer.State != hostedci.StateComplete || !reflect.DeepEqual(published, sent) {
+		t.Fatalf("%s answered %+v (%v), want complete with the published receipt", what, answer, err)
 	}
-	outside := apitest.AgentRequest(t, rig.handler, http.MethodPost, hostedCIRequestsPath, map[string]any{"version": 1, "scope": hostedCIScope(".github/workflows/other.yaml")}, producer)
-	requireHostedCIRefusal(t, "a scope outside the grant's census list", outside, http.StatusForbidden, "HOSTED_CI_CALLER_REFUSED", "rule census")
-	requireHostedCIRefusal(t, "a registration of another version",
-		apitest.AgentRequest(t, rig.handler, http.MethodPost, hostedCIRequestsPath, map[string]any{"version": 2, "scope": hostedCIScope(hostedCIWorkflow)}, producer),
+}
+
+// Dispatched jobs of one workflow share censuses through one call each makes under a request id it
+// draws. The first open of the scope elects its job producer of a census of that request alone, and
+// two jobs that open while it is open wait on it; the same open again counts once. Only the
+// producer closes the census: a member bound to no census is 403 naming the rule producer, a
+// receipt that breaks the contract is 400 and one not sent as JSON is 415, the first receipt is 201,
+// the same receipt again is 200 and another is 409. Once it is closed, the next open of a waiting
+// job elects it producer of a census that binds both waiting jobs, whose follower then answers the
+// published receipt. A job reads no other job's request, a scope outside its grant is 403 naming the
+// rule census, a field or an id of another form is 400, and a census past its deadline is 410.
+func TestHostedJobsShareOneCensusThatOnlyItsProducerPublishes(t *testing.T) {
+	t.Parallel()
+	rig := newHostedCIRig(t, hostedCIGranted)
+	first, second, third := rig.mint(t, "workflow_dispatch", "30000201", nil), rig.mint(t, "workflow_dispatch", "30000202", nil),
+		rig.mint(t, "workflow_dispatch", "30000203", nil)
+	const firstID, secondID, thirdID = "00000000000000000000000000000201", "00000000000000000000000000000202", "00000000000000000000000000000203"
+	produce := rig.census(t, first, firstID, hostedCICensusCall(nil), http.StatusCreated)
+	if produce.State != hostedci.StateProduce || produce.CensusID == "" || !slices.Equal(produce.RequestIDs, []string{firstID}) {
+		t.Fatalf("the first open answered %+v, want produce of a census of its request alone", produce)
+	}
+	census := produce.CensusID
+	for job, id := range map[string]string{second: secondID, third: thirdID} {
+		if waits := rig.census(t, job, id, hostedCICensusCall(nil), http.StatusCreated); waits.State != hostedci.StatePending || waits.CensusID != census {
+			t.Fatalf("an open while the census is open answered %+v, want pending on %s", waits, census)
+		}
+	}
+	if again := rig.census(t, second, secondID, hostedCICensusCall(nil), http.StatusOK); again.State != hostedci.StatePending || again.CensusID != census {
+		t.Fatalf("the same open again answered %+v, want pending on %s", again, census)
+	}
+	if n := apitest.CountRows(t, rig.database, `select count(*) from hosted_ci_census_requests`); n != 3 {
+		t.Errorf("three jobs' opens and a repeat stored %d requests, want 3", n)
+	}
+	requireHostedCIRefusal(t, "a job naming another job's request",
+		apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+firstID, hostedCICensusCall(nil), second), http.StatusNotFound, "HOSTED_CI_CENSUS_NOT_FOUND", "")
+	outside := map[string]any{"version": 1, "scope": hostedCIScope(".github/workflows/other.yaml")}
+	requireHostedCIRefusal(t, "a scope outside the grant's census list",
+		apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+"00000000000000000000000000000299", outside, first), http.StatusForbidden, "HOSTED_CI_CALLER_REFUSED", "rule census")
+	requireHostedCIRefusal(t, "an open of another version",
+		apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+"00000000000000000000000000000299", map[string]any{"version": 2, "scope": hostedCIScope(hostedCIWorkflow)}, first),
 		http.StatusBadRequest, "HOSTED_CI_INPUT", "")
-	late := rig.mint(t, "workflow_dispatch", "30000203", nil)
-	third := rig.register(t, late)
-	again := rig.read(t, late, third)
-	if again.State != hostedci.StateProduce || again.CensusID == census {
-		t.Fatalf("a registration after publication answered %+v, want produce of a new census", again)
+	requireHostedCIRefusal(t, "an id of another form",
+		apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+"0000000000000000000000000000029Z", hostedCICensusCall(nil), first), http.StatusBadRequest, "HOSTED_CI_INPUT", "32 lower-case hex digits")
+	receipt := hostedCIReceipt(census, []string{firstID})
+	requireHostedCIRefusal(t, "a waiting job's receipt",
+		apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+secondID, hostedCICensusCall(receipt), second), http.StatusForbidden, "HOSTED_CI_CALLER_REFUSED", "rule producer")
+	requireHostedCIRefusal(t, "a receipt of another version",
+		apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+firstID, hostedCICensusCall(map[string]any{"version": 2}), first), http.StatusBadRequest, "HOSTED_CI_RECEIPT_INVALID", "version 1")
+	plain := apitest.NewAgentRequest(t, http.MethodPut, hostedCICensusPath+firstID, hostedCICensusCall(receipt), first)
+	plain.Header.Set("Content-Type", "text/plain")
+	sentPlain := httptest.NewRecorder()
+	rig.handler.ServeHTTP(sentPlain, plain)
+	requireHostedCIRefusal(t, "a receipt that is not sent as JSON", sentPlain, http.StatusUnsupportedMediaType, "JSON_CONTENT_TYPE", "")
+	requireReceipt(t, "the first receipt", rig.census(t, first, firstID, hostedCICensusCall(receipt), http.StatusCreated), receipt)
+	requireReceipt(t, "the same receipt again", rig.census(t, first, firstID, hostedCICensusCall(receipt), http.StatusOK), receipt)
+	changed := hostedCIReceipt(census, []string{firstID})
+	changed["finished_at"] = "2026-12-30T10:00:06Z"
+	requireHostedCIRefusal(t, "another receipt",
+		apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+firstID, hostedCICensusCall(changed), first), http.StatusConflict, "HOSTED_CI_RECEIPT_CONFLICT", "")
+	next := rig.census(t, second, secondID, hostedCICensusCall(nil), http.StatusOK)
+	if next.State != hostedci.StateProduce || next.CensusID == census || !slices.Equal(slices.Sorted(slices.Values(next.RequestIDs)), []string{secondID, thirdID}) {
+		t.Fatalf("a waiting job's open after the receipt answered %+v, want produce of a new census binding both waiting jobs", next)
+	}
+	if follows := rig.census(t, third, thirdID, hostedCICensusCall(nil), http.StatusOK); follows.State != hostedci.StatePending || follows.CensusID != next.CensusID {
+		t.Fatalf("the other waiting job's open answered %+v, want pending on %s", follows, next.CensusID)
+	}
+	shared := hostedCIReceipt(next.CensusID, next.RequestIDs)
+	requireReceipt(t, "the new producer's receipt", rig.census(t, second, secondID, hostedCICensusCall(shared), http.StatusCreated), shared)
+	requireReceipt(t, "the follower's open after the receipt", rig.census(t, third, thirdID, hostedCICensusCall(nil), http.StatusOK), shared)
+	late := rig.mint(t, "workflow_dispatch", "30000204", nil)
+	const lateID = "00000000000000000000000000000204"
+	lone := rig.census(t, late, lateID, hostedCICensusCall(nil), http.StatusCreated)
+	if lone.State != hostedci.StateProduce || lone.CensusID == census || lone.CensusID == next.CensusID {
+		t.Fatalf("an open after both receipts answered %+v, want produce of a new census", lone)
 	}
 	apitest.SeedExec(t, rig.database, "the census past its deadline",
-		`update hosted_ci_censuses set deadline_at = created_at - interval '1 minute' where id = $1`, again.CensusID)
+		`update hosted_ci_censuses set deadline_at = created_at - interval '1 minute' where id = $1`, lone.CensusID)
 	requireHostedCIRefusal(t, "a census past its deadline",
-		apitest.AgentRequest(t, rig.handler, http.MethodPut, receiptPath(again.CensusID, third), hostedCIReceipt(again.CensusID, []string{third}), late),
+		apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+lateID, hostedCICensusCall(hostedCIReceipt(lone.CensusID, []string{lateID})), late),
 		http.StatusGone, "HOSTED_CI_CENSUS_EXPIRED", "")
 }
 
-// Each hosted CI route the /api/v2 rules bind is sent with an admitted token and input it serves,
-// and its answer is held to the committed /api/v2 document for that operation and status. The walk
+// Each hosted CI route under /api/internal is sent with an admitted token and input it serves, and
+// its answer is held to the committed /api/internal document for that operation and status. The walk
 // fails naming each such route of the composition it did not send. TestV2RouteTour leaves these
 // routes out of its coverage, since no tour step's credential is an Actions OIDC token, so a new
 // hosted CI route is walked here or this test fails.
@@ -392,16 +396,13 @@ func TestEveryHostedCIRouteAnswersItsContract(t *testing.T) {
 	}
 	send("POST "+hostedCIFactsPath, hostedCIFactsPath, hostedCIFacts(hostedCIRepository), rig.mint(t, "push", "30000001", nil), http.StatusOK)
 	producer := rig.mint(t, "workflow_dispatch", "30000301", nil)
-	registered := apitest.DecodeBody[struct {
-		RequestID string `json:"request_id"`
-	}](t, send("POST "+hostedCIRequestsPath, hostedCIRequestsPath, map[string]any{"version": 1, "scope": hostedCIScope(hostedCIWorkflow)}, producer, http.StatusCreated))
-	answer := apitest.DecodeBody[hostedci.Answer](t,
-		send("GET "+hostedCIRequestsPath+"/{request_id}", hostedCIRequestsPath+"/"+registered.RequestID, nil, producer, http.StatusOK))
+	const id, census = "00000000000000000000000000000301", "PUT " + hostedCICensusPath + "{id}"
+	answer := apitest.DecodeBody[hostedci.Answer](t, send(census, hostedCICensusPath+id, hostedCICensusCall(nil), producer, http.StatusCreated))
 	if answer.State != hostedci.StateProduce || answer.CensusID == "" {
-		t.Fatalf("the read of the one registration answered %+v, want produce of a new census", answer)
+		t.Fatalf("the open of the one request answered %+v, want produce of a new census", answer)
 	}
-	send("PUT /api/v2/hosted-ci/census/{census_id}/receipt", receiptPath(answer.CensusID, registered.RequestID),
-		hostedCIReceipt(answer.CensusID, []string{registered.RequestID}), producer, http.StatusCreated)
+	send(census, hostedCICensusPath+id, hostedCICensusCall(nil), producer, http.StatusOK)
+	send(census, hostedCICensusPath+id, hostedCICensusCall(hostedCIReceipt(answer.CensusID, []string{id})), producer, http.StatusCreated)
 }
 
 // lapsingHostedVerifier judges lapsed's token in place of the one presented, once lapsed holds one.
@@ -456,14 +457,14 @@ func TestAHostedJobsWriteWhoseBodyEndsLateIsJudgedAgainByAdmission(t *testing.T)
 	rig.handler, rig.database, _ = testserver.NewTestServer(t, testserver.TestServerOptions{IdentityTestOptions: identity, Clock: fake})
 	token := rig.mint(t, "push", "30000001", nil)
 	expired := rig.mint(t, "push", "30000001", func(claims map[string]any) { claims["exp"] = time.Now().Add(-time.Hour).Unix() })
-	register := func(meanwhile func()) *httptest.ResponseRecorder {
+	register := func(id string, meanwhile func()) *httptest.ResponseRecorder {
 		t.Helper()
-		sent, err := json.Marshal(map[string]any{"version": 1, "scope": hostedCIScope(hostedCIWorkflow)})
+		sent, err := json.Marshal(hostedCICensusCall(nil))
 		if err != nil {
 			t.Fatal(err)
 		}
 		at := len(sent) - 1
-		request := httptest.NewRequest(http.MethodPost, hostedCIRequestsPath,
+		request := httptest.NewRequest(http.MethodPut, hostedCICensusPath+id,
 			&lateHostedBody{head: bytes.NewReader(sent[:at]), tail: bytes.NewReader(sent[at:]), meanwhile: meanwhile})
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Authorization", "Bearer "+token)
@@ -472,11 +473,11 @@ func TestAHostedJobsWriteWhoseBodyEndsLateIsJudgedAgainByAdmission(t *testing.T)
 		return response
 	}
 	const registered = `select count(*) from hosted_ci_census_requests`
-	live := register(func() { fake.Advance(2 * access.DefaultCredentialCheckForTest) })
+	live := register("00000000000000000000000000000401", func() { fake.Advance(2 * access.DefaultCredentialCheckForTest) })
 	if live.Code != http.StatusCreated || apitest.CountRows(t, rig.database, registered) != 1 {
 		t.Fatalf("the registration as late, its token valid, answered %d %s, want 201 and its row", live.Code, live.Body.String())
 	}
-	late := register(func() {
+	late := register("00000000000000000000000000000402", func() {
 		verifier.lapsed.Store(&expired)
 		fake.Advance(2 * access.DefaultCredentialCheckForTest)
 	})

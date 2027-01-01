@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -41,37 +42,97 @@ func newID() (string, error) {
 	return hex.EncodeToString(id[:]), nil
 }
 
-// Register records caller's request for the census of request's scope, which its grant must count
-// (else ErrScopeRefused), and answers the request's new id: 128 random bits in hex.
-func Register(ctx context.Context, db DB, caller Caller, request CensusRequest, now time.Time) (string, error) {
+// requestIDForm is the form of a census request's id, which the job that opens it draws: 128
+// random bits as 32 lower-case hex digits.
+var requestIDForm = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// Register records caller's census request id for request's scope, which its grant must count
+// (else ErrScopeRefused), and says whether this call recorded it. id is the job's own: 32
+// lower-case hex digits, else an *InputError. The same id again records nothing: it is caller's
+// request of the same scope, an *InputError for another scope, or ErrRequestNotFound where another
+// identity holds it.
+func Register(ctx context.Context, db DB, caller Caller, id string, request CensusRequest, now time.Time) (bool, error) {
 	if err := request.Check(); err != nil {
-		return "", err
+		return false, err
+	}
+	if !requestIDForm.MatchString(id) {
+		return false, &InputError{Reason: "the census request id must be 32 lower-case hex digits"}
 	}
 	scope := request.Scope
 	if !caller.Grant.CountsScope(scope.Repository, scope.Workflow) {
-		return "", ErrScopeRefused
-	}
-	id, err := newID()
-	if err != nil {
-		return "", err
+		return false, ErrScopeRefused
 	}
 	// In a transaction of its own, not a statement the pool commits by itself, so a check the caller
 	// puts before a write and before its commit (store.WithBeforeWrite) judges this one.
 	tx, err := db.Begin(ctx)
 	if err != nil {
-		return "", fmt.Errorf("hostedci: begin the census request: %w", err)
+		return false, fmt.Errorf("hostedci: begin the census request: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `insert into hosted_ci_census_requests (id, repo, workflow, branch, event, grant_name, principal,
-		caller_repository_id, caller_run_id, caller_run_attempt, registered_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+	tag, err := tx.Exec(ctx, `insert into hosted_ci_census_requests (id, repo, workflow, branch, event, grant_name, principal,
+		caller_repository_id, caller_run_id, caller_run_attempt, registered_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		on conflict (id) do nothing`,
 		id, scope.Repository, scope.Workflow, scope.Branch, scope.Event, caller.Grant.Name, caller.Grant.Principal,
-		caller.RepositoryID, caller.RunID, caller.RunAttempt, now); err != nil {
-		return "", fmt.Errorf("hostedci: record the census request: %w", err)
+		caller.RepositoryID, caller.RunID, caller.RunAttempt, now)
+	if err != nil {
+		return false, fmt.Errorf("hostedci: record the census request: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		held, found, err := readCensusRequest(ctx, tx, id, false)
+		if err != nil {
+			return false, err
+		}
+		if !found || !held.registeredBy(caller) {
+			return false, ErrRequestNotFound
+		}
+		if held.scope != scope {
+			return false, &InputError{Reason: "the census request id names this job's request of another scope"}
+		}
+		return false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("hostedci: commit the census request: %w", err)
+		return false, fmt.Errorf("hostedci: commit the census request: %w", err)
 	}
-	return id, nil
+	return true, nil
+}
+
+// Put is the census call of caller under its request id. Without a receipt it opens the request
+// (Register) and answers its state (ReadRequest), which may elect it producer; the same call again
+// opens nothing and answers the state again. With a receipt it publishes that receipt for the census
+// the request is bound to (PublishReceipt), as the producer: ErrRequestNotFound where caller holds no
+// request of this id, an *InputError where it holds one of another scope, and ErrNotProducer where
+// the request is bound to no census yet; it then answers the state, complete. created says that this
+// call recorded the request or the receipt.
+func Put(ctx context.Context, db DB, caller Caller, id string, request CensusRequest, now time.Time) (Answer, bool, error) {
+	if len(request.Receipt) == 0 {
+		created, err := Register(ctx, db, caller, id, request, now)
+		if err != nil {
+			return Answer{}, false, err
+		}
+		answer, err := ReadRequest(ctx, db, caller, id, now)
+		return answer, created, err
+	}
+	if err := request.Check(); err != nil {
+		return Answer{}, false, err
+	}
+	held, found, err := readCensusRequest(ctx, db, id, false)
+	if err != nil {
+		return Answer{}, false, err
+	}
+	switch {
+	case !found || !held.registeredBy(caller):
+		return Answer{}, false, ErrRequestNotFound
+	case held.scope != request.Scope:
+		return Answer{}, false, &InputError{Reason: "the census request id names this job's request of another scope"}
+	case held.censusID == nil:
+		return Answer{}, false, ErrNotProducer
+	}
+	created, err := PublishReceipt(ctx, db, caller, *held.censusID, id, request.Receipt, now)
+	if err != nil {
+		return Answer{}, false, err
+	}
+	answer, err := ReadRequest(ctx, db, caller, id, now)
+	return answer, created, err
 }
 
 type censusRequestRow struct {

@@ -21,6 +21,7 @@ const (
 	WebPage      Program = "the web page"
 	LegionTool   Program = "the plugins' legion tool"
 	PrivacyStore Program = "a store that holds a copy"
+	HostedCI     Program = "the hosted CI"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the

@@ -20,10 +20,11 @@ const (
 	hostedCIRuleProducer = "producer"
 )
 
-const hostedCIReceiptMaxBytes = 8 << 20
+// hostedCICensusMaxBytes bounds the census call's body, whose receipt is at most 8 MiB.
+const hostedCICensusMaxBytes = 8 << 20
 
-var hostedCIReceiptLimit = core.BodyLimitOf(hostedCIReceiptMaxBytes,
-	core.Errorf(apicode.RequestTooLarge, "a census receipt exceeds %d bytes", hostedCIReceiptMaxBytes))
+var hostedCICensusLimit = core.BodyLimitOf(hostedCICensusMaxBytes,
+	core.Errorf(apicode.RequestTooLarge, "a census call's body exceeds %d bytes", hostedCICensusMaxBytes))
 
 var (
 	hostedCITokenMissingRefusal = apicode.Refusal{Condition: apicode.HostedCITokenMissing, Code: apicode.Unauthorized}
@@ -133,14 +134,6 @@ func (s *server) hostedCICall(w http.ResponseWriter, r *http.Request) (hostedci.
 	return caller, pool, true
 }
 
-type hostedCIRegistered struct {
-	RequestID string `json:"request_id" description:"The new census request's opaque id: 128 random bits in hex. Only the job that registered it reads it."`
-}
-
-type hostedCIReceiptQuery struct {
-	RequestID string `query:"request_id" required:"true"`
-}
-
 func (s *server) postHostedCIFacts(w http.ResponseWriter, r *http.Request) {
 	caller, db, ok := s.hostedCICall(w, r)
 	if !ok {
@@ -159,53 +152,15 @@ func (s *server) postHostedCIFacts(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, facts)
 }
 
-func (s *server) postHostedCICensusRequest(w http.ResponseWriter, r *http.Request) {
+// putHostedCICensus opens the job's census request {id}, answers its state again, or, with a
+// receipt, publishes the census's receipt as its producer (hostedci.Put): 201 where this call
+// recorded the request or the receipt, 200 where it recorded nothing.
+func (s *server) putHostedCICensus(w http.ResponseWriter, r *http.Request) {
 	caller, db, ok := s.hostedCICall(w, r)
 	if !ok {
 		return
 	}
-	request := core.V2Body[hostedci.CensusRequest](r)
-	if err := request.Check(); err != nil {
-		s.WriteHandlerError(w, r, hostedCIRefusal(err))
-		return
-	}
-	id, err := hostedci.Register(r.Context(), db, caller, request, s.Clock().Now())
-	if err != nil {
-		s.WriteHandlerError(w, r, hostedCIRefusal(err))
-		return
-	}
-	core.WriteJSON(w, http.StatusCreated, hostedCIRegistered{RequestID: id})
-}
-
-func (s *server) getHostedCICensusRequest(w http.ResponseWriter, r *http.Request) {
-	caller, db, ok := s.hostedCICall(w, r)
-	if !ok {
-		return
-	}
-	answer, err := hostedci.ReadRequest(r.Context(), db, caller, r.PathValue("request_id"), s.Clock().Now())
-	if err != nil {
-		s.WriteHandlerError(w, r, hostedCIRefusal(err))
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *server) putHostedCIReceipt(w http.ResponseWriter, r *http.Request) {
-	caller, db, ok := s.hostedCICall(w, r)
-	if !ok {
-		return
-	}
-	if refusal := core.JsonContentTypeRefusal(r); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return
-	}
-	body, err := core.ReadBounded(r, hostedCIReceiptLimit)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	query := core.V2Query[hostedCIReceiptQuery](r)
-	created, err := hostedci.PublishReceipt(r.Context(), db, caller, r.PathValue("census_id"), query.RequestID, body, s.Clock().Now())
+	answer, created, err := hostedci.Put(r.Context(), db, caller, r.PathValue("id"), core.V2Body[hostedci.CensusRequest](r), s.Clock().Now())
 	if err != nil {
 		s.WriteHandlerError(w, r, hostedCIRefusal(err))
 		return
@@ -214,10 +169,5 @@ func (s *server) putHostedCIReceipt(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 	}
-	core.WriteJSON(w, status, hostedCIPublished{CensusID: r.PathValue("census_id"), Created: created})
-}
-
-type hostedCIPublished struct {
-	CensusID string `json:"census_id" description:"The census the receipt was published for."`
-	Created  bool   `json:"created" description:"True where this request published the receipt (201), false where the census already held the same receipt (200)."`
+	core.WriteJSON(w, status, answer)
 }

@@ -24,11 +24,6 @@ import (
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
-var undrivenCallers = map[core.CallerKind]string{
-	core.CallerHostedCI: "a hosted CI route admits a GitHub-hosted job's Actions OIDC token alone, which no drive world's credential is; " +
-		"tests/access/hosted_ci_test.go sends the census read that elects a producer and reads the census it wrote",
-}
-
 func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive) {
 	t.Helper()
 	only := map[string]bool{}
@@ -44,9 +39,6 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
-			continue
-		}
-		if _, undriven := undrivenCallers[route.Caller.Kind]; undriven {
 			continue
 		}
 		if len(only) > 0 && !only[name] {
