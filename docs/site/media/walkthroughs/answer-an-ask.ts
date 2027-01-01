@@ -96,7 +96,7 @@ const answerAnAsk: Walkthrough<Seeded> = {
         { at: "asker", text: "This one is the Planner's." },
         { at: "reply", text: "Unclear? Reply." },
         { at: "pick", text: "Pick an option, and give your reason in a note." },
-        { at: "answer", text: "Answer, and it leaves your Inbox." },
+        { at: "answer", text: "Answer, and it's gone." },
         { at: "open", text: `${ISSUE_KEY}'s spec keeps your answer.` },
         { at: "click", text: "Open it from here." },
       ],

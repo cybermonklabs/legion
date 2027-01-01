@@ -60,6 +60,12 @@ poster frame in `<name>.jpg`: the video's first frame, or its last when the walk
 `poster: "last"`, as a cast that opens on an empty prompt does. Commit all three with the
 walkthrough file.
 
+A build also needs `ffmpeg` and `ffprobe` with libx264 on `PATH`. It narrates each line through
+ElevenLabs once and keeps the audio in `.work/walkthroughs/<name>/narration/`, named by a hash of the
+voice, the spoken line and the lines around it; a build whose every line is already there makes no
+ElevenLabs call and needs no key, so the audio can be made on one machine and the footage recorded
+on another.
+
 Iterate on the footage without narrating it, and read the measured clip lengths it prints:
 
 ```bash

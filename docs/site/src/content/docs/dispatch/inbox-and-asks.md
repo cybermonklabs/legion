@@ -513,7 +513,9 @@ card. A document draws it in the ask block itself, and the drawer draws it in th
 
 Your words become the answer only when you choose **Answer**. **Reply** beside it, and
 `Ctrl+Enter` (`⌘Enter` on a Mac) in the box, post the words as a reply on the ask and record no
-answer, on every kind of ask and whatever you picked ([Reply](#reply)).
+answer, on every kind of ask and whatever you picked ([Reply](#reply)). Two forms you open on
+purpose send with `Ctrl+Enter` instead: **Change answer** saves your changed answer, and in the
+Inbox's reading column an approval's **Request changes** sends the request for changes.
 
 The ask leaves the Inbox once your answer is saved, and so does its thread. **Approve** and
 **Request changes**, on the card or on the document itself, and **Decline to answer** take the ask

@@ -67,7 +67,7 @@ If you cannot sign in again from the Home Screen app, sign in to Dispatch in Saf
 
 ## Where to go next
 
-- [The Inbox and asks](/legion/dispatch/inbox-and-asks/): answering, asking back, snoozing, and
+- [The Inbox and asks](/legion/dispatch/inbox-and-asks/): answering, replying, snoozing, and
   approvals.
 - [Issues and projects](/legion/dispatch/issues-and-projects/): the List, the Board, filters, and
   the issue page.
