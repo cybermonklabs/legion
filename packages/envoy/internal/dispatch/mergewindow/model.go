@@ -140,8 +140,8 @@ type StackPlace struct {
 // pull request from the repository itself whose stack was read now, in no GitHub stack, based on the
 // head branch of another pull request of the window, whose layers below reach the default branch or
 // a GitHub stack's trunk, each on a branch no other pull request from the repository is based on.
-// The merge bot makes a GitHub stack of such a chain right before it merges it, so the layer lands
-// where its chain does, and its trunk's rules are the ones it is judged by. GitHub gives its review
+// In land mode the merge bot makes a GitHub stack of such a chain before it merges it, so the layer
+// lands where its chain does, and its trunk's rules are the ones it is judged by. GitHub gives its review
 // decision under its own base branch's rules until then, so that decision never counts
 // (Readiness.AwaitsGitHubStack). It is empty for any other pull request.
 type PullRequest struct {

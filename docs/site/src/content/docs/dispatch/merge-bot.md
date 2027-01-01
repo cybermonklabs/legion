@@ -67,8 +67,10 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   branch; one whose trunk is another branch, such as a chain on a branch no open pull request
   heads, is not the bot's and has no row in the group record.
 - `DISPATCH_MERGE_BOT_STACKS` is retired: every mode takes stacks, and land mode makes a chain
-  made by hand a GitHub stack right before it merges the chain, or earlier, where the chain's
-  layers wait only for the review decision GitHub gives a layer of a GitHub stack. Dispatch warns
+  made by hand a GitHub stack right before it merges the chain, or earlier: where the chain's
+  layers wait only for the review decision GitHub gives a layer of a GitHub stack, and where the
+  window holds the chain's ready bottom only for pull requests whose verdict waits on those
+  layers. Dispatch warns
   where it is set and starts, and `config check` and `migrate` accept any value of it.
 - `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
   trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is capital

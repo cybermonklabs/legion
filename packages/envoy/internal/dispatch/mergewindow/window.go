@@ -593,7 +593,7 @@ func (w *window) stackFactOf(i int) (string, string, int) {
 
 // HandChains is s with the HandTrunk of each of its pull requests set (setHandTrunks): a chain of
 // pull requests made by hand, each based on the head branch of the one below, is a stack for the
-// merge bot, which makes it a GitHub stack right before it merges it (INFRA-7964 R14).
+// merge bot, which in land mode makes it a GitHub stack before it merges it (INFRA-7964 R14).
 func HandChains(s Snapshot) Snapshot {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	setHandTrunks(s.PullRequests, s.DefaultBranch)
