@@ -360,6 +360,15 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	r.awaitTrue(t, what, query, args...)
 }
 
+func (r *writersRig) indexOwedDocuments(t *testing.T) int {
+	t.Helper()
+	tick, err := r.documents.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
+	if err != nil {
+		t.Fatalf("index the blocks of the documents that owe it: %v", err)
+	}
+	return tick.Documents
+}
+
 // settledAttempts waits through the shared wait until no attempt of the comment or message id is
 // pending and one of them is in state. of is "comment" or "message", which names the table its
 // attempts are in (<of>_deliveries) and the column that names id there (<of>_id). The wait's

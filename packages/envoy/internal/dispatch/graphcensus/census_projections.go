@@ -40,8 +40,10 @@ var projections = []projection{{
 	table:    "document_blocks",
 	note: "one node per row, blocks past the address bound and the blocks of a lens's finding aside; the digest is" +
 		" the row's document and the block its parent_block_id names, or the document where it names none, against" +
-		" the in_document and part_of tuples the node states now, a block with no part_of telling itself from one" +
-		" the document holds directly and a part_of to an ask's node read as the ask's block in the node's own document",
+		" the in_document and part_of tuples the node states now, a block that states neither its first in_document nor its" +
+		" first live state beside a first part_of with an event read as one in its address's document, a block with no" +
+		" part_of telling itself from one the document holds directly" +
+		" and a part_of to an ask's node read as the ask's block in the node's own document",
 	rows: `
 		select 'block ' || d.node_id, d.node_kind, d.node_address,
 		       md5(d.node_id || '|' || ` + statedLinks(
