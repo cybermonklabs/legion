@@ -1,4 +1,3 @@
-load("//bazel/go:module_proxy.bzl", "extract_go_module_proxy")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "deadline_test", "docker_images_check")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "tool_attributes")
@@ -16,21 +15,12 @@ _BUILDS = {
 }
 
 def _pack_files(pack):
-    for group in ["archive", "commit", "pack"]:
-        native.filegroup(
-            name = "%s-%s" % (pack, group),
-            srcs = [":" + pack],
-            output_group = group,
-        )
-    extract_go_module_proxy(
-        name = pack + "-modules",
-        archive = ":%s-archive" % pack,
+    native.filegroup(
+        name = pack + "-pack",
+        srcs = [":" + pack],
+        output_group = "pack",
     )
-    return {
-        "": ":%s-pack" % pack,
-        "_MODULES": ":%s-modules" % pack,
-        "_MODULES_COMMIT": ":%s-commit" % pack,
-    }
+    return {"": ":%s-pack" % pack}
 
 def _build_files(build):
     for group in ["binary", "record"]:
@@ -56,7 +46,7 @@ def daemon_dispatch_skew_live_test(name):
     images = image_attributes([_IMAGE])
 
     # go_sdk, not go: the go tool brings @go_module_proxy, which no build here reads.
-    tools = tool_attributes(["cc", "git", "go_sdk", "jj", "jq", "omp", "postgresql"] + images.tools)
+    tools = tool_attributes(["git", "go_sdk", "jj", "jq", "omp", "postgresql"] + images.tools)
     env = {
         "LEGION_WRAPPED_TEST": "$(rlocationpath %s)" % _LAUNCHER,
         "SKEW_PG_TAG": IMAGE_TAGS[_IMAGE],
@@ -76,7 +66,7 @@ def daemon_dispatch_skew_live_test(name):
             "//scripts:e2e/daemon-dispatch-skew.sh",
             "//scripts:e2e/import-daemon-dispatch-skew-pack.sh",
         ] + pack_labels.values(), images.data + tools.data),
-        deadline = 2700,
+        deadline = 840,
         env = env | images.env | tools.env,
         env_inherit = images.env_inherit,
         size = "large",

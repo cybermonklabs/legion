@@ -145,6 +145,7 @@ case $name in
       *) echo "unexpected Docker invocation: $*" >&2; exit 1 ;;
     esac ;;
   go)
+    if [ "$1" = tool ] || [ "$1" = env ]; then exec "$FIXTURE_GO" "$@"; fi
     while [ "$#" -gt 0 ]; do
       case $1 in
         -run) pattern=$2; shift ;;
@@ -218,6 +219,28 @@ for name in go docker psql omp curl; do ln -s boundary "$bin/$name"; done
 ln -s "$bin/boundary" "$repo/scripts/e2e/daemon-go-job.sh"
 real_timeout=$(command -v timeout)
 real_git=$(command -v git)
+real_go=$(command -v go)
+cat >"$work/test-binary" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$PWD" "${LEGION_E2E_PREBUILT_ENVOY:-unset}" "${LEGION_TEST_BUILD_BAZEL-unset}" "${GOPROXY:-unset}" "$*" >"$FIXTURE_CASE/binary.env"
+mark=$'\x16'
+case $FIXTURE_MODE in
+  binary-none)
+    echo 'testing: warning: no tests to run'
+    printf '%sPASS\n' "$mark" ;;
+  binary-pass | binary-exit7)
+    printf '%s=== RUN   TestAlpha\n' "$mark"
+    echo 'alpha output'
+    printf '%s--- PASS: TestAlpha (0.00s)\n' "$mark"
+    printf '%sPASS\n' "$mark"
+    [ "$FIXTURE_MODE" = binary-pass ] || exit 7 ;;
+  *) echo "unexpected test binary mode: $FIXTURE_MODE" >&2; exit 1 ;;
+esac
+BASH
+mkdir -p "$work/envoy"
+printf '#!/bin/sh\nexit 0\n' >"$work/envoy/dispatch"
+chmod +x "$work/test-binary" "$work/envoy/dispatch"
 cat >"$bin/timeout" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -276,7 +299,7 @@ run() {
   : >"$case_dir/calls"
   status=0
   output=$(PATH="${extra_path:+$extra_path:}$bin:$argv:$PATH" TMPDIR="$tmpdir" LEGION_TEST_OMP="$bin/omp" DOCKER_HOST="$host" \
-    FIXTURE_CASE="$case_dir" FIXTURE_MODE="$mode" FIXTURE_TIMEOUT="$real_timeout" FIXTURE_GIT="$real_git" \
+    FIXTURE_CASE="$case_dir" FIXTURE_MODE="$mode" FIXTURE_TIMEOUT="$real_timeout" FIXTURE_GIT="$real_git" FIXTURE_GO="$real_go" \
     bash "${bash_flags[@]}" "$repo/scripts/e2e/daemon-dispatch-skew.sh" --out "$case_dir/out" "$@" 2>&1) || status=$?
   check "$case_name: removes temporary worktrees and scratch files" "$(is "$(find "$tmpdir" -mindepth 1 -print -quit)" '')"
   if [ "$registry_check" = true ]; then
@@ -318,13 +341,14 @@ unbounded() {
 said() { grep -Fxc -- "$1" <<<"$output" || true; }
 wal_lines() { grep -E '^wal_(lsn_before|lsn_after|bytes_during)_go_test=' <<<"$output" || true; }
 exit_file() { cat "$case_dir/out/go-test.exit" 2>/dev/null || echo missing; }
+binary_exit_file() { cat "$case_dir/out/test-binary.exit" 2>/dev/null || echo missing; }
 decide() {
   (
     # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
     fail() { printf 'fail: %s\n' "$*"; exit 1; }
     # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
     source "$repository/scripts/e2e/daemon-dispatch-skew-live-go.sh"
-    failure_arm_rejected "$status" "$case_dir/out" github.com/sjawhar/legion/daemon/internal/daemon >"$case_dir/decision"
+    failure_arm_rejected "$status" "$case_dir/out" github.com/sjawhar/legion/daemon/internal/daemon ${1:+"$1"} >"$case_dir/decision"
   ) && echo accepted || echo refused
 }
 
@@ -629,6 +653,54 @@ run --daemon-ref current --dispatch-ref historical --run '^TestAlpha$'
 expect_status 1
 check "$case_name: writes go test's exit status 1 to go-test.exit" "$(is "$(exit_file)" 1)"
 mode=pass
+
+prebuilt=(--test-binary "$work/test-binary" --prebuilt-envoy "$work/envoy")
+tested=github.com/sjawhar/legion/daemon/internal/daemon
+mode=binary-pass
+case_name='the prebuilt form: a test binary whose named test passes'
+LEGION_TEST_BUILD_BAZEL=1 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}"
+expect_status 0
+check "$case_name: says SKEW PASS" "$(is "$(said 'SKEW PASS')" 1)"
+check "$case_name: writes the binary's exit status 0 to test-binary.exit" "$(is "$(binary_exit_file)" 0)"
+check "$case_name: says that the binary and the converter exited 0" "$(is "$(said 'test binary exited 0; go tool test2json exited 0')" 1)"
+check "$case_name: records a pass of TestAlpha in verdict.tsv" "$(is "$(cat "$case_dir/out/verdict.tsv")" "$(row TestAlpha PASS 1 0 0)")"
+check "$case_name: runs the binary in the daemon worktree's package directory" "$(contains "$(sed -n 1p "$case_dir/binary.env")" '/daemon/packages/daemon/internal/daemon$')"
+check "$case_name: gives the binary the prebuilt Dispatch, no LEGION_TEST_BUILD_BAZEL and GOPROXY=off" "$(is "$(sed -n '2,4p' "$case_dir/binary.env")" "$(realpath "$work/envoy")"$'\n'unset$'\n'off)"
+check "$case_name: gives the binary the test2json flags and the selector" "$(contains "$(sed -n 5p "$case_dir/binary.env")" '^-test.v=test2json -test.paniconexit0 -test.timeout=60m -test.count=1 -test.run \^TestAlpha\$$')"
+mode=binary-none
+case_name='the prebuilt form: a test binary that matches no test'
+run --daemon-ref historical --dispatch-ref current --run '^$' "${prebuilt[@]}"
+expect_status 1
+check "$case_name: says SUMMARY UNKNOWN and SKEW FAIL" "$(is "$(said 'SUMMARY UNKNOWN: no test reported a result'):$(said 'SKEW FAIL')" 1:1)"
+check "$case_name: writes the binary's exit status 0 to test-binary.exit" "$(is "$(binary_exit_file)" 0)"
+check "$case_name: is accepted as the failure arm" "$(is "$(decide test-binary)" accepted)"
+mode=binary-exit7
+case_name='the prebuilt form: a test binary that prints a passing test and PASS, then exits 7'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}"
+expect_status 1
+check "$case_name: writes the binary's own exit status 7 to test-binary.exit" "$(is "$(binary_exit_file)" 7)"
+check "$case_name: says that the binary exited 7 and the converter 1, and SKEW FAIL" "$(is "$(said 'test binary exited 7; go tool test2json exited 1'):$(said 'SKEW FAIL')" 1:1)"
+check "$case_name: holds a package fail event" "$(is "$(jq -r 'select(.Test == null and .Action == "fail") | .Package' "$case_dir/out/test-binary.json" 2>&1 | paste -sd ' ')" "$tested")"
+printf '%s\n' "$output" >"$case_dir/script.log"
+check "$case_name: gives a failure record line for the package" "$(contains "$(bash "$repository/scripts/e2e/daemon-dispatch-skew-go-failures.sh" --status 7 --package "$tested" "$case_dir/script.log" "$case_dir/out/test-binary.json")" "^FAILED package $tested")"
+check "$case_name: is refused as the failure arm" "$(is "$(decide test-binary)" refused)"
+check "$case_name: names test-binary.exit in the refusal" "$(contains "$(cat "$case_dir/decision")" 'the test binary exited 7, not 0')"
+cp "$repo/scripts/e2e/daemon-dispatch-skew.sh" "$work/skew-kept.sh"
+sed 's/|| status=\$value$/|| status=${statuses[0]}/' "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
+check 'control: the copy takes the status from the converter' "$(is "$(cmp -s "$work/skew-kept.sh" "$repo/scripts/e2e/daemon-dispatch-skew.sh" && echo same || echo changed)" changed)"
+case_name='control: the exit-7 binary under a copy that takes the status from the converter'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}"
+check "$case_name: writes 1, not 7, so the exit-7 check above fails on it" "$(is "$(binary_exit_file)" 1)"
+cp "$work/skew-kept.sh" "$repo/scripts/e2e/daemon-dispatch-skew.sh"
+mode=pass
+case_name='the prebuilt form with --job'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' --job "${prebuilt[@]}"
+expect_status 2
+check "$case_name: is refused" "$(is "$(said 'daemon-dispatch-skew: --test-binary and --prebuilt-envoy run in local mode, not with --job')" 1)"
+case_name='a test binary without a prebuilt Dispatch'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' --test-binary "$work/test-binary"
+expect_status 2
+check "$case_name: is refused" "$(is "$(said 'daemon-dispatch-skew: --test-binary and --prebuilt-envoy go together')" 1)"
 
 for selector in neither both zero negative fractional text; do
   case_name="invalid selector: $selector"

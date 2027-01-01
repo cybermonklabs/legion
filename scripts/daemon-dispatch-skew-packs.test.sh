@@ -89,9 +89,34 @@ refuse_launch() {
   printf 'launcher refused: %s\n' "$output"
 }
 host=unix:///run/legion-test-docker/docker.sock cgroup=/init/legion-test-net/tests
-refuse_launch 'requires an isolated --grade-docker Job' unix:///var/run/docker.sock "$cgroup"
-refuse_launch 'requires an isolated --grade-docker Job' "$host" /init/other/tests
-refuse_launch 'requires an isolated --grade-docker Job' '' ''
+isolated='requires the isolated test Docker: LEGION_TEST_DOCKER_HOST unix://<path>/legion-test-docker/docker.sock and LEGION_TEST_NET_CGROUP <prefix>/legion-test-net/tests'
+refuse_launch "$isolated" unix:///var/run/docker.sock "$cgroup"
+refuse_launch "$isolated" "$host" /init/other/tests
+refuse_launch "$isolated" "$host" /init/legion-test-net/tests/more
+refuse_launch "$isolated" '' ''
+mkdir -p "$work/version-fails"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/version.calls"\nexit 1\n' "$work" >"$work/version-fails/docker"
+printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$launcher" >"$work/runfiles/with-tools.sh"
+chmod +x "$work/version-fails/docker" "$work/runfiles/with-tools.sh"
+reach_docker() {
+  local cgroup=$1 want=$2 status=0 output
+  rm -rf -- "$work/outputs" "$work/version.calls"
+  output=$(PATH="$work/version-fails:$PATH" TEST_SRCDIR="$work/runfiles" TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs" \
+    TEST_TMPDIR="$work" LEGION_TEST_DOCKER_HOST="$host" LEGION_TEST_NET_CGROUP="$cgroup" SKEW_WITH_TOOLS=with-tools.sh \
+    bash "$launcher" 2>&1) || status=$?
+  printf '%s\n' "$output"
+  [[ $status == 1 ]] || { echo "the launcher exited $status, want 1, with LEGION_TEST_NET_CGROUP $cgroup" >&2; exit 1; }
+  grep -Fx 'daemon-dispatch-skew live: cannot read the Docker server version (docker version exited 1)' <<<"$output" ||
+    { echo "the launcher did not reach docker version with LEGION_TEST_NET_CGROUP $cgroup" >&2; exit 1; }
+  grep -Fx 'version --format {{.Server.Version}}' "$work/version.calls" || { echo 'the stand-in docker did not run docker version' >&2; exit 1; }
+  grep -E "^process cgroup .+; LEGION_TEST_NET_CGROUP $want; recorded, no verdict\$" "$work/outputs/cgroups-start.txt" ||
+    { echo "cgroups-start.txt records no process cgroup beside LEGION_TEST_NET_CGROUP $want" >&2; cat "$work/outputs/cgroups-start.txt" >&2; exit 1; }
+  ! grep -Fx "process cgroup $want; LEGION_TEST_NET_CGROUP $want; recorded, no verdict" "$work/outputs/cgroups-start.txt" ||
+    { echo "the fixture's own cgroup is $want, so the case shows nothing about a process cgroup unlike it" >&2; exit 1; }
+  [[ ! -e $work/outputs/memory-guard.txt ]] || { echo 'the launcher wrote memory-guard.txt' >&2; exit 1; }
+}
+reach_docker /job/legion-test-net/tests /job/legion-test-net/tests
+reach_docker //legion-test-net/tests /legion-test-net/tests
 
 filter=$root/scripts/e2e/daemon-dispatch-skew-event.jq
 event_name=TestTheNamedTest event_package=github.com/sjawhar/legion/daemon/internal/daemon
@@ -311,58 +336,25 @@ printf 'SUMMARY UNKNOWN: no test reported a result\nSKEW FAIL\n' >"$work/script-
 record_has binary "$work/events-start" 2 "FAILED package $event_package: exit 2, no terminal event"
 
 # The launcher's Go side, daemon-dispatch-skew-live-go.sh, through the functions the launcher calls:
-# each pack's module tree, the Go environment, and the arm's go-failures.txt and go-test-stderr.txt.
+# the import of each pack, and the arm's go-failures.txt, test-binary-stderr.txt and test-binary.exit.
 live_go=$root/scripts/e2e/daemon-dispatch-skew-live-go.sh
 live=$work/live
-bash "$make_pack" "$work/src" "$second" "$work/second.pack"
-for tree_dir in daemon-modules dispatch-modules 'comma,modules'; do
-  mkdir -p "$live/$tree_dir/example.com/m/@v"
-  : >"$live/$tree_dir/example.com/m/@v/v1.0.0.zip"
-done
-mkdir -p "$live/empty-modules"
-printf '%s %s\n' "$commit" "$tree" >"$live/daemon-commit"
-printf '%s %s\n' "$second" "$second_tree" >"$live/dispatch-commit"
-# live_go_env <name> <daemon-modules> <daemon-commit-file> <dispatch-modules> [<daemon-pinned-commit>]
-live_go_env() {
-  local name=$1
+mkdir -p "$live"
+live_import() {
+  local name=$1 pinned=$2
   git init -q --template= --object-format=sha1 "$live/repo-$name"
   (
     # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
     fail() { printf 'fail: %s\n' "$*"; exit 1; }
     # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
     source "$live_go"
-    add_pack_proxy daemon "$live/repo-$name" "$work/good.pack" "${5:-$commit}" "$tree" "$live/$2" "$live/$3" "$live/sources-$name"
-    add_pack_proxy dispatch "$live/repo-$name" "$work/second.pack" "$second" "$second_tree" "$live/$4" "$live/dispatch-commit" \
-      "$live/sources-$name"
-    export_go_env "$live/go-$name" "$live/sources-$name"
-    env | LC_ALL=C sort | grep -E '^GO(PROXY|FLAGS|SUMDB|ENV|TOOLCHAIN|MODCACHE|CACHE|PATH|WORK)='
-  ) >"$live/env-$name" 2>&1
+    import_skew_pack daemon "$live/repo-$name" "$work/good.pack" "$pinned" "$tree" "$live/sources-$name"
+  ) >"$live/import-$name" 2>&1
 }
-live_go_env good daemon-modules daemon-commit dispatch-modules ||
-  { printf 'the Go side refused the right packs and trees:\n' >&2; cat "$live/env-good" >&2; exit 1; }
-cat "$live/env-good"
-want_env=$(printf '%s\n' "GOCACHE=$live/go-good/cache" 'GOENV=off' 'GOFLAGS=-modcacherw -mod=readonly' \
-  "GOMODCACHE=$live/go-good/modcache" "GOPATH=$live/go-good/path" \
-  "GOPROXY=file://$live/daemon-modules,file://$live/dispatch-modules" 'GOSUMDB=off' 'GOTOOLCHAIN=local' 'GOWORK=')
-[[ $(grep -E '^GO' "$live/env-good") == "$want_env" ]] ||
-  { printf 'the Go environment is not the daemon tree, then the Dispatch tree, offline:\n%s\n' "$want_env" >&2; exit 1; }
-grep -Fx "skew pack: 1 module zips for commit $second, from its own go.work, go.work.sum, go.mod and go.sum files, in $live/dispatch-modules" \
-  "$live/sources-good"
-live_refused() {
-  local name=$1 want=$2
-  shift 2
-  if live_go_env "$name" "$@"; then printf 'the Go side accepted %s:\n' "$name" >&2; cat "$live/env-$name" >&2; exit 1; fi
-  grep -F -- "$want" "$live/env-$name" || { printf 'the Go side refused %s without %s:\n' "$name" "$want" >&2; cat "$live/env-$name" >&2; exit 1; }
-  ! grep -q '^GOPROXY=' "$live/env-$name" || { echo "the Go side set GOPROXY for $name" >&2; exit 1; }
-}
-live_refused swapped-commit "fail: the Go modules of daemon-pack come from '$second $second_tree', not from commit $commit tree $tree" \
-  daemon-modules dispatch-commit dispatch-modules
-live_refused no-zip "fail: $live/empty-modules, the Go modules of daemon-pack, holds no module zip" \
-  empty-modules daemon-commit dispatch-modules
-live_refused comma 'or its path holds a character that a GOPROXY file URL would split or decode' \
-  'comma,modules' daemon-commit dispatch-modules
-live_refused wrong-pin "fail: cannot import daemon-pack at commit $second tree $tree" \
-  daemon-modules daemon-commit dispatch-modules "$second"
+live_import good "$commit" || { echo 'the Go side refused the pinned pack:' >&2; cat "$live/import-good" >&2; exit 1; }
+grep -Fx "skew pack: verified commit $commit tree $tree" "$live/sources-good"
+if live_import wrong-pin "$second"; then echo 'the Go side imported a pack at another commit than its pin' >&2; exit 1; fi
+grep -F "fail: cannot import daemon-pack at commit $second tree $tree" "$live/import-wrong-pin"
 mkdir -p "$live/kept" "$live/killed"
 printf 'go: downloading example.com/m v1.0.0\nconnecting to postgres://postgres:fixturepassword@192.0.2.2:5432/postgres\n' >"$live/stderr"
 printf '1\n' >"$live/setup.exit"
@@ -373,13 +365,13 @@ printf '1\n' >"$live/setup.exit"
   source "$live_go"
   keep_go_output "$work/script-setup.log" "$live/stderr" "$live/kept" "$work/events-setup" "$live/setup.exit" "$event_package"
 ) || { echo 'keep_go_output failed on the setup failure' >&2; exit 1; }
-cat "$live/kept/go-failures.txt" "$live/kept/go-test-stderr.txt"
+cat "$live/kept/go-failures.txt" "$live/kept/test-binary-stderr.txt"
 [[ $(head -n 1 "$live/kept/go-failures.txt") == "FAILED package $event_package, at the build of $dependency" ]] ||
   { echo "the arm's go-failures.txt does not start with the setup failure from go test's events" >&2; exit 1; }
 grep -Fx "FAIL${tab}$event_package [setup failed]" "$live/kept/go-failures.txt"
-[[ $(<"$live/kept/go-test-stderr.txt") == 'connecting to postgres://postgres:[redacted]@192.0.2.2:5432/postgres' ]] ||
-  { echo "the arm's go-test-stderr.txt keeps a go: downloading line or the password" >&2; exit 1; }
-[[ $(<"$live/kept/go-test.exit") == 1 ]] || { echo "the arm's go-test.exit is not go test's status 1" >&2; exit 1; }
+[[ $(<"$live/kept/test-binary-stderr.txt") == 'connecting to postgres://postgres:[redacted]@192.0.2.2:5432/postgres' ]] ||
+  { echo "the arm's test-binary-stderr.txt keeps a go: downloading line or the password" >&2; exit 1; }
+[[ $(<"$live/kept/test-binary.exit") == 1 ]] || { echo "the arm's test-binary.exit is not the status 1" >&2; exit 1; }
 (
   # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
   fail() { printf 'fail: %s\n' "$*"; exit 1; }
@@ -387,7 +379,7 @@ grep -Fx "FAIL${tab}$event_package [setup failed]" "$live/kept/go-failures.txt"
   source "$live_go"
   keep_go_output "$work/script-killed.log" "$live/no-stderr" "$live/killed" "$work/no-events" "$live/no-status" "$event_package"
 ) || { echo 'keep_go_output failed on a killed run' >&2; exit 1; }
-[[ $(<"$live/killed/go-test.exit") == UNKNOWN ]] || { echo "a killed run's go-test.exit is not UNKNOWN" >&2; exit 1; }
+[[ $(<"$live/killed/test-binary.exit") == UNKNOWN ]] || { echo "a killed run's test-binary.exit is not UNKNOWN" >&2; exit 1; }
 grep -Fx "FAIL${tab}$event_package${tab}0.01s" "$live/killed/go-failures.txt" ||
   { echo "a killed run's go-failures.txt lacks go's FAIL line for the tested package" >&2; exit 1; }
 # A record of more than 400 lines keeps its first 400 and counts the rest.
@@ -695,10 +687,10 @@ cat "$work/record-mutant.err"
 grep -F 'the launcher accepted' "$work/record-mutant.err" ||
   { echo 'control: the launcher without its sha256 comparison failed another way' >&2; exit 1; }
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
-printf 'skew launcher fixture: refused a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
+printf 'skew launcher fixture: refused a Docker that is not the test Docker, a cgroup that is not <prefix>/legion-test-net/tests, and neither, each before any Docker call or evidence; reached docker version with /job/legion-test-net/tests and with //legion-test-net/tests, each recording the process cgroup, which is not that cgroup, with no verdict and no memory-guard.txt\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
 printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, kept the first and last 30 lines of each long block, kept the FAIL line of the tested package in a killed run after a copied go test exited 0, printed nothing for a summary line alone at exit 0, listed no path but the tested package outside a test block, and named exit 2 with no terminal event\n'
-printf 'skew launcher Go fixture: set GOPROXY to the daemon tree and then the Dispatch tree, offline; refused a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, with no GOPROXY; kept a go-failures.txt that starts with the setup failure from the events, a go-test-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status of go test or UNKNOWN in go-test.exit, and a WAL comparison that refuses a pass arm under 1 MiB or under ten times the failure arm\n'
+printf 'skew launcher Go fixture: imported a pack at its pin and refused a pack of another commit; kept a go-failures.txt that starts with the setup failure from the events, a test-binary-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status or UNKNOWN in test-binary.exit, and a WAL comparison that refuses a pass arm under 1 MiB or under ten times the failure arm\n'
 printf 'skew pack fetch fixture: fetched a commit by its ID into a pack that the import accepts and a files.tar of the modules it pins, the same bytes twice; refused an absent ID, a root tree that is not the pinned tree, and a go.sum that does not match, with no output; a copy without its own tree check failed the test\n'
 printf 'skew build fixture: built a Dispatch-shaped pack from its own files.tar with a record of its kind, commit, command, unchanged sums, testhooks, vcs.revision and sha256; refused a main-like files.tar with go naming example.com/skewdep, a build that wrote go.work.sum with exit 3, and a module archive of another commit, with no output; the launcher kept the record, refused a swapped binary by sha256 and a record of another commit; a launcher without its sha256 comparison failed the test\n'
 printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download; refused a go command that is not an absolute path to an executable file named go\n'

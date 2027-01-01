@@ -54,6 +54,10 @@ A step that fails writes neither output.
 
 `SkewGoBuild` declares every input, the pack, `files.tar`, the commit file, the rules_go SDK, the Zig `cc`, `zig`, its library and the cgo standard library cache, and `//bazel/tools:git` and `@tar//:tar` with their runfiles, and it reads no network.
 So it may run on a remote executor, and the remote cache keeps its outputs.
+A second build in a new output base with the same disk cache took both `SkewGoBuild` actions from the cache, as its execution log showed.
+The binaries are not byte-for-byte reproducible:
+two uncached builds of the same commit, in output bases at different paths, gave a daemon test binary of 478527600 and 478526016 bytes and a Dispatch of 242647472 and 242647232 bytes, with different sha256.
+So the record's sha256 names the bytes that this action wrote, and another executor that runs the action again may write other bytes with another record.
 Its `resource_set` is 4 CPUs and 10240 MB for the daemon kind and 4 CPUs and 7200 MB for the dispatch kind, so a local scheduler counts them.
 Both targets are compatible with x86_64 Linux alone, for execution and for the target, so `zig-cc.sh` compiles for `x86_64-linux-gnu.2.28` and the binary runs on the test's machine.
 

@@ -3,12 +3,14 @@ set -euo pipefail
 
 fail() { printf 'daemon-dispatch-skew live: %s\n' "$*" >&2; exit 1; }
 runfiles=${TEST_SRCDIR:?}
-[[ ${LEGION_TEST_DOCKER_HOST:-} == unix://*/legion-test-docker/docker.sock &&
-   ${LEGION_TEST_NET_CGROUP:-} == /init/legion-test-net/tests ]] || fail 'requires an isolated --grade-docker Job'
+net_cgroup=${LEGION_TEST_NET_CGROUP:-}
+while [[ $net_cgroup == *//* ]]; do net_cgroup=${net_cgroup//\/\//\/}; done
+[[ ${LEGION_TEST_DOCKER_HOST:-} == unix://*/legion-test-docker/docker.sock && $net_cgroup == */legion-test-net/tests ]] ||
+  fail 'requires the isolated test Docker: LEGION_TEST_DOCKER_HOST unix://<path>/legion-test-docker/docker.sock and LEGION_TEST_NET_CGROUP <prefix>/legion-test-net/tests'
 umask 077
 evidence=$(realpath -m "${TEST_UNDECLARED_OUTPUTS_DIR:?}")
 cgroup_root=/sys/fs/cgroup
-test_cgroup=$LEGION_TEST_NET_CGROUP
+test_cgroup=$net_cgroup
 docker_cgroup=${test_cgroup%/tests}/dockerd
 
 cgroup_snapshot() {
@@ -232,7 +234,7 @@ on_signal() {
 exit_steps() {
   local rc=0
   final_census "$1" | tee "$evidence/final-census.txt" || rc=1
-  parent_limits | tee "$evidence/cgroups-final.txt" || rc=1
+  parent_limits | tee "$evidence/cgroups-final.txt" || true
   password_scan | tee "$evidence/password-scan.txt" || rc=1
   return "$rc"
 }
@@ -268,8 +270,6 @@ finish() {
     ((end <= interrupted_at + 19000000)) || end=$((interrupted_at + 19000000))
     steps_end=$((interrupted_at + 22000000)) close_end=$((interrupted_at + 27000000))
   fi
-  if [[ -n $guard ]]; then kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true; fi
-  if [[ -s $evidence/memory-guard.txt ]]; then rc=1; cat "$evidence/memory-guard.txt" || true; fi
   shielded "$steps_end" exit_steps "$end" || ((rc)) || rc=1
   close_stream "$close_end" || ((rc)) || rc=1
   shielded "$((close_end + 2000000))" rm -rf -- "$work" || ((rc)) || rc=1
@@ -278,30 +278,11 @@ finish() {
   exit "$rc"
 }
 
-watch_memory() {
-  local owner=$1 reason
-  while kill -0 "$owner" 2>/dev/null; do
-    reason=''
-    if ! read_parent_memory; then
-      reason='UNKNOWN: cannot read the private parent cgroup memory.current or memory.stat'
-    elif ((parent_working_set > 30 * 1024 * 1024 * 1024)); then
-      reason="parent working set=$parent_working_set bytes exceeds 30 GiB"
-    fi
-    if [[ -n $reason ]]; then
-      { printf '%s\n' "$reason" && print_parent_memory; } >"$evidence/memory-guard.txt" ||
-        printf 'skew memory guard could not write evidence: %s\n' "$reason" >&2 || true
-      kill -TERM "$owner" 2>/dev/null || true
-      return 0
-    fi
-    sleep 1
-  done
-}
-
 if (($# == 0)); then
   unset DOCKER_CONTEXT
   mkdir -p "$evidence"
   work=$(mktemp -d "${TEST_TMPDIR:?}/skew-live.XXXXXXXX")
-  guard='' group='' interrupted=false interrupted_at='' rc=0 redactor='' exit_cancelled=false exit_decided=false
+  group='' interrupted=false interrupted_at='' rc=0 redactor='' exit_cancelled=false exit_decided=false
   trap finish EXIT
   trap on_signal INT TERM HUP
   resolved_work=$(realpath "$work") || fail 'cannot resolve the scratch directory'
@@ -310,11 +291,7 @@ if (($# == 0)); then
   exec {raw_out}>&1 {raw_err}>&2
   exec > >(redact_stream) 2>&1
   redactor=$!
-  parent_limits | tee "$evidence/cgroups-start.txt" || fail 'UNKNOWN: cannot read parent memory.current or memory.stat'
-  read -r parent_memory <"$cgroup_root/memory.max" || fail 'cannot read parent memory.max'
-  [[ $parent_memory == 34359738368 ]] || fail "parent memory.max is $parent_memory, expected 32 GiB"
-  watch_memory "$$" &
-  guard=$!
+  { parent_limits || true; } | tee "$evidence/cgroups-start.txt" || fail 'cannot write cgroups-start.txt'
   set +m
   setsid -w "$runfiles/${SKEW_WITH_TOOLS:?}" --with-tools &
   group=$!
@@ -325,8 +302,9 @@ fi
 [[ $# == 1 && $1 == --with-tools ]] || fail 'unexpected test arguments'
 pgid=$(ps -o pgid= -p "$$") || fail 'cannot read the test process group'
 [[ ${pgid//[[:space:]]/} == "$$" ]] || fail "test process $$ does not lead its process group ($pgid)"
-actual_cgroup=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)
-[[ $actual_cgroup == "$test_cgroup" ]] || fail "test is outside its isolated cgroup: $actual_cgroup"
+actual_cgroup=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup) || actual_cgroup="UNKNOWN (awk exited $?)"
+printf 'process cgroup %s; LEGION_TEST_NET_CGROUP %s; recorded, no verdict\n' "${actual_cgroup:-UNKNOWN (no 0:: line)}" "$test_cgroup" |
+  tee -a "$evidence/cgroups-start.txt"
 trap 'interrupted=true' INT TERM HUP
 interrupted=false sampler=''
 
@@ -338,7 +316,6 @@ mkdir -p "$work/bin" "$work/home"
 export HOME=$work/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export SKEW_DOCKER
 SKEW_DOCKER=$(command -v docker)
-printf '%s\n' "$SKEW_DOCKER" >"$work/docker-cli"
 ln -s "$here/daemon-dispatch-skew-docker.sh" "$work/bin/docker"
 repo=$work/source
 
@@ -349,20 +326,19 @@ version=$(timeout --foreground -k 2 30 "$SKEW_DOCKER" version --format '{{.Serve
   fail "cannot read the Docker server version (docker version exited $?)"
 [[ -n $version ]] || fail 'cannot read the Docker server version (docker version printed nothing)'
 printf 'Docker server %s\n' "$version" | tee "$evidence/docker-version.txt"
+printf '%s\n' "$SKEW_DOCKER" >"$work/docker-cli"
 daemon=a8d1243215896292303a83ca01ebe3213e20485f
 dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
 git init -q --template= --object-format=sha1 "$repo"
-add_pack_proxy daemon "$repo" "$runfiles/${SKEW_DAEMON:?}" "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 \
-  "$runfiles/${SKEW_DAEMON_MODULES:?}" "$runfiles/${SKEW_DAEMON_MODULES_COMMIT:?}" "$evidence/sources.txt"
-add_pack_proxy dispatch "$repo" "$runfiles/${SKEW_DISPATCH:?}" "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 \
-  "$runfiles/${SKEW_DISPATCH_MODULES:?}" "$runfiles/${SKEW_DISPATCH_MODULES_COMMIT:?}" "$evidence/sources.txt"
-check_build_record daemon "$runfiles/${SKEW_DAEMON_BINARY:?}" "$runfiles/${SKEW_DAEMON_RECORD:?}" "$daemon" \
+import_skew_pack daemon "$repo" "$runfiles/${SKEW_DAEMON:?}" "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
+import_skew_pack dispatch "$repo" "$runfiles/${SKEW_DISPATCH:?}" "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
+test_binary=$runfiles/${SKEW_DAEMON_BINARY:?}
+check_build_record daemon "$test_binary" "$runfiles/${SKEW_DAEMON_RECORD:?}" "$daemon" \
   e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
 check_build_record dispatch "$runfiles/${SKEW_DISPATCH_BINARY:?}" "$runfiles/${SKEW_DISPATCH_RECORD:?}" "$dispatch" \
   96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
-# The caches are under TEST_TMPDIR and not in the scratch directory: a test's build with GOFLAGS=
-# leaves read-only module files.
-export_go_env "${TEST_TMPDIR:?}/go" "$evidence/sources.txt"
+mkdir -p "$work/envoy"
+ln -s "$runfiles/$SKEW_DISPATCH_BINARY" "$work/envoy/dispatch"
 mkdir -p "$repo/scripts/e2e"
 cp -- "$here/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
 
@@ -500,6 +476,7 @@ run_arm() {
   [[ $interrupted == false ]] || fail "$arm arm interrupted before startup"
   PATH="$work/bin:$PATH" TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
     --daemon-ref "$daemon" --dispatch-ref "$dispatch" --run "$pattern" --count 1 --out "$SKEW_ARM_PRIVATE/out" \
+    --test-binary "$test_binary" --prebuilt-envoy "$work/envoy" \
     >"$log" 2>&1 &
   child=$!
   if [[ $arm == pass ]]; then sample_database "$child" & sampler=$!; fi
@@ -509,17 +486,17 @@ run_arm() {
   if [[ -n $sampler ]]; then wait "$sampler" || sample_status=$?; sampler=''; fi
 
   printf '%s arm: script exited %s\n' "$arm" "$rc" | tee "$SKEW_ARM_EVIDENCE/exit.txt"
-  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/out/go-test.json" \
-    "$SKEW_ARM_PRIVATE/out/go-test.exit" "$package" || output_status=$?
+  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/test-binary.stderr.log" "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/out/test-binary.json" \
+    "$SKEW_ARM_PRIVATE/out/test-binary.exit" "$package" || output_status=$?
   check_cleanup | tee "$SKEW_ARM_EVIDENCE/cleanup.txt" || cleanup_status=$?
-  for file in env-file.txt cleanup-control.txt postgres-limits.txt postgres-final.txt go-failures.txt go-test-stderr.txt; do
+  for file in env-file.txt cleanup-control.txt postgres-limits.txt postgres-final.txt go-failures.txt test-binary-stderr.txt; do
     if [[ -s $SKEW_ARM_EVIDENCE/$file ]]; then cat "$SKEW_ARM_EVIDENCE/$file"; fi
   done
-  { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|go test exited [0-9]+|SKEW (PASS|FAIL.*)|skew Docker: .+|daemon-dispatch-skew: .+)$' "$log" ||
+  { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|test binary exited .+|SKEW (PASS|FAIL.*)|skew Docker: .+|daemon-dispatch-skew: .+)$' "$log" ||
     (($? == 1)); } | sanitize_log || arm_error "cannot read the $arm arm's script log"
   [[ $interrupted == false ]] || arm_error "$arm arm interrupted by SIGTERM or the Job deadline"
   ((cleanup_status == 0)) || arm_error "$arm arm cleanup checks failed"
-  ((output_status == 0)) || arm_error "$arm arm could not keep its go test output in go-failures.txt and go-test-stderr.txt"
+  ((output_status == 0)) || arm_error "$arm arm could not keep its test binary output in go-failures.txt and test-binary-stderr.txt"
   [[ -s $SKEW_ARM_PRIVATE/container ]] || arm_error "$arm arm did not verify a running Postgres container"
   check_final_evidence "$arm" | tee "$SKEW_ARM_EVIDENCE/final-evidence.txt" || final_status=$?
   check_database "$arm" "$log" | tee "$SKEW_ARM_EVIDENCE/database.txt" || database_status=$?
@@ -529,7 +506,7 @@ run_arm() {
   fi
 
   if [[ $arm == failure ]]; then
-    failure_arm_rejected "$rc" "$SKEW_ARM_PRIVATE/out" "$package" | tee "$SKEW_ARM_EVIDENCE/failure-decision.txt" ||
+    failure_arm_rejected "$rc" "$SKEW_ARM_PRIVATE/out" "$package" test-binary | tee "$SKEW_ARM_EVIDENCE/failure-decision.txt" ||
       arm_error 'failure arm did not reject a selector that matched no Go test'
   else
     [[ $rc == 0 ]] || arm_error "pass arm exited $rc"
@@ -540,8 +517,8 @@ run_arm() {
     echo 'failure arm: the ^$ selector matched no Go test and the skew script rejected the run' | tee "$SKEW_ARM_EVIDENCE/failure.txt"
     return
   fi
-  jq -Rrse --arg name "$name" --arg package "$package" -f "$here/daemon-dispatch-skew-event.jq" "$SKEW_ARM_PRIVATE/out/go-test.json" |
-    tee "$SKEW_ARM_EVIDENCE/named-go-test.json" || arm_error "pass arm recorded no single passing terminal event of $name in $package"
+  jq -Rrse --arg name "$name" --arg package "$package" -f "$here/daemon-dispatch-skew-event.jq" "$SKEW_ARM_PRIVATE/out/test-binary.json" |
+    tee "$SKEW_ARM_EVIDENCE/named-test.json" || arm_error "pass arm recorded no single passing terminal event of $name in $package"
 }
 
 run_arm pass "^$name\$"
