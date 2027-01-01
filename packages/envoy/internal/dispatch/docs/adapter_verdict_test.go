@@ -399,7 +399,7 @@ func (c *verdictCall) keystroke(seq uint64, update []byte, observed time.Time) *
 		seq:            seq,
 		contentChanged: true,
 		durable:        true,
-		credit:         c.service.creditContentChange(c.room, &browserOrigin{}, &c.instance.hold, nil),
+		credit:         c.service.creditContentChange(c.room, &browserOrigin{}, &c.instance.hold, askEdits{}),
 		cursor:         &c.instance.cursor,
 		observed:       observed,
 		instance:       c.instance,
