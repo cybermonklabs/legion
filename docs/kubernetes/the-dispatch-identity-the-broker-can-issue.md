@@ -175,7 +175,7 @@ the person's `hd` claim must name the Workspace domain `BROKER_SIGNIN_DOMAIN` gi
 A `person` token names the projects its trade asks for (`projects`, keys separated by spaces, at most 16, each a project key; `AGENT_SECRETS_PROJECTS` is where a session's client reads them from).
 Before it mints, the broker asks Dispatch, with its own projected ServiceAccount token, whether the token's person may see each one (`BROKER_PROJECT_ACCESS_URL`, `BROKER_PROJECT_ACCESS_TOKEN_FILE`, `packages/envoy/internal/cipher/projectaccess`), and refuses `invalid_request` naming the first it may not see, in the same words whether Dispatch holds that project or not.
 A trade that names no project is refused only for a person Dispatch calls a restricted member, who sees only the projects that name them;
-a person's sign-in is taken as a full member's and asks no member kind, since the broker checked its Workspace domain itself.
+a person's sign-in is taken as a full member's here, since the broker checked its Workspace domain itself, and asks for a member kind only where its request asks for the word `member` (`envoy_member=true`).
 An operator's entry is held to Dispatch the same way: a `named` token is refused when the entry's person may not see the entry's project.
 Dispatch's answers are kept 30 seconds, and the questions are asked before the exchange's database transaction begins.
 A broker with neither setting asks Dispatch nothing: it mints every token that names no project as before, mints an entry's token as before, and refuses a `person` trade that names a project.
@@ -191,6 +191,11 @@ A session name belongs to one principal: a service account, workflow, result ent
 A service account is that principal by its name alone, whichever cluster's issuer signed its token.
 A result entry's workflow keeps its principal across refs.
 Another principal naming that session is refused, except for the transfers and the admission below and the ordinary trade, under the holder's enrolled key, of a machine whose token names no person and no project (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
+Such a machine is held to the Dispatch hold of the person whose name it is: the holder or, where a machine holds the name, the person that machine acts for (`enrolledKeyHolder`, the same file).
+That is the person whom the holding machine's entry names, or, for a name it took in a pane's trade, the person of the pane's registration (`holdingPerson`, `packages/envoy/internal/cipher/oauth/pane_sessions.go`).
+While Dispatch holds that person, the trade gets no token for as long as the name's binding stands, and each token that the machine got before answers `held` at introspection.
+Where that is nobody, the broker asks Dispatch nothing.
+The name's binding stands until 90 days after the last token under the name has expired; then the next claim takes the name, also while the person is held.
 
 An account that `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the holding service account can take the name.
 The broker logs that paired-account take at WARN as `broker: the token exchange took a session name from the account paired with its own`.
@@ -275,7 +280,7 @@ The Envoy listener answers a deploy entry's token `401`, because its verifier do
 ## A token's authority
 
 The answer of a trade and the answer of an introspection both carry `authority`, one JSON object that says what the token may do.
-A session cannot introspect its own token, and it needs the object to send to a role: the subject of a role send ends in the context id, a digest of the session's id and of every member of this object but `approve_only`, and the broker's NATS auth service grants that one subject to that session.
+A session cannot introspect its own token, and it needs the object to send to a role: the subject of a role send ends in the context id, a digest of the session's id and of every member of this object but `approve_only`, and the broker's NATS auth service grants that one subject to that session, unless its program is too old for the session's stored path.
 Both sides read the same values (`oauthwire.Authority`), which come from the claims that the token was minted with, so a later change of a setting or of a registration moves neither until the next trade.
 
 ```json
@@ -301,6 +306,27 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
   It is personal data: nothing writes this member into a log line, a metric or an error text, or sends it to another session.
   A trade never fails because of it: a token whose person or service does not fit is answered with no `authority`, and the broker logs one line that names the member and not its text.
   Such a session connects and can send to no role.
+
+- `member` — whether the person sees every public project: `full` or `limited`.
+  It is there only where the token request asked for it with `envoy_member=true`, which the clients send exactly where their program names its mail paths (`envoy_paths`).
+  Any other value of that field, or the field twice, is refused `invalid_request`.
+  Without the word a reader counts the session as `limited`.
+
+  - `full` is a person whom Dispatch calls a full member, and one without an entry at Dispatch whose address is on one of the Workspace's domains.
+    A token that names no person, such as a program's, has `full` too.
+
+  - `limited` is a restricted member, and a person without an entry at Dispatch whose address is on another domain.
+
+  - A request that asks gets no word for an actor's token, for a person's token on a broker without `BROKER_PROJECT_ACCESS_URL`, and for a machine that writes with the key that a person, or a person's machine, enrolled for the session.
+
+  While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the broker keeps a `full` of the last hour.
+  A trade that does not ask for the word is not refused for this.
+
+  The word is no proof.
+  At each sign-in at the hub the auth service compares a `full` with Dispatch's answer about the person, and refuses the session `member_limited` once the person is limited; its client then trades for a new token, which says `limited`.
+  A sign-in lasts at most ten minutes, and the answer that it compares with can be 30 seconds old.
+  While Dispatch cannot be asked, the sign-in takes a kept `full` that is up to an hour old.
+  So a session acts on an old `full` for up to ten and a half minutes, and for up to an hour and ten minutes while Dispatch cannot be asked.
 
 The object alone has one text, its members in this order with no white space, and a reader of that text refuses any other (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
 Inside an answer a JSON writer may escape a character of it, as Go writes `&` as `\u0026`, so a reader of an answer takes the members' values, refuses a member that is unknown, missing, malformed or there twice, and computes the digest from the values.

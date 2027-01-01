@@ -4,9 +4,10 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -56,6 +59,7 @@ type Settings struct {
 type Claude struct {
 	settings Settings
 	roleText string
+	route    claudelaunch.ModelRouteSettings
 
 	mu    sync.Mutex
 	turn  turn
@@ -68,11 +72,23 @@ type Claude struct {
 
 // Prepare reads the role's text and gives the program for one run.
 func Prepare(settings Settings) (*Claude, error) {
-	text, err := os.ReadFile(settings.RoleText)
+	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the text of the role: %w", err)
+	}
+	defer file.Close()
+	text, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
 	return &Claude{settings: settings, roleText: string(text)}, nil
+}
+
+// UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
+// the environment with the rest of it. Both come from claudelaunch.PrepareModelRouteOfRole, which runs a command
+// of the role. That command can change the files of the start, so the call comes after Prepare.
+func (c *Claude) UseModelRoute(route claudelaunch.ModelRouteSettings, env []string) {
+	c.route, c.settings.Environment = route, env
 }
 
 // Skills names Claude Code's own directory of skills.
@@ -85,7 +101,7 @@ func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
 		return strings.HasPrefix(entry, claudebridge.InboxVariable+"=")
 	})
-	env = append(claudelaunch.HoldModelRoute(env), claudelaunch.Environment(c.settings.ConfigDir)...)
+	env = append(env, claudelaunch.Environment(c.settings.ConfigDir)...)
 	return agentrun.Command{
 		Argv: c.settings.Adapter,
 		Environment: append(env,
@@ -152,6 +168,12 @@ func (c *Claude) meta() map[string]any {
 	}
 	if c.settings.Model != "" {
 		options["model"] = c.settings.Model
+	}
+	switch {
+	case c.route.File != "":
+		options["settings"] = c.route.File
+	case c.route.Inline != "":
+		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
 		"systemPrompt": map[string]any{"append": c.roleText},

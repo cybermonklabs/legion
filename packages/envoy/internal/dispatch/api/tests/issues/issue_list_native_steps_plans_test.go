@@ -27,6 +27,8 @@ func nativeStepSQLPhase(sql string) string {
 		return ""
 	}
 	switch {
+	case strings.Contains(sql, "workflow_task_attempts unchanged_attempt"):
+		return ""
 	case strings.Contains(sql, "with picked as materialized"):
 		return "picker"
 	case strings.Contains(sql, "count(*) as runs"):

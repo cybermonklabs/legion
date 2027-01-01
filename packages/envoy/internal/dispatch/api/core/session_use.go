@@ -10,7 +10,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -29,7 +30,7 @@ const (
 type missedRecord struct{ what, reason string }
 
 func heldToOneProject(caller ciphertoken.Caller) bool {
-	return (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	return (caller.ProjectScope == cipheroauth.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 }
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
@@ -37,11 +38,11 @@ func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Cal
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
-	return s.recordSessionUse(asof.WithoutCut(ctx), use)
+	return s.recordSessionUse(ctx, use)
 }
 
 func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
-	if _, past := asof.CutFrom(ctx); past || CredentialProvesSession(caller) {
+	if CredentialProvesSession(caller) {
 		return nil
 	}
 	use := store.SessionUse{Session: session}
@@ -59,9 +60,44 @@ func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session str
 	return s.recordNamedSession(r.Context(), caller, session)
 }
 
-func (s *Server) actThroughSession(r *http.Request, caller model.Actor, session string) error {
+func (s *Server) ActThroughSession(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
 	accesslog.NoteActingSession(r.Context(), session)
 	return s.recordNamedSession(r.Context(), caller, session)
+}
+
+// ReadThroughSession records a read that names session as a use of it: only where a personal token
+// makes the read, and only where session is not known to act for another person.
+func (s *Server) ReadThroughSession(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	if !HoldsPersonalToken(caller) {
+		return nil
+	}
+	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil {
+		if RefusesAnotherPerson(err) {
+			return nil
+		}
+		return err
+	}
+	return s.ActThroughSession(r, session)
+}
+
+// HoldsPersonalToken is whether caller's credential is a personal token.
+func HoldsPersonalToken(caller model.Actor) bool {
+	return caller.Credential != nil && caller.Credential.TokenID != ""
+}
+
+// RefusesAnotherPerson is whether err is the refusal of a session that acts for another person, and
+// no failure to read its owner.
+func RefusesAnotherPerson(err error) bool {
+	var refused *apicode.Refused
+	return errors.As(err, &refused) && refused.Code == apicode.ActorSessionMismatch
 }
 
 func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) error {
@@ -71,7 +107,7 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) err
 	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.recorded(use) {
 		return nil
 	}
-	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
+	ctx = store.WithSystemWork(store.WithoutBeforeCommit(asof.WithoutCut(ctx)))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
 		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) {

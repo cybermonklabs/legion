@@ -3,6 +3,7 @@ package launcher
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -36,8 +39,23 @@ type agentLive struct {
 
 func newAgentLive(t *testing.T) *agentLive {
 	t.Helper()
+	return newAgentLiveOf(t, Config{})
+}
+
+// newAgentLiveBehindASymlink has the private directory as the image has it, where /var/run is a symlink to /run.
+func newAgentLiveBehindASymlink(t *testing.T) *agentLive {
+	t.Helper()
+	image := testtmp.Dir(t, filepath.Join("var-run", RolePrivateDir, shimwire.GenerationDir(999), ompsessions.SocketName))
+	if err := errors.Join(os.MkdirAll(filepath.Join(image, "run", RolePrivateDir), 0o700), os.Symlink("run", filepath.Join(image, "var-run"))); err != nil {
+		t.Fatal(err)
+	}
+	return newAgentLiveOf(t, Config{PrivateDir: filepath.Join(image, "var-run", RolePrivateDir)})
+}
+
+func newAgentLiveOf(t *testing.T, cfg Config) *agentLive {
+	t.Helper()
 	state, work := t.TempDir(), t.TempDir()
-	g := newSessionRigWith(t, Config{}, shimwire.LauncherHelloAck{AgentRuns: true})
+	g := newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{AgentRuns: true})
 	return &agentLive{
 		conn: g.roleConn, log: g.stderr, private: g.private, roleView: g.private,
 		state: state, work: work, self: ownExecutable(t),

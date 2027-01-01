@@ -46,7 +46,7 @@ func requireWholeBlockTree(t *testing.T, what string, tree json.RawMessage, issu
 	if before := len([]rune(strings.TrimSuffix(content, tail))); before <= refs.BlockExcerptRunes {
 		t.Fatalf("the content before its tail is %d runes, too few to carry the tail past the stored excerpt", before)
 	}
-	want := apitest.SameShape(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
+	want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil))
 	if got := apitest.SameShape(t, tree); !bytes.Equal(got, want) {
 		t.Errorf("%s is\n\t%s\nwant the tree of its whole content %q\n\t%s", what, got, content, want)
 	}
@@ -92,7 +92,7 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 		issue.Key, wholeBlockTail)
 	const plain = "An answered ask leaves the list."
 	if got, want := apitest.SameShape(t, apitest.TreeAt(t, handler, target, "requirements.1.text_tree")),
-		apitest.SameShape(t, pmdoc.DisplayJSON(plain, pmdoc.DisplayLatest)); !bytes.Equal(got, want) {
+		apitest.SameShape(t, pmdoc.DisplayJSONWithout(plain, pmdoc.DisplayLatest, nil)); !bytes.Equal(got, want) {
 		t.Errorf("r2's text_tree is\n\t%s\nwant the tree of %q\n\t%s", got, plain, want)
 	}
 	quoted := apitest.StoredBlockText(t, database, issue.PrimaryArtifactID, "r3")
@@ -102,7 +102,7 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	for index, content := range map[int]string{2: nested, 3: deep, 4: footnoted} {
 		path := "requirements." + strconv.Itoa(index) + ".text_tree"
 		if got, want := apitest.SameShape(t, apitest.TreeAt(t, handler, target, path)),
-			apitest.SameShape(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest)); !bytes.Equal(got, want) {
+			apitest.SameShape(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil)); !bytes.Equal(got, want) {
 			t.Errorf("%s is\n\t%s\nwant the tree of its content %q\n\t%s", path, got, content, want)
 		}
 	}
@@ -179,9 +179,9 @@ func TestTheResultsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T
 		":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\n"+apitest.CallsDefinedFootnote+"\n:::\n\n"+
 			":::check{#c2 surface=\"cli\" run=\"go test ./...\"}\n"+callsUndefinedFootnote+"\n:::\n\n"+
 			apitest.FootnoteDefinedOutside)
-	target := "/api/v1/issues/" + issue.Key + "/results"
-	requireCallsAsTheDocumentReadsThem(t, apitest.TreeAt(t, handler, target, "checks.0.text_tree"),
-		apitest.TreeAt(t, handler, target, "checks.1.text_tree"))
+	target := "/api/v2/issues/" + issue.Key + "/checks"
+	requireCallsAsTheDocumentReadsThem(t, apitest.TreeAt(t, handler, target, "items.0.text_tree"),
+		apitest.TreeAt(t, handler, target, "items.1.text_tree"))
 }
 
 // TestTheResultsReadAtAPastTimeDrawsEachChecksTextAtThatTime: a check's tree at a past time is the
@@ -356,7 +356,7 @@ func requireTreeWithoutPrefix(t *testing.T, what string, row blockInContainers, 
 	}
 	switch {
 	case row.code != "":
-		if want := apitest.SameShape(t, pmdoc.DisplayJSON(row.bare, pmdoc.DisplayLatest)); !bytes.Equal(apitest.SameShape(t, got), want) {
+		if want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(row.bare, pmdoc.DisplayLatest, nil)); !bytes.Equal(apitest.SameShape(t, got), want) {
 			t.Errorf("%s is\n\t%s\nwant the tree of the code block written with no prefix %q\n\t%s", what, got, row.bare, want)
 		}
 		if code := apitest.ReadFootnotedTree(t, got).Text; len(root.Content) != 1 || root.Content[0].Type != "code_block" || code != row.code {
@@ -514,7 +514,7 @@ func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadD
 
 	coverage := apitest.DecodeBody[displaymodel.IssueCoverage](t, apitest.TreesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/coverage", true))
 	covered := json.RawMessage(apitest.RequirementOf(t, coverage, "r1").TextTree)
-	if want := apitest.SameShape(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest)); covered == nil || !bytes.Equal(apitest.SameShape(t, covered), want) {
+	if want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil)); covered == nil || !bytes.Equal(apitest.SameShape(t, covered), want) {
 		t.Errorf("the coverage read's text_tree of r1 is\n\t%s\nwant the tree of its content %q\n\t%s", covered, content, want)
 	}
 	member := referenceTargetOf(t, handler, "dispatch://"+issue.Key+"/spec#b-r1")
@@ -595,13 +595,13 @@ func TestTheResultsReadCarriesAChecksContentWhole(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TBT", "Whole checks", apitest.TwoRequirements)
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n"+wholeBlockContent(issue.Key, wholeBlockTail)+"\n:::\n")
-	target := "/api/v1/issues/" + issue.Key + "/results"
+	target := "/api/v2/issues/" + issue.Key + "/checks"
 
-	requireWholeBlockTree(t, "k1's text_tree", apitest.TreeAt(t, handler, target, "checks.0.text_tree"),
+	requireWholeBlockTree(t, "k1's text_tree", apitest.TreeAt(t, handler, target, "items.0.text_tree"),
 		issue.Key, wholeBlockTail)
 
-	read := apitest.DecodeBody[apitest.IssueResults](t, apitest.TreesRequest(t, handler, target, true))
-	if got := apitest.CheckOf(t, read, "k1").Text; got != wordsOfWholeBlock(issue.Key, wholeBlockTail) {
+	read := apitest.DecodeBody[core.PageForTest[displaymodel.CheckBlock]](t, apitest.TreesRequest(t, handler, target, true))
+	if got := apitest.CheckOf(t, apitest.IssueResults{Checks: read.Items}, "k1").Text; got != wordsOfWholeBlock(issue.Key, wholeBlockTail) {
 		t.Errorf("k1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(issue.Key, wholeBlockTail))
 	}
 }
@@ -742,7 +742,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		11: deep, 12: footnoted, 13: "Text of the callout.", 14: "Text of the callout, its fence three spaces in.",
 		15: notAHeading,
 	} {
-		want := apitest.SameShape(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
+		want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil))
 		if read[index].TextTree == nil {
 			t.Errorf("%s carries no text_tree, want the tree of %q", read[index].Ref, content)
 			continue
@@ -771,7 +771,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 			t.Errorf("%s carries no text_tree, want the tree of %q", member.Ref, indentedOpener)
 			continue
 		}
-		want := apitest.SameShape(t, pmdoc.DisplayJSON(indentedOpener, pmdoc.DisplayLatest))
+		want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(indentedOpener, pmdoc.DisplayLatest, nil))
 		if got := apitest.SameShape(t, json.RawMessage(member.TextTree)); !bytes.Equal(got, want) {
 			t.Errorf("%s: text_tree is\n\t%s\nwant the tree of %q\n\t%s", member.Ref, got, indentedOpener, want)
 		}

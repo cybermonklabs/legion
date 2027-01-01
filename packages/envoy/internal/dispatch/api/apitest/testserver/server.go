@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -59,6 +58,7 @@ import (
 
 // runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
+// first makes each filled template that a test this run selects opens (first), and afterwards
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server). Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
@@ -76,7 +76,7 @@ import (
 // long the checks took, and fails the binary on a body that holds to none, naming its operation,
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
-func RunTests(m *testing.M) int {
+func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 	if !flag.Parsed() {
 		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -98,6 +98,9 @@ func RunTests(m *testing.M) int {
 	}
 	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
 	code := listenerservertest.Run(func() int {
+		for _, templates := range first {
+			filled = append(filled, templates()...)
+		}
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
 	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {
@@ -311,7 +314,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	database := options.Store
 	// A database the server's own setup opened is dropped once the test ends, so its document
-	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
+	// service's Shutdown leaves the settlements it owes there (LeaveOwedSettlementsAtStopForTest).
 	// A server on a store the test passes shuts down as a production one does: a parent's database
 	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
 	leaveOwed := database == nil || options.LeavesOwedSettlements
@@ -336,8 +339,11 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	documentService := docs.New(apitest.DocsTestServiceDeps(options.DocsTestOptions, docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.DocumentClock, Identity: socketIdentity,
 		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
-		ShutdownLeavesOwedSettlements: leaveOwed, Metrics: options.Metrics,
+		Metrics: options.Metrics,
 	}))
+	if leaveOwed {
+		documentService.LeaveOwedSettlementsAtStopForTest()
+	}
 	apitest.DocsTestServiceHooks(options.DocsTestOptions, documentService)
 	atEnd(func() {
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
@@ -354,7 +360,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Store:                  database,
 		Identity:               people,
 		IdentityCache:          options.IdentityCache,
-		IdentityCacheOff:       options.IdentityCacheOff,
 		AgentTokens:            apitest.SharedAgentTokens(t, "agent-token"),
 		ChecksDepsInput:        checksTestInput(options.checksTestOptions),
 		Telemetry:              options.Telemetry,
@@ -369,7 +374,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyTimeout:           options.EnvoyTimeout,
@@ -394,12 +399,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Shares:                 options.Shares,
 		DeploysDepsInput:       deploysTestInput(options.DeploysTestOptions),
 		ProjectsDepsInput:      projectsTestInput(options.ProjectsTestOptions),
-		ListenerRosterUncached: options.ListenerRosterUncached,
 		Clock:                  serverClock,
 		Logger:                 cmp.Or(options.Logger, logs),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
+	}
+	if options.IdentityCacheOff {
+		deps.IdentityCache = nil
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
 	searchTestDeps(options.SearchTestOptions, &deps)
@@ -616,7 +623,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		if apitest.WorkRunning(&(*api.ServerDetachedForTest(served))) {
 			return at + ": detached work is running"
 		}
-		if apitest.WorkRunning((*api.ServerReadWorkersForTest(served))) {
+		if apitest.WorkRunning(api.ServerReadWorkersForTest(served)) {
 			return at + ": a read worker is running"
 		}
 	}
@@ -667,7 +674,6 @@ var quietServers = struct {
 }{byDatabase: map[string][]*QuietServer{}}
 
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
-	(*api.ServerReadWorkersForTest(served)) = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
 	entry := &QuietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
 	entry.Relaying.Store(relaying)

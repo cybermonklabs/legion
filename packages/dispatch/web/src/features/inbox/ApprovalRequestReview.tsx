@@ -3,13 +3,12 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import { artifactQueryOptions } from "../../api/queries";
+import { artifactQueryOptions, inboxKey } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -43,6 +42,7 @@ import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
+import { useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({
@@ -116,13 +116,11 @@ function approvalSubject(askId: string): string {
   return `approval:${askId}`;
 }
 
-function invalidateRequestDocuments(
-  queryClient: QueryClient,
-  approval: AskApproval | undefined
-): void {
+function readRequestAgain(queryClient: QueryClient, approval: AskApproval | undefined): void {
   for (const { artifact_id } of approvalDocuments(approval)) {
     void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
   }
+  void queryClient.invalidateQueries({ queryKey: inboxKey });
 }
 
 function dropSentNote(askId: string, sent: string | undefined): void {
@@ -270,7 +268,7 @@ export function ApprovalRequestReview({
   refusalShownBy?: string | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const submitGuard = useSubmitGuard();
+  const submitGuard = useAskSubmitGuard(ask.id);
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
@@ -294,7 +292,7 @@ export function ApprovalRequestReview({
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         settlePress(press.at);
-        invalidateRequestDocuments(queryClient, press.ask.approval);
+        readRequestAgain(queryClient, press.ask.approval);
       }
     },
     onKeptError: (error, write) => {
@@ -305,7 +303,7 @@ export function ApprovalRequestReview({
       }
       settlePress(at);
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        invalidateRequestDocuments(queryClient, ask.approval);
+        readRequestAgain(queryClient, ask.approval);
       }
       setKeptRefusal({ askId: ask.id, error });
       return false;
@@ -413,14 +411,16 @@ export function ApprovalRequestReview({
             if (kept === undefined) return;
             const button = approveButton.current;
             const notice = keptNotice.current;
-            pressOn(
-              refusalSurface,
-              versions,
-              (node) => button?.contains(node) === true || notice?.contains(node) === true,
-              { id: kept.id, queryClient },
-              answerFormOf(notice)
-            );
-            kept.retry();
+            submitGuard.press(() => {
+              pressOn(
+                refusalSurface,
+                versions,
+                (node) => button?.contains(node) === true || notice?.contains(node) === true,
+                { id: kept.id, queryClient },
+                answerFormOf(notice)
+              );
+              kept.retry();
+            });
           }}
           ref={keptNotice}
         />

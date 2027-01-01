@@ -20,6 +20,8 @@ import {
   isFree,
   isKept,
   newBench,
+  runTo,
+  waits,
 } from "../../test/native/role-cases";
 
 const HOUR = 60 * MINUTE;
@@ -126,6 +128,31 @@ describe("rights", () => {
       expect(bench.hears()).toEqual([...after]);
       expect([isFree(bench), bench.service.waiting()]).toEqual([false, 0]);
     }
+  });
+
+  test("A2, 2: each claim is answered held and each page claim_again for ten minutes, and the line names a page", async () => {
+    const bench = newBench();
+    let isPage = false;
+    bench.service.instead = (verb) =>
+      verb === "catchup" && !isPage
+        ? encodeRoleCatchupAnswer({ result: "claim_again" })
+        : undefined;
+    bench.start();
+    await bench.run(MINUTE);
+    bench.service.store("m1", { push: false });
+    await bench.run(9 * MINUTE);
+    expect(bench.hears()).toEqual(["reviewer held", "reviewer silent"]);
+    const line = `role reviewer of ACME( \\(epoch \\d+\\))?`;
+    const waited = "a page of its mail since \\S+";
+    expect(bench.logged).toEqual([
+      expect.stringMatching(new RegExp(`^warn: ${line} waits for ${waited}$`)),
+    ]);
+    isPage = true;
+    await bench.run(2 * MINUTE);
+    expect(bench.hears()).toEqual(["reviewer answers", "m1, maybe again"]);
+    expect(bench.logged.slice(1)).toEqual([
+      expect.stringMatching(new RegExp(`^info: ${line} moves again. It waited for ${waited}$`)),
+    ]);
   });
 
   test("A3: new rights reread buffered mail and keep open calls and receipts", async () => {
@@ -247,6 +274,63 @@ describe("rights", () => {
     expect(lastRead(bench, start)).toBeLessThan(14 * MINUTE);
   });
 
+  test("rule 11: the rights change to others that do not reach the role, a look names an earlier process, and nothing is pending", async () => {
+    const bench = await held();
+    bench.program.signInAgain(FEWER);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+    bench.service.give("reviewer", SESSION, "process-0");
+    bench.service.plan("claim", {
+      answer: { raw: '{"protocol":1,"result":"unavailable","retry_after_ms":120000}' },
+    });
+    bench.program.signInAgain(rightsTo("OPS", "QA"));
+    await runTo(bench, 100);
+    expect(bench.asked("read").length).toBeGreaterThan(0);
+    expect(bench.hears()).toEqual([]);
+    await runTo(bench, 5 * MINUTE);
+    expect(bench.hears()).toEqual(["reviewer silent", "reviewer not-allowed", "reviewer answers"]);
+  });
+
+  test("rule 11: a look that names this session's own handed-back lease proves no rights, and an earlier process that has the role after it is not pending", async () => {
+    const bench = await held();
+    void bench.program.mail.release(REVIEWER, "hand_back");
+    await bench.run(1);
+    bench.program.signInAgain(FEWER);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+    bench.service.plan("claim", {
+      answer: { raw: '{"protocol":1,"result":"unavailable","retry_after_ms":240000}' },
+    });
+    bench.program.signInAgain(rightsTo("OPS", "QA"));
+    bench.forgetAsked();
+    await runTo(bench, 95);
+    expect(bench.asked("read").length).toBeGreaterThan(0);
+    bench.service.give("reviewer", SESSION, "process-0");
+    await runTo(bench, 190);
+    expect(bench.asked("read").length).toBeGreaterThan(1);
+    expect(bench.hears()).toEqual(["reviewer silent"]);
+    await runTo(bench, 5 * MINUTE);
+    expect(bench.hears()).toEqual(["reviewer not-allowed", "reviewer answers"]);
+  });
+
+  test("rule 11: the rights are back, and an earlier process is pending once a claim has said so", async () => {
+    const bench = await held();
+    bench.program.signInAgain(FEWER);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+    bench.service.give("reviewer", SESSION, "process-0");
+    bench.service.plan("claim", {
+      answer: { raw: '{"protocol":1,"result":"unavailable","retry_after_ms":60000}' },
+    });
+    bench.program.signInAgain(MORE);
+    await runTo(bench, 50);
+    expect(bench.hears()).toEqual([]);
+    await runTo(bench, 80);
+    expect(bench.hears()).toEqual(["reviewer pending"]);
+    expect(waits(bench.askedAt("claim").slice(-3)).map(Math.round)).toEqual([5, 10]);
+  });
+
   test("A8: a hand-backed claim that arrives after the narrow read is found later", async () => {
     const bench = newBench();
     bench.service.plan("claim", { request: { lateBy: 3_000 } });
@@ -281,16 +365,18 @@ describe("rights", () => {
   test("A12: a denied wish on our handed-back lease neither spins nor becomes pending", async () => {
     for (const word of ["want", "take"] as const) {
       const bench = await held();
+      const epoch = epochOf(bench);
       void bench.program.mail.release(REVIEWER, "hand_back");
       await bench.run(1);
       bench.program.signInAgain(rightsTo("OPS"));
       bench.forgetAsked();
       bench.program.mail[word](REVIEWER);
       await bench.run(20);
-      expect(bench.asked("claim", "read")).toEqual([
-        `claim reviewer ${word === "want" ? "soft" : "hard"}`,
-        "read reviewer",
-      ]);
+      expect(bench.asked("claim", "read")).toEqual(
+        word === "want"
+          ? ["claim reviewer soft", "read reviewer"]
+          : ["read reviewer", `claim reviewer hard seen ${epoch}`, "read reviewer"]
+      );
       expect(bench.hears()).toEqual(["reviewer not-allowed"]);
     }
   });

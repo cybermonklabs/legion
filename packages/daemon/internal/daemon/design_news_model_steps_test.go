@@ -488,17 +488,16 @@ func (m *newsModel) handover() {
 		m.fail("%s stands in %s after its tester completed, want reviewing", pathChild, child.Phase)
 	}
 	m.drain()
-	m.reviewerTakesTheTesters()
+	m.reviewerTakes(m.child.record(claim.Agent(claim.RoleTester)))
 	m.approve(false)
 	m.reconcile()
 	m.startReviewer()
 	m.reviewed = false
 }
 
-func (m *newsModel) reviewerTakesTheTesters() {
+func (m *newsModel) reviewerTakes(took *newsModelRecord) {
 	m.t.Helper()
 	_, stored := m.storedClaims()
-	took := m.child.record(claim.Agent(claim.RoleTester))
 	in := &newsModelInherited{told: !m.owesOpening(took, nil)}
 	in.base, _ = newsModelClosure(took.base, took.final)
 	for _, a := range m.child.agents {

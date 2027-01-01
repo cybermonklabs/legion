@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -69,12 +70,12 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		t.Fatalf("analyze events: %v", err)
 	}
 
-	answers := "/api/v1/agents/" + apitest.AsOfAgentSession + "/answers"
+	answers := "/api/v2/agents/" + apitest.AsOfAgentSession + "/answers"
 	const singleAskRoute = "GET /api/v1/asks/{id}"
 	routes := []asOfProbeRead{
 		{route: "GET /api/v1/issues/{key}/asks", target: list + "?state=all&thread=1", caller: "alice"},
 		{route: singleAskRoute, target: one, caller: "alice"},
-		{route: "GET /api/v1/agents/{session_id}/answers", target: answers, caller: "alice"},
+		{route: "GET /api/v2/agents/{session_id}/answers", target: answers, caller: "alice"},
 	}
 	for _, read := range routes {
 		r := httptest.NewRequestWithContext(context.WithValue(ctx, probedRead{}, read), http.MethodGet, read.target, nil)
@@ -85,7 +86,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			t.Fatalf("%s: status %d: %s", read.route, response.Code, response.Body)
 		}
 		if read.target == answers {
-			feed := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response)
+			feed := apitest.DecodeBody[core.PageForTest[displaymodel.SessionAnswerWithTrees]](t, response)
 			if len(feed.Items) != 1 || feed.Items[0].ID != ask.ID || feed.Items[0].Kind != model.SessionAnswerKindAnswer {
 				t.Fatalf("%s: want the seeded answer, got %+v", read.route, feed.Items)
 			}

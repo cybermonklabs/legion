@@ -788,7 +788,7 @@ class WorkflowRun:
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
                  on_before_job=None, on_after_job=None, on_before_step=None, versions=None, source_commit="",
-                 judge_failure="", unnoted=(), workflow_ref="", rollback_refused=False, rollback_target=""):
+                 judge_failure="", unnoted=(), workflow_ref="", rollback_refused=False, rollback_target="", images="all"):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -796,7 +796,7 @@ class WorkflowRun:
         self.event, self.ref, self.cancel_after, self.cancelled = event, ref, cancel_after, False
         self.on_before_job, self.on_after_job = on_before_job or {}, on_after_job or {}
         self.on_before_step = on_before_step or {}
-        self.inputs = {"source_commit": source_commit, "request_id": "", "rollback_target": rollback_target} if event == "workflow_dispatch" else {}
+        self.inputs = {"source_commit": source_commit, "request_id": "", "rollback_target": rollback_target, "images": images} if event == "workflow_dispatch" else {}
         self.root = world.root / f"run-{name}"
         self.root.mkdir()
         self.events, self.planned = self.root / "events", self.root / "events.plans"
@@ -1217,7 +1217,8 @@ def check_test_image_tags(workflows, work):
     (work / "bin").mkdir()
     listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
     steps = listener["jobs"]["publish_test_images"]["steps"]
-    [source] = [s["run"] for s in steps if s.get("id") == "source"]
+    [source_step] = [s for s in steps if s.get("id") == "source"]
+    source = source_step["run"]
     [recipe_step] = [s for s in steps if s.get("id") == "recipes"]
     [publish_step] = [s for s in steps if s.get("name") == "Publish only commit-tagged test images"]
     publish = publish_step["run"]
@@ -1228,7 +1229,6 @@ def check_test_image_tags(workflows, work):
     digest = "sha256:" + "8" * 64
     postgres_digest = "sha256:" + "6" * 64
     dist_digest = "sha256:" + "7" * 64
-    index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
     root = work / "test-images"
     inputs = work / "test-image-inputs"
     downloaded = root / "oci"
@@ -1247,6 +1247,9 @@ def check_test_image_tags(workflows, work):
             )
         },
     }
+    def index_digest(image):
+        return "sha256:" + hashlib.sha256(f"fixture index {image}".encode()).hexdigest()
+
     def index_json(entry_digest):
         return json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
 
@@ -1371,13 +1374,14 @@ if [ "${0##*/}" = skopeo ]; then
   [[ -d ${layout%/*} ]] || exit 98
 fi
 if [ "${0##*/}" = docker ]; then
+  last=${*: -1}
   case "$*" in
-    'buildx imagetools create --dry-run '*) printf '%s\\n' 'fixture index' ;;
+    'buildx imagetools create --dry-run '*) printf 'fixture index %s\\n' "${last%@*}" ;;
     *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
     *'inspect '*'ghcr.io/example/project/ci:test-'*) printf '%s\\n' "$DIGEST" ;;
     *'inspect '*'ghcr.io/example/project-dist:test-'*) printf '%s\\n' "$DIST_DIGEST" ;;
     *'inspect '*'ghcr.io/example/project/postgres-fixture:test-'*) printf '%s\\n' "$POSTGRES_DIGEST" ;;
-    'buildx imagetools inspect '*) printf '%s\\n' "$INDEX_DIGEST" ;;
+    'buildx imagetools inspect '*) printf 'sha256:%s\\n' "$(printf 'fixture index %s' "${last%:*}" | sha256sum | cut -d' ' -f1)" ;;
   esac
 fi
 """)
@@ -1385,7 +1389,7 @@ fi
     calls, layouts, summary, output = (root / name for name in ("calls", "layouts", "summary", "output"))
     env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
                LAYOUTS=str(layouts),
-               DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
+               DIGEST=digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
                POSTGRES_DIGEST=postgres_digest,
                DIST_DIGEST=dist_digest, DIST_FIXTURE_SHA=sha,
                GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo,
@@ -1399,28 +1403,33 @@ fi
         assert run(source, BUILD_BRANCH=branch, BUILD_TITLE=title).returncode != 0
         assert not output.exists() and not calls.exists()
     run_name = yaml.safe_load((workflows / "release.yaml").read_text())["run-name"]
-    for request, target, named in (("request", "", ""), ("", "legion-v1.2.3", "legion-v1.2.3"),
-                                   ("request", "legion-v1.2.3", "legion-v1.2.3"), ("", "legion-v1.2.3`", "")):
+    for images_input, request, target, named in (
+        ("all", "request", "", ""), ("all", "", "legion-v1.2.3", "legion-v1.2.3"),
+        ("all", "request", "legion-v1.2.3", "legion-v1.2.3"), ("all", "", "legion-v1.2.3`", ""),
+        ("all", f"Dispatch images · {old}", "", ""), ("dispatch", "", "", ""), ("dispatch", f"Test images · {old}", "", ""),
+        ("dispatch", "", "legion-v1.2.3", ""),
+    ):
         output.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
         title = rendered(run_name, {"github": {"event_name": "workflow_dispatch"}, "inputs": {
-            "source_commit": sha, "request_id": request, "rollback_target": target}})
+            "source_commit": sha, "request_id": request, "rollback_target": target, "images": images_input}})
         assert request in title and target in title, title
         result = run(source, BUILD_BRANCH="main", BUILD_TITLE=title)
         assert result.returncode == 0, result
-        selected = output.read_text().strip().removeprefix("commit=")
-        assert selected == sha, selected
+        assert output.read_text() == f"commit={sha}\nimages={images_input}\n", (title, output.read_text())
         assert re.findall(r"rollback check ran against `([^`]+)`", summary.read_text()) == [named][:bool(named)], summary.read_text()
 
-    def recipe_requirements(commit, **overrides):
+    selected = sha
+
+    def recipe_requirements(commit, images="all", **overrides):
         output.unlink(missing_ok=True)
         calls.unlink(missing_ok=True)
-        result = run(recipe_step["run"], RELEASE_SHA=commit, **overrides)
+        result = run(recipe_step["run"], RELEASE_SHA=commit, IMAGES=images, **overrides)
         if result.returncode != 0:
             assert not output.exists() and not calls.exists(), result
             return None
         results = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        step_outputs = {"source": {"commit": commit}, recipe_step["id"]: results}
+        step_outputs = {"source": {"commit": commit, "images": images}, recipe_step["id"]: results}
         inputs = {}
         for name, expression in publish_step["env"].items():
             step, key = re.fullmatch(r"\$\{\{\s*steps\.(\w+)\.outputs\.(\w+)\s*\}\}", expression).groups()
@@ -1430,9 +1439,11 @@ fi
     required = recipe_requirements(selected)
     current_required = recipe_requirements(current)
     old_required = recipe_requirements(old)
-    assert required == {"RELEASE_SHA": selected, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "true"}
-    assert current_required == {"RELEASE_SHA": current, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
-    assert old_required == {"RELEASE_SHA": old, "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
+    assert required == {"RELEASE_SHA": selected, "IMAGES": "all", "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "true"}
+    assert current_required == {"RELEASE_SHA": current, "IMAGES": "all", "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
+    assert old_required == {"RELEASE_SHA": old, "IMAGES": "all", "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
+    dispatch_required = recipe_requirements(selected, "dispatch", UNAVAILABLE_TREE=selected)
+    assert dispatch_required == {"RELEASE_SHA": selected, "IMAGES": "dispatch", "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
     assert recipe_requirements("f" * 40) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
@@ -1460,6 +1471,7 @@ fi
         calls.unlink(missing_ok=True)
         layouts.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
         result = run(publish, **requirements)
         assert not list(root.glob("checked-images.*")), "staged layouts survived"
         return result
@@ -1481,7 +1493,7 @@ fi
             image = f"ghcr.io/{repo}{'-' if name in ('worker', 'dist') else '/'}{name}"
             tag = f"{image}:test-{commit}"
             archived = {"dist": dist_digest, "postgres-fixture": postgres_digest}.get(name, digest)
-            stored = index_digest if len(entries) > 1 else archived
+            stored = index_digest(image) if len(entries) > 1 else archived
             if len(entries) > 1:
                 tags.add(tag)
             for archive, _ in entries:
@@ -1492,7 +1504,27 @@ fi
         writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
         assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
 
+    def assert_signed(commit=selected):
+        published = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        build = f"https://github.example.invalid/{repo}/actions/runs/123"
+        context = {"github": {"repository": repo, "sha": current, "event": {"workflow_run": {"html_url": build, "run_attempt": 2}}},
+                   "steps": {source_step["id"]: {"outputs": {"commit": commit}}, publish_step["id"]: {"outputs": published}}}
+        outputs = {name: rendered(value, context) for name, value in listener["jobs"]["publish_test_images"]["outputs"].items()}
+        signer = listener["jobs"]["sign_test_images"]
+        context["needs"] = {"publish_test_images": {"result": "success", "outputs": outputs}}
+        context["env"] = {name: rendered(value, context) for name, value in signer["env"].items()}
+        signed = {}
+        for step in signer["steps"]:
+            given = {name: rendered(value, context) for name, value in step["with"].items()}
+            assert given["predicate-type"] == f"https://github.com/{repo}/test-image/v1", given
+            assert json.loads(given["predicate"]) == {"source": {"repository": repo, "commit": commit}, "build": build}, given
+            signed[given["subject-name"]] = given["subject-digest"]
+        assert signed == {image: index_digest(image) for image in (f"ghcr.io/{repo}/envoy", f"ghcr.io/{repo}/envoy-merge-window")}, signed
+
     assert_published(archives)
+    assert_signed()
+    assert_published(("envoy", "envoy-merge-window"), requirements=dispatch_required)
+    assert_signed()
     assert_published(archives.keys() - {"dist"}, current, current_required)
     assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
     amd64, arm64 = [(inputs / archive).parent for archive, _ in archives["loadtest"]]
@@ -1568,6 +1600,7 @@ fi
     assert f"{worker_path} copied digest {wrong_digest}; expected {digest}." in rejected.stderr, rejected
 
     assert_no_writes(LOADTEST_REQUIRED="")
+    assert_no_writes(IMAGES="")
     assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")
     assert_no_writes(LOCAL_FIXTURE_DIGEST=digest)
     assert_no_writes(WRONG_CONFIG_FOR="arm64")
@@ -1907,14 +1940,16 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             *(("legion", target, "v1:fixture") for target in targets), ("legion-smoke", "linux/amd64", "v1:fixture"),
         ]))
         [worker] = run.ledger("worker-input")
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "org.opencontainers.image.version=11.2.3"} <= set(worker))
+        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6",
+                          "PI_DISPATCH_VERSION=77.8.9",
+                          "org.opencontainers.image.version=11.2.3"} <= set(worker))
         self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
         [dist] = run.ledger("dist-input")
         self.assertEqual(dist[1:3], (run.sha, run.sha))
         self.assertTrue(dist[3].startswith("worker-notice-sources="))
         self.assertIn(f"LEGION_REVISION={run.sha}", dist)
         self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
+        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(dist))
         self.assertEqual(run.ledger("dist-archive"), [("dist-archive", run.sha, run.sha, "11.2.3")])
         rows = run.ledger()
         dist_tag = f"{DIST_IMAGE}:11.2.3"

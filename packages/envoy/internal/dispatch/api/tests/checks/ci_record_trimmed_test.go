@@ -287,6 +287,21 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			h.rerunFailed(i, dispatches-1, starts[i], starts[i].Add(9*time.Minute))
 		}
 		if i == rerunLate {
+			// The history has outgrown the bound by now, so the record trimmed the suites whose
+			// failed attempt was rerun (1003, 1017) down to their attempt 2, and dropped their
+			// runs; suite 1010, rerun only now, was trimmed at its attempt 1. A history that no
+			// longer reaches the bound trims none of them.
+			state, recorded := h.Recorded()
+			for _, suite := range []int64{1003, 1017} {
+				attempt := state.Suites[strconv.FormatInt(suite, 10)].TrimmedAttempt
+				held := slices.ContainsFunc(recorded.Runs, func(run cichecks.Run) bool { return run.SuiteID == suite })
+				if attempt != 2 || held {
+					t.Errorf("after workflow run %d, suite %d is trimmed through attempt %d and holds runs %t, want attempt 2 and no runs", i, suite, attempt, held)
+				}
+			}
+			if attempt := state.Suites["1010"].TrimmedAttempt; attempt != 1 {
+				t.Errorf("before its late rerun, suite 1010 is trimmed through attempt %d, want 1", attempt)
+			}
 			h.rerunFailed(lateRerun, dispatches-1, starts[lateRerun], starts[i].Add(9*time.Minute))
 		}
 		held, all = h.Compare(fmt.Sprintf("after workflow run %d", i))

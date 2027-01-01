@@ -1527,7 +1527,7 @@ func countHandBacks(t *testing.T, ctx context.Context, pool *store.Pool, intake 
 	}
 	waitFor(t, func() bool { return subscribedDelivery(intake) != nil },
 		func() string { return "the intake did not attach its delivery handler" })
-	subscribedDelivery(intake).beforeHandBackPublish.Store(&hook)
+	setBeforeHandBackPublish(t, subscribedDelivery(intake), &hook)
 	return &handBacks
 }
 

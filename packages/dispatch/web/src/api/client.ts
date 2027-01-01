@@ -13,7 +13,6 @@ import {
   AUTH_NO_IDENTITY,
   answerNotKept,
   DISPATCH_LOGIN_HEADER,
-  everyBuildReadsSearch,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -59,6 +58,7 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
+import { noteEndedRoute } from "./event-compatibility";
 import { everyRow } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -105,6 +105,7 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
+import { everyRow as wholeList } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -415,6 +416,10 @@ export function isSpecFormRefusal(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "SPEC_FORM";
 }
 
+export function isReviewVersionMoved(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.code === "REVIEW_VERSION_MOVED";
+}
+
 export function isDecisionBlockInBody(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "DECISION_BLOCK_IN_BODY";
 }
@@ -539,7 +544,10 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 
 export type ArtifactOwner = { issue: string } | { project: string } | { session: string };
 
-export type CreateArtifactReviewInput = Body<"/api/v1/artifacts/{id}/reviews", "post">;
+export type CreateArtifactReviewInput = Body<
+  "/api/v1/artifacts/{id}/versions/{number}/reviews",
+  "post"
+> & { readonly version: number };
 
 export type DeclineAskInput = Body<"/api/v1/asks/{id}/decline", "post">;
 
@@ -610,8 +618,12 @@ export function declineAskRequest(id: string, input: DeclineAskInput) {
   return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
 }
 
-export function createArtifactReviewRequest(id: string, input: CreateArtifactReviewInput) {
-  return writeRequest("post", "/api/v1/artifacts/{id}/reviews", { id }, input);
+export function createArtifactReviewRequest(
+  id: string,
+  { version, ...input }: CreateArtifactReviewInput
+) {
+  const path = "/api/v1/artifacts/{id}/versions/{number}/reviews";
+  return writeRequest("post", path, { id, number: String(version) }, input);
 }
 
 export function createCommentRequest(
@@ -636,29 +648,29 @@ export function projectAccessRequest(
   key: string,
   input: Body<"/api/v2/projects/{key}/access", "put">
 ) {
-  return writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+  const request = writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+  return { ...request, underKey: true } as const;
 }
 
 export function projectAccessPersonRequest(key: string, email: string, listed: boolean) {
   const path = "/api/v2/projects/{key}/access/persons/{email}";
-  return writeRequest(listed ? "put" : "delete", path, { key, email });
+  const request = writeRequest(listed ? "put" : "delete", path, { key, email });
+  return { ...request, underKey: true } as const;
 }
 
-export function askSnoozeRequest(id: string, snoozedUntil: string) {
+const marksPrefix = "/api/v2/me/marks/";
+
+export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
   return writeRequest(
-    "put",
-    "/api/v1/me/asks/{id}/snooze",
-    { id },
+    "patch",
+    `${marksPrefix}{kind}/{id}`,
+    { id, kind: "ask" },
     { snoozed_until: snoozedUntil }
   );
 }
 
 export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
   return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
-}
-
-export function askUnsnoozeRequest(id: string) {
-  return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
 }
 
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
@@ -680,6 +692,29 @@ export function unsubscribeArtifactRequest(id: string, sessionId: string): Write
       session_id: sessionId,
     }),
     underKey: true,
+  };
+}
+
+export function revokeMachineLoginRequest(credentialId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/machine-logins/{id}", { id: credentialId }),
+    underKey: true,
+  };
+}
+
+export function revokeSignInRequest(signInId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/me/signins/{id}", { id: signInId }),
+    underKey: true,
+  };
+}
+
+export function revokeCredentialGrantRequest(grantId: string): WriteRequest<void> {
+  return {
+    method: "POST",
+    path: routeUrl("/api/v1/credential-grants/{id}/revoke", { id: grantId }),
   };
 }
 
@@ -842,7 +877,7 @@ async function errorFrom(response: Response): Promise<ApiError> {
 }
 
 const REFERENCE_READS_IN_FLIGHT = 6;
-const PROJECTS_PAGE = 200;
+const LIST_PAGE = 200;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -1229,7 +1264,11 @@ export class DispatchApiClient {
         answer.ok ? quiet : undefined,
         init.signal
       );
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) {
+        const refusal = await errorFrom(response);
+        if (refusal.status === 410 && refusal.code === "API_V1_ENDED") noteEndedRoute();
+        throw refusal;
+      }
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {
@@ -1287,7 +1326,7 @@ export class DispatchApiClient {
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
     const keepalive =
-      (method === "DELETE" || method === "PUT" || pageGoing) &&
+      (method === "DELETE" || method === "PUT" || path.startsWith(marksPrefix) || pageGoing) &&
       (json === undefined || utf8.encode(json).byteLength < maxKeepaliveBodyBytes);
     const init: RequestInit = {
       ...(form !== undefined ? { body: form } : json !== undefined ? { body: json } : {}),
@@ -1443,11 +1482,7 @@ export class DispatchApiClient {
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
     const projects = await everyRow((offset) =>
-      this.read(
-        "/api/v2/projects",
-        {},
-        { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
-      )
+      this.read("/api/v2/projects", {}, { include: ["default_assignee"], limit: LIST_PAGE, offset })
     );
     return projects.flatMap(({ default_assignee: assignee, key }) =>
       assignee === undefined ? [] : [{ assignee, project: key }]
@@ -1503,31 +1538,40 @@ export class DispatchApiClient {
   }
 
   getArchitecture(project: string) {
-    return this.read("/api/v1/projects/{key}/architecture", { key: project });
+    return this.read("/api/v2/projects/{key}/architecture", { key: project });
   }
 
   listAgentTokens() {
-    return this.read("/api/v1/me/agent-tokens", {});
+    return everyRow((offset) =>
+      this.read("/api/v2/me/agent-tokens", {}, { limit: LIST_PAGE, offset })
+    );
   }
 
-  createAgentToken(input: Body<"/api/v1/me/agent-tokens", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/me/agent-tokens", {}, input, bounds);
+  createAgentToken(input: Body<"/api/v2/me/agent-tokens", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/me/agent-tokens", {}, input, bounds);
   }
 
   setAgentTokenScopes(
     id: string,
-    scopes: NonNullable<Body<"/api/v1/me/agent-tokens/{id}", "patch">>["scopes"],
+    scopes: NonNullable<Body<"/api/v2/me/agent-tokens/{id}", "patch">>["scopes"],
     bounds: WriteBounds
   ) {
-    return this.patch("/api/v1/me/agent-tokens/{id}", { id }, { scopes }, bounds);
+    return this.patch("/api/v2/me/agent-tokens/{id}", { id }, { scopes }, bounds);
   }
 
   async revokeAgentToken(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v1/me/agent-tokens/{id}", { id }, bounds);
+    await this.send(
+      {
+        method: "DELETE",
+        path: routeUrl("/api/v2/me/agent-tokens/{id}", { id }),
+        underKey: true,
+      },
+      bounds
+    );
   }
 
-  async listUsers(): Promise<DispatchUser[]> {
-    return (await this.read("/api/v1/users", {})).users ?? [];
+  listUsers(): Promise<DispatchUser[]> {
+    return everyRow((offset) => this.read("/api/v2/users", {}, { limit: LIST_PAGE, offset }));
   }
 
   async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
@@ -1543,21 +1587,18 @@ export class DispatchApiClient {
   }
   search(
     query: string,
-    options: Omit<Query<"/api/v1/search/results", "get">, "q"> = {},
+    options: Omit<Query<"/api/v2/search-results", "get">, "q"> = {},
     init: { signal?: AbortSignal } = {}
   ) {
-    const request = { q: query, ...options };
-    return everyBuildReadsSearch(request)
-      ? this.read("/api/v1/search", {}, request, init)
-      : this.read("/api/v1/search/results", {}, request, init);
+    return this.read("/api/v2/search-results", {}, { q: query, ...options }, init);
   }
 
   reportOpenedHit(
     searchId: string,
-    input: Body<"/api/v1/search-records/{id}/opened-hits", "post">,
+    input: Body<"/api/v2/search-records/{id}/opened-hits", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
+    return this.post("/api/v2/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
   getGoingCapability() {
@@ -1573,11 +1614,17 @@ export class DispatchApiClient {
   }
 
   relatedItems(project: string, title: string, options: { signal?: AbortSignal } = {}) {
-    return this.read(
-      "/api/v1/projects/{key}/related",
-      { key: project },
-      { title },
-      { signal: options.signal }
+    const pattern = "/api/v2/projects/{key}/related-searches";
+    const body: Body<typeof pattern, "post"> = { title };
+    return this.json<Answer<Op<typeof pattern, "post">>>(
+      routeUrl(pattern, { key: project }),
+      {
+        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+        signal: options.signal,
+      },
+      REQUEST_DEADLINE_MS
     );
   }
 
@@ -1656,7 +1703,7 @@ export class DispatchApiClient {
   }
 
   getAsksWaitingCount() {
-    return this.read("/api/v1/me/asks/waiting-count", {});
+    return this.read("/api/v2/me/asks/waiting-count", {});
   }
 
   getProjectAsksWaitingCount(key: string) {
@@ -1669,14 +1716,6 @@ export class DispatchApiClient {
 
   getSessionAskCounts() {
     return this.read("/api/v1/me/asks/by-session", {});
-  }
-
-  async snoozeAsk(id: string, snoozedUntil: string, bounds: WriteBounds) {
-    return this.send(askSnoozeRequest(id, snoozedUntil), bounds);
-  }
-
-  async unsnoozeAsk(id: string, bounds: WriteBounds): Promise<void> {
-    await this.send(askUnsnoozeRequest(id), bounds);
   }
 
   handAskTo(id: string, askedOf: string, bounds: WriteBounds) {
@@ -1787,8 +1826,8 @@ export class DispatchApiClient {
   rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
     const { body, method, path } =
       instructions === undefined
-        ? writeRequest("post", "/api/v1/asks/{id}/rewrites", { id })
-        : writeRequest("post", "/api/v1/asks/{id}/instructed-rewrites", { id }, { instructions });
+        ? writeRequest("post", "/api/v2/asks/{id}/rewrites", { id })
+        : writeRequest("post", "/api/v2/asks/{id}/instructed-rewrites", { id }, { instructions });
     return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
@@ -1817,8 +1856,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/me/agreements", {}, query);
   }
 
-  listPersonNodes(login: string, page: Query<"/api/v1/people/{login}/nodes", "get">) {
-    return this.read("/api/v1/people/{login}/nodes", { login }, page);
+  listPersonNodes(person: string, page: { limit: number; offset: number }) {
+    return this.read("/api/v2/nodes", {}, { person, ...page });
   }
 
   listMyReplies(
@@ -1989,16 +2028,16 @@ export class DispatchApiClient {
     );
   }
 
-  createBroadcast(input: Body<"/api/v1/broadcasts", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/broadcasts", {}, input, bounds);
+  createBroadcast(input: Body<"/api/v2/broadcasts", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/broadcasts", {}, input, bounds);
   }
 
-  listBroadcasts() {
-    return this.read("/api/v1/broadcasts", {});
+  async listBroadcasts() {
+    return (await this.read("/api/v2/broadcasts", {})).items ?? [];
   }
 
   getBroadcast(id: string) {
-    return this.read("/api/v1/broadcasts/{id}", { id });
+    return this.read("/api/v2/broadcasts/{id}", { id });
   }
 
   createMessageDelivery(id: string, delivery: "btw" | "aside" | "steer", bounds: WriteBounds) {
@@ -2349,16 +2388,16 @@ export class DispatchApiClient {
   getGitHubSnippet(
     owner: string,
     repo: string,
-    query: QueryParams<Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">>
+    query: QueryParams<Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">>
   ): Promise<GitHubSnippetRead> {
     const startedAt = Date.now();
     return this.exchange(
-      routeUrl("/api/v1/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
+      routeUrl("/api/v2/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
       {},
       undefined,
       async (response) => {
         const answer = (await response.json()) as Json200<
-          Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">
+          Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">
         >;
         return { ...answer, metadata: readGitHubSnippetMetadata(response.headers, startedAt) };
       }
@@ -2509,7 +2548,7 @@ export class DispatchApiClient {
   }
 
   async revokeCredentialGrant(grantId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/credential-grants/{id}/revoke", { id: grantId }, undefined, bounds);
+    await this.send(revokeCredentialGrantRequest(grantId), bounds);
   }
 
   async dismissCredentialRequest(recordId: string, bounds: WriteBounds): Promise<void> {
@@ -2522,19 +2561,25 @@ export class DispatchApiClient {
   }
 
   getMachineLogins() {
-    return this.read("/api/v1/machine-logins", {});
+    return wholeList(
+      (page) => this.read("/api/v2/machine-logins", {}, page),
+      (login) => login.credential_id
+    );
   }
 
   async revokeMachineLogin(credentialId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/machine-logins/{id}/revoke", { id: credentialId }, undefined, bounds);
+    await this.send(revokeMachineLoginRequest(credentialId), bounds);
   }
 
   getSignIns() {
-    return this.read("/api/v1/signins", {});
+    return wholeList(
+      (page) => this.read("/api/v2/me/signins", {}, page),
+      (signIn) => signIn.signin_id
+    );
   }
 
   async revokeSignIn(signInId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/signins/{id}/revoke", { id: signInId }, undefined, bounds);
+    await this.send(revokeSignInRequest(signInId), bounds);
   }
 
   getCredentialCapabilities() {

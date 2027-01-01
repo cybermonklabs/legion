@@ -71,15 +71,12 @@ func TestRewriteIssueKeyCensusRefusesInvalidRows(t *testing.T) {
 	for _, tc := range []struct{ name, row, want string }{
 		{"unknown key", "api.PlantedUnknown field none", "api.PlantedUnknown"},
 		{"unknown subject key", "core.PlantedUnknown field none", "core.PlantedUnknown"},
-		{"unknown package", "other.Body field none", "other.Body"},
 		{"new key without existing declaration", "core.Request other none", "core.Request"},
 		{"stale root key", "api.AlreadyMoved field none", "api.AlreadyMoved"},
 		{"non-type declaration", "core.NotAType field none", "core.NotAType"},
 		{"type alias", "core.Alias field none", "core.Alias"},
 		{"test-only declaration", "core.OnlyTest field none", "core.OnlyTest"},
 		{"excluded declaration", "core.OnlyIgnored field none", "core.OnlyIgnored"},
-		{"unknown external key", "report.PlantedUnknown field none", "report.PlantedUnknown"},
-		{"unknown asks routes key", "routes.PlantedUnknown field none", "routes.PlantedUnknown"},
 		{"unknown subject wire key", "issues.PlantedUnknown field none", "issues.PlantedUnknown"},
 		{"malformed classification", "api.retained field maybe", "issue|none"},
 		{"duplicate row", "api.request key none", "core.Request key"},
@@ -90,8 +87,6 @@ func TestRewriteIssueKeyCensusRefusesInvalidRows(t *testing.T) {
 			writeCensusFixture(t, root, "core/existing.go", "package core\ntype AlreadyMoved struct{}\ntype Alias = AlreadyMoved\nvar NotAType int\n")
 			writeCensusFixture(t, root, "core/existing_test.go", "package core\ntype OnlyTest struct{}\n")
 			writeCensusFixture(t, root, "core/ignored.go", "//go:build ignore\n\npackage core\ntype OnlyIgnored struct{}\n")
-			writeCensusFixture(t, root, "other/other.go", "package other\ntype Body struct{}\n")
-			writeCensusFixture(t, root, "../../../dispatchwire/report/report.go", "package report\ntype Binding struct{}\n")
 			writeCensusFixture(t, root, "../../../dispatchwire/issues/state.go", "package issues\ntype StateInput struct{}\n")
 			writeCensusFixture(t, root, "testdata/issue_key_census.txt", "api.request key issue\n"+tc.row+"\n")
 

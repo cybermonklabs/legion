@@ -582,6 +582,7 @@ func TestTheEdgeRepositoryGapIsAGapNotice(t *testing.T) {
 	edge.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	sent := seriesValue(t, met, outcomeSeries(outcomeSent))
 	edge.storeGithubEvent(t, "acme/two", "pr.1")
+	edge.awaitWithheld(t, "answer_unknown", 1, "the acme/two event withheld while no answer stands")
 	marker := storePRIVEvent(t, edge.relayRig, sessionID, "done-")
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, marker)

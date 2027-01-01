@@ -17,6 +17,7 @@ import { parseInstant } from "./production-dispatch";
 import { isJson } from "./replay-values";
 import type { ReplayWrites } from "./replay-writes";
 import {
+  jsonPage,
   jsonRead,
   notCapturedAnswer,
   recordedWriteRefusal,
@@ -70,18 +71,30 @@ export type DispatchReplay = {
   onFault: (fault: StandInFault) => void;
 };
 
-const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], z.ZodType<string>>> = {
-  "/api/v1/markdown/round-trip": z
-    .looseObject({ markdown: z.string().default("") })
-    .transform(({ markdown }) => markdown),
-  "/api/v1/markdown/file-round-trip": z
+type RoundTrip = { readonly parserRoute: string; readonly stored: z.ZodType<string> };
+
+const MARKDOWN_ROUND_TRIP: RoundTrip = {
+  parserRoute: "POST /api/v1/markdown/round-trip",
+  stored: z.looseObject({ markdown: z.string().default("") }).transform(({ markdown }) => markdown),
+};
+
+const FILE_ROUND_TRIP: RoundTrip = {
+  parserRoute: "POST /api/v1/markdown/file-round-trip",
+  stored: z
     .looseObject({ file: z.base64().default("") })
     .transform(({ file }) => Buffer.from(file, "base64").toString("utf8")),
 };
 
+const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], RoundTrip>> = {
+  "/api/v1/markdown/round-trip": MARKDOWN_ROUND_TRIP,
+  "/api/v1/markdown/file-round-trip": FILE_ROUND_TRIP,
+  "/api/v2/markdown-round-trips": MARKDOWN_ROUND_TRIP,
+  "/api/v2/markdown-file-round-trips": FILE_ROUND_TRIP,
+};
+
 type Call =
   | { readonly kind: "read" }
-  | { readonly kind: "round trip"; readonly writes: ReplayWrites }
+  | { readonly kind: "round trip"; readonly writes: ReplayWrites; readonly parserRoute: string }
   | { readonly kind: "round trip"; readonly stored: string }
   | { readonly kind: "write" };
 
@@ -97,8 +110,9 @@ function callOf(
       ? ROUND_TRIPS[pathname as keyof typeof ROUND_TRIPS]
       : undefined;
   if (roundTrip === undefined) return { kind: "write" };
-  if (writes !== undefined) return { kind: "round trip", writes };
-  const stored = body === undefined ? undefined : roundTrip.safeParse(parsedJson(body));
+  const { parserRoute } = roundTrip;
+  if (writes !== undefined) return { kind: "round trip", writes, parserRoute };
+  const stored = body === undefined ? undefined : roundTrip.stored.safeParse(parsedJson(body));
   return stored?.success ? { kind: "round trip", stored: stored.data } : { kind: "write" };
 }
 
@@ -186,11 +200,11 @@ function ownSessionRead(
   return jsonRead(body);
 }
 
-function servedByTheRun(
-  replay: DispatchReplay,
-  asked: URL,
-  now: bigint
-): (ServedRead & { marks: Pick<DispatchReadLine, "from" | "approvalPaths"> }) | undefined {
+type MarkedRead = ServedRead & {
+  marks?: Pick<DispatchReadLine, "from" | "approvalPaths">;
+};
+
+function servedByTheRun(replay: DispatchReplay, asked: URL, now: bigint): MarkedRead | undefined {
   const memory = replay.writes?.memory;
   const written = memory?.read(asked.pathname, asked.searchParams);
   if (written !== undefined && memory !== undefined) {
@@ -210,6 +224,63 @@ function servedByTheRun(
     if (own !== undefined) return { ...own, marks: { from: "session" } };
   }
   return undefined;
+}
+
+const HANDOFF_READ = /^\/api\/v2\/(?:issues\/[^/]+\/handoffs|handoffs\/[^/]+)$/;
+const NEWEST_HANDOFF = new URLSearchParams({ include: "body", limit: "1", sort: "-version" });
+const HandoffNotFound = z.object({ code: z.literal("HANDOFF_NOT_FOUND") });
+const HandoffRows = z.array(z.looseObject({ id: z.string(), phase: z.string() })).nullable();
+
+function newestHandoffPhase(asked: URL): string | undefined {
+  const rest = new URLSearchParams(asked.searchParams);
+  const phase = rest.get("phase");
+  rest.delete("phase");
+  rest.sort();
+  return phase !== null && String(rest) === String(NEWEST_HANDOFF) ? phase : undefined;
+}
+
+function capturedHandoffPaths(asked: URL): { readonly path?: string; readonly latest?: string } {
+  if (!HANDOFF_READ.test(asked.pathname)) return {};
+  const path = asked.pathname.replace("/api/v2/", "/api/v1/");
+  const phase = path.endsWith("/handoffs") ? newestHandoffPhase(asked) : undefined;
+  return phase === undefined ? { path } : { path, latest: `${path}/${phase}/latest` };
+}
+
+function capturedHandoffRead(
+  captured: ReadonlyMap<string, CapturedRead>,
+  asked: URL
+): MarkedRead | undefined {
+  const query = asked.searchParams;
+  const paths = capturedHandoffPaths(asked);
+  const latest = captured.get(paths.latest ?? "");
+  if (latest !== undefined && "body" in latest) return latestHandoffPage(latest, query);
+  const read = captured.get(paths.path ?? "");
+  if (read === undefined || !("body" in read)) return undefined;
+  const { status, contentType, body } = read;
+  const listed = asked.pathname.endsWith("/handoffs");
+  const known = listed ? ["limit", "offset", "phase"] : [];
+  if (paths.latest !== undefined) known.push("sort", "include");
+  if ([...query.keys()].some((name) => !known.includes(name))) return undefined;
+  if (!listed || status !== 200) return { status, contentType, body };
+  const phase = query.get("phase");
+  const rows = (HandoffRows.parse(parsedJson(body)) ?? []).filter(
+    (row) => phase === null || row.phase === phase
+  );
+  const [newest, ...older] = rows;
+  if (paths.latest === undefined || newest === undefined) return jsonPage(rows, query);
+  const whole = captured.get(`/api/v1/handoffs/${newest.id}`);
+  if (whole?.status !== 200 || !("body" in whole)) return undefined;
+  return jsonPage([parsedJson(whole.body), ...older], query);
+}
+
+function latestHandoffPage(
+  { status, contentType, body }: Extract<CapturedRead, { body: string }>,
+  query: URLSearchParams
+): ServedRead {
+  const answer = parsedJson(body);
+  if (status === 200) return jsonPage([answer], query);
+  if (HandoffNotFound.safeParse(answer).success) return jsonPage([], query);
+  return { status, contentType, body };
 }
 
 const REFERENCED_BY_COUNT = "referenced_by_count";
@@ -232,6 +303,27 @@ function issueReadForm(
       400
     ),
   };
+}
+
+function includedBlocks(
+  route: string
+): { readonly route: string; readonly id: string } | undefined {
+  const { pathname, search } = new URL(route, "http://localhost");
+  const [api, v2, kind, id, ...rest] = goPathSegments(pathname) ?? [];
+  const sent = pathname.split("/")[4];
+  return api === "api" &&
+    v2 === "v2" &&
+    kind === "artifacts" &&
+    id !== undefined &&
+    rest.length === 0 &&
+    search === "?include=blocks"
+    ? { route: `/api/v1/artifacts/${sent}/blocks`, id }
+    : undefined;
+}
+
+function documentOfBlocks(id: string, body: string | Uint8Array): string {
+  const blocks = parsedJson(typeof body === "string" ? body : Buffer.from(body).toString("utf8"));
+  return JSON.stringify({ id, blocks });
 }
 
 function uncountedIssue(route: string, body: string | Uint8Array): string {
@@ -278,7 +370,9 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const asOf = withoutQueryMember(route, "as_of");
       const [named] = asOf.values;
       const atCut = asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
-      const form = issueReadForm(atCut ? asOf.route : route, replay.issueReadCounts);
+      const readRoute = atCut ? asOf.route : route;
+      const document = includedBlocks(readRoute);
+      const form = issueReadForm(document?.route ?? readRoute, replay.issueReadCounts);
       if ("refusal" in form) {
         await recordRead(form.refusal.status, true);
         return new Response(request.method === "HEAD" ? null : form.refusal.body, {
@@ -287,18 +381,19 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         });
       }
       const capturedRoute = form.route;
-      const asAsked = (status: number, body: string | Uint8Array) =>
-        form.uncounted && status >= 200 && status < 300
-          ? uncountedIssue(capturedRoute, body)
-          : body;
+      const asAsked = (status: number, body: string | Uint8Array) => {
+        if (status < 200 || status >= 300) return body;
+        if (document !== undefined) return documentOfBlocks(document.id, body);
+        return form.uncounted ? uncountedIssue(capturedRoute, body) : body;
+      };
       const asked = new URL(capturedRoute, request.url);
       const served =
         atCut || asOf.values.length === 0
-          ? servedByTheRun(
+          ? (servedByTheRun(
               replay,
               asked,
               atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6))
-            )
+            ) ?? capturedHandoffRead(byPath, asked))
           : undefined;
       if (served !== undefined) {
         if (served.uncaptured === true) {
@@ -318,7 +413,8 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       }
       const answer = byPath.get(capturedRoute);
       if (!answer) {
-        const withheld = replay.withheld.includes(capturedRoute);
+        const { path = capturedRoute, latest = path } = capturedHandoffPaths(asked);
+        const withheld = replay.withheld.includes(path) || replay.withheld.includes(latest);
         await recordRead(404, false, withheld ? { withheld } : {});
         return notCapturedAnswer("dispatch", "for this route");
       }
@@ -344,7 +440,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
     const keyed: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
     if (call.kind === "round trip") {
       if ("writes" in call) {
-        const answer = call.writes.roundTrip(`POST ${pathname}`, body.text);
+        const answer = call.writes.roundTrip(call.parserRoute, body.text);
         await recordRead(answer.status, true);
         return new Response(answer.body, {
           status: answer.status,

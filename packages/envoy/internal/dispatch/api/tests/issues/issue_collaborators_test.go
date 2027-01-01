@@ -70,22 +70,30 @@ func roleRecordedAt(t *testing.T, stored issues.IssueRoleHoldersForTest, role st
 
 func readCollaborators(t *testing.T, handler http.Handler, key string) collaboratorsAnswer {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/collaborators", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read collaborators: status=%d body=%s", response.Code, response.Body.String())
 	}
-	answer := collaboratorsAnswer{apitest.DecodeBody[issues.IssueCollaboratorsForTest](t, response)}
-	if answer.IssueKey != key {
-		t.Fatalf("collaborators issue_key = %q, want %q", answer.IssueKey, key)
+	read := apitest.DecodeBody[struct {
+		IssueKey       string `json:"issue_key"`
+		LegionRegistry string `json:"legion_registry"`
+		Items          []struct {
+			core.CollaboratorAgent
+			Login string `json:"login"`
+		} `json:"items"`
+	}](t, response)
+	if read.IssueKey != key {
+		t.Fatalf("collaborators issue_key = %q, want %q", read.IssueKey, key)
 	}
-	for _, row := range answer.People {
-		if row.Kind != "user" {
-			t.Fatalf("person %s has kind %q, want user", row.Login, row.Kind)
-		}
-	}
-	for _, row := range answer.Agents {
-		if row.Kind != "session" {
-			t.Fatalf("agent %s has kind %q, want session", row.SessionID, row.Kind)
+	answer := collaboratorsAnswer{issues.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
+	for _, row := range read.Items {
+		switch row.Kind {
+		case "user":
+			answer.People = append(answer.People, core.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
+		case "session":
+			answer.Agents = append(answer.Agents, row.CollaboratorAgent)
+		default:
+			t.Fatalf("collaborator %+v has kind %q, want user or session", row, row.Kind)
 		}
 	}
 	return answer
@@ -215,7 +223,7 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 		t.Fatalf("claimer title = %v, want the newest stamped title", claimer.Title)
 	}
 
-	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/collaborators", nil)
+	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators", nil)
 	if read.Code != http.StatusOK || apitest.DecodeBody[collaboratorsAnswer](t, read).LegionRegistry != "ok" {
 		t.Fatalf("agent read: status=%d body=%s", read.Code, read.Body.String())
 	}
@@ -599,13 +607,13 @@ func TestIssueCollaboratorsOfAnUnknownIssueIs404(t *testing.T) {
 	t.Parallel()
 	listener := &testserver.CollaboratorsListener{}
 	handler, _, _ := testserver.NewTestServer(t, listener.Serve(t))
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/TEST-404/collaborators", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/TEST-404/collaborators", nil, "alice")
 	refusal := apitest.DecodeBody[struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
 	}](t, response)
-	if response.Code != http.StatusNotFound || refusal.Code != "NOT_FOUND" || refusal.Error == "" {
-		t.Fatalf("collaborators of an unknown issue = %d %s, want 404 NOT_FOUND", response.Code, response.Body.String())
+	if response.Code != http.StatusNotFound || refusal.Code != "ISSUE_NOT_FOUND" || refusal.Error == "" {
+		t.Fatalf("collaborators of an unknown issue = %d %s, want 404 ISSUE_NOT_FOUND", response.Code, response.Body.String())
 	}
 	if asked := listener.RequestCount(); asked != 0 {
 		t.Fatalf("the listener was asked %d times for an unknown issue, want 0", asked)

@@ -3,7 +3,7 @@
 # must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -273,6 +273,7 @@
+@@ -279,6 +279,7 @@
  		for _, read := range natsgrant.DispatchControlReads() {
  			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
  		}

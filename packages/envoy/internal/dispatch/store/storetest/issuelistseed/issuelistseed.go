@@ -14,11 +14,11 @@
 // particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
-// progress as the boot's reconciliation leaves it (issueColumns). Scale, Sized and AccessTree fill
-// issue_resolved and priority_members through the functions their triggers call, in batches, and
-// session_titles in one statement, and the three hold the rows the triggers would write. The
-// fixture freezes the SQL and JSON shapes shared with the base server, without importing its
-// domain packages, so the same corpus builds against both versions.
+// progress as the boot's reconciliation leaves it (issueColumns). Production, Tenth, Scale, Sized
+// and AccessTree fill issue_resolved and priority_members through the functions their triggers
+// call, in batches, and session_titles in one statement, and the three hold the rows the triggers
+// would write. The fixture freezes the SQL and JSON shapes shared with the base server, without
+// importing its domain packages, so the same corpus builds against both versions.
 //
 // What each row holds is decided in Go first (layout.go) from the profile and each issue's key
 // alone, nothing drawn at random, so every run writes the same corpus: the same keys, statuses,

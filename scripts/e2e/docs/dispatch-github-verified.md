@@ -83,7 +83,7 @@ At the Dispatch commit it builds what CI's browser jobs run:
 - the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, the number `packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh` reads from the `connections` program of `//packages/envoy:dispatch_e2e_binaries`, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
 
 At the listener commit it builds `packages/envoy/cmd/listener`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, with cgo off as `//packages/envoy:dispatch_e2e_verified_github_binaries` builds it, so the snippet cache's rows run against the listener code production serves even where the two commits differ.
-Where the Dispatch commit's `e2e/run-github-listener.sh` provisions the stack's bus, since no listener creates a key-value bucket it copies, the `fixturebuckets` it runs goes beside that listener.
+Where the Dispatch commit's `e2e/run-github-listener.sh` provisions the operator-managed buckets, the `fixturebuckets` it runs goes beside that listener.
 It is the listener commit's own where that commit holds `internal/testnats/cmd/fixturebuckets`, else a copy of the Dispatch commit's from the verified binaries, which the step's log names; the step fails, naming why, where neither exists.
 Where that script provisions nothing, the step places no `fixturebuckets`.
 The Go builds, `verified-binaries`, `listener` and `static-binaries`, print the SHA-256 of each binary they made.
@@ -159,7 +159,7 @@ The steps, by check:
   `go-store` and `go-store-locale`, as above;
   `go-githuboauth`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githuboauth/`;
   `go-routes`, `go test -tags testhooks -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
-  `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/`;
+  `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatch/`, which skips the one test it matches that needs ClickHouse, since the driver starts none;
   `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names
 
 - `c-snippet-events`

@@ -9,10 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -31,7 +29,6 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	source.SetHistory(apitest.PlannerSessionID, "cursor", agentstream.Frame(page))
 	world := &testserver.DriveWorld{Raw: storetest.Open(t), Tracer: &apitest.PoolStatements{}, Entries: clocktest.New(time.Now())}
 	world.Rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: world.Raw, Tracer: world.Tracer, AgentStream: source, IdentityCache: identity.NewCache(world.Entries)})
-	(*api.ServerReadWorkersForTest(world.Rig.Served)) = &duty.Work{}
 	world.Tracer.WaitWork = world.WaitReadWork
 	viewer := testserver.PersonalSend("a person-scoped token", testserver.PersonalTokenHolding(t, world.Raw, model.ScopePerson))
 	world.Tracer.Settle(t, "before requesting history")
@@ -41,7 +38,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 			target := "/api/" + version + apitest.AgentHistoryPath + "?before=cursor"
 			world.Entries.Advance(identity.IdentityCacheTTL)
 			var answer *httptest.ResponseRecorder
-			statements := world.Tracer.Window(t, target, 0, func() {
+			statements := world.Tracer.Window(t, target, func() {
 				answer = world.Rig.Serve(viewer.Request(t, target))
 			})
 			apitest.RequireHistoryPage(t, answer, page)

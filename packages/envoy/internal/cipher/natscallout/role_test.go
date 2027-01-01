@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -110,7 +111,15 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 	)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = roleServices(t)
-	startServiceWith(t, settings, Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken},
+	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken}
+	if at := slices.IndexFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }); at >= 0 {
+		contextID := roleContextID(t, sessions[at])
+		deps.Paths, deps.Lists = onPath(sessionpath.Native), listAnswer("a-list", nil, nil)
+		deps.NativeGrant = func(session string) (natsgrant.Permissions, error) {
+			return natsgrant.NativeSession(session, contextID)
+		}
+	}
+	startServiceWith(t, settings, deps,
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			decision, err := Decide(ctx, deps, services, req)
 			if err == nil {
@@ -196,12 +205,19 @@ func TestASessionPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 	own, _ := roleSubjects(t, a)
 	others, _ := roleSubjects(t, b)
 	otherProjects, _ := roleSubjects(t, newJobSession(t, "ses_a", time.Hour, "named", "INFRA", "LEGION"))
-	publishesItsOwnSendAlone(t, a, func(t *testing.T, hub roleHub) *nats.Conn { return hub.session(t, a) }, own, []roleTarget{
+	targets := []roleTarget{
 		{"another-session", others},
 		{"dispatch", "envoy.roles.v1.send.dispatch.example-dispatch"},
 		{"daemon", "envoy.roles.v1.send.daemon.infra"},
 		{"its-own-with-other-projects", otherProjects},
 		{"below-its-own", own + ".extra"},
+	}
+	publishesItsOwnSendAlone(t, a, func(t *testing.T, hub roleHub) *nats.Conn { return hub.session(t, a) }, own, targets)
+	t.Run("native", func(t *testing.T) {
+		t.Parallel()
+		moved := *a
+		moved.answer.Path.Path = string(sessionpath.Native)
+		publishesItsOwnSendAlone(t, &moved, func(t *testing.T, hub roleHub) *nats.Conn { return hub.session(t, &moved) }, own, targets)
 	})
 }
 

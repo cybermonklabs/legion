@@ -1136,7 +1136,7 @@ test("a human can request an agent's unsubscribe from an issue and the session i
       subscribedAgents.getByText("Unsubscribe requested", { exact: true })
     ).toBeVisible();
     await expect(subscribedAgents.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
-    await expect(subscribedAgents).toContainText("No released agent program can confirm this yet");
+    await expect(subscribedAgents).toContainText("the agent's program has not confirmed it yet");
 
     await expect
       .poll(async () =>
@@ -1428,14 +1428,11 @@ test("issue header delivers the click that ends a title edit to the control unde
         page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Short title" })
       ).toBeVisible();
 
-      const pin = page.getByRole("button", { name: "Pin issue" });
+      const pin = page.getByRole("button", { exact: true, name: "Pin issue" });
       await pressWhileEditingTitle(pin);
-      await expect(page.getByRole("button", { name: "Unpin issue" })).toHaveAttribute(
-        "aria-pressed",
-        "true"
-      );
+      await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
       await pressWhileEditingTitle(page.getByRole("button", { name: "Unpin issue" }));
-      await expect(pin).toHaveAttribute("aria-pressed", "false");
+      await expect(pin).toBeVisible();
 
       await pressWhileEditingTitle(page.getByRole("button", { name: "Close issue" }));
       await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();

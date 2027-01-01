@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -160,6 +161,17 @@ func (s *Store) RecordOutsideTaskRelease(ctx context.Context, grant OutsideTaskG
 			return ErrTaskCustodyChanged
 		}
 		return err
+	})
+}
+
+// OutsideTaskReleased reports whether the team recorded the release of the outside grant under releaseID.
+func (s *Store) OutsideTaskReleased(ctx context.Context, grant OutsideTaskGrant, releaseID string) (bool, error) {
+	return ReadOnly(pg.WithFirst(ctx), s.pool, "read whether an outside grant's release is recorded", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var released bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from task_outside_grants g join task_issue_custody c on c.team_run = g.team_run
+			where c.issue = $1 and g.team_run = $2::uuid and g.issue = $3 and g.task_key = $4 and g.attempt = $5::uuid and g.release_id = $6::uuid)`,
+			grant.Team, grant.TeamRun, grant.Issue, grant.Task, grant.Attempt, releaseID).Scan(&released)
+		return released, err
 	})
 }
 
@@ -397,6 +409,7 @@ type SavedTaskLaunch struct {
 	ExecutionEndedAt  *time.Time
 	ScopeEnd          *report.TaskScopeEnd
 	RecoveryNotice    string
+	ExecutionModel    *string
 }
 
 const taskLaunchColumns = `l.issue, l.task_key, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text,
@@ -699,10 +712,11 @@ func (s *Store) ReadTaskLaunch(ctx context.Context, launch claim.TaskLaunch, tea
 
 func readSavedTaskLaunch(ctx context.Context, tx pgx.Tx, launch claim.TaskLaunch, team string) (SavedTaskLaunch, error) {
 	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
-	err := tx.QueryRow(ctx, `select binding_id::text, claim_token, session, process_generation, process_locator, ended_at, execution_ended_at, scope_end, recovery_notice
-		from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3 and team_run = $4::uuid and task_key = $5`,
+	err := tx.QueryRow(ctx, `select binding_id::text, claim_token, session, process_generation, process_locator, ended_at, execution_ended_at, scope_end, recovery_notice,
+		execution_model from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3 and team_run = $4::uuid and task_key = $5`,
 		launch.Issue, launch.Attempt, launch.Launch, team, launch.Task).
-		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt, &saved.ExecutionEndedAt, &saved.ScopeEnd, &saved.RecoveryNotice)
+		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt, &saved.ExecutionEndedAt, &saved.ScopeEnd, &saved.RecoveryNotice,
+			&saved.ExecutionModel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedTaskLaunch{}, ErrTaskCustodyChanged
 	}
@@ -710,15 +724,24 @@ func readSavedTaskLaunch(ctx context.Context, tx pgx.Tx, launch claim.TaskLaunch
 }
 
 func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, session string) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update task_agent_launches l set session = $7
-			where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.task_key = $4 and l.team_run = $5::uuid
-			  and l.binding_id = $6::uuid and l.ended_at is null and (l.session = '' or l.session = $7) and l.claim_token = $8`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.Task, saved.TeamRun, saved.BindingID, session, saved.Claim)
-		if err == nil && tag.RowsAffected() != 1 {
+	return TransactScoped(ctx, s.pool, "record the task session", treelock.ForIssueIfRecorded(saved.Issue), func(ctx context.Context, tx pgx.Tx) error {
+		var existingSession bool
+		err := tx.QueryRow(ctx, `with target as (
+			select binding_id, session from task_agent_launches
+			where issue = $1 and attempt = $2::uuid and launch = $3 and task_key = $4 and team_run = $5::uuid
+			  and binding_id = $6::uuid and ended_at is null and (session = '' or session = $7) and claim_token = $8
+			for update
+		)
+		update task_agent_launches l set session = $7 from target where l.binding_id = target.binding_id
+		returning target.session <> ''`, saved.Issue, saved.Attempt, saved.Launch, saved.Task, saved.TeamRun,
+			saved.BindingID, session, saved.Claim).Scan(&existingSession)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return startLaunchDesign(ctx, tx, saved, existingSession)
 	})
 }
 

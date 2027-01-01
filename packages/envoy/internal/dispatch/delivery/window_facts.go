@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
@@ -249,35 +250,6 @@ var windowVolatile = regexp.MustCompile(strings.Join([]string{
 
 func windowStoredCause(cause string) string {
 	return windowVolatile.ReplaceAllString(cause, "")
-}
-
-// RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
-// kinds pr, review, checks, merge_group and push. A head's active checks come from the selected
-// CI record. Intake uses applyWindow to record source facts and journal rows in one transaction.
-//
-// A pr event that applies, and every review the window records, touches the pull request's facts
-// row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
-// that began before it writes nothing over it (WindowReconcile). A row an event creates has its
-// state unread until an event or a read gives its draft flag: a review says nothing of it.
-func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
-	return RecordWindowEnvelopeAt(ctx, pool, repos, payload, time.Now())
-}
-
-func RecordWindowEnvelopeAt(ctx context.Context, pool *store.Pool, repos []string, payload string, now time.Time) (bool, error) {
-	if len(repos) == 0 {
-		return false, nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
-		return false, err
-	}
-	var wrote bool
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		var err error
-		wrote, err = recordWindowFields(withWindowReadAt(ctx, now), tx, repos, flatPayload(fields), fields)
-		return err
-	})
-	return wrote, err
 }
 
 type windowEnvelope struct {
@@ -573,12 +545,9 @@ func windowPushMovesBase(p map[string]string) (string, bool) {
 	return branch, isBranch && branch != "" && moved
 }
 
-func windowBaseLockKey(repo string) string {
-	return "merge_window_base:" + repo
-}
-
-func lockWindowBase(ctx context.Context, tx pgx.Tx, repo string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
+func lockWindowBase(ctx context.Context, q advisorystore.Execer, repo string) error {
+	_, err := advisorystore.LockMergeWindowBase(repo).Exec(ctx, q)
+	return err
 }
 
 func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, e windowEnvelope, branch string) (bool, error) {

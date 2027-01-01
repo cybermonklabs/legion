@@ -129,9 +129,7 @@ func projectAgentMailThroughTheSharedRelay(t *testing.T) {
 			t.Fatalf("the relay's next message is %s, want the marker %s", got, marker)
 		}
 	}
-	if count := route.withheld(withheldPrivateProject); count != 1 {
-		t.Errorf("the relay counts %v frames withheld for %s, want 1", count, withheldPrivateProject)
-	}
+	route.awaitWithheld(t, withheldPrivateProject)
 }
 
 func projectAgentMailThroughTheEdge(t *testing.T) {

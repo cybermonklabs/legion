@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -86,7 +85,7 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 			(*between)()
 		}
 	}
-	tuningFor(t).recordWatchAttached.Store(&hook)
+	setRecordWatchAttached(t, tuningFor(t), &hook)
 	return r
 }
 
@@ -631,7 +630,7 @@ func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.
 	}
 	silences := func() (logged int) {
 		for _, record := range logs() {
-			if strings.Contains(fmt.Sprint(record["error"]), "delivered nothing for "+kvwatch.BackoffScanIdleTimeout.String()) {
+			if strings.Contains(fmt.Sprint(record["error"]), "delivered nothing for "+envoybustest.BackoffScanIdleTimeout.String()) {
 				logged++
 			}
 		}
@@ -653,16 +652,16 @@ func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.
 		}},
 		{"a written record", func() { r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "") }},
 	} {
-		timers.Advance(kvwatch.BackoffScanIdleTimeout - 3*time.Second)
+		timers.Advance(envoybustest.BackoffScanIdleTimeout - 3*time.Second)
 		entry.write()
-		timers.AwaitArmedAt(t, "the limit on the read's silence, begun again at "+entry.what+",", timers.Now().Add(kvwatch.BackoffScanIdleTimeout))
+		timers.AwaitArmedAt(t, "the limit on the read's silence, begun again at "+entry.what+",", timers.Now().Add(envoybustest.BackoffScanIdleTimeout))
 	}
 	if made, attached, logged := reads(), r.attaches.Load(), silences(); made != 1 || attached != 0 || logged != 0 {
 		t.Fatalf("while entries kept coming the watch read the records %d times, attached %d times and logged %d silences; want one read alone", made, attached, logged)
 	}
 
 	relay.OvercountPending(false)
-	timers.Advance(kvwatch.BackoffScanIdleTimeout)
+	timers.Advance(envoybustest.BackoffScanIdleTimeout)
 	r.awaitAttaches(1)
 	if made, logged := reads(), silences(); made != 1 || logged != 1 {
 		t.Fatalf("after its silence the watch read the records %d times more and logged %d silences, want one of each", made, logged)

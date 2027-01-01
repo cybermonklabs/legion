@@ -5,13 +5,17 @@ package documents_test
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -536,6 +540,10 @@ func TestSuggestionAcceptRefusals(t *testing.T) {
 		{name: "text from one ask into a callout nested in a list item", quote: "one? Lead. Ship", replaceWith: "x",
 			spec: ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n\n- Lead.\n\n  :::callout{#c2}\n  Ship it?\n  :::\n",
 			code: "INVALID_OP", reason: `field \"anchor\"`},
+		{name: "words with a picture between them", spec: "Intro.\n\nA blue ![x](https://example.com/a.png) sky.\n", quote: "blue  sky", replaceWith: "green",
+			code: "INVALID_OP", reason: `such as other words or a picture`},
+		{name: "words with a picture between them, deleted", spec: "Intro.\n\nA blue ![x](https://example.com/a.png) sky.\n", quote: "blue  sky", replaceWith: "",
+			code: "INVALID_OP", reason: `such as other words or a picture`},
 		{name: "a code block over a table cell's whole text", spec: "| head |\n| :--- |\n| a target c |\n", quote: "a target c",
 			replaceWith: "```\ncode\n```\n", code: "INVALID_OP", reason: `field \"replace_with\"`},
 	} {
@@ -661,6 +669,110 @@ func TestAnchorQuoteNotFoundIs404(t *testing.T) {
 	}, "alice")
 	if created.Code != http.StatusNotFound || !strings.Contains(created.Body.String(), `"code":"TARGET_NOT_FOUND"`) {
 		t.Fatalf("create missing quote anchor: status=%d body=%s", created.Code, created.Body.String())
+	}
+}
+
+const markPlacesSpec = "---\ntitle: Rollout plan\n---\n\nIntro.\n\n```\nrun the tests\n```\n"
+
+func postOnQuote(t *testing.T, handler http.Handler, path, quote string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	anchored := maps.Clone(body)
+	anchored["anchor"] = map[string]any{"artifact": "spec", "quote": quote}
+	return apitest.DispatchRequest(t, handler, http.MethodPost, path, anchored, "alice")
+}
+
+func TestAQuoteWhereItsMarkCannotStandIs400AndStoresNothing(t *testing.T) {
+	t.Parallel()
+	question := map[string]any{"question": "Which tests?"}
+	comment := map[string]any{"body": "Which tests?"}
+	suggestion := map[string]any{"body": "Name it.", "suggestion": map[string]string{"replace_with": "Release plan"}}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(version, func(t *testing.T) {
+			logged := &apitest.LogBuffer{}
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+				Settle: apitest.PastTheRun, Logger: slog.New(slog.NewTextHandler(logged, nil)),
+			})
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mark places", markPlacesSpec)
+			stored := func() int64 {
+				t.Helper()
+				return apitest.CountRows(t, database, `select (select count(*) from asks) + (select count(*) from comments)
+					+ (select count(*) from events) + (select count(*) from doc_updates) + (select count(*) from artifact_versions)`)
+			}
+			for _, test := range []struct {
+				name, route, quote, refusal string
+				body                        map[string]any
+			}{
+				{"a question in a code block", "/asks", "run the tests", "A question cannot stand on text in a code block. Quote a paragraph or a heading beside it.", question},
+				{"a question in the front matter", "/asks", "Rollout plan", "A question cannot stand on text in the front matter. Quote a paragraph or a heading beside it.", question},
+				{"a comment in the front matter", "/comments", "Rollout plan", "A comment cannot stand on text in the front matter. Quote a paragraph or a heading beside it.", comment},
+				{"a suggestion in the front matter", "/comments", "Rollout plan", "A suggestion cannot stand on text in the front matter. Quote a paragraph or a heading beside it.", suggestion},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					path := version + "/issues/" + issue.Key + test.route
+					before := stored()
+					refused := postOnQuote(t, handler, path, test.quote, test.body)
+					answer := apitest.DecodeBody[struct {
+						Code  string `json:"code"`
+						Error string `json:"error"`
+					}](t, refused)
+					if refused.Code != http.StatusBadRequest || answer.Code != "INVALID_ANCHOR" || answer.Error != test.refusal {
+						t.Errorf("status=%d body=%s, want 400 INVALID_ANCHOR saying %q", refused.Code, refused.Body.String(), test.refusal)
+					}
+					if faults := apitest.ErrorLines(logged); len(faults) != 0 {
+						t.Errorf("the refusal wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))
+					}
+					if after := stored(); after != before {
+						t.Errorf("the refusal left %d rows, want the %d before it", after, before)
+					}
+					if beside := postOnQuote(t, handler, path, "Intro.", test.body); beside.Code != http.StatusCreated {
+						t.Errorf("the same write on the paragraph beside it: status=%d body=%s, want 201", beside.Code, beside.Body.String())
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAQuoteInACodeBlockTakesACommentAndASuggestion(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mark in code", markPlacesSpec)
+	for name, body := range map[string]map[string]any{
+		"comment":    {"body": "Which tests?"},
+		"suggestion": {"body": "All of them.", "suggestion": map[string]string{"replace_with": "run all the tests"}},
+	} {
+		created := postOnQuote(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "run the tests", body)
+		if created.Code != http.StatusCreated {
+			t.Fatalf("%s in a code block: status=%d body=%s, want 201", name, created.Code, created.Body.String())
+		}
+		if anchor := apitest.DecodeBody[model.Comment](t, created).Anchor; anchor == nil || anchor.Quote != "run the tests" {
+			t.Fatalf("%s in a code block is anchored at %#v, want its quote", name, anchor)
+		}
+	}
+}
+
+type unknownMarkDocs struct{ docs.API }
+
+func (d unknownMarkDocs) MarkQuote(ctx context.Context, artifactID string, mark docs.MarkSpec, quote string, occurrence *int) (docs.Anchored, error) {
+	mark.Kind = "proofUnknown"
+	return d.API.MarkQuote(ctx, artifactID, mark, quote, occurrence)
+}
+
+func TestAMarkOutsideTheSchemaIsAServerFault(t *testing.T) {
+	t.Parallel()
+	logged := &apitest.LogBuffer{}
+	handler, _ := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		return unknownMarkDocs{documentService}
+	}, func(input *api.DepsInput) { input.Logger = slog.New(slog.NewTextHandler(logged, nil)) })
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unknown mark", markPlacesSpec)
+	failed := postOnQuote(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Intro.", map[string]any{"question": "Why?"})
+	if failed.Code != http.StatusInternalServerError || apitest.ResponseCode(t, failed) != "DOC_SCHEMA" {
+		t.Errorf("a mark the schema does not hold: status=%d body=%s, want 500 DOC_SCHEMA", failed.Code, failed.Body.String())
+	}
+	if faults := apitest.ErrorLines(logged); len(faults) != 1 {
+		t.Errorf("the fault wrote level=ERROR lines %q, want one", faults)
 	}
 }
 

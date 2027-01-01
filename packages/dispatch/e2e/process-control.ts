@@ -100,7 +100,7 @@ export async function deregisterKilledProcess(target: DispatchProcess): Promise<
 function registeredInstance(target: DispatchProcess): string {
   const instance = processLogLines(target)
     .flatMap((line) => {
-      const fields = processLogFields(line);
+      const fields = logFields(line);
       return fields?.message === "dispatch: registered this server process" &&
         typeof fields.instance === "string" &&
         /^[0-9a-f-]{36}$/u.test(fields.instance)
@@ -149,10 +149,6 @@ export function processLogLines(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
-}
-
-export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  return logFields(line);
 }
 
 export async function restoreProcesses(): Promise<void> {

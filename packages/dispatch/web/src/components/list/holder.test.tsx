@@ -64,6 +64,7 @@ function header(
   const view = render(
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={false}
       issue={details}
       priorityWrite={idlePriorityWrite}

@@ -17,7 +17,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -134,8 +133,8 @@ type Config struct {
 	RepositoryRenames           ghrepo.Renames
 	PrepushRepositories         []string
 	LeakCheck                   leakguard.Setting
-	ConsumerNames               consumernames.Mode
 	ScopedNATSIntake            bool
+	RoleService                 bool
 	Hooks                       []Hook
 	Warnings                    []string
 }
@@ -252,6 +251,7 @@ type fileConfig struct {
 	Controller                  *string
 	ConsumerNames               *string
 	ScopedNATSIntake            *bool
+	RoleService                 *bool
 	ControllerP0                *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
@@ -1106,11 +1106,19 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveLeakCheck(file, env, &cfg); err != nil {
 		return Config{}, err
 	}
-	if err := resolveConsumerNames(file, &cfg); err != nil {
+	if err := resolveConsumerNames(file); err != nil {
 		return Config{}, err
 	}
 	if file.ScopedNATSIntake != nil {
 		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
+	}
+	if cfg.RoleService = file.RoleService != nil && *file.RoleService; cfg.RoleService {
+		if cfg.DispatchURL == "" {
+			return Config{}, errors.New("role_service: true needs dispatch_url: the daemon reaches the role service over the NATS connection of its workflow")
+		}
+		if !cfg.ScopedNATSIntake {
+			return Config{}, errors.New("role_service: true needs scoped_nats_intake: true: only a daemon/-/- entry of the auth service gives a daemon its rights to the role service, and such a daemon reads its consumers by that setting")
+		}
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
@@ -1164,18 +1172,15 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	return nil
 }
 
-func resolveConsumerNames(file fileConfig, cfg *Config) error {
-	if file.ConsumerNames == nil {
-		cfg.ConsumerNames = consumernames.ModeFixed
+func resolveConsumerNames(file fileConfig) error {
+	if file.ConsumerNames == nil || *file.ConsumerNames == "fixed" {
 		return nil
 	}
 	raw := *file.ConsumerNames
-	mode, err := consumernames.ParseMode(raw)
-	if raw == "" || err != nil {
-		return fmt.Errorf("consumer_names must be 'fixed' or 'fresh' (got %q)", raw)
+	if raw == "fresh" {
+		return errors.New("consumer_names: fresh is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write consumer_names: fixed, or remove the key")
 	}
-	cfg.ConsumerNames = mode
-	return nil
+	return fmt.Errorf("consumer_names must be 'fixed' (got %q)", raw)
 }
 
 const controllerP0WithoutBroker = "setting controller_p0 changes nothing while dispatch_token_broker is not true: Dispatch lets the controller make work P0 only with a broker credential that proves the controller's session, and the daemon publishes that session only under dispatch_token_broker"

@@ -23,10 +23,12 @@ from release_workflows_test import (
     check_test_image_tags,
     check_worker_notice_bazel,
     check_worker_notice_recipes,
+    eval_expr,
     expected_effects,
     load_workflow,
     rendered,
     string,
+    truthy,
     version_args,
 )
 
@@ -107,7 +109,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 self.assertEqual(worker[1], selected)
                 self.assertTrue(worker[2].startswith("worker-notice-sources="))
                 self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
-                                 "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(worker))
+                                 "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(worker))
                 self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
                 stamped = ("worker_image_test",) if missing else ("worker_image_test", "dist_build")
                 self.assertEqual(sorted(row[1] for row in run.ledger("contract-stamp")), sorted(stamped))
@@ -120,13 +122,13 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                     self.assertEqual(dist[1:3], (selected, selected))
                     self.assertIn(f"LEGION_REVISION={selected}", dist)
                     self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
-                    self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
+                    self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(dist))
                     self.assertEqual(run.ledger("dist-archive"), [("dist-archive", selected, selected, "11.2.3")])
                 else:
                     self.assertEqual(run.ledger("dist-input", "dist-archive"), [])
                 self.assertEqual(run.ledger("notices"), notices)
                 planned = {call[0]: call[3:] for call in (shlex.split(line) for line in run.planned.read_text().splitlines())}
-                self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_envoy", "pi_legion")})
+                self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_envoy", "pi_legion", "pi_dispatch")})
                 rows, images = run.ledger(), run.ledger("image-input")
                 for row in images:
                     self.assertEqual(row[2:4], (selected, selected))
@@ -169,9 +171,39 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 run.assert_published()
                 self.assertEqual((reached(run), run.artifacts), ({"image_source": "failure"}, {}))
 
+    def test_a_dispatch_run_builds_its_two_images_alone(self):
+        world = self.world("manual-dispatch")
+        run = WorkflowRun("dispatch", world, event="workflow_dispatch", source_commit=world.base_sha, images="dispatch")
+        run.assert_published()
+        reached = {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
+        self.assertEqual(reached, dict.fromkeys(("image_source", "envoy_image_test", "merge_window_docker"), "success"))
+        self.assertEqual(set(run.artifacts), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"})
+        for row in run.ledger("image-input"):
+            self.assertEqual(row[2:4], (world.base_sha, world.base_sha))
+
+    def test_a_dispatch_run_refuses_the_id_of_a_tag(self):
+        repo = self.work / "tagged"
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), "-c", "user.name=x", "-c", "user.email=x@example.invalid", *args], text=True).strip()
+        repo.mkdir()
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "source")
+        git("tag", "-a", "-m", "tag", "annotated")
+        commit, tag = git("rev-parse", "HEAD"), git("rev-parse", "annotated")
+        jobs = load_workflow("release.yaml")["jobs"]
+        for name in ("envoy_image_test", "merge_window_docker"):
+            step, = [step for step in jobs[name]["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
+            for selected, refused in ((commit, False), (tag, True)):
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=dict(os.environ, RELEASE_SHA=selected),
+                                        capture_output=True, text=True)
+                self.assertEqual((result.returncode != 0, f"{tag} is not a commit" in result.stdout), (refused, refused), result)
+
     def test_manual_publisher_requires_the_build_attempt_rollback_pass(self):
         job = load_workflow("release-envoy-listener.yaml")["jobs"]["publish_test_images"]
         step, = [step for step in job["steps"] if step.get("name") == "Require the build run's daemon rollback check"]
+        for images, required in (("all", True), ("", True), ("dispatch", False)):
+            _, value = eval_expr(step["if"], {"steps": {"source": {"outputs": {"images": images}}}})
+            self.assertEqual(truthy(value), required, images)
         bin_dir = self.work / "rollback-bin"
         bin_dir.mkdir()
         gh = bin_dir / "gh"

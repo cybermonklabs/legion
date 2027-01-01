@@ -89,7 +89,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   Bazel 8.9 assigns those names in declaration order.
   Moving the comparison proxy ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
-- `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that runs `go` with it sets `GOCACHE`, `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, or also names `go_stdlib`, which sets all three.
+- `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that loads or builds packages with it sets `GOCACHE`, `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, or also names `go_stdlib`, which sets all three.
   Without them, `ci` hands the test the runner's own caches.
   A check that reads only import lines, and tolerates an import that Go cannot resolve, names `go_sdk` alone and sets `GOPROXY=off`, as `//packages/envoy/checks/subject-order` does: with `go`, each run would first unpack every module that the packages import.
 
@@ -168,8 +168,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The Bun test macros declare `tar` when the runner filters the copied runfiles or extracts the install archive.
   If the test itself invokes `tar`, name it in `tools`.
 
-  The `proof_sdk_offline` test reads a Zstandard-compressed tar archive containing its Bun cache and proxy log.
-  A build action prepares the archive with network access, and the sandboxed test uses it for both frozen installs.
+  The `proof_sdk_offline` test has no network.
+  A build action downloads the package archives that `bun.lock` names for the test's platform and checks each one against its SHA-512 there (`bazel/bun/npm-archives.ts fetch`).
+  The test's installs take them from a registry on the loopback address (`npm-archives.ts serve`).
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
   The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.
@@ -227,7 +228,7 @@ The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DI
 Tool declaration alone does not install or start a service.
 With `--config=ci`, tests start with a fixed system `PATH` by default.
 `bazel/sh/test-path.sh` shadows the names it lists when they resolve on the system path.
-`bazel/sh/test-path.sh`, which runs every test, also exports `LEGION_ACTION_DEADLINE_MS`, about 1 s before Bazel's TERM: a Go test binary that rules_go builds cuts `-test.timeout` to the time left until it each time the flag is set, and a deadline's budget ends there, rounded down to the second and at least 1 s long, where it comes first ([What a test's deadline does when it passes](bazel-test-deadlines.md)).
+`bazel/sh/test-path.sh`, which runs every test, also exports `LEGION_ACTION_DEADLINE_MS`, about 1 s before Bazel's TERM: a Go test binary that rules_go builds cuts `-test.timeout` to the time left until it each time the flag is set, and the end of a test's budget (`LEGION_DEADLINE_END`) lies 4 s before it, rounded down to the second, where that comes before the end of a deadline's budget; an end that has passed stays passed ([What a test's deadline does when it passes](bazel-test-deadlines.md)).
 Declare what a cacheable test reads as a Bazel input, and use test-owned services for servers it needs.
 Connection addresses configure connections; they do not establish that a server belongs to the test.
 

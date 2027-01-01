@@ -1,8 +1,9 @@
 /** @stack real nothing moves in the Conversation outline while a person writes: the first saved
- *  row brings no Contents pane that pushes the row aside, and rows that arrive above the row
- *  being written leave it where it is in the window, also in a tree shorter than the window */
+ *  row brings no Contents pane that pushes the row aside, rows that arrive above the row being
+ *  written leave it where it is in the window, also in a tree shorter than the window, and a later
+ *  read of the issue that fails leaves the person's field, its words and the focus as they were */
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { baseUrl, createIssue, createProject, e2eAgentToken, patchIssue, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { arrivalsAboveMoveNothing } from "./tree-arrivals";
@@ -20,6 +21,28 @@ async function comment(key: string, under: string, body: string, agent: boolean)
   expect(response.ok, `a comment under ${under}: ${await response.clone().text()}`).toBe(true);
   const written: { readonly id: string } = await response.json();
   return written.id;
+}
+
+async function requirement(key: string, under: string, text: string): Promise<string> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
+    body: JSON.stringify({
+      actor: SESSION,
+      ops: [{ kind: "requirement", op: "create", text, under }],
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status, `a requirement: ${await response.clone().text()}`).toBe(200);
+  const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
+  return (answer.nodes[0]?.address ?? "").replace(/^dispatch:\/\//u, "");
+}
+
+async function storedTexts(key: string): Promise<readonly string[]> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/tree?view=conversation`, baseUrl), {
+    headers: await userHeaders("alice"),
+  });
+  const read: { readonly nodes: readonly { readonly text: string }[] } = await response.json();
+  return read.nodes.map((node) => node.text);
 }
 
 async function storedComments(key: string): Promise<readonly { id: string; text: string }[]> {
@@ -238,4 +261,58 @@ test("rows a session writes far above the reader move no row in the window, by a
     { project: "FARSLOW", slowReads: true },
     { lateGrowth: true, project: "FARLATE", select: false },
   ]);
+});
+
+const ADDED = " Typed while the issue could not be read.";
+
+// SLOW(>=2s): six page loads, each with two or three failed reads of the issue and their pauses.
+test("reads of the issue that fail while a person writes keep the page, the field and its words, and the words are saved afterwards", async ({
+  page,
+}) => {
+  await createProject({ key: "ISSUEREAD", name: "Read the issue again" });
+  for (const failures of [2, 3]) {
+    for (const kind of ["stored post", "requirement", "new post"] as const) {
+      await test.step(`${failures} failed reads, ${kind}`, async () => {
+        const key = (
+          await createIssue({ force: true, project: "ISSUEREAD", title: "Before the change" })
+        ).key;
+        const post = await comment(key, `dispatch://${key}`, "A post of the person.", false);
+        const row =
+          kind === "requirement"
+            ? await requirement(key, `dispatch://${key}/comment/${post}`, "The log keeps order.")
+            : `comment/${post}`;
+        let failed = 0;
+        let isDown = false;
+        await page.route(
+          (url) => url.pathname === `/api/v1/issues/${key}`,
+          (route) => {
+            if (!isDown || failed >= failures || route.request().method() !== "GET") {
+              return route.fallback();
+            }
+            failed += 1;
+            return route.fulfill({ body: "{}", status: 502 });
+          }
+        );
+        await page.goto(`/issues/${key}/conversation?conversation=tree`);
+        const drawn = page.locator(`[data-tree-row="${row}"]`);
+        await drawn.focus();
+        await page.keyboard.press(kind === "new post" ? "Enter" : "e");
+        const field = page.getByRole("textbox", { name: "Row words" });
+        await expect(field).toBeFocused();
+        await page.keyboard.press("End");
+        await page.keyboard.type(ADDED);
+        const typed = await field.inputValue();
+
+        isDown = true;
+        await patchIssue(key, { title: "After the change" });
+        await expect.poll(() => failed).toBe(failures);
+        await page.waitForTimeout(700);
+        await expect(field, "the field and its focus are gone").toBeFocused();
+        await expect(field).toHaveValue(typed);
+        isDown = false;
+        await page.keyboard.press("Escape");
+        await expect.poll(() => storedTexts(key)).toContain(typed.trim());
+      });
+    }
+  }
 });

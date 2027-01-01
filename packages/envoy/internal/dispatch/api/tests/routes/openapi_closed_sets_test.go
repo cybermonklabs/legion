@@ -51,6 +51,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"MergeBotShadowRunV2.status":      "a workflow run's status",
 	"MergeBotTreeCheckV2.state":       "a tree check's state",
 	"MessageDelivery.state":           "a delivery attempt's state",
+	"MyReviewRow.state":               "a review's verdict",
 	"PassRecord.state":                "a reconcile pass's state",
 	"Priority.state":                  "a priority's state",
 	"PriorityRow.state":               "a priority's state",
@@ -104,10 +105,12 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		}},
 	}
 	otherNames := map[string]string{"IssueStateInput.state": "status", "WorkflowStatus.value": "status"}
-	listsOfTheirOwn := map[string]bool{"InvocationStep.state": true, "IssueCloseState.state": true}
+	listsOfTheirOwn := map[string]bool{"InvocationStep.state": true, "IssueCloseState.state": true, "IssuePullRequest.state": true}
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
 		"CreateMessageInput.urgency": nil,
+		"DecisionEntry.answer_state": nil,
+		"DecisionEntry.urgency":      nil,
 		"EditAskV2Input.urgency":     nil,
 		"PatchIssueV2Input.status":   nil,
 	}

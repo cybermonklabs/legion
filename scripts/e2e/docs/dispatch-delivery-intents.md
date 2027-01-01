@@ -72,7 +72,11 @@ each of the nine or so starts the driver makes serves on a copy of that one list
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 Bun runs with `--no-env-file`, for both the checkout driver and its bundle, so a working-directory `.env` cannot restore those connection-routing variables.
-It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks and a loopback address natsd claims, both read back from its log), provisions it with the buckets a listener copies (`internal/testnats/cmd/fixturebuckets`; no listener creates one, and a listener that finds one missing answers `/healthz` 503 `waiting` until it appears), `cmd/dev-oidc-issuer` (`lib/dispatch-identity.sh`), which gives Dispatch the identity a listener takes a role-marked send from, and the real listener with that issuer's audience and principal.
+The rig starts its own JetStream server using `internal/testnats/cmd/natsd` and reads the server's chosen loopback address and port from its log.
+It runs `internal/testnats/cmd/fixturebuckets` to provision the operator-managed buckets before starting the listener.
+The listener reports `/healthz` 503 `waiting` while a required bucket is missing.
+The rig starts `cmd/dev-oidc-issuer` through `lib/dispatch-identity.sh` to give Dispatch an identity accepted for role-marked sends.
+It starts the real listener with that issuer's audience and principal.
 The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
 That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of the server in this repository does: a build that reads it refuses to start in server mode without it, and an older one accepts it and reads none of it.
 
@@ -120,7 +124,7 @@ Each item below names a case and how it is driven, then what each session's cons
   one copy for `dintents-a`:
   the copy the killed process relayed is not sent a second time
 
-- `broadcast` — the person broadcasts to both sessions (`POST /api/v1/broadcasts`)
+- `broadcast` — the person broadcasts to both sessions (`POST /api/v2/broadcasts`)
 
   one copy each
 

@@ -497,54 +497,6 @@ func approveStoredVersion(t *testing.T, database *store.Store, artifactID string
 	}
 }
 
-func TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "Context\n")
-	early := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
-	late := early.Add(time.Minute)
-	insert := func(state string, at time.Time, seq *int64) model.ArtifactReview {
-		t.Helper()
-		review, err := ScanReview(database.Pool.QueryRow(context.Background(), `
-			insert into artifact_reviews (artifact_id, version, state, actor, created_at, event_seq)
-			values ($1, 1, $2, '{"kind":"user","id":"alice"}', $3, $4)
-			returning `+ReviewColumns, artifactID, state, at, seq))
-		if err != nil {
-			t.Fatalf("insert %s review: %v", state, err)
-		}
-		return review
-	}
-	sequence := func(n int64) *int64 { return &n }
-	for _, test := range []struct {
-		name                    string
-		approvalAt, requestAt   time.Time
-		approvalSeq, requestSeq *int64
-		since                   bool
-	}{
-		{"a request committed after the approval though its transaction began first", late, early, sequence(5), sequence(6), true},
-		{"a request committed before the approval though its transaction began last", early, late, sequence(6), sequence(5), false},
-		{"a sequenced request after an approval recorded before the sequence was kept", late, early, nil, sequence(6), true},
-		{"an unsequenced request before a sequenced approval", early, late, sequence(6), nil, false},
-		{"neither sequenced, the request later", early, late, nil, nil, true},
-		{"neither sequenced, the request earlier", late, early, nil, nil, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if _, err := database.Pool.Exec(context.Background(), `delete from artifact_reviews where artifact_id = $1`, artifactID); err != nil {
-				t.Fatal(err)
-			}
-			approval := insert("approved", test.approvalAt, test.approvalSeq)
-			insert("changes_requested", test.requestAt, test.requestSeq)
-			got, err := changesRequestedSince(context.Background(), database.Pool, approval)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != test.since {
-				t.Fatalf("changes requested since the approval = %v, want %v", got, test.since)
-			}
-		})
-	}
-}
-
 func forgedAnsweredAsk(id, login string, answeredAt time.Time, body ...*pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
 	answered := answeredAt.UTC().Format(time.RFC3339Nano)
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -682,7 +634,7 @@ func seededRegionDocumentGated(t *testing.T, gate FormGate) (*store.Store, *Serv
 		}
 	})
 	seedServiceText(t, service, artifactID, regionSpec)
-	service.SettleNow(artifactID)
+	armSettlement(service, artifactID)
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "settlement to index the block", func() (readOrError[int], bool) {
 		var rows readOrError[int]

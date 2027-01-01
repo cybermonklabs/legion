@@ -13,8 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,7 +27,7 @@ import (
 
 type laneBatchCall struct {
 	items      []contracts.Envelope
-	outcome    bus.BatchOutcome
+	outcome    envoybustest.BatchOutcome
 	answered   bool
 	overlapped bool
 }
@@ -63,7 +62,7 @@ type laneRecordingPublisher struct {
 	stopOnce     sync.Once
 }
 
-func (p *laneRecordingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *laneRecordingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return laneRecordingSender{Sender: p.Publisher.WindowUntil(deadline), publisher: p}
 }
 
@@ -89,7 +88,7 @@ func (p *laneRecordingPublisher) snapshot() ([]laneBatchCall, []contracts.Envelo
 }
 
 type laneRecordingSender struct {
-	bus.Sender
+	envoybustest.Sender
 	publisher *laneRecordingPublisher
 }
 
@@ -116,7 +115,7 @@ func (s laneRecordingSender) BatchRefusals(items []contracts.Envelope) ([]error,
 	return refusals, window
 }
 
-func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
 	p := s.publisher
 	copied := slices.Clone(items)
 	p.mu.Lock()
@@ -130,7 +129,7 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []cont
 	gated := p.firstGate != nil && (len(p.gated) == 0 && index == 0 || slices.Contains(p.gated, index))
 	p.mu.Unlock()
 	acted := make(chan struct{})
-	sends := relayBatch(s.Sender.PublishBatchAsync(ctx, items), func(outcome bus.BatchOutcome) {
+	sends := relayBatch(s.Sender.PublishBatchAsync(ctx, items), func(outcome envoybustest.BatchOutcome) {
 		at := time.Now()
 		p.mu.Lock()
 		p.calls[index].outcome, p.calls[index].answered = outcome, true
@@ -159,7 +158,7 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []cont
 		}()
 		answers[i] = held
 	}
-	return bus.BatchSends{Answers: answers, Outcome: sends.Outcome}
+	return envoybustest.BatchSends{Answers: answers, Outcome: sends.Outcome}
 }
 
 func (s laneRecordingSender) plain(item contracts.Envelope, send func() <-chan error) <-chan error {
@@ -184,7 +183,7 @@ func (s laneRecordingSender) plain(item contracts.Envelope, send func() <-chan e
 	return answer
 }
 
-var errNeverWritten = fmt.Errorf("%w: the client wrote nothing", bus.ErrUnsent)
+var errNeverWritten = fmt.Errorf("%w: the client wrote nothing", envoybustest.ErrUnsent)
 
 func (p *laneRecordingPublisher) refusesToWrite(item contracts.Envelope) bool {
 	return p.neverWritten != nil && p.neverWritten(item)
@@ -197,12 +196,13 @@ func (s laneRecordingSender) PublishAsync(item contracts.Envelope) <-chan error 
 	return s.plain(item, func() <-chan error { return s.Sender.PublishAsync(item) })
 }
 
-func (s laneRecordingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	item.Topic = subject
-	return s.plain(item, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID) })
+func (s laneRecordingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
+	recorded := item
+	recorded.Topic = subject
+	return s.plain(recorded, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID, identity) })
 }
 
-func (s laneRecordingSender) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {
+func (s laneRecordingSender) Request(subject string, item contracts.Envelope, options envoybustest.RequestOptions) <-chan error {
 	s.publisher.mu.Lock()
 	s.publisher.requests = append(s.publisher.requests, item)
 	s.publisher.mu.Unlock()
@@ -213,7 +213,7 @@ type laneScene struct {
 	url       string
 	conn      *natsgo.Conn
 	proxy     *testnats.Proxy
-	client    *bus.Client
+	client    *envoybustest.Client
 	database  *store.Store
 	broker    *events.Broker
 	publisher *laneRecordingPublisher
@@ -221,23 +221,23 @@ type laneScene struct {
 	registry  *metrics.Registry
 }
 
-func newLaneScene(t *testing.T, options ...bus.ConnectOption) *laneScene {
+func newLaneScene(t *testing.T, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	bustest.SetStreamAllowsBatches(t, conn, true)
+	envoybustest.SetStreamAllowsBatches(t, conn, true)
 	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), options...)
 }
 
-func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...bus.ConnectOption) *laneScene {
+func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
-	client, err := bus.Connect([]string{proxy.URL()}, options...)
+	client, err := envoybustest.Connect([]string{proxy.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect the lane's publisher: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	publisher := &laneRecordingPublisher{Publisher: client}
@@ -467,9 +467,9 @@ func expireAcknowledgement(t *testing.T, acknowledgements *clocktest.Fake, what 
 func newOldServerScene(t *testing.T) (*laneScene, *clocktest.Fake) {
 	t.Helper()
 	acknowledgements := clocktest.New(time.Now())
-	return newLaneScene(t, bus.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
+	return newLaneScene(t, envoybustest.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
 		return "2.13.9", nil
-	}), bus.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements
+	}), envoybustest.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements
 }
 
 func laneOldServer(t *testing.T, scene *laneScene, acknowledgements *clocktest.Fake) {
@@ -494,7 +494,7 @@ func laneOldServer(t *testing.T, scene *laneScene, acknowledgements *clocktest.F
 		t.Fatal("the lane never asked for a fast batch")
 	}
 	for _, call := range calls {
-		if call.outcome.Sent != 0 || !errors.Is(call.outcome.Err, bus.ErrBatchStopped) {
+		if call.outcome.Sent != 0 || !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) {
 			t.Fatalf("a batch to the old server = %+v, want a stop with nothing sent", call.outcome)
 		}
 	}

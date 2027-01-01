@@ -148,9 +148,14 @@ func requireReadFromTheAsksMember(t *testing.T, reader, printed string, want []d
 
 func previousReadsAnswersFromTheServer(t *testing.T, build previousBuild) bool {
 	t.Helper()
-	left, declared := pmdoc.Element{Kind: pmdoc.TypedBlockElement, Name: "decision"}.Versions()
+	var current blockManifest
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &current); err != nil {
+		t.Fatalf("decode this build's block manifest: %v", err)
+	}
+	left, declared := current.declared()["decision"]
 	if !declared {
 		t.Fatal("this build's schema declares no decision type, whose since is the version at which answers left the markdown")
 	}
-	return readManifest(t, build.path("pmdoc", "schema", "blocks.json")).Version >= left.Since
+	since, _ := left.numbers()
+	return readManifest(t, build.path("pmdoc", "schema", "blocks.json")).Version >= since
 }

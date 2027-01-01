@@ -111,7 +111,8 @@ export function IssueHeader({
     >
       {}
       <div
-        className={`z-20 flex min-w-0 flex-col px-3.5 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-7 min-[761px]:pt-[7px] min-[761px]:pb-px ${pagePaperBg} ${pageInkText} ${
+        // biome-ignore lint/plugin/literal-style: the title's line and shade lie over the head of the Spec view, which sticks under it on the design's layer for a bar of the page (15)
+        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-6 min-[761px]:pb-0 ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
@@ -151,7 +152,7 @@ export function IssueHeader({
         writes={writes}
       />
       {}
-      <div className="flex min-w-0 flex-col gap-1 px-3.5 empty:hidden min-[761px]:px-7">
+      <div className="flex min-w-0 flex-col gap-1 px-3 pb-2 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
             {pendingStatus === "done"

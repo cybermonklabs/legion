@@ -169,6 +169,7 @@ var configCheckCases = map[string]configCheckCase{
 	"NATS_SERVICE_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
 	"ENVOY_NATS_SOCKS5_PROXY":                    {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
+	"ENVOY_MESSAGE_ID_KEY_FILE":                  {"invalid-secret", nil},
 	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
 	"ENVOY_MACHINE_ID":                           {`host"1`, nil},
 	"ENVOY_STREAMS_OPERATOR_MADE":                {"invalid-secret", nil},
@@ -212,6 +213,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SESSION_MOVE_CONSUMERS":            {"invalid-secret=other", nil},
 	"DISPATCH_ACCESS_ACCOUNTS":                   {"invalid-secret=other", nil},
 	"DISPATCH_PRIVACY_STORES":                    {"archive/invalid-secret=other", nil},
+	"DISPATCH_PRIVATE_SWITCH":                    {"invalid-secret", nil},
 	"DISPATCH_ADMINS":                            {"invalid-secret", nil},
 	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_URL":                 {"https://example.com/invalid-secret", nil},
@@ -223,10 +225,17 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
+	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
+	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
 	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":          {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": {"invalid-secret", nil},
+	"DISPATCH_MEANING_PREWARM_SCOPE":             {"invalid-secret", nil},
+	"DISPATCH_MEANING_PREWARM_SESSIONS":          {"invalid-secret", nil},
+	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":        {"invalid-secret", nil},
+	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":          {"invalid-secret", nil},
+	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":       {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE":  {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_INVOCATIONS":                       {"invalid-secret", nil},
@@ -297,6 +306,70 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 				t.Error("config check printed a setting value")
 			}
 		})
+	}
+}
+
+func TestConfigCheckValidatesMessageIDKeyWithoutNATSCredentials(t *testing.T) {
+	t.Parallel()
+	const setting = "ENVOY_MESSAGE_ID_KEY_FILE"
+	valid, malformed := strings.Repeat("a", 64), strings.Repeat("!", 64)
+	for mode, nats := range map[string]map[string]string{
+		"NATS on":  nil,
+		"NATS off": {"DISPATCH_NATS_DISABLED": "1"},
+	} {
+		for _, row := range []struct {
+			name    string
+			key     map[string]string
+			problem string
+		}{
+			{"unset", nil, ""},
+			{"valid", map[string]string{setting: writeFile(t, "public-message-id-key", valid)}, ""},
+			{"empty path", map[string]string{setting: ""}, "empty"},
+			{"missing", map[string]string{setting: filepath.Join(t.TempDir(), "never-print-this-key-path")}, "invalid"},
+			{"malformed", map[string]string{setting: writeFile(t, "invalid-message-id-key", malformed)}, "invalid"},
+		} {
+			t.Run(mode+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				code, want := 0, "OK"
+				if row.problem != "" {
+					code, want = 1, setting+": "+row.problem
+				}
+				out, errOut := requireConfigCheck(t, withOverrides(nats, row.key), code, want)
+				for _, forbidden := range []string{row.key[setting], valid, malformed} {
+					if forbidden != "" && strings.Contains(out+errOut, forbidden) {
+						t.Error("config check printed the key path or contents")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTheServerRefusesABrokenMessageIDKeyWithNATSOffBeforeAnyConnection(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	malformed := strings.Repeat("!", 64)
+	for name, path := range map[string]string{
+		"missing":   filepath.Join(t.TempDir(), "never-print-this-key-path"),
+		"malformed": writeFile(t, "invalid-message-id-key", malformed),
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out, errOut := runReleaseCommand(t, map[string]string{
+				"DATABASE_URL":              "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_NATS_DISABLED":    "1",
+				"ENVOY_MESSAGE_ID_KEY_FILE": path,
+			})
+			if code != 1 || !strings.Contains(errOut, "ENVOY_MESSAGE_ID_KEY_FILE") {
+				t.Errorf("the server exited %d, want 1 with a refusal naming ENVOY_MESSAGE_ID_KEY_FILE:\n%s%s", code, out, errOut)
+			}
+			if strings.Contains(out+errOut, path) || strings.Contains(out+errOut, malformed) {
+				t.Error("the server printed the key path or contents")
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("the refused server made %d connections, want none", n)
 	}
 }
 
@@ -1119,6 +1192,8 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"a pool size for a pool the roles do not open, with no connection budget", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_OUTBOX"}},
 		{"two pool sizes, one below its floor and one for a pool the roles do not open", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_OUTBOX"}},
 		{"a pool size that is no number beside one below its floor", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_SHARED": "many"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_SHARED"}},
+		{"more meaning slots than the default shared pool serves", map[string]string{"DISPATCH_MEANING_SLOTS": "1000"}, []string{"DISPATCH_MEANING_SLOTS"}},
+		{"more meaning slots than the shared pool's size serves", map[string]string{"DISPATCH_MEANING_SLOTS": "4", "DISPATCH_POOL_SIZE_SHARED": "19"}, []string{"DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
@@ -1198,7 +1273,8 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 		"DISPATCH_FOO": "secretvalue", "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "maybe",
 		"DISPATCH_MAX_LIVE_ROOMS": "fiftysecretrooms", "DISPATCH_AZURE_EMBED_KEY_FILE": path,
 		"NATS_NKEY_SEED_FILE": path, "NATS_NKEY_SEED": "", "NATS_URLS": "not-a-nats-url://hidden",
-		"DISPATCH_SERVER_URL": "https://example.com/secret-path", "DATABASE_URL": "",
+		"ENVOY_MESSAGE_ID_KEY_FILE": path,
+		"DISPATCH_SERVER_URL":       "https://example.com/secret-path", "DATABASE_URL": "",
 		"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "hidden-embed-url",
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "hidden-embed-quota",
 		"ENVOY_SESSION_LIVE_WINDOW":              "hidden-warning-duration", "DISPATCH_REVIEWER_APP_ID": "hidden-warning-id",
@@ -1206,7 +1282,7 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 		"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "hidden-cancel-id", "DISPATCH_CANCEL_APP_PEM_B64": "hidden-cancel-key",
 	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "DISPATCH_MAX_LIVE_ROOMS: invalid",
 		"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_NKEY_SEED: empty", "NATS_URLS:", "DISPATCH_SERVER_URL:", "DATABASE_URL: required",
-		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid",
+		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "ENVOY_MESSAGE_ID_KEY_FILE: invalid",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid", "DISPATCH_MERGE_GROUP_CANCELS: invalid", "DISPATCH_CANCEL_APP_ID: invalid")
 	for _, forbidden := range []string{"secretvalue", "maybe", "fiftysecretrooms", "never-print-this-path", path, "hidden", "secret-path"} {
 		if strings.Contains(out, forbidden) || strings.Contains(errOut, forbidden) {

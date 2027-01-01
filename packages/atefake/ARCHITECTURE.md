@@ -90,4 +90,4 @@ The descriptor pin test checks the generated schema linked by each build against
 Each module that the fixture's packages and tests compile, and that the root workspace also uses, has the same version in both, so Bazel and the go command build it from the same code.
 The one exception is `k8s.io/utils`: the fixture's `go.mod` selects `v0.0.0-20260626114624-be93311217bd`, and the root workspace, which Bazel builds from, selects `v0.0.0-20260707023825-cf1189d6abe3`.
 
-This test-only package has no note in `.dispatch/architecture/`.
+`.dispatch/architecture/daemon-supervision.md` at the repository root is the note that lists this package.

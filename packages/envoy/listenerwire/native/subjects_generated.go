@@ -144,6 +144,34 @@ const inboxRoot = "_INBOX_envoy."
 // 4,096, so id ≤ 1,972. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
 const RoleChainIdentityMaxBytes = 1972
 
+// The endpoints that the listener serves for Dispatch alone, each <service>_<verb> of its request
+// subject (DispatchEndpointSubject). Generated from ENVOY_DISPATCH_ENDPOINTS.
+const (
+	DispatchEndpointInterestsList      = "interests_list"
+	DispatchEndpointInterestsUnfollow  = "interests_unfollow"
+	DispatchEndpointSendsResolve       = "sends_resolve"
+	DispatchEndpointSessionsSuccessors = "sessions_successors"
+	DispatchEndpointSessionsRoles      = "sessions_roles"
+)
+
+// dispatchEndpoints is every endpoint, in ENVOY_DISPATCH_ENDPOINTS's order.
+var dispatchEndpoints = []string{DispatchEndpointInterestsList, DispatchEndpointInterestsUnfollow, DispatchEndpointSendsResolve, DispatchEndpointSessionsSuccessors, DispatchEndpointSessionsRoles}
+
+// dispatchEndpointPrefixes is each endpoint's request subject up to the identity. Generated from
+// dispatchEndpointPrefix.
+var dispatchEndpointPrefixes = map[string]string{
+	DispatchEndpointInterestsList:      "envoy.interests.v1.list.dispatch.",
+	DispatchEndpointInterestsUnfollow:  "envoy.interests.v1.unfollow.dispatch.",
+	DispatchEndpointSendsResolve:       "envoy.sends.v1.resolve.dispatch.",
+	DispatchEndpointSessionsSuccessors: "envoy.sessions.v1.successors.dispatch.",
+	DispatchEndpointSessionsRoles:      "envoy.sessions.v1.roles.dispatch.",
+}
+
+// DispatchIdentityMaxBytes is the most bytes a Dispatch's identity holds: the longest name JetStream
+// gives a consumer, since the identity is the machine id as its listener's durable spells it.
+// Generated from ENVOY_DISPATCH_IDENTITY_MAX_BYTES.
+const DispatchIdentityMaxBytes = 255
+
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and
 // AGENT_INPUT_VERSION.
@@ -209,14 +237,22 @@ const ContextOwnerMaxBytes = 64
 
 var contextOwnerPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
-// The words of other contracts the builders read: the Legion lane's prefix
-// (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
-// (PROJECT_KEY_PATTERN) and the characters a subject segment writes as _
-// (SUBJECT_SEGMENT_REPLACED).
+// The words of other contracts the builders and FollowRefusal read: the prefixes of the session
+// names (AGENT_TOPIC_PREFIX), the role lanes (ROLE_TOPIC_PREFIX), the GitHub topics
+// (GITHUB_TOPIC_PREFIX) and the Legion lane (LEGION_NOTICE_TOPIC_PREFIX), the project-less token
+// (NO_PROJECT), a project key (PROJECT_KEY_PATTERN) and the characters a subject segment writes
+// as _ (SUBJECT_SEGMENT_REPLACED).
 const (
+	agentTopicPrefix       = "notifications.agent."
+	roleTopicPrefix        = "notifications.role."
+	githubTopicPrefix      = "notifications.github."
 	legionTopicPrefix      = "notifications.legion."
 	noProject              = "_"
 	subjectSegmentReplaced = "." + " " + "\t" + "\r" + "\n" + "*" + ">"
 )
 
 var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+
+func dispatchAgentSubject(project, sid string) string {
+	return "notifications.dispatch.agent." + project + "." + sid
+}

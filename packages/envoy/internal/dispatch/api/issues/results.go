@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -92,6 +93,12 @@ func (s *Server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input core.ResultWrite) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.recordCheckResultFrom(w, r, input)
+		})
+		return
+	}
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
@@ -101,7 +108,9 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if request.input.CarriedFrom == nil {
+	// The read is of the check issue's pull requests, which can be an ancestor's: ask that issue
+	// whether its pull requests come only from events.
+	if request.input.CarriedFrom == nil && !s.RunsTaskWorkflow(r.Context(), request.check.IssueKey) {
 		readThrough := request.repo
 		if written.result.CommitRepo != nil {
 			readThrough = written.result.CommitRepo
@@ -117,6 +126,21 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
 	})
+}
+
+// RunsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
+// only from GitHub's pull_request events: a result for a check of that issue reads no pull request
+// from GitHub. Where the answer cannot be read, it reads none either.
+func (s *Server) RunsTaskWorkflow(ctx context.Context, issue string) bool {
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+		return false
+	}
+	runs, err := core.RunsTaskWorkflow(ctx, s.Deps.Store.Pool, issue)
+	if err != nil {
+		slog.Warn("dispatch: read whether a result's issue runs as tasks", "issue", issue, "error", err)
+		return true
+	}
+	return runs
 }
 
 func (s *Server) answerRole(issueKey, named string, stored core.IssueActorRole, session string) (notice, notTaken string) {
@@ -168,6 +192,12 @@ func (s *Server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input core.ResultWrite) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.dryRunCheckResultFrom(w, r, input)
+		})
+		return
+	}
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
@@ -182,7 +212,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := s.PrepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+		if _, err := s.PrepareResultCarry(r.Context(), pool, request.issueKey, request.actor, request.check, &request.input); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -507,7 +537,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 	}
 	current := ResolvedCheck{CheckBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
-		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, current, &input)
+		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}
@@ -809,6 +839,6 @@ func (s *Server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if _, _, err := s.Deps.Attributor.ReadThroughCommitPulls(
 		ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
-			"repo", *repo, "commit", sha, "error", err)
+			append([]any{"repo", *repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
 }

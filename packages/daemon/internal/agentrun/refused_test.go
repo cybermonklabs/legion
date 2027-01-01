@@ -20,6 +20,7 @@ import (
 const (
 	replaced = `{"code":"RUN_REPORT_CONFLICT","error":"the task was replaced"}`
 	accepted = `{"id":"r2","status":"accepted"}`
+	lost     = `{"code":"RUN_REPORT_CONFLICT","error":"this submission already holds different report facts"}`
 )
 
 func (r *rig) savedPath(key string) string {
@@ -333,6 +334,30 @@ func TestTheDaemonHearsOnceOfARefusalThatOnlyTheCommandGot(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTheAgentHearsNotToReportAgainWhenDispatchHoldsOtherFactsOfItsLaunch(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		key := r.savesIn("Do it.", nil)
+		r.daemon.refusal = lost
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "already holds another report of the same launch")
+		told := r.prompts()[1]
+		for _, want := range []string{"do not send this report again", r.savedPath(*key), "already holds different report facts"} {
+			if !strings.Contains(told, want) {
+				t.Errorf("the agent heard %q, want it to name %q", told, want)
+			}
+		}
+		for _, wrong := range []string{"report again.", "your architect hears"} {
+			if strings.Contains(told, wrong) {
+				t.Errorf("the agent heard %q, which says %q although Dispatch keeps the report of the launch that it holds", told, wrong)
+			}
+		}
+	})
 }
 
 func TestAReportThatNobodyCanReadIsToldAndHoldsNothingBack(t *testing.T) {

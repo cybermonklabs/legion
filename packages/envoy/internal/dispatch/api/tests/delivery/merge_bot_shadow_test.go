@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -407,7 +408,7 @@ func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	untested.BotVerdict = "not_tested"
 	unexplained := good
 	unexplained.BotVerdict, unexplained.Cause = "unknown", &apiMoveDelivery.MergeBotShadowCauseV2ForTest{}
-	botRun := []apiMoveDelivery.MergeBotRunV2ForTest{{ID: 301, HeadBranch: apiMoveDelivery.MergeBotStagingBranchesForTest + "0193", CreatedAt: shadowAt(4, 0)}}
+	botRun := []apiMoveDelivery.MergeBotRunV2ForTest{{ID: 301, HeadBranch: conflicts.GitHubStagingRefs + "0193", CreatedAt: shadowAt(4, 0)}}
 	for _, row := range []struct {
 		name        string
 		groups      []apiMoveDelivery.MergeBotGroupV2ForTest

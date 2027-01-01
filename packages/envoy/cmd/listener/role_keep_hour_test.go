@@ -108,7 +108,9 @@ func (l *hourListener) driveClock(t *testing.T) *clocktest.Fake {
 func (r *hourRig) driveClocks() {
 	r.t.Helper()
 	for _, l := range r.listeners {
-		l.driveClock(r.t)
+		l.clock = clocktest.New(time.Now())
+		l.cfg.clock = clocktest.TimeoutsAtGiveUp(r.t, l.clock)
+		l.rewire(r.t)
 	}
 }
 
@@ -171,8 +173,8 @@ func (r *hourRig) sweepTogether() {
 		passes[i] = r.startPass(i)
 	}
 	for i, l := range r.listeners {
-		for endedOrPaused(r.t, l.clock, bus.KeptRoleClaimWindow, passes[i]).paused {
-			l.clock.Advance(bus.KeptRoleClaimWindow)
+		for wakes, end := endedOrAsleep(r.t, l.clock, passes[i]); end.paused; wakes, end = endedOrAsleep(r.t, l.clock, passes[i]) {
+			l.clock.Advance(wakes.Sub(l.clock.Now()))
 		}
 	}
 }
@@ -1506,6 +1508,10 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		{"the copy before it given up with its forward unconfirmed", bus.KeptRoleCursor{Kept: 5, ForwardUnconfirmed: 6}, keptCopyClaim{kind: keptCopyUnclaimed}},
 		{"a dead letter's claim for the copy's delivery mode", mode, keptCopyClaim{kind: keptCopyModeClaimed}},
 		{"a dead letter's claim for the copy's hour", expiry, keptCopyClaim{kind: keptCopyExpiryClaimed}},
+		{"a dead letter's claim for metadata that cannot fit",
+			bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "too_large_metadata"}, keptCopyClaim{kind: keptCopyTooLargeClaimed, metadata: true}},
+		{"a metadata claim whose forward was unconfirmed",
+			bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "too_large_metadata_unconfirmed"}, keptCopyClaim{kind: keptCopyTooLargeClaimed, metadata: true, unconfirmed: true}},
 		{"a dead letter's claim for the hour of a copy whose forward was claimed",
 			bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "expired_unconfirmed"}, keptCopyClaim{kind: keptCopyExpiryClaimed, unconfirmed: true}},
 		{"a dead letter's claim for the delivery mode of a copy whose forward was claimed",

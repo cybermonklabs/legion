@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -67,6 +68,7 @@ type restoreIssue struct {
 	service  *Service
 	key      string
 	spec     string
+	logger   *slog.Logger
 }
 
 func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
@@ -209,7 +211,7 @@ func (issue *restoreIssue) answer(document, blockID, text string) string {
 func (issue *restoreIssue) run(convert bool) DecisionIssue {
 	t := issue.t
 	t.Helper()
-	step := NewDecisionStep(issue.database, "", nil)
+	step := NewDecisionStep(issue.database, "", issue.logger)
 	step.UseDocuments(issue.service)
 	pass, err := step.RestoreAndConvert(context.Background(), "DOC", convert, false)
 	done, failed := pass.Done, pass.Failed
@@ -1181,7 +1183,9 @@ func (issue *restoreIssue) restoreWith(work []graphcensus.RestoreWork, convert b
 	t.Helper()
 	step := NewDecisionStep(issue.database, "", nil)
 	step.UseDocuments(issue.service)
-	result, err := step.restoreIssue(context.Background(), "DOC-1", work, convert, false)
+	result, err := step.restoreIssueSnapshot(context.Background(), "DOC-1", &decisionRestoreWork{
+		service: step, schema: pmdoc.ServedSchema(), work: work, byIssue: map[string][]graphcensus.RestoreWork{"DOC-1": work},
+	}, convert, false)
 	if err != nil {
 		t.Fatalf("the third phase on DOC-1 answered %v", err)
 	}

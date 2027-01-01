@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,20 +61,9 @@ type TaskIssueLifecycle struct {
 	Parked        bool
 	Resumed       bool
 	Reopened      bool
-	// OwnTodo is the daemon's own status move to todo. The event alone names no person: it resumes
-	// a stop only where the apply transaction's own-write attribution settles it as a write a person
-	// asked for (DispatchIssue.PersonAskedOwnStatus).
-	OwnTodo bool
-	// ParentParked is the managing parent's park of its child (R35), which is Parked too, but its
-	// stop holds only what lies beneath the child: that parent may resume the child it parked, which
-	// a mark on the child refuses (rerun_child, CHILD_STOPPED).
-	ParentParked bool
-	// Actor names who made the move (record.StopActorOf): the actor a stop keeps, and the session
-	// whose own stop a session's todo may clear.
-	Actor string
-	// SessionResume is a session's move of the issue to todo. It clears only the stop that session
-	// made on that issue itself (record.ResumeOwnStop), never a person's, the controller's or
-	// another's (R35).
+	OwnTodo       bool
+	ParentParked  bool
+	Actor         string
 	SessionResume bool
 }
 
@@ -471,10 +459,9 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d carries no issue fact", event.ID)
 	}
 	change := TaskIssueLifecycle{ParentChanged: slices.Contains(payload.Changed, "parent")}
-	actor := dispatch.Actor(event.Actor)
+	actor := event.Actor.Actor
 	if payload.LegionLabelChange == "removed" {
 		change.RemovedLabel = true
-		// Dispatch lets only a person or the project's controller remove the label.
 		change.Actor = record.StopActorOf(actor.Kind, actor.ID, personOf(actor) == "")
 		return change, issue, nil
 	}
@@ -484,11 +471,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	controller := payload.StatusRole == "controller"
 	personOrController := personOf(actor) != "" || controller
 	change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
-	// Dispatch names the managing parent only on the park of the child's active work that it verified
-	// for that parent's proven session (DispatchIssue.ManagingParentPark), a move to backlog.
 	change.ParentParked = issue.ManagingParentPark && payload.Status == "backlog"
-	// Dispatch decides who may park an issue, so each park it accepted stops work, a session's too
-	// (R36). The actor it keeps decides who may clear the stop.
 	change.Parked = TaskIssueParked(payload.Status)
 	change.Resumed = personOrController && payload.Status == "todo"
 	change.SessionResume = !personOrController && payload.Status == "todo" && record.SessionStop(change.Actor)
@@ -677,7 +660,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					if err != nil {
 						return TaskReopenRecovery{}, err
 					}
-					authorized := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
+					authorized := personOf(event.Actor.Actor) != "" || payload.StatusRole == "controller"
 					clearsClose := change.Reopened || authorized && TaskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")
 					if !clearsClose {
 						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not authorize reopening its verified close", event.Seq, issue)
@@ -1046,8 +1029,8 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			return
 		}
 		if err != nil {
-			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
-				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
+			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()), "intake: the issue worker could not settle the notification", message,
+				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
@@ -1062,51 +1045,29 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 }
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	if err := message.NakWithDelay(c.spec.NakDelay); err != nil {
+	if err := message.NakWithDelay(issueReturnDelay(metadata.NumDelivered, c.spec)); err != nil {
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(metadata.Consumer, message.Subject(), metadata, eventline.AckNak).Write()
 }
 
 func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
-	connections := map[*nats.Conn]bool{c.js.Conn(): true}
-	if names, ok := c.names.(freshNaming); ok {
-		c.mu.Lock()
-		lanes := slices.Clone(c.lanes)
-		c.mu.Unlock()
-		for _, lane := range lanes {
-			if !lane.dispatch {
-				continue
+	conn := c.js.Conn()
+	states := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer conn.RemoveStatusListener(states)
+	c.spec.DispatchGap()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case state, open := <-states:
+			if !open || state == nats.CLOSED {
+				return
 			}
-			js, err := names.on(ctx, lane.consumer.CachedInfo().Name)
-			if err != nil {
-				c.spec.Logger.Warn("intake: could not observe the Dispatch consumer's connection", "consumer", lane.progress.name, "error", err)
-				continue
-			}
-			connections[js.Conn()] = true
+			c.spec.DispatchGap()
 		}
 	}
-	var watchers sync.WaitGroup
-	for conn := range connections {
-		states := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
-		watchers.Go(func() {
-			defer conn.RemoveStatusListener(states)
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case state, open := <-states:
-					if !open || state == nats.CLOSED {
-						return
-					}
-					c.spec.DispatchGap()
-				}
-			}
-		})
-	}
-	c.spec.DispatchGap()
-	watchers.Wait()
 }
 
 func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
@@ -1122,12 +1083,12 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 			return
 		}
 		if err != nil {
-			r.returnTaskSource(message, metadata, err)
+			r.returnTaskSource(message, metadata, hint.Issue, err)
 			return
 		}
 		acknowledged(message, metadata, r, failed)
 	}) {
-		r.returnTaskSource(message, metadata, nil)
+		r.returnTaskSource(message, metadata, hint.Issue, nil)
 	}
 	return false
 }
@@ -1143,13 +1104,14 @@ func (r consumerRun) sourceIssueHint(fact Fact) IssueHint {
 	return IssueHint{}
 }
 
-func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream.MsgMetadata, cause error) {
+func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream.MsgMetadata, issue string, cause error) {
 	if cause != nil {
-		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not reconcile the issue affected by a retained event", message, "error", cause)
+		logMessage(r.spec.Logger, r.warned.level(issue, r.spec.Clock.Now()), "intake: could not reconcile the issue affected by a retained event", message,
+			"issue", issue, "delivered", metadata.NumDelivered, "error", cause)
 	}
-	if err := message.NakWithDelay(r.spec.NakDelay); err != nil {
+	if err := message.NakWithDelay(issueReturnDelay(metadata.NumDelivered, r.spec)); err != nil {
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(metadata.Consumer, message.Subject(), metadata, eventline.AckNak).Write()
 }

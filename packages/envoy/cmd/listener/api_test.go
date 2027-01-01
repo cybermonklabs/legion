@@ -790,6 +790,8 @@ func roleClaimLiveWindow(d *listenerDeps) time.Duration {
 	return live
 }
 
+const registrationStampLead = time.Second
+
 func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration) {
 	t.Helper()
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -804,7 +806,7 @@ func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration)
 	if err != nil {
 		t.Fatalf("decode %s's claim: %v", role, err)
 	}
-	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - age.Milliseconds()
+	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - (age + registrationStampLead).Milliseconds()
 	claim.ClaimedAt, claim.RenewedAt = aged, aged
 	if d.registry.ClaimRenewedWithin(claim, age) {
 		t.Fatalf("%s's claim, aged to %d, still reads renewed within %s on its registry's clock: it was stamped ahead of that clock", role, aged, age)
@@ -3144,7 +3146,7 @@ func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) 
 		publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello"}`)))
 		return recorder
 	}
-	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy", bus.ExceptionTopicPrefix + "notifications.github.acme.widgets.pr.1"} {
+	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy"} {
 		t.Run(topic, func(t *testing.T) {
 			probe, err := client.Conn.SubscribeSync(topic)
 			if err != nil {
@@ -3396,6 +3398,16 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 	}
 	if repeated := send(t, transportSend); !repeated.Duplicate {
 		t.Fatalf("the transport's re-send under its minted key must answer duplicate: %+v", repeated)
+	}
+
+	const taskNotice = `{"target_session":"ses_target","source":"agent","source_session":"legion-daemon:TEST","message":"Approved design changed.","idempotency_key":"design-news:00000000-0000-0000-0000-000000000001:spec@5","handoff":false}`
+	legacy := send(t, taskNotice)
+	if legacy.Duplicate {
+		t.Fatal("the legacy daemon's first task notice must store an envelope")
+	}
+	replayed := dispatchSends(t, taskNotice)
+	if !replayed.Duplicate || replayed.EventID != legacy.EventID || replayed.Recipient != "ses_target" {
+		t.Fatalf("the relay's plain-agent replay got %+v, want the legacy envelope %s for ses_target", replayed, legacy.EventID)
 	}
 }
 func TestMessageHandlersRejectPresentEmptyOptionalFields(t *testing.T) {

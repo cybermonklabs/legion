@@ -438,8 +438,9 @@ readonly defs='
 me="$(jq -cn --arg s "$session" '[{kind: "session", id: $s}]')"
 
 parent_of() {
-  jq -cn --arg kind "$1" --arg id "$2" --arg ref "${3-}" \
-    '{kind: $kind, id: $id} + (if $ref == "" then {} else {ref: $ref} end)'
+  jq -cn --arg kind "$1" --arg id "$2" --arg ref "$3" --arg document "${4-}" \
+    '{kind: $kind, id: $id, ref: $ref,
+      question_document: (if $document == "" then null else $document end)}'
 }
 
 wanted() {
@@ -540,21 +541,21 @@ node_facts "the picture" "$image_ref" "$(wanted "$me" "$me" "$of_child" null)"
 node_facts "the ask" "$ask_ref" "$(wanted "$me" "$me" "$of_child" null)"
 changed_later "the ask's last change, its rewording,"
 node_facts "the anchored comment" "$head_ref" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$child_spec_id" "$child_spec")" "$anchored_version")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$child_spec_id" "$child_spec" "$child_spec_id")" "$anchored_version")"
 node_facts "the reply" "$reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of comment "$head" "$head_ref")" null)"
+  "$(wanted "$me" "$me" "$(parent_of comment "$head" "$head_ref" "$child_spec_id")" null)"
 node_facts "the message" "$message_ref" "$(wanted "$me" "$me" "$of_child" null)"
 node_facts "the reply message" "$reply_message_ref" \
-  "$(wanted "$me" "$me" "$(parent_of message "$message" "$message_ref")" null)"
+  "$(wanted "$me" "$me" "$(parent_of message "$message" "$message_ref" "$child_spec_id")" null)"
 
 node_facts "paragraph P of changes.md" "$(block_ref "$changes" "$p")" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes")" "$p_version")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes" "$changes_id")" "$p_version")"
 node_facts "paragraph R of changes.md" "$(block_ref "$changes" "$r")" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes")" "$first")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes" "$changes_id")" "$first")"
 expect R12 "paragraph R, never edited, was last changed when it was made" true \
   '.node.made_at == .node.changed_at'
 node_facts "the removed pin $pin" "$pin" \
-  "$(wanted "$me" "$me" "$(parent_of artifact "$spec_id" "$spec")" "$((removed_in - 1))")"
+  "$(wanted "$me" "$me" "$(parent_of artifact "$spec_id" "$spec" "$spec_id")" "$((removed_in - 1))")"
 
 node_of R12 "$head_ref"
 get "/api/v1/references?from=$(q "$reply_ref")"
@@ -677,7 +678,7 @@ case "$component_source" in
       "this server has no architecture source: COMPONENT_SOURCE=existing needs one"
     pick=""
     for component_project in "${source_projects[@]}"; do
-      get "/api/v1/projects/$component_project/architecture"
+      get "/api/v2/projects/$component_project/architecture"
       want_status 200 R12 "read $component_project's architecture"
       pick="$(jq -r '[.components[].id] as $ids
         | first(.components[] | select(.parent != null and (.parent | IN($ids[])))
@@ -832,15 +833,15 @@ expect "A10 comment" "?to=<spec> lists block b2 of the comment, part of the comm
   '[.edges[] | select(.node.parent.id == $c) | [.kind, .node.kind, .node.id, .node.block_id]]'
 
 node_facts "block b2 of comment X" "$cx_b2" \
-  "$(wanted "$me" "$me" "$(parent_of comment "$cx" "$cx_ref")" 1)" A11
+  "$(wanted "$me" "$me" "$(parent_of comment "$cx" "$cx_ref" "$spec_id")" 1)" A11
 expect A11 "block b2 of comment X, never edited, was last changed when it was made" true \
   '.node.made_at == .node.changed_at'
 node_facts "block b1 of message M" "$mx_ref#b-b1" \
-  "$(wanted "$me" "$me" "$(parent_of message "$mx" "$mx_ref")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of message "$mx" "$mx_ref" "$spec_id")" null)" A11
 node_facts "the reply naming b2 of X" "$block_reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of block "comment/$cx#b2" "$cx_b2")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of block "comment/$cx#b2" "$cx_b2" "$spec_id")" null)" A11
 node_facts "the message reply naming b2 of M" "$message_block_reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of block "message/$mx#b2" "$mx_b2")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of block "message/$mx#b2" "$mx_b2" "$spec_id")" null)" A11
 
 node_of A11 "$cx_b2"
 get "/api/v1/references?from=$(q "$block_reply_ref")&kind=replies_to"
@@ -1166,7 +1167,7 @@ grep -qxF "Question $question_part of ask $parts_ask (changed in revision 1):" "
   fail A6 "dispatch read --ref <question> names it as the ask's question" "$(<"$work/out")"
 pass A6 "dispatch read --ref <question> names it as the ask's question"
 
-of_parts_ask="$(parent_of ask "$parts_ask" "$parts_ref")"
+of_parts_ask="$(parent_of ask "$parts_ask" "$parts_ref" "$child_spec_id")"
 asked_facts="$(wanted "$me" "$me" "$of_parts_ask" 1)"
 node_facts "the first option" "$monday_ref" "$asked_facts" A11
 node_facts "the question" "$question_ref" "$asked_facts" A11
@@ -1246,7 +1247,7 @@ else
   node_facts "the answer part" "$(block_ref "$r7_ref" "$answer_part")" \
     "$(wanted "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
       "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
-      "$(parent_of ask "$r7_ask" "$r7_ref")" "$parts_revision")" A11
+      "$(parent_of ask "$r7_ask" "$r7_ref" "$child_spec_id")" "$parts_revision")" A11
   get "/api/v1/references?from=$(q "$r7_ref")&kind=mentions"
   want_status 200 "R7 ask" "?from=<answered ask>&kind=mentions answers"
   expect "R7 ask" "the three links start at the question, the option and the answer" \
@@ -1382,14 +1383,14 @@ wait_until() {
 }
 
 a9_coverage_filled() {
-  get "/api/v1/search/coverage"
+  get "/api/v2/search-coverage"
   [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
 }
 wait_until A9 "the server's coverage counts are filled" 120 a9_coverage_filled
 want_status 200 A9 "read meaning search's coverage"
 a9_identity="$(jq -r '.identity // ""' "$work/body")"
 if [[ -z "$a9_identity" ]]; then
-  printf 'SKIP: A9 this server has no embedder (GET /api/v1/search/coverage answers identity null), so no window is embedded and neither the passage at the end of a long block nor an ask option can be found by meaning; run against a server with an embedder configured, or the local harness, which sets DISPATCH_DEV_EMBEDDER=1\n'
+  printf 'SKIP: A9 this server has no embedder (GET /api/v2/search-coverage answers identity null), so no window is embedded and neither the passage at the end of a long block nor an ask option can be found by meaning; run against a server with an embedder configured, or the local harness, which sets DISPATCH_DEV_EMBEDDER=1\n'
 else
   a9_filler="The quarry crew logs its shift here: winch cables inspected, ladder bolts torqued, \
 drainage sumps pumped, floodlight housings cleaned, radio batteries swapped, haul road graded, \
@@ -1420,17 +1421,17 @@ pelicans hum beneath a frosted chapel."
 
   a9_query="vermilion kestrel lanterns winching gantry marmalade pelicans hum frosted chapel"
   a9_passage_found() {
-    get "/api/v1/search?q=$(q "$a9_query")&project=$(q "$project")"
+    get "/api/v2/search-results?q=$(q "$a9_query")&project=$(q "$project")"
     [[ "$status" == 200 ]] || return 1
     [[ "$(jq -r --arg d "$a9_doc_id" --arg b "$a9_block_id" \
-      '[.results[] | select(.kind == "document" and .id == $d and .block_id == $b)] | length' \
+      '[.items[] | select(.kind == "document" and .id == $d and .block_id == $b)] | length' \
       "$work/body")" != 0 ]]
   }
   wait_until A9 "a search by meaning finds the passage at the end of the long block" \
     180 a9_passage_found
   expect A9 "the hit names that block, which only the meaning list sets" \
     "$(jq -cn --arg b "$a9_block_id" '[$b]')" \
-    --arg d "$a9_doc_id" '[.results[] | select(.kind == "document" and .id == $d) | .block_id]'
+    --arg d "$a9_doc_id" '[.items[] | select(.kind == "document" and .id == $d) | .block_id]'
 
   a9_option="Hoist the beacon over the winching gantry at dawn"
   run A9 "an ask whose option is one line" ask --issue "$child" \
@@ -1443,10 +1444,10 @@ pelicans hum beneath a frosted chapel."
   ask_parts A9 "read the parts of the ask the search reads" "$a9_ask"
   a9_option_part="${option_parts[0]}"
   a9_option_found() {
-    get "/api/v1/search?q=$(q "$a9_option")&project=$(q "$project")"
+    get "/api/v2/search-results?q=$(q "$a9_option")&project=$(q "$project")"
     [[ "$status" == 200 ]] || return 1
     [[ "$(jq -r --arg a "$a9_ask" --arg b "$a9_option_part" \
-      '[.results[] | select(.kind == "ask" and .id == $a and .block_id == $b)] | length' \
+      '[.items[] | select(.kind == "ask" and .id == $a and .block_id == $b)] | length' \
       "$work/body")" != 0 ]]
   }
   wait_until A9 "a search for the option's text names that option ($a9_option_part)" \

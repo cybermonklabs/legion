@@ -249,7 +249,7 @@ func TestClaudeModelKeyCommandKeepsHostTrustWithoutSystemCAPaths(t *testing.T) {
 			}
 
 			missing := []string{filepath.Join(r.root, "no-system-ca")}
-			settings, env, err := prepareModelRoute(testwait.Context(t), env, missing, missing)
+			settings, env, err := prepareModelRoute(testwait.Context(t), env, settingsFileIn(r.root), checkModelKeyCommand, missing, missing)
 			if err != nil {
 				t.Fatal(err)
 			}

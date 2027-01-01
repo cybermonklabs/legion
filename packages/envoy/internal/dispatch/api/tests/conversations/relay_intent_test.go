@@ -24,7 +24,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 	cancelledOnceAnswered := func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		return relay(ctx, intent, model.NewSendTurn(nil), model.Fence{OnAnswered: cancel})
+		return relay(ctx, intent, model.NewSendTurn(nil), model.Fence{FenceHooks: model.FenceHooks{OnAnswered: cancel}})
 	}
 	cancelled := func(_ model.IntentOutcome, err error) bool { return errors.Is(err, context.Canceled) }
 	retried := func(outcome model.IntentOutcome, err error) bool { return err == nil && outcome.Retry }

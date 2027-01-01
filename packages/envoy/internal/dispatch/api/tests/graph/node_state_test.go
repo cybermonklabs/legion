@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -98,7 +99,7 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 
 	before := apitest.StateTupleCount(t, rig.Database)
 	apitest.RequireRefusedNaming(t, "a word that is no value", apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, "propsed", "alice"),
-		http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE", append([]string{graphstore.AttributeState, "propsed"}, graphstore.NodeStates()...)...)
+		http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE", append([]string{graphstore.AttributeState, "propsed"}, graphstoretest.NodeStates()...)...)
 	misspelled := apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where to_id = 'propsed'`)
 	if after := apitest.StateTupleCount(t, rig.Database); misspelled != 0 || after != before {
 		t.Fatalf("the refused write stored %d tuples at propsed and moved the state tuples from %d to %d", misspelled, before, after)

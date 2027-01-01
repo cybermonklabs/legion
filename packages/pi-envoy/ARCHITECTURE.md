@@ -30,9 +30,17 @@ claude-envoy is the same design for Claude Code.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
-  A change of the followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
-  A second change of the same kind to the same topic first waits for the one before it, and neither that limit nor a Stop ends this wait.
+  A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
+  Oh My Pi writes only into the session that it has open, so a change that waits for an earlier save is handed over before a switch, before a branch and at the end of the process (`leave` of the delivery ledger), and each of the three waits at most `SHUTDOWN_SETTLE_MS` for it.
+  Where the records of the session never opened, nothing is saved, and the answer says the same.
+  A person's unsubscribe counts only once it is saved.
+  A change of a topic first waits for the change of it that is ahead in the same queue, so its answer can take longer than that limit.
+  A Stop ends this wait too: the tool then answers that it changed nothing.
+  The session's follows have one queue; its unfollows, a person's unsubscribe and each change of a task subagent share the other.
+  A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
+  A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
+  What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the session's store holds the message's line and its append-only host record (`envoy-host-record`).
@@ -87,7 +95,7 @@ claude-envoy is the same design for Claude Code.
   A fork inherits the newest follows and unfollows in the copied journal, whether a replay-state entry or host records hold them.
   It inherits no relay position, handled-message records or native consumer identity from the original session.
   A later release's entries that name the fork still belong to it; the copied prefix does not erase them.
-  An older plugin's note of an attempt names no session, so it counts as the parent's where a later entry of the older plugin names another session, and otherwise as the fork's own.
+  An older plugin's note of an attempt names no session, so it counts as the parent's where it is older than the fork or a later entry of the older plugin names another session, and otherwise as the fork's own.
   A card in the copied conversation counts as shown in the fork, whichever session wrote it.
   A returned command whose refusal is already in flight shares that answer without waiting for its old acceptance continuation, so later messages can reach the resumed session while the refusal and earlier save are held.
 
@@ -96,7 +104,9 @@ claude-envoy is the same design for Claude Code.
   A Stop during a read of an earlier process's attempt treats its outcome as unknown until Dispatch says what was accepted.
   That uncertainty affects the Stop only, so a never-accepted attempt can still be taken anew.
   A Stop that cancels the read releases the delivery lane while its reply waits, so later mail can show.
-  Once Oh My Pi queues an untagged card, the plugin cannot take that copy back, so a Stop leaves it out instead of calling it withdrawn.
+  Once Oh My Pi queues an untagged card, the plugin cannot take that copy back, so the agent still reads it after a Stop.
+  A Stop tells the person of each message that waits as such a card that the outcome is not known (`cardsStopped` in `src/unwritten-frames.ts`), once for each card, and its record then says `stop-not-known`.
+  It leaves out a card that the conversation already holds.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
 
@@ -107,7 +117,10 @@ claude-envoy is the same design for Claude Code.
   The held-input path uses the same save-before-answer order.
   A Stop answer remains pending until its completion record saves; a failed completion save retries through the same Stop notice path instead of losing the frame.
   Every copy of an attempt that a Stop took back shares one report to Dispatch (`#reportStop` in `src/unwritten-frames.ts`): a refused report is sent again once for all of them, and one that Dispatch took is not sent again, also where the save after it failed.
+  The report's key comes from the attempt and its text (`stopNoticePoster` in `extensions/envoy.ts`), so Dispatch stores it once where its answer was lost or another process sends it again.
+  After a refusal the next try has a new key, since Dispatch keeps a refusal under the key that it refused.
   The answer waits at most `STOP_SAVE_WAIT_MS` for those records and for the report to Dispatch, both together, and the person of each message that it leaves out is told that the outcome is not known, which the record then says too (`stop-not-known`).
+  Where Dispatch gives no answer to that question, or refuses the session's sign-in, the message goes back, and the log gets one line for each session and cause (`returnsLog` in pi-shared's `src/stop-told.ts`).
   Where Dispatch refuses to say what a Stop told the person, nobody knows it, so the message neither runs nor shows and counts as a failed delivery, and after the last try the agent gets the notice of a message that was not shown.
   On a host without `withdrawQueued` a Stop takes no message back: it aborts the turn, and keeps a shell command from its start while that start is still being saved.
   Oh My Pi's queue knows a message and not its attempts, so an attempt that a Stop withdrew leaves the turns that are found by message, and waits on its own until its person is told.
@@ -192,8 +205,9 @@ claude-envoy is the same design for Claude Code.
 - While the parent's registration holds a private address, an agent's message for it ends in the subagent's conversation or in its parent's, never in a silent `done` (`src/ended-subagent-mail.ts`).
   Only a subagent that cannot be woken, or that ended, loses its address: one that is attached and slow to answer keeps it, because the model of a worker thread answers later than the parent waits for the worker's reply, so the end of that wait is neither a stop nor a failure.
   The error of that wait carries the worker's later reply, because a stop that the worker reports then counts too.
-  A later answer counts only once the parent has saved it.
-  Until then the message is still at the worker, and the end of the subagent waits for that save, so the parent is not told of a message that was answered.
+  From the moment such a later answer comes, no stop counts for that message, although the message counts as handled only once the parent has saved it.
+  Until then the message is still at the worker, also where the subagent comes back before that save, and the end of the subagent waits for the save, so nobody gets a message again that was answered.
+  A refusal names its reason in the field `childRefusal`, since a subagent that Oh My Pi wakes in another folder loads the plugin again and has other error classes than its parent.
   A link that closes while a message is still unanswered at the worker is such a stop too, because the parent cannot tell whether the child had shown it.
   A subagent that stopped twice without an answer to one message keeps its address too, and only that message goes to the parent.
   A subagent that is attached again takes its address back at once, with the mail its parent has not been told; only a card already handed to the parent stays the parent's.

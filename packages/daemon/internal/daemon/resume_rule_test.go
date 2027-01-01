@@ -156,8 +156,8 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 		clock = clock.Add(2 * time.Minute)
 	}
 	limit := sup.deps.Limits.LaunchFailures
-	if got := machine.Claim().State; got != supervise.StateFailed || len(resumesOf(rt, tester)) != limit || outboxRows(t, pool) != 0 {
-		t.Fatalf("after six ticks the tester is %s after %d launches with %d rows left; want failed after its budget of %d launches and the row finished",
+	if got := machine.Claim().State; got != supervise.StateExhausted || len(resumesOf(rt, tester)) != limit || outboxRows(t, pool) != 0 {
+		t.Fatalf("after six ticks the tester is %s after %d launches with %d rows left; want exhausted after its budget of %d launches and the row finished",
 			got, len(resumesOf(rt, tester)), outboxRows(t, pool), limit)
 	}
 }

@@ -20,7 +20,7 @@ func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 		h.store.put(key, Record{Key: key, Current: "session~A", Start: 7})
 		stopping := h.names("p1")
 		stopped := errors.New("the process stopped after the reservation")
-		stopping.cfg.Reserved = func(context.Context, string, Op) error { return stopped }
+		stopping.cfg.Server = infoFails{h.server, stopped}
 		sel, err := stopping.Resolve(ctx, key)
 		if err != nil {
 			t.Fatal(err)

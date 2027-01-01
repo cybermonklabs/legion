@@ -110,6 +110,9 @@ A named step is one argument, which Linux caps at 128 KiB, so a longer explicit 
 To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api/tests/issues:*'`.
 This form names one package, not a package pattern.
 The Job reads the inventory of tests, fuzz seeds and examples that `go test -list` reports on the tested checkout.
+During listing, the Job asks `testwait.SkipChildTests` to name the child tests whose parent-process markers are unset.
+It removes those exact names from the whole-package inventory.
+Every other listed test still needs a result.
 It does not run benchmarks.
 It uses the default Go build or the race build with `--race`, and for a package of `packages/envoy` outside its `infra` also `-tags testhooks`, the tag every test there builds with; tests that need another build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.

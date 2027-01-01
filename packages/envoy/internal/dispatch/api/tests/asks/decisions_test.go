@@ -496,7 +496,7 @@ func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 	if fmt.Sprint(questions) != "[Which store? Which name?]" {
 		t.Fatalf("open_questions = %v, want the spec's two asks oldest first", questions)
 	}
-	apitest.RequireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions",
+	apitest.RequireDisplayTree(t, handler, "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions",
 		"open_questions.0.question", "open_questions.0.question_tree")
 
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set block_id = 'decide_gone' where issue_key = $1 and block_id = 'decide_second'`, issue.Key); err != nil || tag.RowsAffected() != 1 {

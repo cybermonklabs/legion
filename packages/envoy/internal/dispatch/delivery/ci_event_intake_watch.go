@@ -55,11 +55,7 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 }
 
 func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
-	defer func() {
-		if hook := c.tuning.watched.Load(); hook != nil {
-			(*hook)()
-		}
-	}()
+	defer c.tuning.runAfterWatch()
 	return c.recordPosition(ctx, func(ctx context.Context, stored ciPosition) (reading ciStreamReading, consumer bus.CIConsumerState, err error) {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 		defer cancel()

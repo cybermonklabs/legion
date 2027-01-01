@@ -3150,16 +3150,18 @@ func TestTheLossLatchEndsEachOldRelayOnceBeforeOneLoopDrain(t *testing.T) {
 	})
 }
 
-// A session on an edge listener answers its frames through the relay socket a replica serves:
-// each receipt its client publishes over the socket counts once, at the owning relay, and not once
-// for each hop; a frame the socket withholds is answered by the socket itself with the marked
-// answer, which grows refused, by the socket's verdict, and no received, done or nak; the socket's
-// own counter counts the frame as it always has. The relay judges frames by the registration's
-// token, of INFRA and PRIV, and the socket by its own token, of PRIV alone, so an INFRA frame passes
-// the relay and the socket withholds it.
+// A session on an edge listener answers its frames through the relay socket a replica serves: each
+// receipt its client publishes over the socket counts once, at the owning relay, and not once for
+// each hop. The relay judges frames by the registration's token, of INFRA and PRIV, and the first
+// socket by its own token, of PRIV alone, so an INFRA frame passes the relay and not the socket. The
+// socket gives it back, since the stored entry still names INFRA, and closes for a token that says
+// so too. That answer is the socket's own: it grows no refused, received, done or nak, and the
+// socket's counter counts no withheld frame. The session's next socket, of both projects, gets the
+// frame. TestAWithheldRoleMessageCountsItsRefusalAndSendsNoReceipt has the marked answer of a socket
+// that ends a frame.
 func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	t.Parallel()
-	binary := heldRequestWaitListenerBinary(t)
+	binary := relayFixtureListenerBinary(t)
 	uri := testnats.URL(t)
 	shared := startListenerProcess(t, binary, uri, "outcome-socket-shared")
 	shared.waitHealthy(t)
@@ -3184,15 +3186,20 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	broker.Says(socketToken, priv)
 
 	origin := "http://127.0.0.1:" + strconv.Itoa(edge.port)
-	signed := caller.Signed(t, http.MethodGet, origin+relaySocketPath(sessionID), socketToken)
-	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
-	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 5 * time.Second}
-	conn, response, err := dialer.Dial("ws://127.0.0.1:"+strconv.Itoa(edge.port)+relaySocketPath(sessionID), header)
-	if err != nil {
-		t.Fatalf("open the relay socket of %s: %v (%s)", sessionID, err, describeUpgrade(response))
+	open := func(token string) *relaySocketClient {
+		t.Helper()
+		signed := caller.Signed(t, http.MethodGet, origin+relaySocketPath(sessionID), token)
+		header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
+		dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
+		conn, response, err := dialer.DialContext(testwait.Context(t), "ws://127.0.0.1:"+strconv.Itoa(edge.port)+relaySocketPath(sessionID), header)
+		if err != nil {
+			t.Fatalf("open the relay socket of %s: %v (%s)", sessionID, err, describeUpgrade(response))
+		}
+		client := startRelaySocketClient(t, conn)
+		client.subscribeOwn(sessionID)
+		return client
 	}
-	client := startRelaySocketClient(t, conn)
-	client.subscribeOwn(sessionID)
+	client := open(socketToken)
 	if status, body := edgeProcessCall(t, caller, edge, registration, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")); status != http.StatusOK {
 		t.Fatalf("the session's registration: status %d %s", status, body)
 	}
@@ -3235,12 +3242,21 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	if _, err := publisher.JS().Publish(own, ownerRouteFrame(t, "INFRA", sessionID)); err != nil {
 		t.Fatalf("store INFRA's frame: %v", err)
 	}
-	await(outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1, `envoy_edge_github_withheld_total{reason="project_not_held"}`: 1})
+	if code, text := client.closeCode(20 * time.Second); code != relaySocketCloseExpired || text != relaySocketReasonExpired {
+		t.Fatalf("the socket of PRIV alone closed with %d %q, want %d %q", code, text, relaySocketCloseExpired, relaySocketReasonExpired)
+	}
+	client = open(registration)
+	again := client.next(testwait.UntilGiveUp(t))
+	if again.Op != "msg" || again.Reply == frame.Reply {
+		t.Fatalf("the session's next socket sent %s, want INFRA's frame", again.raw)
+	}
+	client.pub(again.Reply, bus.RelayReplyReceived)
+	client.pub(again.Reply, bus.RelayReplyDone)
+	await(outcomeCounts{outcomeSeries(outcomeReceived): 2, outcomeSeries(outcomeDone): 2})
 	await(outcomeCounts{
-		outcomeSeries(outcomeSent): 2, outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1, outcomeSeries(outcomeNak): 0,
+		outcomeSeries(outcomeNak): 0, outcomeSeries(outcomeRefused): 0, `envoy_edge_github_withheld_total{reason="project_not_held"}`: 0,
 		handoverReceiptsMetric: 0, openReceiptsMetric: 0,
 	})
-	client.none(time.Second, "the frame the socket withheld")
 }
 
 // Each outcome of deliveryOutcomeValues is counted by a method of deliveryOutcomes that writes the

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1896,5 +1897,109 @@ func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
 	second.Pass(t.Context())
 	if got := refusedMints(); got != 1 {
 		t.Fatalf("a fresh replica one second after a refused patch-renewal mint made %d refused Checks write mints, want 1 until the mint retry time", got)
+	}
+}
+
+// A pass reads its check tokens before it judges, and one repository's judgement can outlast the
+// rest of another's token. Here o/r's token enters its last minute while o/s loads, so the pass
+// mints a fresh one and creates o/r's check with it. The fake GitHub dates token expiry on the wall
+// clock, an hour after the mint.
+func TestTheFirstCreateOfAPassUsesATokenThatStillHolds(t *testing.T) {
+	requireDatabaseInCI(t)
+	x := newTwoRepositories(t)
+	h := x.h
+	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+	h.Evaluator.Clock = h.Clock
+	recorder := &requestRecorder{}
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
+	creates := func() []string {
+		var tokens []string
+		for _, r := range recorder.requests() {
+			if r.method == http.MethodPost && r.path == "/repos/"+mergewindowtest.Repo+"/check-runs" {
+				tokens = append(tokens, r.token)
+			}
+		}
+		return tokens
+	}
+	h.Pass()
+	old := creates()
+	if len(old) == 0 {
+		t.Fatal("the first pass created no check in o/r")
+	}
+	head := h.Commit(h.Origin.SHA("main"), "ACME-1 again", map[string]string{"ACME-1.txt": "again\n"})
+	h.Push(1, head)
+	h.Approve(1, head)
+	h.Settle(1, head)
+	x.loading = func(repo string) {
+		if repo == "o/s" {
+			h.Clock.Set(time.Now().UTC().Add(59*time.Minute + 30*time.Second))
+			x.loading = nil
+		}
+	}
+	h.Pass()
+	got := creates()[len(old):]
+	if len(got) == 0 {
+		t.Fatal("the second pass created no check at #1's new head")
+	}
+	if slices.Contains(got, old[0]) {
+		t.Fatalf("the second pass created %d checks in o/r with the token of the first pass, which ends within the minute", len(got))
+	}
+}
+
+type afterFirst struct {
+	next  http.RoundTripper
+	match func(*http.Request) bool
+	then  func()
+	once  sync.Once
+}
+
+func (a *afterFirst) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := a.next.RoundTrip(request)
+	if a.match(request) {
+		a.once.Do(a.then)
+	}
+	return response, err
+}
+
+// The writes of one pass can outlast a token too. Here o/r's token enters its last minute right
+// after the pass has updated the first of o/r's two checks, so the second carries a fresh one.
+func TestEveryUpdateOfAPassUsesATokenThatStillHolds(t *testing.T) {
+	requireDatabaseInCI(t)
+	x := newTwoRepositories(t)
+	h := x.h
+	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+	h.Evaluator.Clock = h.Clock
+	isUpdate := func(method, path string) bool {
+		return method == http.MethodPatch && strings.HasPrefix(path, "/repos/"+mergewindowtest.Repo+"/check-runs/")
+	}
+	recorder := &requestRecorder{}
+	var minted time.Time
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: &afterFirst{
+		next:  recorder,
+		match: func(r *http.Request) bool { return isUpdate(r.Method, githubtest.Path(r.URL.EscapedPath())) },
+		then:  func() { h.Clock.Set(minted.Add(59*time.Minute + time.Second)) },
+	}}))
+	before := time.Now().UTC()
+	h.Pass()
+	minted = time.Now().UTC()
+	x.grow(mergewindowtest.Repo)
+	x.loading = func(repo string) {
+		if repo == "o/s" {
+			h.Clock.Set(before.Add(58*time.Minute + 55*time.Second))
+			x.loading = nil
+		}
+	}
+	h.Pass()
+	var tokens []string
+	for _, r := range recorder.requests() {
+		if isUpdate(r.method, r.path) {
+			tokens = append(tokens, r.token)
+		}
+	}
+	if len(tokens) != 2 {
+		t.Fatalf("the second pass updated %d checks in o/r, want 2", len(tokens))
+	}
+	if tokens[1] == tokens[0] {
+		t.Fatal("the second update carried the token of the first, which ends within the minute")
 	}
 }

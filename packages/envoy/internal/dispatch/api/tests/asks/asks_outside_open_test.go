@@ -172,10 +172,12 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 	for _, project := range apitest.OutsideRead[page](t, rig.handler, "/api/v2/projects").Items {
 		totals["project "+project.Key] = project.OpenAsks
 	}
-	for _, held := range apitest.OutsideRead[[]struct {
-		SessionID string `json:"session_id"`
-		OpenAsks  int    `json:"open_asks"`
-	}](t, rig.handler, "/api/v1/agents") {
+	for _, held := range apitest.OutsideRead[struct {
+		Items []struct {
+			SessionID string `json:"session_id"`
+			OpenAsks  int    `json:"open_asks"`
+		} `json:"items"`
+	}](t, rig.handler, "/api/v2/agents").Items {
 		totals["session "+held.SessionID] = held.OpenAsks
 	}
 	if want := map[string]int{"project ODDS": 4, "session " + apitest.OutsideOddsSession: 4}; apitest.AsJSON(t, totals) != apitest.AsJSON(t, want) {

@@ -142,22 +142,20 @@ test("every declared operation is present in the server catalogue", () => {
 });
 
 test("new-issue write schema requires non-null label and session strings", () => {
-  for (const file of ["dispatch-openapi.json", "dispatch-openapi-v2.json"]) {
-    const doc = readOpenAPI(file) as {
-      components: {
-        schemas: Record<
-          string,
-          { properties: Record<string, { type?: unknown }>; required?: string[] }
-        >;
-      };
+  const doc = readOpenAPI("dispatch-openapi-v2.json") as {
+    components: {
+      schemas: Record<
+        string,
+        { properties: Record<string, { type?: unknown }>; required?: string[] }
+      >;
     };
-    const schema = doc.components.schemas["PutNewIssueSettingsInput"];
-    expect(schema).toBeDefined();
-    expect(schema?.required).toContain("label");
-    expect(schema?.required).toContain("session");
-    expect(schema?.properties["label"]?.type).toBe("string");
-    expect(schema?.properties["session"]?.type).toBe("string");
-  }
+  };
+  const schema = doc.components.schemas["PutNewIssueSettingsInput"];
+  expect(schema).toBeDefined();
+  expect(schema?.required).toContain("label");
+  expect(schema?.required).toContain("session");
+  expect(schema?.properties["label"]?.type).toBe("string");
+  expect(schema?.properties["session"]?.type).toBe("string");
 });
 
 type SchemaRef = { $ref?: string; anyOf?: SchemaRef[]; properties?: Record<string, unknown> };
@@ -240,9 +238,9 @@ function settingsWritesWithoutScope(paths: OpenApiPaths): string[] {
     if (entry.shape === "readonly") continue;
     for (const method of dispatchSettingWriteMethods(entry)) {
       const operation = scopedOperation(paths, `${method} ${entry.write}`);
-      if ("projectField" in entry) {
-        if (!memberNeedsSettings(operation, entry.projectField))
-          missing.push(`${method} ${entry.write} ${entry.projectField}`);
+      if ("list" in entry && entry.list === "projects") {
+        if (!memberNeedsSettings(operation, entry.field))
+          missing.push(`${method} ${entry.write} ${entry.field}`);
       } else if (!routeNeedsSettings(operation)) missing.push(`${method} ${entry.write}`);
     }
   }
@@ -317,29 +315,10 @@ test("every write of a declared setting needs the settings scope, and gated step
   ]);
 });
 
-test("the new-issue write route declares INVALID_BODY in v1 and v2", () => {
-  for (const [version, file] of [
-    ["v1", "dispatch-openapi.json"],
-    ["v2", "dispatch-openapi-v2.json"],
-  ] as const) {
-    const doc = readOpenAPI(file) as {
-      paths: Record<
-        string,
-        {
-          put?: {
-            description?: string;
-            responses?: Record<string, unknown>;
-            "x-refusal-codes"?: Record<string, number>;
-          };
-        }
-      >;
-    };
-    const put = doc.paths[`/api/${version}/settings/new-issue`]?.put;
-    if (version === "v1") {
-      expect(put?.description).toContain("400 INVALID_BODY");
-      expect(put?.responses?.["400"]).toBeDefined();
-    } else {
-      expect(put?.["x-refusal-codes"]?.["INVALID_BODY"]).toBe(400);
-    }
-  }
+test("the new-issue write route declares INVALID_BODY", () => {
+  const doc = readOpenAPI("dispatch-openapi-v2.json") as {
+    paths: Record<string, { put?: { "x-refusal-codes"?: Record<string, number> } }>;
+  };
+  const put = doc.paths["/api/v2/settings/new-issue"]?.put;
+  expect(put?.["x-refusal-codes"]?.["INVALID_BODY"]).toBe(400);
 });

@@ -190,18 +190,16 @@ func TestTheCloseOfABlockerLegionKeepsNoRecordOfAdmitsTheRoot(t *testing.T) {
 func TestEveryFactOfAnIssueLegionKeepsNoRecordOfIsALook(t *testing.T) {
 	t.Parallel()
 	const root, blocker, observed = "LEGION-ROOT", "LEGION-BLOCKER", "LEGION-OUTSIDE"
-	todoNotice := []effect{{kind: record.OutboxKindControllerNotice, issue: observed, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
 	for _, tc := range []struct {
-		name    string
-		cap     int
-		hold    bool
-		fact    intake.DispatchIssue
-		notices []effect
+		name string
+		cap  int
+		hold bool
+		fact intake.DispatchIssue
 	}{
 		{name: "a move out of todo", cap: 1, fact: intake.DispatchIssue{Key: observed, ResolvedRepo: "acme/widgets",
 			Seq: 2, Type: "issue.updated", Status: "backlog", Title: observed, Rank: "M"}},
 		{name: "a todo nobody handed to Legion, its slot taken", cap: 1, fact: unlabelledTodo(observed)},
-		{name: "a todo nobody handed to Legion, a slot still free", cap: 2, fact: unlabelledTodo(observed), notices: todoNotice},
+		{name: "a todo nobody handed to Legion, a slot still free", cap: 2, fact: unlabelledTodo(observed)},
 		{name: "a stale replay of a held key", cap: 1, hold: true, fact: intake.DispatchIssue{Key: observed, ResolvedRepo: "acme/widgets",
 			Seq: 3, Type: "issue.updated", Status: "todo", Title: observed, Rank: "M", HandedOver: handed}},
 	} {
@@ -228,7 +226,7 @@ func TestEveryFactOfAnIssueLegionKeepsNoRecordOfIsALook(t *testing.T) {
 			if got := maybeIssue(t, pool, observed); got != nil {
 				t.Fatalf("%s was recorded = %#v, want no record of it", observed, got)
 			}
-			assertControllerNotices(t, pool, tc.notices)
+			assertControllerNotices(t, pool, nil)
 		})
 	}
 }
@@ -285,8 +283,7 @@ func TestASlotIsFreeWhenEveryRootInTheQueueIsBlocked(t *testing.T) {
 		Title: "active", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-ACTIVE"})
 
 	assertSlots(t, pool, nil)
-	assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: "LEGION-ACTIVE",
-		payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
+	assertControllerNotices(t, pool, nil)
 }
 
 func TestATreeAlreadyRunningIsUntouchedWhenABlockerIsAddedToItsIssue(t *testing.T) {

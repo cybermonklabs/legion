@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -21,9 +22,6 @@ import (
 
 const (
 	publisherHold = "dispatch-outbox"
-	// eventsChannel is the channel migration 0107's trigger notifies once per statement that
-	// inserts events, whichever process committed it.
-	eventsChannel = "dispatch_events"
 	// intentsChannel is the channel delivery_intents' insert trigger notifies once per statement
 	// that inserts delivery intents, waking the holder for intents committed with no new event
 	// (a Retry, an adoption).
@@ -148,6 +146,7 @@ type Outbox struct {
 	// cleared once a probe of its connection is answered (answering). Only Run's goroutine reads
 	// and writes it.
 	probeBeforeHold bool
+	unended         duty.ReplacedHold
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
@@ -158,9 +157,10 @@ type Outbox struct {
 	keptDeliveriesPrunedAt time.Time
 }
 
-// New returns an outbox for deps, with an instance id of its own. Run starts it. It runs the
-// timers that Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each
-// read through deps.KeptLanes at probeTimeout (boundedKeptLanes).
+// New returns an outbox for deps, whose instance id is deps.Instance, or one of its own where that
+// is zero. Run starts it. It runs the timers that Deps.Clock names on deps.Clock (the real clock
+// when that is nil), and it bounds each read through deps.KeptLanes at probeTimeout
+// (boundedKeptLanes).
 func New(deps Deps) *Outbox {
 	host, err := os.Hostname()
 	if err != nil {
@@ -175,7 +175,7 @@ func New(deps Deps) *Outbox {
 	deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
 	o := &Outbox{
 		deps:        deps,
-		instance:    uuid.New(),
+		instance:    cmp.Or(deps.Instance, uuid.New()),
 		token:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 		wake:        make(chan struct{}, 1),
 		rankWake:    make(chan struct{}, 1),
@@ -245,7 +245,8 @@ func (o *Outbox) OneAtATime() bool {
 // again holdRetry later. The events the holder writes and publishes never wake a standby, so a
 // standby sends no statement per event. A holder scans on each of its own wakes (wake) until the
 // hold is lost, NATS is lost (natsLost) or ctx ends: every insert of events (a LISTEN on
-// eventsChannel, whose every new connection signals too, to catch up what it missed), this
+// events.EventsChannel, whose every new connection signals too, to catch up what it missed, and
+// Deps.Events, which needs no notification), this
 // process's own commits (the events broker, which still reaches the outbox while the LISTEN
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
@@ -281,6 +282,7 @@ func (o *Outbox) Run(ctx context.Context) {
 	}
 	wg.Go(func() { o.listen(ctx) })
 	wg.Go(func() { o.wakeOnCommits(ctx) })
+	wg.Go(func() { o.wakeOnLog(ctx) })
 	if o.deps.Publisher != nil {
 		changed := o.deps.Publisher.ConnectionChanged()
 		wg.Go(func() { o.wakeOnConnectionChange(ctx, changed) })
@@ -331,7 +333,7 @@ func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{eventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
+		Channels: []string{events.EventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
 			o.signalRankOrders()
@@ -341,7 +343,7 @@ func (o *Outbox) listen(ctx context.Context) {
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
-			case channel == eventsChannel:
+			case channel == events.EventsChannel:
 				o.signal()
 			case channel == "dispatch_rank_orders":
 				o.signalRankOrders()
@@ -370,6 +372,17 @@ func (o *Outbox) wakeOnCommits(ctx context.Context) {
 				unsubscribe()
 				events, unsubscribe = o.deps.Broker.Subscribe()
 			}
+			o.signal()
+		}
+	}
+}
+
+func (o *Outbox) wakeOnLog(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-o.deps.Events:
 			o.signal()
 		}
 	}
@@ -465,6 +478,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	var remaining time.Duration
 	held := false
 	if err == nil {
+		o.unended = duty.ReplacedHold{}
 		o.deps.runAfterStoodBy()
 		remaining, held, err = duty.Expiry(ctx, pool, publisherHold)
 	}
@@ -485,6 +499,17 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // lost when a record found the hold another's with the loss deadline still ahead, and the release
 // is what stops that hold's renewal before the next take starts another. Its delete and notify are
 // guarded on this holder, so a hold another process has taken is left alone.
+//
+// Where the take replaced another holder's lapsed row, publish first ends the database sessions that
+// wait for that process inside a transaction begun before the lapse (endReplacedSessions), since a
+// process that stopped inside a transaction keeps its locks, and the first batch would wait on them.
+// It looks again after each ending: a lock that goes free can pass to another transaction of that
+// process, which then keeps it in the same way. An ending that fails or takes longer than
+// endSessionsTimeout holds the first batch back no longer: one more runs beside the loop below
+// (endReplacedSessionsAgain). A turn that ends before that one is done leaves it to this process's
+// next turn (unended), unless it ended for NATS lost, after which this process tries no hold until
+// NATS answers, or a try of the hold finds that another process has it by then (tryHold): the
+// replaced process can have had the hold since, so it has not stayed frozen.
 //
 // Before it sends anything, publish reads the last event an earlier holder may have sent
 // (readPriorSends), at every take, one of a row that still names this process among them. The read
@@ -561,11 +586,13 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
+	o.endReplacedSessions(ctx, hold)
 	var end holdEnd
 	if o.deps.Publisher != nil {
 		end = o.readPriorSends(ctx)
 	}
 	if end == "" {
+		stopEndingSessions := o.endReplacedSessionsAgain(ctx, hold)
 		// The intent pass and the renewal of the claims it holds run beside the loop below, under
 		// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
 		// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.
@@ -576,6 +603,10 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 			end = o.serve(ctx, hold, passLost)
 		}
 		stopIntentWork()
+		stopEndingSessions()
+		if end == natsLost {
+			o.unended = duty.ReplacedHold{}
+		}
 	}
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)

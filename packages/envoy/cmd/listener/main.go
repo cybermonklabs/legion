@@ -906,7 +906,7 @@ func main() {
 	registerListGauges(met, &v1Deps)
 	brokerTokenAuth.registerGauges(met)
 	missing := &missingBuckets{}
-	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
+	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.count()) })
 
 	mux := http.NewServeMux()
 
@@ -917,7 +917,19 @@ func main() {
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
 	start.extra = dialOptions
-	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
+	endpointsOn, endpointsErr := dispatchEndpointsSetting(os.LookupEnv)
+	if endpointsErr != nil {
+		log.Fatal(endpointsErr)
+	}
+	endpointSeries := newDispatchEndpointSeries(met)
+	var endpoints atomic.Pointer[dispatchEndpoints]
+	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) {
+		issuerHealthFields(apiAuthConfig, health)
+		if endpointsOn {
+			served := endpoints.Load().serves()
+			health.DispatchEndpoints = &served
+		}
+	})
 
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
@@ -1242,12 +1254,13 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
-	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
+	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
 	copiesRead := &firstReadiness{}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
 		private:               private,
+		besideDispatch:        cfg.NoSessionConsumerGrant,
 		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
@@ -1271,7 +1284,7 @@ func main() {
 		roleKeptSweepWalked:   roleKeptSweepWalked,
 		roleKeptSweepPasses:   roleKeptSweepPasses,
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
-		publishDeadLetter:     client.PublishStoredAs,
+		publishDeadLetter:     client.PublishOwnNotice,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAckKeptFor,
 		laneRefused:           laneRefused,
@@ -1289,6 +1302,7 @@ func main() {
 		consumerHold:           consumerCopyHold,
 		deferredUnplaceable:    newUnplaceableDeferrals(max(unplaceableRetryWindow, consumerCopyHold)),
 		roleKeepDrains:         newRoleKeepGuards(),
+		privateProjects:        walkedPrivateProjects(cfg, private),
 		followedWakes:          &followedWakeMemo{},
 		undecided:              newUndecidedMessages(copiesRead),
 		reports:                reports,
@@ -1358,7 +1372,7 @@ func main() {
 		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, newEdgeWithheldCounter(met), logger)
 		repositories.renames = renames
 		relays.repositories = repositories
-		sockets.repositories, sockets.laneRefused = repositories, laneRefused
+		sockets.repositories, sockets.entries, sockets.laneRefused = repositories, relays.entries, laneRefused
 		repositories.refresh(context.Background())
 	}
 
@@ -1382,10 +1396,10 @@ func main() {
 		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on",
 			private.absent)
 	}
 	parts := listenerParts{
@@ -1494,13 +1508,30 @@ func main() {
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 	if mergeStateReady != nil {
-		go mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
-			return mergestate.Open(ctx, client, cfg.NATSReplicas)
-		}, logger.Slog())
-		kvLoopsDone = append(kvLoopsDone, mergeStateReady.opened)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
+				return mergestate.Open(ctx, client, cfg.NATSReplicas)
+			}, logger.Slog())
+			if mergeStateReady.listener.Load() != nil {
+				mergeState.WatchPushes(passesCtx, client)
+			}
+		}()
+		kvLoopsDone = append(kvLoopsDone, done)
 		loops.mergeState = mergeStateReady
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	if endpointsOn {
+		served, err := newDispatchEndpoints(ready, cfg.MachineID, endpointSeries, logger)
+		if err != nil {
+			logger.Error("the endpoints for Dispatch cannot be served", slog.String("error", err.Error()))
+			shutdownListener(logger, parts, listenerLoops{receiver: receiver, kvLoopsDone: kvLoopsDone})
+		}
+		served.start()
+		endpoints.Store(served)
+		parts.endpoints = served
+	}
 	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
 
 	if deliveryLease != nil {
@@ -1645,6 +1676,7 @@ type listenerParts struct {
 	stopPrivate func()
 	privateDone <-chan struct{}
 	clock       clock.Clock
+	endpoints   *dispatchEndpoints
 }
 
 const (
@@ -1712,6 +1744,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if shutdownErr != nil {
 		logger.Warn("http shutdown error", slog.String("error", shutdownErr.Error()))
 	}
+	parts.endpoints.stop(shutdownCtx)
 	if !parts.rolePass.await(shutdownCtx) {
 		logger.Warn("role sends handed over still running at shutdown")
 	}

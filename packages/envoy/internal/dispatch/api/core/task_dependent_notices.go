@@ -21,12 +21,37 @@ import (
 
 const TaskFixFindingIntentPrefix = "task-ci-finding:"
 
+const taskLaunchNoticeAuthor = "dispatch-task-launch-notice"
+const TaskLaunchNoticeReplayExpired = "the earlier send may already have reached the worker and the listener's duplicate window has ended"
+
+func IsTaskLaunchNotice(message model.Message) bool {
+	return message.Author.Kind == "system" && message.Author.ID == taskLaunchNoticeAuthor
+}
+
+func TaskLaunchNoticeReplayDeadline(ctx context.Context, tx pgx.Tx, id, target string, attempt int) (time.Time, error) {
+	var first *time.Time
+	err := tx.QueryRow(ctx, `select min(first_tried_at) from delivery_intents
+		where post_kind = 'message' and post_id = $1 and target = $2 and attempt < $3`,
+		id, target, attempt).Scan(&first)
+	if err != nil || first == nil {
+		return time.Time{}, err
+	}
+	return first.Add(model.IntentSendWindow), nil
+}
+
 type TaskNoticeMessage struct {
 	Session   string `json:"-" dispatch:"private"`
 	Body      string `json:"-" dispatch:"private"`
 	sourceID  int64
 	sourceSeq int64
-	dedupeID  string
+	DedupeID  string `json:"-" dispatch:"private"`
+	launch    *launchNoticeWrite
+}
+
+type launchNoticeWrite struct {
+	id        string
+	requester model.Actor
+	intents   []string
 }
 
 type TaskFixNoticeSource struct {
@@ -48,6 +73,11 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	for _, notice := range notices {
 		messages = append(messages, TaskNoticeMessage{Session: notice.Session, Body: taskDependentNoticeBody(notice)})
 	}
+	defects, err := TaskDefectNotices(ctx, tx, issue, workflow, before)
+	if err != nil {
+		return nil, err
+	}
+	messages = append(messages, defects...)
 	for _, finding := range findings {
 		receipt := finding.Receipt
 		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
@@ -58,7 +88,7 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 			}
 			messages = append(messages, TaskNoticeMessage{
 				Session: fix.LatestLaunch().Session, Body: body, sourceID: finding.Event.ID, sourceSeq: int64(finding.Event.Seq),
-				dedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
+				DedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
 			})
 		}
 		failures := workflow.UnresolvedCIFixFailures(receipt.Run, receipt.ID)
@@ -89,8 +119,42 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	return AppendTaskNotices(ctx, tx, broker, issue, messages)
 }
 
+func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow, before workflowstore.TaskNoticeBasis) ([]TaskNoticeMessage, error) {
+	defects := workflow.NewDefects(before)
+	if len(defects) == 0 {
+		return nil, nil
+	}
+	architect, err := CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	messages := make([]TaskNoticeMessage, 0, len(defects))
+	for _, defect := range defects {
+		task, merge := defect.Attempt, ""
+		if attempt := workflow.Attempt(defect.Attempt); attempt != nil {
+			task, merge = attempt.Task, workflow.AttemptDeliveryMerge(attempt)
+		}
+		body := fmt.Sprintf("Dispatch recorded a defect in delivered task `%s` (attempt `%s`", task, defect.Attempt)
+		if merge != "" {
+			body += fmt.Sprintf(", merged at `%s`", merge)
+		}
+		body += fmt.Sprintf(") from report `%s`. Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
+			defect.Receipt, defect.Receipt)
+		messages = append(messages, TaskNoticeMessage{Session: architect, Body: body})
+	}
+	return messages, nil
+}
+
 func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notices []TaskNoticeMessage) ([]model.Event, error) {
 	return AppendTaskNoticeMessages(ctx, tx, broker, &issue, graphstore.LatestEvent, notices)
+}
+
+func AppendTaskLaunchNotice(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notice TaskNoticeMessage,
+	id string, requester model.Actor, noticeKey string) ([]model.Event, []string, error) {
+	write := launchNoticeWrite{id: id, requester: requester}
+	notice.launch, notice.DedupeID = &write, noticeKey
+	events, err := AppendTaskNotices(ctx, tx, broker, issue, []TaskNoticeMessage{notice})
+	return events, write.intents, err
 }
 
 func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue *string, cause int64, notices []TaskNoticeMessage) ([]model.Event, error) {
@@ -102,11 +166,7 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			return nil, err
 		}
 	}
-	actor := model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
-	author, err := json.Marshal(actor)
-	if err != nil {
-		return nil, err
-	}
+	workflowActor := model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
 	var createdAt time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&createdAt); err != nil {
 		return nil, err
@@ -115,8 +175,12 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	nodes := make([]graphstore.Uncaused, len(notices))
 	for i, notice := range notices {
 		target := "session:" + notice.Session
+		id, actor := uuid.NewString(), workflowActor
+		if notice.launch != nil {
+			id, actor.ID = notice.launch.id, taskLaunchNoticeAuthor
+		}
 		message := model.Message{
-			ID: uuid.NewString(), IssueKey: issue, Author: actor, Target: &target,
+			ID: id, IssueKey: issue, Author: actor, Target: &target,
 			Body: notice.Body, CreatedAt: createdAt,
 		}
 		node, err := PlanMessageNode(ctx, tx, message.ID, message.IssueKey, nil, actor, message.Target, createdAt)
@@ -142,6 +206,10 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	for i, notice := range notices {
 		message := messages[i]
 		target := *message.Target
+		author, err := json.Marshal(message.Author)
+		if err != nil {
+			return nil, err
+		}
 		index, err := refs.PlanNewItemIndex(refs.ItemMessage, message.Body, text.Origins{}, nil)
 		if err != nil {
 			return nil, err
@@ -150,13 +218,26 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if notice.sourceID != 0 {
 			delivery, session = "btw", notice.Session
 		}
+		exact := notice.launch != nil
+		requester := author
+		var intents []string
+		intentIDs := &intents
+		if exact {
+			session = notice.Session
+			requester, err = json.Marshal(notice.launch.requester)
+			if err != nil {
+				return nil, err
+			}
+			intentIDs = &notice.launch.intents
+		}
 		intent := DeliveryIntentInsert{
 			PostKind: model.IntentPostMessage, PostID: message.ID, Target: target, Attempt: 1,
 			EventOwner: MessageEventOwnerKey(message, target), Addressee: notice.Session,
 			Reason: model.IntentReasonDirect, Delivery: delivery, DedupeID: model.MessageIdempotencyKey(message.ID, delivery),
+			ConnectedOnly: exact,
 		}
-		if notice.dedupeID != "" {
-			intent.DedupeID = notice.dedupeID
+		if notice.DedupeID != "" {
+			intent.DedupeID = notice.DedupeID
 		}
 		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 			batch.Queue("insert task notice message", `
@@ -164,7 +245,7 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 				values ($1, $2, $3, $4, $5, $6)`, message.ID, issue, author, message.Body, target, createdAt)
 			index.For(message.ID, createdAt).Queue(batch)
 			payload := (MessageReplyThread{}).Payload(message, model.ReferenceChanges{})
-			if err := broker.QueueAppend(batch, MessageEvent(message, model.MessageCreated, actor, payload), func(event model.Event) {
+			if err := broker.QueueAppend(batch, MessageEvent(message, model.MessageCreated, message.Author, payload), func(event model.Event) {
 				emitted = append(emitted, event)
 			}); err != nil {
 				return err
@@ -174,11 +255,10 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 			graphstore.QueueCaused(batch, nodes[i], cause)
 			batch.Queue("claim task notice delivery", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-				values ($1, 1, $2, $3, 'pending', now(), $4)`, message.ID, delivery, session, author)
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by, connected_only)
+				values ($1, 1, $2, $3, 'pending', now(), $4, $5)`, message.ID, delivery, session, requester, model.ConnectedOnlyColumn(exact))
 			if notice.sourceID == 0 {
-				var intents []string
-				QueueLatestEventDeliveryIntent(batch, intent, &intents)
+				QueueLatestEventDeliveryIntent(batch, intent, intentIDs)
 			}
 			return nil
 		}); err != nil {

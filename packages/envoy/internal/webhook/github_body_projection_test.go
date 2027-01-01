@@ -39,8 +39,12 @@ func TestTheRouteProjectsRecordedGitHubBodies(t *testing.T) {
 			if item.GithubEvent != row.event || item.GithubBody == "" || item.GithubBodyOmitted != nil {
 				t.Fatalf("event = %q, body = %d bytes, marker = %v", item.GithubEvent, len(item.GithubBody), item.GithubBodyOmitted)
 			}
-			if !strings.HasSuffix(copied.Topic, ".body") || copied.GithubBody != item.GithubBody || copied.GithubEvent != row.event {
-				t.Fatalf("the last envelope is on %s with %d bytes of %q, want the body subject with the same projection", copied.Topic, len(copied.GithubBody), copied.GithubEvent)
+			whole, err := githubbody.Project(row.event, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(copied.Topic, ".body") || copied.GithubBody != whole || copied.GithubEvent != row.event {
+				t.Fatalf("the last envelope is on %s with %d bytes of %q, want the body subject with the whole projection", copied.Topic, len(copied.GithubBody), copied.GithubEvent)
 			}
 			decode := func(envelope contracts.Envelope) any {
 				t.Helper()
@@ -54,11 +58,11 @@ func TestTheRouteProjectsRecordedGitHubBodies(t *testing.T) {
 				}
 				return view
 			}
-			original := item
+			original := copied
 			original.GithubBody = string(raw)
 			want := decode(original)
 
-			projected := bodyObject(t, []byte(item.GithubBody))
+			projected := bodyObject(t, []byte(copied.GithubBody))
 			object := projected
 			if row.object != "" {
 				object = bodyObject(t, projected[row.object])
@@ -70,19 +74,21 @@ func TestTheRouteProjectsRecordedGitHubBodies(t *testing.T) {
 			if row.object != "" {
 				projected[row.object] = encodeBodyObject(t, object)
 			}
-			missing := item
+			missing := copied
 			missing.GithubBody = string(encodeBodyObject(t, projected))
 			if reflect.DeepEqual(decode(missing), want) {
 				t.Fatalf("negative control did not detect removal of %s", row.drop)
 			}
 			t.Logf("negative control detected removal of %s", row.drop)
-			if !reflect.DeepEqual(decode(item), want) {
-				t.Error("decoder returned different data from the projection and the original body")
+			if !reflect.DeepEqual(decode(copied), want) {
+				t.Error("decoder returned different data from the body copy's projection and the original body")
 			}
 
-			t.Logf("%s github_body: %d -> %d bytes", row.event, len(raw), len(item.GithubBody))
-			if len(item.GithubBody) >= len(raw)/4 {
-				t.Errorf("stored %d bytes, want less than a quarter of the %d-byte webhook", len(item.GithubBody), len(raw))
+			t.Logf("%s github_body: %d -> %d bytes on its own envelope, %d on its body copy", row.event, len(raw), len(item.GithubBody), len(copied.GithubBody))
+			for _, envelope := range []contracts.Envelope{item, copied} {
+				if len(envelope.GithubBody) >= len(raw)/4 {
+					t.Errorf("%s stored %d bytes, want less than a quarter of the %d-byte webhook", envelope.Topic, len(envelope.GithubBody), len(raw))
+				}
 			}
 			repository := bodyObject(t, projected["repository"])
 			if _, ok := repository["url"]; ok {
@@ -92,9 +98,9 @@ func TestTheRouteProjectsRecordedGitHubBodies(t *testing.T) {
 			if len(lines) != 2 {
 				t.Fatalf("github published lines = %q, want the delivery's and its body copy's", lines)
 			}
-			for _, line := range lines {
-				if !slices.Contains(line, "body=projected") || !slices.Contains(line, "body_projection_bytes="+strconv.Itoa(len(item.GithubBody))) {
-					t.Errorf("github published line %q, want one that reports the projection's size", line)
+			for i, line := range lines {
+				if !slices.Contains(line, "body=projected") || !slices.Contains(line, "body_projection_bytes="+strconv.Itoa(len(publisher.published[i].GithubBody))) {
+					t.Errorf("github published line %q, want one that reports the size of its envelope's projection", line)
 				}
 			}
 		})
@@ -136,13 +142,20 @@ func TestTheProjectionPreservesRepositoryFallbackAndFoldedKeys(t *testing.T) {
 			if rec.Code != http.StatusOK || len(publisher.published) != 2 {
 				t.Fatalf("status = %d, published %d envelopes, want 200, the delivery's envelope and its body copy", rec.Code, len(publisher.published))
 			}
-			bodyCopy := publisher.published[1]
+			own, bodyCopy := publisher.published[0], publisher.published[1]
 			if want := "notifications.github.acme.widgets." + contracts.GithubBodyKind; bodyCopy.Topic != want {
 				t.Errorf("the body copy went to %s, want %s", bodyCopy.Topic, want)
 			}
-			bodyCopy.Topic = publisher.published[0].Topic
-			if !reflect.DeepEqual(bodyCopy, publisher.published[0]) {
-				t.Errorf("the body copy differs from the delivery's envelope beyond its subject:\n copy %+v\n own  %+v", bodyCopy, publisher.published[0])
+			whole, err := githubbody.Project(row.event, []byte(row.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bodyCopy.GithubBody != whole {
+				t.Errorf("the body copy carries %s, want the whole projection %s", bodyCopy.GithubBody, whole)
+			}
+			bodyCopy.Topic, bodyCopy.GithubBody = own.Topic, own.GithubBody
+			if !reflect.DeepEqual(bodyCopy, own) {
+				t.Errorf("the body copy differs from the delivery's envelope beyond its subject and body:\n copy %+v\n own  %+v", bodyCopy, own)
 			}
 			decode := func(item contracts.Envelope) (any, error) {
 				body, err := githubbody.Of(item)
@@ -151,16 +164,19 @@ func TestTheProjectionPreservesRepositoryFallbackAndFoldedKeys(t *testing.T) {
 				}
 				return row.decode(body)
 			}
-			projected := publisher.published[0]
-			original := projected
+			original := own
 			original.GithubBody = row.raw
 			want, err := decode(original)
 			if err != nil {
 				t.Fatalf("decode original: %v", err)
 			}
-			got, err := decode(projected)
-			if err != nil || !reflect.DeepEqual(got, want) {
-				t.Errorf("decode projection = %+v, %v; want %+v", got, err, want)
+			// These bodies hold only fields the cut keeps, so the delivery's own envelope decodes
+			// as its body copy does.
+			for _, projected := range []contracts.Envelope{own, publisher.published[1]} {
+				got, err := decode(projected)
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("decode the projection on %s = %+v, %v; want %+v", projected.Topic, got, err, want)
+				}
 			}
 		})
 	}
@@ -170,7 +186,7 @@ func TestTheRouteProjectsABranchPushWithoutChangingRawCommits(t *testing.T) {
 	t.Parallel()
 	const commits = `[ { "id":"1", "message":"<test>", "added":[], "modified":[".github/CODEOWNERS"], "removed":[] } ]`
 	raw := []byte(`{"ref":"refs/heads/main","action":"test","forced":false,"commits":` + commits + `,
-		"head_commit":{"message":"a push","url":"unused"},"repository":{"full_name":"acme/widgets",
+		"head_commit":{"message":"a push","url":"unused"},"repository":{"id":987654321,"full_name":"acme/widgets",
 		"pushed_at":1700000000,"url":"unused"},"sender":{"login":"octocat","id":123}}`)
 	publisher := &bodyPublisher{}
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true), WithRepositoryCache(true))
@@ -180,19 +196,27 @@ func TestTheRouteProjectsABranchPushWithoutChangingRawCommits(t *testing.T) {
 	if got := publisher.published[2].Topic; got != "notifications.github.acme.widgets.body" {
 		t.Fatalf("last topic = %s, want the body copy", got)
 	}
-	item := publisher.published[0]
-	fields := bodyObject(t, []byte(item.GithubBody))
+	own, copied := publisher.published[0], publisher.published[2]
+	fields := bodyObject(t, []byte(copied.GithubBody))
 	if string(fields["action"]) != `"test"` || string(fields["commits"]) != commits {
-		t.Error("the projection changed the action or the bytes of the commits")
+		t.Error("the body copy's projection changed the action or the bytes of the commits")
 	}
 	for _, object := range []string{"head_commit", "repository", "sender"} {
 		nested := bodyObject(t, fields[object])
 		if _, ok := nested["url"]; ok {
 			t.Errorf("the projection retains %s.url", object)
 		}
-		if _, ok := nested["id"]; ok {
+		if _, ok := nested["id"]; ok && object != "repository" {
 			t.Errorf("the projection retains %s.id", object)
 		}
+	}
+	// The copy keeps repository.id, as sent: ctx-memory reads it (bus.rs:625-629).
+	if id := string(bodyObject(t, fields["repository"])["id"]); id != "987654321" {
+		t.Errorf("the body copy carries repository.id %q, want 987654321 as the delivery sent it", id)
+	}
+	// The push's own envelope keeps of each commit the paths the merge window reads.
+	if cut := bodyObject(t, []byte(own.GithubBody)); string(cut["commits"]) != `[{"added":[],"modified":[".github/CODEOWNERS"],"removed":[]}]` {
+		t.Errorf("the own envelope carries commits %s, want each commit's added, modified and removed paths alone", cut["commits"])
 	}
 }
 

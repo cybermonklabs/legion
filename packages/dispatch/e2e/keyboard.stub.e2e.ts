@@ -269,7 +269,7 @@ boardTest(
       "Writing",
     ]);
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
-    await expect(writing.getByRole("listitem")).toHaveCount(15);
+    await expect(writing.getByRole("listitem")).toHaveCount(16);
     await expect(writing.locator("kbd")).toHaveText([
       "Ctrl+Enter",
       "Enter",
@@ -278,6 +278,7 @@ boardTest(
       "/",
       "!",
       "@",
+      "Alt+↓",
       "#",
       "[[",
       "Enter",
@@ -291,8 +292,12 @@ boardTest(
       "Control+M",
       "Shift+Tab",
     ]);
-    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(15);
+    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(16);
     for (const [label, keys] of [
+      [
+        "With the cursor inside a saved date in an editable document, reopen the date picker",
+        ["Alt+↓"],
+      ],
       [
         "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
         ["Enter", "Shift+Enter"],

@@ -239,9 +239,7 @@ func relayTopics(t *testing.T, sub *natsgo.Subscription) []string {
 
 func requireWithheld(t *testing.T, rig *scopeRig, want int64) {
 	t.Helper()
-	if got := rig.withheld(t, "project_not_held"); got != want {
-		t.Fatalf(`envoy_edge_github_withheld_total{reason="project_not_held"} = %d, want %d`, got, want)
-	}
+	rig.awaitWithheld(t, "project_not_held", want, "the frames of another project")
 }
 
 //nolint:paralleltest // it holds quiet windows: no further frame reaches the socket within 1 s (noScopeFrame), and the relay's own publishes are read until 200 ms pass with none (relayTopics).
@@ -640,12 +638,8 @@ func TestAnEdgeSessionExplicitlyFollowingCIReceivesCopiesAndMarkersOfItsReposito
 			t.Fatalf("edge delivered %s (%s), want %s (%s)", got.EventID, got.Topic, want.EventID, want.Topic)
 		}
 	}
-	if got := rig.withheld(t, "not_in_project"); got != 3 {
-		t.Errorf("withheld on repository scope = %d, want the other repository's copy and receipt, and the unnamed receipt", got)
-	}
-	if got := rig.withheld(t, withheldAmbiguousKey); got != 1 {
-		t.Errorf("withheld on ambiguous repository key = %d, want one", got)
-	}
+	rig.awaitWithheld(t, "not_in_project", 3, "the other repository's copy and receipt, and the unnamed receipt")
+	rig.awaitWithheld(t, withheldAmbiguousKey, 1, "the copy with an ambiguous repository key")
 }
 
 func TestARelaySocketWithNoFreshAnswerHoldsAGitHubEventForItsSession(t *testing.T) {

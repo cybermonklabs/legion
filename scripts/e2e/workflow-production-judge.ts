@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
-import { requestNumber, wholeRequestLine } from "./lib/dispatch-request-line";
+import { wholeNumber } from "./lib/dispatch-log-line";
+import { wholeRequestLine } from "./lib/dispatch-request-line";
 import {
   architectSessions,
   type Capture,
@@ -641,7 +642,7 @@ function childReleaseTransition(capture: Capture) {
       request.route === "/api/v1/issues/{key}" &&
       request.path === `/api/v1/issues/${adopted}` &&
       request.caller === session &&
-      requestNumber(request.status) === 403 &&
+      wholeNumber(request.status) === 403 &&
       request.credential === "shared-token",
     "no shared-token 403 records the taking architect's direct child status write"
   );

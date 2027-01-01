@@ -230,16 +230,7 @@ type agentViewFrame struct {
 
 func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
-		"X-Dispatch-User": {dispatchTestLogin},
-	})
-	if err != nil {
-		status := "no response"
-		if response != nil {
-			status = response.Status
-		}
-		t.Fatalf("open the live socket: %v (%s)", err, status)
-	}
+	conn := p.dialLive(t)
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "agent", "view": map[string]string{"kind": "agent", "session_id": streamedSessionID}}); err != nil {
 		t.Fatalf("subscribe the live socket to the agent view: %v", err)
@@ -361,10 +352,12 @@ type serverLogForm struct {
 	current bool
 }
 
+var cloudLogForm = serverLogForm{"Cloud Logging's JSON", logging.NewCloudHandler, true}
+
 var serverLogForms = []serverLogForm{
 	{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, false},
 	{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false},
-	{"Cloud Logging's JSON", logging.NewCloudHandler, true},
+	cloudLogForm,
 }
 
 func (form serverLogForm) line(t *testing.T, at time.Time, level slog.Level, message string, attrs ...slog.Attr) string {
@@ -411,19 +404,6 @@ func TestALineOfTheServersLogIsFoundInTheFormsOfItsBuild(t *testing.T) {
 					t.Errorf("%s, earlier build %t: the log %q says that the server listens = %t, want %t", form.name, earlierBuild, line, got, want)
 				}
 			}
-		}
-	}
-	for _, damaged := range []struct{ name, line string }{
-		{"no time", `{"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:1234"}`},
-		{"slog's name of a severity", `{"time":"2026-12-18T17:51:17.021Z","severity":"WARN","message":"dispatch: listening","addr":"127.0.0.1:1234"}`},
-		{"two envelopes", `{"time":"2026-12-18T17:51:17.021Z","severity":"INFO","message":"dispatch: listening","level":"INFO","msg":"dispatch: listening","addr":"127.0.0.1:1234"}`},
-	} {
-		process := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}, port: 1234}
-		if _, err := process.Output.Write([]byte(damaged.line + "\n")); err != nil {
-			t.Fatal(err)
-		}
-		if process.listening() {
-			t.Errorf("a line with %s says that the server listens: %s", damaged.name, damaged.line)
 		}
 	}
 }

@@ -47,11 +47,15 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A saved report goes to the daemon as its file has it, again and again until it has a final answer.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
   The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
-  The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
+  After ten minutes without Dispatch's confirmation of the pull request identity, the daemon queues one architect notice for the saved report, unless Dispatch has retired that launch or holds a standing receipt for it.
+  The notice has the kind `message-refused`, because [`record.DecodeOutboxPayload`](internal/record/outbox.go) of an older daemon refuses a row of a kind that it does not know.
+
+- The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
-  The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
+
+- The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back no end.
   The daemon refuses such a file.
   It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, and the agent hears of a refusal that its command did not get in a turn of its own.
@@ -65,6 +69,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
+  The launcher reaches the files of a Claude Code conversation, the journal, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
+  What lies below `/var/run/legion` it takes from the real path of the directory that the image and the pod give, resolved once, because `/var/run` is a symlink in the image.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
@@ -76,7 +82,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
-  Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.
+  What a start says to such a process that its task and its catch-up do not say goes as one stored message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it waits there until that session answered.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
@@ -143,9 +149,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
   A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
 
-- The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy, the daemon's NATS grant and its `consumer_names`.
+- The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy and the daemon's NATS grant.
   One wake can stand on two of them with one event id, and it acts once by that id.
-  The two readers of the project's own wakes keep their fixed names in both naming modes, and they start at the beginning of their subject when they are new or lost.
+  The two readers of the project's own wakes start at the beginning of their subject when they are new or lost.
   They never start at the daemon's recorded place, since a newer wake that was applied moves that place past an older one that waits for its retry.
   So these readers read old wakes again.
   Whether a wake still has work is read before the project barrier: a marked wake, one that a discarded give-up of this project holds, and one for a session that no claim of the project holds end there, so an old wake holds up no other fact.
@@ -166,13 +172,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
   A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
   Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
+  An outbox row that names some of these rows is deleted under both locks too, since its deletion ends its claim on them and so writes them (`record.NamesKept`).
 
 - A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
   `asksAdmission` names these facts.
   A fact that only writes an issue is not one of them: the count of the row's writes keeps it and a pass from undoing each other.
   A project-wide pass takes the same lock before its first row.
-  Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
-  Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
+  Every other fact, such as the confirmation of a task, takes the project barrier alone on its first run, with two exceptions.
+  The handler of the stored notice of a message that nobody read (`intake.KeptNotice`) takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
+  The approving completion of a reviewer takes it once it has written the issue's row (`oweSlot` in `internal/workflow/engine_transition.go`), before the admission gives back the slot that the approval settled (`restoreSettledSlots` in `internal/admit/admit.go`).
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
@@ -280,7 +288,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A receiver that does not serve the notice route leaves the row pending.
   The fixed intake fence and generic comment callers keep the ordinary comment route.
 
-- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
+- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`) and the changes read (`ArtifactChanges`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
 - The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
@@ -313,6 +321,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
+  A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
   Verification parks with no stop recorded still resume on an in-workflow status.
@@ -365,6 +374,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Under those rules the reviewer posts its own GitHub review with `gh api`; Legion posts none.
 
 - The branch belongs to the task and stays stable across plan edits.
+  The brief names it: the branch of the task's id (`internal/taskbranch`) unless the task already holds an imported branch or a pull request, and each launch records the branch its brief named, so a renamed task keeps it.
   The producer or joiner prepares its checkout and opens or reuses the pull request when its task merges separately.
 
 - Editing a plan preserves unaffected attempts.
@@ -393,7 +403,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The merger works on the assigned pull request at its recorded head under the repository's rules.
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
-  The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed, every pull request merged into a protected branch and every current check passed; it reads none of that from GitHub.
+  The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed and no merger still at work; it reads no check or pull request for that decision, from GitHub or from the snapshot.
+  Dispatch refuses a close it cannot verify, as with `CLOSE_CHECK_PENDING` until each required check passes; the daemon leaves the refusal standing and asks again at a later revision of the snapshot, as when a check result arrives.
   A defect found after delivery is a new task of the issue's plan.
   Cancellation and manual close convey neither delivery nor a pass.
 
@@ -655,28 +666,40 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
+- A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
+  It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
+  A failed read fails each bundle as before, and no list is served past its five minutes.
+  Each mint still reads its installation before the exchange (`exchangeGranted` in `internal/appauth/permissions.go`), so the kept list changes which installations a bundle asks for and never the permissions a token asks for.
+  A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
+  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes.
+  An App on `token_command` reads its installations as before.
+
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
-  A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
+  A round its `replace_pod` opens reads no workspace, and nobody looks for unpushed work first: what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
   A replacement check that finds the project paused holds the round.
-  The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
+  The sweep reads the issue's claims again before it replaces the pod, and a pause that it finds then holds the round (`readReplacement` in `internal/daemon/podupdate.go`).
+  A launch into the round's pod checks the pause as well, and a pause keeps the pod (`launchRoundPodEnds`).
   Moving an issue to Backlog in Dispatch stops its local team.
   An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro or a production check keeps.
 
 - A failed role-lane delivery starts no worker recovery task.
-  `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
-  Both go by the answer to the daemon's own publish: the daemon hears no listener's report of a role message that was not delivered, since such a report carries the text of any project's message.
-  A receipt timeout queues the notice again at most three times.
+  `noticeAnswered` in `internal/daemon/notice_exceptions.go` decides whether to retry a notice, leave it waiting or end it.
+  It goes by the answer to the daemon's own publish: the daemon hears no listener's report of a role message that was not delivered, since such a report carries the text of any project's message.
+  A notice that the listener could not deliver is tried again from its own row, under its own key, with no limit on the tries: the daemon queues no copy of a notice.
+  A copy that an earlier release queued is still sent.
   `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
   Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
   A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
   A decision stays away while the approval that replaced it stands in its gate.
 
-- Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
-  The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
-  A sender asks it one thing about that side, `WaitsForAnswer`: whether a send without an answer can still reach its role.
-  The controller's check (`internal/controller/liveness.go`) asks the listener with a request of its own.
-  `internal/notify/role_answer.go` reads the answers of Envoy's role service, the other side that can serve roles, and nothing builds the daemon on that side.
-  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener.
+- One side serves the roles of a stack for the daemon: the Envoy role service where `role_service` is set, else the Envoy listener.
+  Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes to that side through `notify.Roles`.
+  One place chooses the side, for the outbox and for the clear of a session alike (`roles` in `internal/daemon/daemon_credentials.go`).
+  The daemon never tries the other side after a call that failed.
+  The first side can have the message although no answer came, the two sides share no record of a key, and a role's holder on one side is not its holder on the other, so a second try could deliver twice or clear a session that still holds its role.
+  A sender asks it one thing about that side, `WaitsForAnswer`: whether the daemon keeps for every role message what it waits for, and alerts on it, or only for a message past its hour.
+  The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
+  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
 
 - A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
@@ -691,45 +714,82 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A kept approval can outlast the run of the tree that was told it.
   A settlement of an earlier run forgets it only while its own row claims it.
   An admission decides on the approval of each step that has a gate, and marks that it did (`admit.KeepStaleApproval`).
-  Without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
+  For a step without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
+  In a deployment with no gated step it decides on every step, and drops the approval.
   At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
   A late report of the listener about it queues no copy either.
   An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
-- An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
+- An answer that does not come, cannot be read, says `unavailable` or is an error that refuses nothing never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
-  Only the hour of a message for an agent's phase is apart from this: with the listener it ends the message whatever was answered, and with the role service only together with a refusal of the message or with a hold of the daemon's own.
   Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.
   A refusal of the role service for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
   An answer that decides nothing never takes the place of a setup fault that the message already waits for (`SettleSendFault` in `internal/record/send_fault.go`).
+  An attempt that fails in the daemon before it has an answer changes nothing of what the message waits for.
+  An answer can name the time before which it wants no other attempt.
+  The row keeps that time beside what it waits for, and nothing that makes a waiting row due earlier goes below it, also after a restart (`ExpediteOutbox` in `internal/record/store_outbox_leases.go`).
+
+- A message about an agent's work, which is a hook prompt, a phase-ended message or a kept prompt to an agent of a task, waits an hour for a session (`KeptForRole` in `internal/record/outbox.go`).
+  The daemon tests that hour on the answer, with the listener as with the role service.
+  Past it, a refusal of the message or no holder of the role ends it, and so does the daemon's own refusal to send to a claim that records a session it does not hold (`heldBack` in `internal/daemon/outbox.go`).
+  An answer that decides nothing never ends it: after a change of the side, the message would else end though the new side was never asked.
+  With the listener, such a message that is past its hour and has no decision opens the alert `role_send_overdue`, one for all of them.
+  With the listener, such a message leaves that alert only when it goes out or ends, or when it gets a refusal or the hold of a project release (`settleSendFault` in `internal/daemon/send_fault.go`).
+  A wait for the launch of the role leaves it there, since that wait asks nobody and the message is past its hour already.
+  With the role service, that wait takes the message out of the alerts too, since the message then waits for the launch and for no answer.
+
+  - At any age, such a message ends before a send only where its role's claim failed or is over, or where the work that it is about has ended (`keptRoleMessageWorkOver` in `internal/daemon/kept_role_message.go`).
+    The work has ended where the issue's own work has, as the grant of a claim tests it too (`record.WorkEnded`), where a new run or a next change of the issue started, or where the record shows that this message has nothing left to say.
+    Where the record does not show it, the daemon sends: a message too many costs less than a message lost.
+
+  - A hook prompt has nothing left to say once its role completed a run of its step that started after the hook fired, also where the step has started again since.
+    The step's row shows its newest completion alone, and a start of a new entry clears that.
+    So the daemon reads an earlier completion from the event that ended the step (`CompletedStepSince` in `internal/corerun/workflowcore/load.go`).
+    That event names an entry and no run, so an entry that also has a run from before the hook does not count there.
+    A run that reported and was stopped before its step ended leaves no such event: once its step has started again, the daemon sends the prompt.
+
+  - A new run is one that started after the message was queued (`run_retros.started_at`), or whose first step did (`RunBeganAfter` in `internal/record/run_retro.go`).
+    A first step whose start has no date counts as one from before the message.
+    The date of the run alone does not say so, since a merge that the record learned late dates the run back to that merge.
+    The number of the run alone does not say so either, since a child that is admitted again as a root of its own gets a new number and goes on with the run it had, whose row it carries along (`CarryRunRetro`).
+    The record marks such a run (`handed_over_roots`), and each issue has one mark, which a later one replaces.
+    So a run in a tree of its own with a number up to that of the mark counts as carried.
+    An issue whose number is above that of its newest such row has started a new run too, since a run gets its row with its first phase.
+    So the daemon's clock dates these rows, as it dates the runs that they are compared with.
+
+  - An attempt that got no decision can have reached its role.
+    A row keeps that until it ends (`undecided_before` in `outbox.send_fault`), since a later refusal does not say what became of an earlier attempt, and no text about its end then says that nobody received the words.
 
 - An answer about an earlier holder of a role changes nothing.
   The daemon keeps the highest epoch that it has seen for each role in `role_epochs`.
-  It raises that number at each answer that names one, before the caller sees the answer (`epochKeeper` in `internal/daemon/role_epoch.go`), so no path from an answer to an effect has to carry it.
+  It raises that number at each answer that names one, before the caller sees the answer (`epochKeeper` in `internal/daemon/role_epoch.go`), so no sender carries the epoch of an earlier question or of a refusal.
+  An effect carries the epoch of its own answer alone.
   Each effect that says who holds a role still compares and raises in its own transaction, since a newer holder can be seen between the answer and the effect: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).
   Where the raise at the answer fails, the caller still gets the answer, since a send that was taken must not go out again for it.
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
   The daemon takes no epoch from the listener's own answers, so while the listener serves the roles the table stays empty and this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
 
-- Each attempt of a role send has one key: a send takes a new key after a refusal of the Envoy listener, and once after a take by another session; every other retry keeps the key.
-  The role service the listener hands the daemon's sends to answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
-  A refusal is a 400, 403, 404, 409 or 413 of the listener's publish route whose body the daemon read, whatever that body says: a proxy in front of the listener can answer the same.
+- Each attempt of a role send has one key: a send takes a new key after a refusal of the side that serves the roles, and once after a take by another session; every other retry keeps the key.
+  The role service answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
+  At the role service a refusal is the answer `refused`, or its error 400, 403 or 409.
+  At the listener it is a 400, 403, 404, 409 or 413 of the publish route whose body the daemon read, whatever that body says: a proxy in front of the listener can answer the same.
   Diagnostic text is bounded, but the publisher reads the complete response under its existing request timeout before it marks a refusal; a read error beyond the diagnostic prefix keeps the outcome unknown.
   A 5xx or a 504 can follow a message the listener stored, and a 401 or a 421 is no answer of the role service, so each keeps the key.
   A held role message applies terminal and registration decisions to its final claim snapshot before publication.
   A failed launch follows the existing undelivered disposition; a launch that still can register waits until it records a target session.
   A queued claim that retains a known session can still receive the message.
-  Once the target is known, the message goes out only while the listener's holder read names no other session, so a take needs a holder change between that read and the publish.
-  The outbox's one publish path makes each outbox attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no outbox executor makes a key of its own.
+  Once the target is known, the message goes out only while the holder read of that side names no other session, so a take needs a holder change between that read and the publish.
+  The outbox's one publish path makes each outbox attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no outbox executor makes another key.
+  The executor of the notice about a closed child's failed check makes that same key itself, when it keeps the notice's first message with the architect it goes to.
   The answer loop derives its forward key from its question's durable refusal count and raises that count on a recorded refusal, without an outbox lease.
-  Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a re-held copy is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
+  Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a copy that an earlier release queued is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
 
 - A saved publication (`outbox.first_publish`) wins as a whole, including its key, message and payload, before notice-key retention, controller read-back retention and publication.
   A decoded saved publication with no key, no message or no valid JSON payload remains pending before any executor exit or publish, with its saved record unchanged and a durable row-and-field diagnostic that includes no payload bytes.
   It sends nothing and borrows no fields from a new composition; later notices for that architect wait behind it until its saved field is repaired.
-  When the daemon enqueues a copy of an older id-only notice key, it records that origin in `processed_events`, under its own source and keyed by the physical copy row, in the same transaction that enqueues it.
+  An earlier release that queued a copy of an older id-only notice key recorded that origin in `processed_events`, under its own source and keyed by the physical copy row, in the transaction that queued it.
   Without a saved publication, that copy keeps the exact id-only key before its first recorded refusal; afterward its key names the original row, the copy's stable database `created_at` and the refusal count.
   That first refusal changes a legacy copy's base once; a timestamped copy retains the base of the attempt it copies.
   The origin mark survives a rollback and has no expiry: notice copies receive fresh outbox ids, so a mark left after its physical row ends is inert and cannot affect another copy.
@@ -737,7 +797,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Both older enqueue paths qualify: a listener exception report and a saved id-only publication answered `504 receipt_timeout`.
   The daemon does not recover its copied key from a surviving source record; an id-only original and its inherited timed copy can deliver the same notice twice.
   This population is unmeasured, and source recovery is not proved impossible.
-  This first-copy limitation changes neither the literal identity of a newly marked copy nor full saved-publication replay, incomplete-record preservation, later retry rules or the rollback floor before the role service first serves.
+  This first-copy limitation changes neither the literal identity of a marked copy nor full saved-publication replay, incomplete-record preservation, later retry rules or the limit of a rollback, that the listener serves the Legion roles.
   A catch-up's decision to withhold the approval it keeps is written in the transaction that keeps those bytes, under the same lease, so the settlement after a delivery reads the decision of the text delivered, not of an earlier composition.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
@@ -763,6 +823,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - Legion holds a configured Claude Code role's model destination and proxy to the host's route.
   A role with `ANTHROPIC_API_KEY` uses Claude Code's native host-managed environment route.
   For `model_key_command`, the bridge gives Claude Code a per-process settings file with the native helper, the host proxy and the host's TLS trust or system defaults.
+  For a role in `acp_roles`, the launcher writes that file into the private directory of the generation and names it in the request that opens the conversation.
   The helper runs inside the role and Claude Code refreshes its output without putting it in the process environment.
   Claude Code still reads the role's other settings and the repository's hooks.
   Repository code runs as the role and can read what the role can.

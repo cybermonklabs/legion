@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "notice_key": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "notice_key",
+    "text"
+  ],
+  "type": "object"
+}

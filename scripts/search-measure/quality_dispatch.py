@@ -6,15 +6,19 @@ import os
 import re
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
+from dispatch_read import (DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT, program_wrong,
+                           read_items)
 from quality_run import block_reference
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_owner, read_set, read_set_header,
                          with_diagnostics)
+
+PREFETCH_WORKERS = 6
 
 
 def read_versioned_set(data, issue, version=None, *, meta=None, blind_gate=False):
@@ -43,31 +47,41 @@ class SetArtifacts:
     def __init__(self, issue, client=None):
         self.issue = issue
         self.client = client if client is not None else ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
-        self.path = f"/api/v1/issues/{quote(issue, safe='')}/artifacts"
         try:
-            artifacts = self.client.get(self.path)
+            artifacts = read_items(self.client, f"/api/v2/issues/{quote(issue, safe='')}/artifacts")
         except DispatchRefused as error:
             detail = Diagnostic("set artifacts", "could not list artifacts", http_status=error.status)
-            raise with_diagnostics(DispatchRefused(error.status, f"{issue}: {error.body}"), detail) from error
+            refused = DispatchRefused(error.status, f"{issue}: {error.body}", error.code)
+            raise with_diagnostics(refused, detail) from error
         self.documents = {row["name"]: row["id"] for row in artifacts if row["kind"] == "doc"}
-        self.files = {row.get("name"): row["slug"] for row in artifacts if row["kind"] == "file"}
-        self._histories = {
-            row["slug"]: sorted(row["versions"], key=lambda version: version["number"])
-            for row in artifacts if row["kind"] == "file" and row.get("versions")
-        }
-        self.versions = {slug: versions[-1] for slug, versions in self._histories.items()}
+        files = [row for row in artifacts if row["kind"] == "file"]
+        self.files = {row["name"]: row["slug"] for row in files}
+        self.versions = {row["slug"]: row["latest_version"] for row in files if row["latest_version"] is not None}
+        self._versions_paths = {
+            row["slug"]: f"/api/v2/artifacts/{quote(row['id'], safe='')}/versions" for row in files}
+        self._histories = {}
         self._downloads = {}
 
     def file_versions(self, name):
-        """Return the listed versions of a file in oldest-first order."""
-        return self._histories.get(self.files.get(name), ())
+        """Return a file's versions up to the one listed at construction, in oldest-first order."""
+        slug = self.files.get(name)
+        if slug not in self.versions:
+            return ()
+        if slug not in self._histories:
+            listed = self.versions[slug]
+            history = [version for version in read_items(self.client, self._versions_paths[slug])
+                       if version["number"] <= listed]
+            if listed not in (version["number"] for version in history):
+                raise SetRefused(f"{self.issue}: {name} is listed at version {listed}, which its history does not hold")
+            self._histories[slug] = history
+        return self._histories[slug]
 
     def _download(self, slug, version=None):
         if version is None:
-            version = self.versions[slug]["number"]
+            version = self.versions[slug]
         key = slug, version
         if key not in self._downloads:
-            self._downloads[key] = self.client.get_bytes(f"{self.path}/{quote(slug, safe='')}/versions/{version}")
+            self._downloads[key] = self.client.get_bytes(f"{self._versions_paths[slug]}/{version}")
         return self._downloads[key]
 
     def read_file(self, slug, version=None):
@@ -85,9 +99,10 @@ class SetArtifacts:
         if name not in self.documents:
             raise SetRefused(f"{self.issue}: no {name} document")
         try:
-            return self.client.get(f"/api/v1/artifacts/{quote(self.documents[name], safe='')}/text")["markdown"]
+            path = f"/api/v2/artifacts/{quote(self.documents[name], safe='')}?include=text"
+            return self.client.get(path)["markdown"]
         except DispatchRefused as error:
-            raise DispatchRefused(error.status, f"{self.issue}: {name}: {error.body}") from error
+            raise DispatchRefused(error.status, f"{self.issue}: {name}: {error.body}", error.code) from error
 
     def read_judgments(self, name):
         slug = self.files.get(name)
@@ -165,11 +180,11 @@ class SetArtifacts:
 
 
 def require_issue(client, issue):
-    """Check the issue itself: a missing issue can have an empty artifact listing."""
+    """Refuse an issue that Dispatch does not hold."""
     try:
-        client.get(f"/api/v1/issues/{quote(issue, safe='')}")
+        client.get(f"/api/v2/issues/{quote(issue, safe='')}")
     except DispatchRefused as error:
-        if error.status == 404:
+        if error.status == 404 and not program_wrong(error):
             raise SetRefused(f"{issue}: no such issue") from error
         raise
 
@@ -181,10 +196,18 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
         key = pending.pop()
         if key in seen:
             continue
-        answer = client.get(f"/api/v1/issues/{quote(key, safe='')}")
+        answer = client.get(f"/api/v2/issues/{quote(key, safe='')}?include=children")
         seen.add(key)
         pending.extend(child["key"] for child in answer["children"] or [])
     return seen
+
+
+class MessageNotInThread(SetRefused):
+    """A message that the read of its thread does not hold."""
+
+
+def _item_unavailable(refusal):
+    return refusal.status in (403, 404, 410) and not program_wrong(refusal)
 
 
 @dataclass(frozen=True)
@@ -204,6 +227,7 @@ class ItemReads:
         self.cache = Path(cache)
         self._known = {}
         self._rows = {}
+        self._gone = {}
 
 
         self.owner_unknown = set()
@@ -230,6 +254,40 @@ class ItemReads:
             pass
         raise SetRefused(f"{key}: invalid created_at in Dispatch item metadata")
 
+    def gone(self, key):
+        """Why Dispatch no longer returns the item, or None if it does: "deleted" when the item
+        is deleted or its read answers 410, "not found" when the read answers 404 or a message is
+        missing from its thread. Dispatch answers 404 also to a reader who may not see the item's
+        project."""
+        if key not in self._gone:
+            kind, _, identifier = key.partition(":")
+            path = self._item_path(key)
+            try:
+                row = self._row(path)
+                row = self.record(row, kind, identifier)
+                self._gone[key] = "deleted" if row.get("deleted_at") is not None else None
+            except DispatchRefused as error:
+                if not _item_unavailable(error):
+                    raise
+                self._gone[key] = {403: None, 404: "not found", 410: "deleted"}[error.status]
+            except MessageNotInThread:
+                self._gone[key] = "not found"
+        return self._gone[key]
+
+    def prefetch(self, keys, workers=PREFETCH_WORKERS):
+        """Read the items several at a time, so that the reads that follow come from memory or
+        the cache. A read that fails here is made again, in order, by the caller that needs it."""
+        pending = [key for key in dict.fromkeys(keys) if key not in self._gone]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(self._prefetch_one, pending))
+
+    def _prefetch_one(self, key):
+        try:
+            self.gone(key)
+            self.metadata(key)
+        except (DispatchRefused, DispatchUnanswered, SetRefused, OSError, ValueError):
+            pass
+
     def metadata(self, key):
         if key not in self._known:
             self._known[key] = self._load(key)
@@ -239,7 +297,7 @@ class ItemReads:
         kind, _, identifier = key.partition(":")
         if kind not in self._routes or not identifier:
             raise SetRefused(f"{key}: unknown item key")
-        return f"/api/v1/{self._routes[kind]}/{quote(identifier, safe='')}"
+        return f"/api/v2/{self._routes[kind]}/{quote(identifier, safe='')}"
 
     def _cache_path(self, *parts):
         digest = hashlib.sha256("\n".join((self.client.base, *parts)).encode()).hexdigest()
@@ -262,12 +320,13 @@ class ItemReads:
 
         try:
             row = self._row(path)
+            row = self.record(row, kind, identifier)
         except DispatchRefused as error:
-            if error.status not in (403, 404, 410):
+            if not _item_unavailable(error):
                 raise
             return ItemMetadata(None, None)
-        if kind in ("comment", "message", "ask"):
-            row = self.record(row, kind, identifier)
+        except MessageNotInThread:
+            return ItemMetadata(None, None)
         if kind == "issue":
             owner = identifier
         else:
@@ -310,8 +369,10 @@ class ItemReads:
             try:
                 text = self._build_text(kind, identifier, path, block_sha256)
             except DispatchRefused as error:
-                if error.status not in (403, 404, 410):
+                if not _item_unavailable(error):
                     raise
+                return None
+            except MessageNotInThread:
                 return None
             if text is None:
                 return None
@@ -328,15 +389,19 @@ class ItemReads:
 
     @staticmethod
     def record(row, kind, identifier):
-        if kind != "message":
-            return row[kind]
-        root = row.get("message")
-        if root is not None and root.get("id") == identifier:
-            return root
-        for reply in row.get("replies") or ():
-            if reply.get("id") == identifier:
+        """The item itself: a read of a reply to a message answers its whole thread, the root on top."""
+        if kind != "message" or row["id"] == identifier:
+            return row
+        for reply in row["replies"]:
+            if reply["id"] == identifier:
                 return reply
-        raise SetRefused(f"message:{identifier}: message not found in its thread")
+        raise MessageNotInThread(f"message:{identifier}: message not found in its thread")
+
+    def _document(self, identifier, include):
+        row = self._row(f"{self._item_path(f'doc:{identifier}')}?include={include}")
+        if row.get("markdown") is None:
+            raise SetRefused(f"doc:{identifier}: the artifact is no document, so it has no text")
+        return row
 
     def _build_text(self, kind, identifier, path, block_sha256):
         row = self._row(path)
@@ -344,7 +409,7 @@ class ItemReads:
             title = f"Issue {self._issue_title(identifier)}"
             artifact = row.get("primary_artifact_id")
             if artifact:
-                primary = self._row(self._item_path(f"doc:{artifact}") + "/text")["markdown"]
+                primary = self._document(artifact, "text")["markdown"]
                 title += f"\nIts primary document (start):\n{primary[:2000]}"
             return title
         if kind == "doc":
@@ -352,9 +417,9 @@ class ItemReads:
                 title = f"Document {row['name']} of issue {self._issue_title(row['issue_key'])}"
             else:
                 title = f"Project document {row['name']} of project {row['project']}"
-            text = self._row(path + "/text")["markdown"]
-            excerpt = (_block_excerpt(text, self._row(path + "/blocks"), block_sha256)
-                       if block_sha256 else text[:1500])
+            document = self._document(identifier, "text,blocks" if block_sha256 else "text")
+            text = document["markdown"]
+            excerpt = _block_excerpt(text, document["blocks"], block_sha256) if block_sha256 else text[:1500]
             if excerpt is None:
                 return None
             return title, excerpt

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -13,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func seedSlashNamedSearchItems(t *testing.T, ctx context.Context, database *Store) []searchItemKey {
+func seedSlashNamedSearchItems(t *testing.T, ctx context.Context, database *Store) []SearchItemKey {
 	t.Helper()
 	seedSearchItemsProject(t, database)
 	spec := seedSearchItemsIssue(t, database, 1, `Write "The Spec" for Dispatch/Legion/Envoy`)
@@ -23,30 +24,30 @@ func seedSlashNamedSearchItems(t *testing.T, ctx context.Context, database *Stor
 		values ('SRCH', 'plans-rollout-md', 'plans/rollout.md', 'doc', $1) returning id::text`, searchItemsBob)
 	seedSearchItemsVersion(t, database, plans, 1, "The rollout plan.")
 	drainSearchItems(t, database)
-	old := map[searchItemKey]string{
-		{kind: "issue", id: spec}:     `srch 1 write "the spec" for dispatch/legion/envoy`,
-		{kind: "document", id: plans}: "plans/rollout plans rollout md",
+	old := map[SearchItemKey]string{
+		{Kind: "issue", ID: spec}:     `srch 1 write "the spec" for dispatch/legion/envoy`,
+		{Kind: "document", ID: plans}: "plans/rollout plans rollout md",
 	}
-	keys := make([]searchItemKey, 0, len(old))
+	keys := make([]SearchItemKey, 0, len(old))
 	for key, name := range old {
-		execFixture(t, ctx, database, "the name the build before wrote for "+key.id,
-			`update search_items set name = $3 where kind = $1 and id = $2`, key.kind, key.id, name)
+		execFixture(t, ctx, database, "the name the build before wrote for "+key.ID,
+			`update search_items set name = $3 where kind = $1 and id = $2`, key.Kind, key.ID, name)
 		keys = append(keys, key)
 	}
 	return keys
 }
 
-func queuedSearchItemKeys(t *testing.T, ctx context.Context, database *Store) map[searchItemKey]bool {
+func queuedSearchItemKeys(t *testing.T, ctx context.Context, database *Store) map[SearchItemKey]bool {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `select kind, item_id from search_items_queue`)
 	if err != nil {
 		t.Fatalf("read the queue: %v", err)
 	}
 	defer rows.Close()
-	queued := map[searchItemKey]bool{}
+	queued := map[SearchItemKey]bool{}
 	for rows.Next() {
-		var key searchItemKey
-		if err := rows.Scan(&key.kind, &key.id); err != nil {
+		var key SearchItemKey
+		if err := rows.Scan(&key.Kind, &key.ID); err != nil {
 			t.Fatalf("read a queue row: %v", err)
 		}
 		queued[key] = true
@@ -93,7 +94,7 @@ func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T
 	stored, expected := storedSearchItems(t, database), expectedSearchItems(t, database)
 	for _, key := range slashed {
 		if stored[key][searchItemName] == expected[key][searchItemName] {
-			t.Fatalf("control: %s %s is stored as this build names it, %q, before the requeue", key.kind, key.id, stored[key][searchItemName])
+			t.Fatalf("control: %s %s is stored as this build names it, %q, before the requeue", key.Kind, key.ID, stored[key][searchItemName])
 		}
 	}
 
@@ -104,7 +105,7 @@ func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T
 	inQueue := queuedSearchItemKeys(t, ctx, database)
 	for _, key := range slashed {
 		if !inQueue[key] {
-			t.Errorf("%s %s, named with a '/', is not queued", key.kind, key.id)
+			t.Errorf("%s %s, named with a '/', is not queued", key.Kind, key.ID)
 		}
 	}
 	if len(inQueue) != len(slashed) {
@@ -118,7 +119,7 @@ func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T
 		t.Errorf("the receipt names build %q (%v), want build-a", build, err)
 	}
 	execFixture(t, ctx, database, "a name with a '/' again", `update search_items set name = $3 where kind = $1 and id = $2`,
-		slashed[0].kind, slashed[0].id, "srch 1 a/b")
+		slashed[0].Kind, slashed[0].ID, "srch 1 a/b")
 	if queued, err := requeueSlashNamesIn(t, ctx, database, "build-b"); err != nil || queued != 0 {
 		t.Errorf("a second requeue queued %d rows (%v), want none", queued, err)
 	}
@@ -199,37 +200,48 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 	}
 	receipts := hold(`lock table release_pass_receipts in access exclusive mode`)
 	queue := hold(`lock table search_items_queue in share mode`)
-	released := make(chan struct{})
+	receiptsHolder := receipts.Conn().PgConn().PID()
+	released, returned := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(released)
 		unheld := context.WithoutCancel(ctx)
 		defer queue.Rollback(unheld)
 		defer receipts.Rollback(unheld)
-		var waits bool
-		for until := time.Now().Add(30 * time.Second); !waits && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
-			if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock' and query like '%release_pass_receipts%'
-				  and pid <> pg_backend_pid())`).Scan(&waits); err != nil {
-				t.Errorf("read whether the requeue waits for the receipt's lock: %v", err)
-				return
+		var waits, early bool
+		var unread error
+		if err := testwait.InHelper(t.Name(), "the requeue to wait for the receipt's lock", func() bool {
+			select {
+			case <-returned:
+				early = true
+				return true
+			default:
 			}
-		}
-		if !waits {
-			t.Error("the requeue was never seen waiting for the receipt's lock")
+			unread = database.Pool.QueryRow(ctx, waitingBehind("$1::integer")+`select exists (select 1 from waiting)`, int32(receiptsHolder)).Scan(&waits)
+			return waits || unread != nil
+		}); err != nil || unread != nil {
+			t.Errorf("the requeue was never seen waiting for the receipt's lock: %v", errors.Join(err, unread))
 			return
 		}
+		if early {
+			t.Error("the requeue returned while the receipt's lock was held, and was never seen waiting for it")
+			return
+		}
+		const heldFor = "the requeue's bound runs on the server's clock, so each lock is held for the part of it that the test gives that statement"
 		seen := time.Now()
-		time.Sleep(600 * time.Millisecond)
+		testwait.Span(t, 600*time.Millisecond, heldFor)
 		if err := receipts.Rollback(unheld); err != nil {
 			t.Errorf("release the receipt's lock: %v", err)
 		}
-		time.Sleep(time.Until(seen.Add(1400 * time.Millisecond)))
+		testwait.Span(t, time.Until(seen.Add(1400*time.Millisecond)), heldFor)
 		if err := queue.Rollback(unheld); err != nil {
 			t.Errorf("release the queue's lock: %v", err)
 		}
 	}()
 	started := time.Now()
-	queued, err := requeueSlashNamesIn(t, ctx, database, "build-a")
+	queued, err := func() (int64, error) {
+		defer close(returned)
+		return requeueSlashNamesIn(t, ctx, database, "build-a")
+	}()
 	<-released
 	if err == nil || queued != 0 {
 		t.Fatalf("a requeue that waited %v in all queued %d rows (%v), want none and an error", time.Since(started), queued, err)

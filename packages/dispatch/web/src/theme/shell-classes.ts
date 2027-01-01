@@ -20,7 +20,15 @@ export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
 export const focusVisibleRing = "focus-visible:ring-focus";
+export const pressClearance = "xl:any-pointer-coarse:gap-y-6";
+export const pressClearanceAbove = "xl:any-pointer-coarse:pt-3";
+export const pressClearanceAround = "xl:any-pointer-coarse:py-2.5";
+export const pressClearanceRow = "xl:any-pointer-coarse:py-3 xl:any-pointer-coarse:*:last:gap-y-6";
+export const pressClearanceStack = "xl:any-pointer-coarse:space-y-6";
+export const pressClearanceAcross = "xl:any-pointer-coarse:gap-x-6";
+export const pressClearanceAroundAnyWidth = "any-pointer-coarse:py-2.5";
 export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+export const pressClearanceCompact = "xl:any-pointer-coarse:gap-y-3";
 export const workspaceDropTarget = {
   border: "border-focus",
   ring: "ring-focus",

@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
@@ -26,7 +27,8 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	}
 	if c.State == store.GitHubConnected && accessExpired(c) && s.Deps.GitHubOAuth != nil {
 		if c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, s.Deps.GitHubOAuth); err != nil {
-			slog.Warn("dispatch: a linked GitHub account's token was not refreshed", "github_user_id", c.GitHubUserID, "state", c.State, "error", err)
+			slog.Warn("dispatch: a linked GitHub account's token was not refreshed",
+				append([]any{"github_user_id", c.GitHubUserID, "state", c.State}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	reader.Key, reader.TokenExpiresAt = c.ReaderKey, c.AccessExpiresAt

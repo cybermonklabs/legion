@@ -31,7 +31,7 @@ import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerIssuePatches, answerVersionReviews } from "../../__tests__/send-answers";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -48,6 +48,7 @@ import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/quer
 import type {
   Agent,
   ApprovalGateLine,
+  ArtifactReview,
   Ask,
   IssueAskRow,
   IssueCheckResults,
@@ -3475,6 +3476,62 @@ test("IssuePage encodes primary-document version selection in the artifact route
   }
 });
 
+test.each([
+  ["its own", {}],
+  [
+    "a gated step's",
+    { approval_gate: [{ approval: null, artifact_id: "artifact-1", step: "spec" }] },
+  ],
+])(
+  "at an old version of the spec, %s buttons beside the title review nothing and say how to review the current one",
+  async (_whose, gate) => {
+    const user = userEvent.setup();
+    const [spec] = issue.artifacts;
+    if (spec === undefined) throw new Error("IssuePage test fixture needs a primary document.");
+    const reviewed = {
+      ...spec,
+      approval: { carries_version: null, latest_version: 4, state: "awaiting" as const },
+    };
+    const restore = stubIssuePage({
+      ...issue,
+      artifacts: [reviewed],
+      ...gate,
+    });
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+      ...documentVersion(3, "Third draft"),
+      markdown: "# Third draft",
+    });
+    const review = answerVersionReviews().mockImplementation(
+      () => Promise.withResolvers<ArtifactReview>().promise
+    );
+    const view = renderIssuePage(
+      "/issues/CORE-1/artifacts/spec?v=3",
+      "/issues/CORE-1/artifacts/spec"
+    );
+    try {
+      const header = within(await screen.findByTestId("issue-header"));
+      const reason = "This page shows version 3. Open the current version to review it.";
+      for (const name of ["Approve", "Request changes"]) {
+        const button = await header.findByRole("button", { description: reason, name });
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        await user.click(button);
+        expect(button).toHaveFocus();
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(review).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
+      await waitFor(() => expect(header.queryByText(reason)).toBeNull());
+      await user.click(header.getByRole("button", { name: "Approve" }));
+      await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["4"]));
+    } finally {
+      view.unmount();
+      getArtifactVersion.mockRestore();
+      restore();
+    }
+  }
+);
+
 test("the Spec tab's Version list holds a text box that narrows its versions", async () => {
   const user = userEvent.setup();
   const primaryArtifact = issue.artifacts[0];
@@ -3617,6 +3674,7 @@ test.each(["answered", "cancelled while it is out"] as const)(
     const view = renderIssuePage("/issues/CORE-1/spec");
     const opener = () =>
       within(screen.getByTestId("issue-tabs")).getByRole<HTMLButtonElement>("button", {
+        hidden: true,
         name: /^(?:Name version|Naming version…)$/,
       });
     try {
@@ -3794,8 +3852,7 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const pin = screen.getByRole("button", { name: "Pin issue" });
     expect(pin).not.toBeNull();
-    expect(pin).toHaveAttribute("aria-pressed", "false");
-    expect(pin.querySelector("path")?.getAttribute("fill")).toBe("none");
+    expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("none");
 
     const stateActions = screen.getByTestId("issue-state-actions");
     expect(within(stateActions).getByRole("button", { name: pickNamed("Status") })).not.toBeNull();
@@ -3954,8 +4011,7 @@ test("IssuePage fills and marks the issue pin when it is pinned", async () => {
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const pin = screen.getByRole("button", { name: "Unpin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "true");
-    expect(pin.querySelector("path")?.getAttribute("fill")).toBe("currentColor");
+    expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
   } finally {
     view.unmount();
     restore();
@@ -4490,6 +4546,38 @@ test("IssuePage reports a failed issue read on an item deep link instead of load
     restore();
   }
 });
+
+for (const [failure, error, stays] of [
+  ["with no answer", new TypeError("Failed to fetch"), true],
+  ["with 502", new ApiError(502, { code: "BAD_GATEWAY", error: "no server" }), true],
+  ["with 403", new ApiError(403, { code: "FORBIDDEN", error: "not yours" }), false],
+  ["with 404", new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }), false],
+] as const) {
+  test(`a later read of the issue that fails ${failure} ${stays ? "leaves the page as it stands" : "takes the page away"}`, async () => {
+    const restore = stubIssuePage(issue);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+    const { queryKey } = issueQuery("CORE-1");
+    try {
+      const tabs = await screen.findByRole("tablist", { name: "Issue detail" });
+      api.getIssue = async () => {
+        throw error;
+      };
+      await act(() => queryClient.invalidateQueries({ exact: true, queryKey }));
+      await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe("error"));
+      await afterFrameAndTasks();
+      expect(tabs.isConnected).toBe(stays);
+      expect(screen.queryByText(/^(?:Couldn't load this issue|Issue not found)$/u) === null).toBe(
+        stays
+      );
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
 
 const WHOLE_ID = "4c9f3e12-1111-4222-8333-444444444444";
 const OTHER_ID = "4c9f3e12-5555-4666-8777-888888888888";

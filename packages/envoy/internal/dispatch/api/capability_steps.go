@@ -157,6 +157,9 @@ func goingStep(routes []core.ApiRoute, entry core.GoingAction, call commandCall,
 	for _, name := range call.ignored {
 		gaps = append(gaps, inputNotDeclaredGap(name))
 	}
+	if call.elsewhere != "" {
+		return nil, append(gaps, routeNotChosenGap(call.elsewhere))
+	}
 	route, path, chosen := core.ChooseGoingRoute(entry, called, session)
 	if !chosen {
 		return nil, append(gaps, routeNotChosenGap(core.GoingNoRouteReason(entry)))

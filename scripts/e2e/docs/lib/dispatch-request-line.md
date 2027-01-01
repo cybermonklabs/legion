@@ -8,7 +8,7 @@ A line that does not parse is read for its JSON members and for its text fields,
 A JSON line without its closing `}` can still be being written, so it gives nothing.
 What stands in front of such a request is not in its answer, so a reader that judges the line, and does not only count its request, takes `wholeRequestLine(line)`: it gives a request only for a JSON line that parses or for slog's text fields, and leaves every other line to `dispatchLogLineRefusal` ([`dispatch-log-line.ts`](dispatch-log-line.md)) or to the reader's own refusal.
 The message is matched whole, since the previous-shared-token warning's message starts with the same words.
-`requestNumber(value)` reads a member as a whole number in either form: the JSON line's number or the text line's digits.
+[`dispatch-log-line.ts`](dispatch-log-line.md) reads the members and fields, and its `wholeNumber(value)` reads a member as a whole number in either form.
 
 The live-conversation check `paneDelivery` counts requests with `dispatchRequestLine`, as do [`results-many-heads.ts`](../results-many-heads.md), [`answers-cursor.ts`](../answers-cursor.md) and the timing run of [`dispatch-delivery-intents.ts`](../dispatch-delivery-intents.md).
 The live-conversation checks `dispatchLogRefusals` and `oldPluginRefusals` and the [`workflow-production` readers](../workflow-production.md) judge a line with `wholeRequestLine`.

@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -473,6 +474,23 @@ func (s *e2eServer) servedSignIn(t *testing.T) ([]e2eObservation, *http.Cookie) 
 func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string) http.Header {
 	t.Helper()
 	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
+}
+
+func runtimeSource(t *testing.T) string {
+	t.Helper()
+	dir, err := testcheckout.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Clean(filepath.Join(dir, "../../../.."))
+}
+
+func runtimeFixture(t *testing.T, path string) string {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return testcheckout.Runfile(path)
+	}
+	return filepath.Join(runtimeSource(t), path)
 }
 
 const dispatchCLIEnv = "DISPATCH_TEST_CLI"

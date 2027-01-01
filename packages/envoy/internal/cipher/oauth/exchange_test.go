@@ -259,13 +259,21 @@ func (f *exchangeFixture) warmKeys(t *testing.T, published map[string]string) {
 
 func (f *exchangeFixture) replica(t *testing.T, changes ...func(*identities)) *exchangeFixture {
 	t.Helper()
+	return f.replicaWith(t, func(*oauth.Config) {}, changes...)
+}
+
+func (f *exchangeFixture) replicaWith(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *exchangeFixture {
+	t.Helper()
 	id := f.identities
 	for _, change := range changes {
 		change(&id)
 	}
 	config := f.config
 	config.Registry = id.registry(t)
-	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
+	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
+		c.Exchange = config
+		adjust(c)
+	})
 	r := &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
 	r.warmKeys(t, r.publishedKeys())
 	return r

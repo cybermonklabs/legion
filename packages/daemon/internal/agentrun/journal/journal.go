@@ -68,6 +68,21 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
+// forAPerson says what a person has to do when a start is refused because of what lies at a path of
+// the journal or of the saved requests.
+const forAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
+
+// Refusal adds forAPerson to err when what lies at the path is the cause: a wrong kind of file, or
+// content that cannot be read as what it should be. Any other error of the system, such as a full
+// disk, stays as it is, because the file at the path can be good.
+func Refusal(err error) error {
+	var system syscall.Errno
+	if errors.As(err, &system) && system != syscall.ENOTDIR && system != syscall.EISDIR {
+		return err
+	}
+	return fmt.Errorf("%w; %s", err, forAPerson)
+}
+
 // Conversation is the conversation of the agent, and the directory that it works in.
 type Conversation struct {
 	ID        string `json:"id"`
@@ -122,13 +137,16 @@ type TurnError struct {
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
-// and is zero when it does not. It counts only for a turn that ends as failed.
+// and is zero when it does not. LastTry says that the failure used up the new tries after a model
+// error, so the launcher does not try again by itself. NextTry and LastTry count only for a turn that
+// ends as failed.
 type Ending struct {
 	Reason  launcherwire.EndReason `json:"reason"`
 	Model   string                 `json:"model,omitempty"`
 	CostUSD float64                `json:"cost_usd,omitempty"`
 	Error   TurnError              `json:"error,omitzero"`
 	NextTry time.Time              `json:"next_try,omitzero"`
+	LastTry bool                   `json:"last_try,omitempty"`
 }
 
 // Call is a tool call of the agent program, by its ID and its title. A title can be a whole command
@@ -231,6 +249,7 @@ type Window struct {
 // changes the journal in one step.
 type Journal struct {
 	path string
+	dir  *os.File
 	now  func() time.Time
 	disk disk
 
@@ -260,10 +279,14 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 	j := &Journal{
 		path: filepath.Join(dir, fileName),
 		now:  now,
-		disk: disk{create: createPrivate, sync: fsync, rename: os.Rename},
+		disk: disk{create: createPrivate, sync: fsync, rename: renameIn},
 	}
 	if err := j.load(dir, flock); err != nil {
-		return nil, fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		err = fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		if errors.Is(err, ErrInUse) || errors.Is(err, errOtherVersion) {
+			return nil, err
+		}
+		return nil, Refusal(err)
 	}
 	return j, nil
 }
@@ -274,12 +297,16 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 func (j *Journal) Close() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	held := j.lock
-	j.lock, j.closed = nil, true
-	if held == nil {
-		return nil
+	held, dir := j.lock, j.dir
+	j.lock, j.dir, j.closed = nil, nil, true
+	var err error
+	if dir != nil {
+		err = dir.Close()
 	}
-	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close())
+	if held == nil {
+		return err
+	}
+	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close(), err)
 }
 
 // Locked says whether the journal holds its lock. An open journal without one lies on a file system
@@ -535,8 +562,8 @@ func (j *Journal) Stop(turn string) error {
 // settles a debt only with the key of a report or a wait. It clears the count when it completed and
 // nothing is owed, and otherwise leaves the count and the time of the new try as they were.
 //
-// Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
-// because the line to the daemon refuses them there.
+// Only an end that failed carries the error, the new try and the last try: EndTurn drops them from
+// each other end, because the line to the daemon refuses them there.
 //
 // keys are the keys of all reports and waits whose files are there now. The end gets those that no
 // earlier end got, and in the same save the journal keeps keys as the ones that it has given. So a key
@@ -544,7 +571,8 @@ func (j *Journal) Stop(turn string) error {
 // turns is in the next end. The journal forgets a key that is not in keys. So a caller that cannot list
 // the files does not end the turn.
 //
-// After a turn whose end has such a key there is no new try. When ending asks for one, EndTurn records
+// After a turn whose end has such a key there is no new try, and it is no last try either: the
+// answer to that report or wait decides what follows. When ending asks for a new try, EndTurn records
 // the end without it, and returns that end with ErrNoNewTry.
 func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Call) (End, error) {
 	var end End
@@ -558,7 +586,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			ending.Reason = launcherwire.EndReasonStopped
 		}
 		if ending.Reason != launcherwire.EndReasonFailed {
-			ending.Error, ending.NextTry = TurnError{}, time.Time{}
+			ending.Error, ending.NextTry, ending.LastTry = TurnError{}, time.Time{}, false
 		}
 		var saved []string
 		for _, key := range keys {
@@ -567,6 +595,9 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			}
 		}
 		s.Given = slices.Clone(keys)
+		if len(saved) > 0 {
+			ending.LastTry = false
+		}
 		if !ending.NextTry.IsZero() && len(saved) > 0 {
 			ending.NextTry = time.Time{}
 			refused = ErrNoNewTry

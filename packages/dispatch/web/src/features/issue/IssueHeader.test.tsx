@@ -130,6 +130,7 @@ function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={isClosed}
       issue={issue}
       priorityWrite={idlePriorityWrite}
@@ -495,6 +496,7 @@ function Header({
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={shown.closed_at !== null}
       issue={shown}
       priorityWrite={idlePriorityWrite}
@@ -1072,7 +1074,7 @@ test("Approve in the header's steps, landed past the write deadline, hands the f
   let state: "approved" | "awaiting" = "awaiting";
   const reread = Promise.withResolvers<void>();
   const review = Promise.withResolvers<unknown>();
-  const reviews = answerRoute("POST", "/api/v1/artifacts/*/reviews").mockImplementation(
+  const reviews = answerRoute("POST", "/api/v1/artifacts/*/versions/*/reviews").mockImplementation(
     () => review.promise
   );
   function Steps() {
@@ -1563,24 +1565,17 @@ test("a read of the state asked while the header's pin is out waits for its answ
       view.reads[0]?.resolve(unpinned);
     });
     const pin = await view.q.findByRole("button", { name: "Pin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
 
     await view.user.click(pin);
     await waitFor(() => expect(view.putIssueState).toHaveBeenCalledTimes(1));
-    expect(view.q.getByRole("button", { name: "Unpin issue" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(view.q.getByRole("button", { name: "Unpin issue" })).toBeInTheDocument();
 
     await act(async () => {
       void client.invalidateQueries({ queryKey: userStateQuery().queryKey });
     });
     await waitFor(() => expect(asked).toHaveLength(2));
     expect(view.getMyState).toHaveBeenCalledTimes(1);
-    expect(view.q.getByRole("button", { name: "Unpin issue" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(view.q.getByRole("button", { name: "Unpin issue" })).toBeInTheDocument();
 
     await act(async () => {
       view.pinSave.resolve(pinnedState);
@@ -1595,7 +1590,6 @@ test("a read of the state asked while the header's pin is out waits for its answ
     );
     await waitFor(() => expect(client.isMutating()).toBe(0));
     const shown = view.q.getByRole("button", { name: "Unpin issue" });
-    expect(shown).toHaveAttribute("aria-pressed", "true");
     expect(shown).toBeEnabled();
   } finally {
     view.unmount();
@@ -1841,6 +1835,7 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
       client,
       <IssueHeader
         documentArtifact={undefined}
+        documentPageVersion={undefined}
         isClosed={isClosed}
         issue={dated}
         priorityWrite={idlePriorityWrite}

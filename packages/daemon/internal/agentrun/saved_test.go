@@ -346,6 +346,88 @@ func TestReportWithoutAnAnswerComesAgain(t *testing.T) {
 	})
 }
 
+func TestCorrectionAndOriginalHaveSeparateAnswersForOneLaunch(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		if err := os.Mkdir(r.settings.Saved, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		wrong := report()
+		wrong.Body = `{"pull_request":{"repository":"acme/widgets","number":16}}`
+		originalKey := r.save(wrong)
+		corrected := wrong
+		corrected.Body = `{"pull_request":{"repository":"acme/widgets","number":17}}`
+		var correctedKey string
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			r.daemon.set(func(*daemon) { correctedKey = r.save(corrected) })
+			return agentruntest.Outcome{}
+		}
+		const accepted = `{"id":"r1","status":"accepted"}`
+		const conflict = `{"code":"RUN_REPORT_CONFLICT","error":"this submission already holds different report facts"}`
+		var arrived, settlesLoser bool
+		r.daemon.answerReport = func(file json.RawMessage) (int, string, error) {
+			request, err := launcherwire.DecodeSavedRequest(file)
+			if err != nil {
+				t.Error(err)
+				return 0, "", err
+			}
+			saved := request.(launcherwire.SavedReport)
+			if saved.Launch != wrong.Launch || saved.Attempt != wrong.Attempt || saved.Session != wrong.Session {
+				t.Errorf("forwarded report has a different identity: %+v", saved)
+			}
+			original := saved.Key == originalKey && saved.Body == wrong.Body
+			fixed := saved.Key == correctedKey && saved.Body == corrected.Body
+			if !original && !fixed {
+				t.Errorf("saved key or body changed: %+v", saved)
+			}
+			switch {
+			case !arrived:
+				return 0, "", errors.New("503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+			case fixed:
+				return 200, accepted, nil
+			case !settlesLoser:
+				return 0, "", errors.New("Dispatch reply lost")
+			default:
+				return 409, conflict, nil
+			}
+		}
+		r.launch()
+		synctest.Wait()
+		if len(r.daemon.reports) == 0 {
+			t.Fatal("the launcher never tried the original saved report")
+		}
+		turn := r.turn("m1", "Correct the number.").next().(launcherwire.TurnStarted).Turn
+		synctest.Wait()
+		if originalKey == correctedKey || correctedKey == "" {
+			t.Fatalf("correction did not get a fresh saved key: %q, %q", originalKey, correctedKey)
+		}
+		expectAnswer := func(key string, status int, body string) {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix))
+			var answer launcherwire.SavedAnswer
+			if err := errors.Join(err, json.Unmarshal(data, &answer)); err != nil || answer.Status != status || answer.Body != body {
+				t.Errorf("answer for %s = %+v, %v, want %d %s", key, answer, err, status, body)
+			}
+		}
+		r.daemon.set(func(*daemon) { arrived = true })
+		pass(3 * time.Minute)
+		wantReasons(t, r)
+		expectAnswer(correctedKey, 200, accepted)
+		r.daemon.set(func(d *daemon) {
+			d.onEnd = func() { expectAnswer(originalKey, 409, conflict) }
+			settlesLoser = true
+		})
+		pass(3 * time.Minute)
+		ends := r.daemon.ends()
+		if len(ends) != 1 || ends[0].Turn != turn ||
+			!slices.Contains(ends[0].Saved, originalKey) || !slices.Contains(ends[0].Saved, correctedKey) {
+			t.Fatalf("expected one confirmed turn end carrying both saved keys, got %+v", ends)
+		}
+	})
+}
+
 func TestEndWaitsUntilItsReportIsTaken(t *testing.T) {
 	t.Parallel()
 	for name, saved := range map[string]func() launcherwire.SavedRequest{

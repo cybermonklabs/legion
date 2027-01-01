@@ -1962,13 +1962,12 @@ function renderChart(
       onEnterRow={() => {}}
       onFocusRow={() => {}}
       onLand={() => {}}
-      renderCycle={() => null}
-      renderFacts={() => null}
-      renderLabel={(row) => row.label}
       reveal={undefined}
       rowMarks={(key) => ({ "data-node-id": key, "data-node-row": "" })}
       timeZone={timeZone}
-    />
+    >
+      {(part) => (part.kind === "label" ? part.row.label : null)}
+    </GanttChart>
   );
 }
 

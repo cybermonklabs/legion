@@ -170,6 +170,32 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		{"entirely unlisted tree", ruleUnlistedProject, ruleUnlistedProject, "done", false},
 	} {
 		t.Run(tree.name, func(t *testing.T) {
+			parent := issues.FileIn(t, tree.parentProject, tree.name+" parent", "in_progress", "")
+			under := parent
+			if tree.parentProject != tree.childProject {
+				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
+			}
+			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
+			closed := []string{child}
+			if under != parent {
+				closed = append(closed, under)
+			}
+			if tree.parentStatus == "done" {
+				closed = append(closed, parent)
+			}
+			closeTree := func(t *testing.T) {
+				t.Helper()
+				for _, key := range closed {
+					var status string
+					if err := rig.Database.Pool.QueryRow(t.Context(), "select status from issues where key = $1", key).Scan(&status); err != nil {
+						t.Fatalf("read status of %s before closing the tree: %v", key, err)
+					}
+					if status != "done" {
+						apitest.SetIssueStatus(t, rig.Handler, key, "done")
+					}
+				}
+			}
+
 			for _, door := range []struct {
 				name, method, version, suffix string
 				includeChildren               bool
@@ -187,19 +213,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						continue
 					}
 					t.Run(door.name+"/"+writer.name, func(t *testing.T) {
-						label := door.name + " " + writer.name + " " + tree.name
-						parent := issues.FileIn(t, tree.parentProject, label+" parent", "in_progress", "")
-						under := parent
-						if tree.parentProject != tree.childProject {
-							under = issues.FileIn(t, tree.childProject, label+" middle", "in_progress", parent)
-						}
-						child := issues.FileIn(t, tree.childProject, label+" child", "done", under)
-						if under != parent {
-							apitest.SetIssueStatus(t, rig.Handler, under, "done")
-						}
-						if tree.parentStatus == "done" {
-							apitest.SetIssueStatus(t, rig.Handler, parent, "done")
-						}
+						closeTree(t)
 						body := map[string]any{"status": "todo"}
 						if door.suffix == "/status-writes" {
 							body["write_id"] = uuid.NewString()

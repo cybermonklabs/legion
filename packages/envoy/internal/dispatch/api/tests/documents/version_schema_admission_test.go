@@ -152,6 +152,10 @@ func declaredStoredReads(t *testing.T) {
 		for _, target := range []string{owner + "/artifacts/" + d.plain.Slug + "/blocks", project + "/artifacts/" + d.inProject.Slug + "/blocks"} {
 			requireDeclaredOutcome(t, "GET "+target+" at a cut (artifactBlocksAtTheCut)", v, read(testserver.WithAsOf(t, target, cut)), http.StatusOK)
 		}
+		for _, include := range []string{"blocks", "text,blocks"} {
+			target := testserver.WithAsOf(t, "/api/v2/artifacts/"+d.plain.ID+"?include="+include, cut)
+			requireDeclaredOutcome(t, "GET "+target, v, read(target), http.StatusOK)
+		}
 		requireDeclaredOutcome(t, "GET text with blocks at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text?blocks=true", cut), false), http.StatusOK)
 		requireDeclaredOutcome(t, "GET the text of a document holding an ask block at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+d.asked.ID+"/text", cut), false), http.StatusOK)
 		bare := apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text", cut), false)
@@ -750,7 +754,7 @@ func declaredRewriteRecord(t *testing.T) {
 			apitest.StoreDeclaredVersion(t, rig.Database, artifactID, newest, v)
 			row := rig.Question(id)
 			rig.Rewrite(id)
-			apitest.PollUntil(t, 20*time.Second, "the stand-in's rewrite request", func() bool { return len(rig.RewriteRequests()) > 0 })
+			apitest.WaitUntil(t, "the stand-in's rewrite request", func() bool { return len(rig.RewriteRequests()) > 0 })
 			read := decisionBlockText(rig.RewriteRequests()[0].Text)
 			if markdown := strings.Contains(read, declaredBlockLink); markdown == v.Newer || (v.Newer && !strings.Contains(read, row)) {
 				t.Errorf("the record of the Rewrite (blockQuestion) over %s shows the block as %q, want the link's markdown %q in it %t, and else the ask row's wording %q",

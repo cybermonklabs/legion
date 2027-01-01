@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -107,9 +108,11 @@ type resolvedDelivery struct {
 	wanted         contracts.ExpectsReply
 	frame          []byte
 	connectedOnly  bool
+	plainAgentFrom string
 	directSend     *listenerwire.DirectSend
 	deadline       func() time.Time
 	checked        bool
+	anyPrivate     bool
 }
 
 type PreparedDelivery struct {
@@ -135,7 +138,7 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	if routeRole(d.route) == "" && target.redirect == nil {
 		session = core.Deref(target.SessionID)
 	}
-	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
+	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate)
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
 		return PreparedDelivery{}, SendOutcome{failure: "could not read the receiving session's audience"}
@@ -158,6 +161,10 @@ func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) S
 	input := listenerSendInput(
 		*target.SessionID, target.Delivery, d.body, d.idempotencyKey, d.urgency, d.wanted, d.frame, d.connectedOnly,
 	)
+	if d.plainAgentFrom != "" {
+		input.PlainAgentFrom = d.plainAgentFrom
+		input.Message = d.body
+	}
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
@@ -166,6 +173,9 @@ func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) S
 	send, err := s.Deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return SendOutcome{notSent: true}
+	}
+	if d.plainAgentFrom != "" && err == nil && (send.Kept || send.Recipient != *target.SessionID || send.EnvelopeID == "" && !send.Duplicate) {
+		return SendOutcome{sendMade: true, failure: "the listener did not accept the message for the exact task session"}
 	}
 	outcome := sendAnswer(d.resolvedDelivery, send, err)
 	outcome.sendMade = true
@@ -791,14 +801,8 @@ func (s *Server) commitMentionRetryIntent(
 }
 
 type commentReplyInput struct {
-	Actor        *model.Actor `json:"actor"`
-	Target       *string      `json:"target"`
-	Attempt      int          `json:"attempt" required:"true"`
-	Body         *string      `json:"body"`
-	Error        *string      `json:"error"`
-	ReplyToBlock *string      `json:"reply_to_block"`
-	Quote        *string      `json:"quote"`
-	Occurrence   *int         `json:"occurrence"`
+	posts.CommentReply
+	Actor *model.Actor `json:"actor"`
 }
 
 type commentReplyPlan struct {
@@ -856,6 +860,12 @@ func (s *Server) replyComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, input commentReplyInput) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.answerCommentDelivery(w, r, input)
+		})
+		return
+	}
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return

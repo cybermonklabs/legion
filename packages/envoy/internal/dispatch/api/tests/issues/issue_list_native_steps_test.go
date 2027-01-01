@@ -606,6 +606,66 @@ func TestIssueListsKeepNativeAttemptsBehindTheTeamSightRule(t *testing.T) {
 	}
 }
 
+func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, apitest.GraphTask("work"))
+	team := uuid.NewString()
+	run := rig.Take(t, "work", team)
+	const nativeSession = "visible-native-worker"
+	const positionalSession = "private-positional-worker"
+	rig.Confirm(t, run, team, rig.Worker(t, nativeSession))
+	apitest.CreateTestProject(t, rig.Handler, "HID")
+	publicSibling, privateSibling := uuid.NewString(), uuid.NewString()
+	for _, step := range []struct{ id, session string }{
+		{run, positionalSession},
+		{publicSibling, "public-positional-worker"},
+		{privateSibling, "private-positional-sibling"},
+	} {
+		apitest.WantStatus(t, "store "+step.session, rig.Call(t, http.MethodPut, "/steps/"+step.id, rig.Daemon, map[string]any{
+			"task": "work", "step": 1, "kind": "step", "role": "implementer", "generation": 1,
+			"started_at": apitest.StepStart, "session": step.session,
+		}), http.StatusOK)
+	}
+	apitest.SeedExec(t, rig.Database, "retain both positional records made by the foreign daemon",
+		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = any($1)`,
+		[]string{run, privateSibling})
+
+	check := func(login, path string, wantCount int, wantSessions map[string]string) {
+		t.Helper()
+		target := path + "?" + url.Values{"include": {"steps"}, "key": {rig.Issue.Key}}.Encode()
+		response := apitest.WantStatus(t, login+" "+target, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login), http.StatusOK)
+		page := apitest.DecodeBody[core.LogPage[includedStepsRow]](t, response)
+		if len(page.Items) != 1 || page.Items[0].Key != rig.Issue.Key || page.Items[0].Steps == nil || page.Items[0].StepCount == nil {
+			t.Fatalf("%s %s did not return the fixture issue with steps and step_count: %s", login, path, response.Body)
+		}
+		row := page.Items[0]
+		if *row.StepCount != wantCount || len(*row.Steps) != wantCount {
+			t.Errorf("%s %s returned %d items with step_count %d, want %d", login, path, len(*row.Steps), *row.StepCount, wantCount)
+		}
+		for _, raw := range *row.Steps {
+			var record model.StepRecord
+			if err := json.Unmarshal(raw, &record); err != nil {
+				t.Fatal(err)
+			}
+			if want, ok := wantSessions[record.ID]; !ok || record.Session != want {
+				t.Errorf("%s %s returned run %s with session %q, want %q", login, path, record.ID, record.Session, want)
+			}
+		}
+	}
+	paths := []string{"/api/v2/issues", "/api/v2/projects/" + core.LegionProjectOfForTest(rig.Issue.Key) + "/issues"}
+	all := map[string]string{run: positionalSession, publicSibling: "public-positional-worker", privateSibling: "private-positional-sibling"}
+	for _, path := range paths {
+		check("bob", path, 3, all)
+	}
+	apitest.SeedExec(t, rig.Database, "make the foreign project's records private",
+		`update projects set visibility = 'private' where key = 'HID'`)
+	for _, path := range paths {
+		check("alice", path, 3, all)
+		check("bob", path, 2, map[string]string{run: nativeSession, publicSibling: "public-positional-worker"})
+	}
+}
+
 type nativeStepViewerReadKey struct{}
 
 type nativeStepViewerRead struct{ apitest.AfterTheViewerRead }
@@ -974,7 +1034,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 			}
 			reportReads := 0
 			for _, statement := range append(direct, batched...) {
-				if strings.Contains(statement, "from events") && strings.Contains(statement, "payload->>'receipt'") {
+				if strings.Contains(statement, "from events") && strings.Contains(statement, "payload->>'receipt' = any(") {
 					reportReads++
 				}
 			}

@@ -32,6 +32,11 @@ CI_FILE_TESTS = [
     "TestCIFileRetainedFailureRedactsSplitAndTruncatedURLs",
 ]
 
+# keep
+HOST_END_TESTS = [
+    "TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession",
+]
+
 # gazelle:build_tags codex_child_sandbox,codex_guard_routing
 
 go_library(
@@ -83,6 +88,7 @@ go_library(
         "//packages/daemon/internal/reopenreport",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/rolerules",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -181,7 +187,7 @@ go_test(
     args = [
         "-test.parallel=4",
         "-test.skip",
-        anchored(TLS_TESTS + CI_FILE_TESTS + LEAK_CHECK_STANDIN_TESTS),
+        anchored(TLS_TESTS + CI_FILE_TESTS + HOST_END_TESTS + LEAK_CHECK_STANDIN_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + glob(
@@ -242,6 +248,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/clicmd",
+        "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
@@ -358,6 +365,29 @@ go_test_part(
     args = [
         "-test.run",
         anchored(CI_FILE_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["x86_64"],
+    tools = [
+        "codex",
+        "gh",
+        "git",
+        "go",
+        "jj",
+        "tmux",
+    ],
+)
+
+# The installed end's session test runs in a small part for the same reason.
+go_test_part(
+    name = "legion_host_end_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(HOST_END_TESTS),
     ],
     deadline = 60,
     shared = True,

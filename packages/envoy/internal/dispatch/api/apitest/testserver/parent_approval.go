@@ -150,14 +150,15 @@ func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, ve
 
 func (f parentApprovalFixture) RequireReviewHistory(t *testing.T, child string, wantVersions map[string]int) {
 	t.Helper()
-	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/me/reviews?root="+child+"&through_token=yes", nil, "alice")
+	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/reviews?root="+child+"&through_token=true", nil, "alice")
 	apitest.RequireTaken(t, "read Alice's delegated reviews on the child", read, http.StatusOK)
-	page := apitest.DecodeBody[core.MyReviewsReadForTest](t, read)
-	if len(page.Rows) != len(wantVersions) || page.Total != len(wantVersions) {
+	NewTourContract(t).Hold(t, TableRoute(t, "GET /api/v2/me/reviews"), read)
+	page := apitest.DecodeBody[core.PageForTest[core.MyReviewRead]](t, read)
+	if len(page.Items) != len(wantVersions) || page.Total != len(wantVersions) {
 		t.Fatalf("delegated history = %s, want one review of each child document", read.Body)
 	}
 	seen := make(map[string]bool, len(wantVersions))
-	for _, row := range page.Rows {
+	for _, row := range page.Items {
 		version, want := wantVersions[row.ArtifactID]
 		if !want || seen[row.ArtifactID] || row.Document.ID != row.ArtifactID || row.Version != version ||
 			row.Kind != "parent_owner" || row.State != "approved" || row.Actor.Kind != "session" ||

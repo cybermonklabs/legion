@@ -89,7 +89,7 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 
 func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *testing.T) {
 	t.Parallel()
-	const check = 5 * time.Second
+	const check = api.RoomReadIntervalForTest / 3
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check},
@@ -166,7 +166,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 // socket's project read (documentSocketStillReadsRoom) holds it to that.
 func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testing.T) {
 	t.Parallel()
-	const check = 5 * time.Second
+	const check = api.RoomReadIntervalForTest / 3
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check},
@@ -375,6 +375,13 @@ func TestADocumentSocketsProjectRefusalClosesItWhileItsCheckIsHeld(t *testing.T)
 	testwait.Receive(t, "the held check to return once the socket closed", held.returned)
 	if calls := held.calls.Load(); calls != 1 {
 		t.Fatalf("the held check was entered %d times, want once: no check starts while one is held", calls)
+	}
+}
+
+func TestAnOpenDocumentClosesWithinARevocationsTime(t *testing.T) {
+	t.Parallel()
+	if latest := api.RoomReadIntervalForTest + api.DefaultSocketCheckBoundForTest; latest >= apitest.RevokedWithin {
+		t.Errorf("an open document closes up to %s after its reader lost the project, want less than %s", latest, apitest.RevokedWithin)
 	}
 }
 

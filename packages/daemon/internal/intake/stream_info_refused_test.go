@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
@@ -94,19 +93,6 @@ func fixedRefusedInfoRig(t *testing.T) *refusedInfoRig {
 	return r
 }
 
-func freshRefusedInfoRig(t *testing.T) *refusedInfoRig {
-	t.Helper()
-	js, stream, _ := freshJetStream(t)
-	r := newRefusedInfoRig(t, js.Conn().ConnectedUrl())
-	cutover(t, r.pool, consumernames.CutoverDone)
-	proxied, err := jetstream.New(r.dial())
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.admin, r.stream, r.spec = js, stream, freshSpec(t, r.logs, proxied)
-	return r
-}
-
 func (r *refusedInfoRig) start(t *testing.T) (*Consumers, func()) {
 	t.Helper()
 	js, err := jetstream.New(r.dial())
@@ -164,7 +150,6 @@ func (r *refusedInfoRig) start(t *testing.T) (*Consumers, func()) {
 			t.Errorf("the intake ended with %v", err)
 		}
 		consumers.Close()
-		handoffs.Close()
 		js.Conn().Close()
 	}
 	t.Cleanup(stop)
@@ -212,19 +197,11 @@ func (r *refusedInfoRig) requireNoInfoRead(t *testing.T) {
 	}
 }
 
-func (r *refusedInfoRig) durable(t *testing.T, logical string) string {
-	t.Helper()
-	if r.spec.Names == consumernames.ModeFresh {
-		return currentName(t, r.pool, logical)
-	}
-	return logical
-}
-
 func (r *refusedInfoRig) probeRequests(t *testing.T) []string {
 	t.Helper()
 	logical := dispatchConsumerName(r.spec.Project)
 	open := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + logical + "-probe"
-	filter := consumerInfo(t, r.stream, r.durable(t, logical)).Config.FilterSubject
+	filter := consumerInfo(t, r.stream, logical).Config.FilterSubject
 	if filter == "" {
 		return []string{open + "-leader"}
 	}
@@ -243,7 +220,6 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 	}{
 		{"scoped, through the auth service", scopedRefusedInfoRig},
 		{"fixed names", fixedRefusedInfoRig},
-		{"fresh names", freshRefusedInfoRig},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			r := path.rig(t)
@@ -284,7 +260,7 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 					t.Fatal("control: the wake consumer has no saved place")
 				}
 				for _, logical := range []string{wake, dispatchConsumerName(captureProject)} {
-					if err := r.stream.DeleteConsumer(ctx, r.durable(t, logical)); err != nil {
+					if err := r.stream.DeleteConsumer(ctx, logical); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -314,7 +290,7 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 				}
 				r.failing.Store(false)
 				r.requireApplied(t, "failed first")
-				assertAcknowledgedThrough(t, r.stream, r.durable(t, wake), sent)
+				assertAcknowledgedThrough(t, r.stream, wake, sent)
 				if failure, found := intakeRecordOf(t, r.pool, wake, sent.Sequence); found {
 					t.Errorf("the applied message keeps the failure %+v", failure)
 				}
@@ -322,7 +298,7 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 			row("a reconcile whose probe is unanswered", func(t *testing.T) {
 				last := r.issueEvent(t, issueSubject, 2005)
 				r.requireApplied(t, "issue event 2005")
-				assertAcknowledgedThrough(t, r.stream, r.durable(t, dispatchConsumerName(captureProject)), last)
+				assertAcknowledgedThrough(t, r.stream, dispatchConsumerName(captureProject), last)
 				beyond := after(barrierNow(t, consumers, r.wake(t, legionWakeSubject, "beyond the Dispatch consumer").Sequence), 1000)
 				r.requireApplied(t, "beyond the Dispatch consumer")
 				for _, request := range r.probeRequests(t) {

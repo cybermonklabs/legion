@@ -94,6 +94,18 @@ func (capture *writeEventCapture) markPartial() {
 	capture.complete = false
 }
 
+func WithholdWriteRecipients(ctx context.Context) {
+	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
+		capture.withhold()
+	}
+}
+
+func (capture *writeEventCapture) withhold() {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	capture.ids, capture.closed, capture.complete = nil, true, false
+}
+
 func ReportsWriteRecipients(route ApiRoute) bool {
 	return route.Method != http.MethodGet && !route.StoresNothing && !route.NoWriteRecipients && !strings.Contains(route.Pattern, "/_test")
 }
@@ -567,7 +579,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
-func (s *Server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
+func (s *Server) RefreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := TopLevelMember(body, "write_recipients")
 	if !found {
 		return body

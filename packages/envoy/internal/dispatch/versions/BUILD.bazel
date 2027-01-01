@@ -1,13 +1,17 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "versions",
     srcs = [
         "delta.go",
+        "nohooks.go",
         "pass.go",
         "plan.go",
         "repack_check.go",
         "task_runs.go",
+        "testhooks.go",
         "versions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/versions",
@@ -25,7 +29,9 @@ go_library(
 go_test(
     name = "versions_test",
     srcs = [
+        "export_hooks_test.go",
         "export_test.go",
+        "pass_hooks_test.go",
         "pass_test.go",
         "plan_test.go",
         "repack_check_test.go",

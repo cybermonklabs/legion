@@ -38,7 +38,6 @@ var (
 	fixtureStreams = []natslayout.ContextStream{{Subject: "envoyctx.deliver.>"}}
 	fixtureReaders = []natslayout.Reader{
 		{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"},
-		{Stream: "KV_envoy_session_positions", Durable: "fanout-positions-0"},
 	}
 )
 
@@ -96,6 +95,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.AuditDrill()
 		case natsgrant.KindAuditDrillControl:
 			grant = natsgrant.AuditDrillControl()
+		case natsgrant.KindConnectionCut:
+			grant = natsgrant.ConnectionCut()
 		case natsgrant.KindProbe:
 			grant = natsgrant.HoldProbe()
 		case natsgrant.KindConsumerAge:
@@ -108,6 +109,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.RoleService()
 		case natsgrant.KindRoleStorage:
 			grant = natsgrant.RoleStorage()
+		case natsgrant.KindSessionMove:
+			grant = natsgrant.SessionMove()
 		case natsgrant.KindClickHouse:
 			grant = natsgrant.ClickHouse()
 		case natsgrant.KindFanout:
@@ -639,6 +642,9 @@ func verifierRows() []verifierRow {
 		{"census-kind-in-system-account", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindCatchupCensus, User: "hold-census"}, natslayout.SystemAccount)
 		}, RuleSystemAccount, "catchup-census/hold-census", false},
+		{"another-kind-as-connection-cut-in-system-account", firstHold, func(t *testing.T, in *Input) {
+			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "connection-cut"}, natslayout.SystemAccount)
+		}, RuleSystemAccount, "daemon/connection-cut", false},
 		{"roleclaims-imports-api", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleClaimsAccount, natslayout.LegacyAccount, "$JS.API.>", "")
 		}, RuleOperatorImport, "$JS.API.>", false},
@@ -722,6 +728,9 @@ func verifierRows() []verifierRow {
 		{"catchup-live-pattern-export", firstHold, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, fixtureLive[1], natslayout.SameName())
 		}, RuleCatchupLiveExport, fixtureLive[1], false},
+		{"fanout-leader-get-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", "")
+		}, RuleFanoutCrossing, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", false},
 		{"fanout-direct-get-elsewhere", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, fanoutStreamGet, "")
 		}, RuleFanoutCrossing, fanoutStreamGet, false},

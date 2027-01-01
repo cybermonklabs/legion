@@ -338,7 +338,7 @@ target_url=$base_url
 actor='"actor":{"kind":"session","id":"historical-proof"}'
 owner=historical-owner@example.com
 sign_in "$owner" || fail "the base build did not sign $owner in"
-call POST /api/v1/projects "{\"key\":\"HIST\",\"name\":\"Historical search\",\"default_assignee\":\"$owner\",$actor}" >/dev/null ||
+call POST /api/v2/projects "{\"key\":\"HIST\",\"name\":\"Historical search\",\"default_assignee\":\"$owner\",$actor}" >/dev/null ||
   fail "the base build refused the project HIST"
 lexical_key=$(call POST /api/v1/issues "{\"project\":\"HIST\",\"title\":\"Quasar drift\",\"spec\":\"Quasar drift.\",$actor}" |
   json_field key) || fail "the base build refused the lexical issue"

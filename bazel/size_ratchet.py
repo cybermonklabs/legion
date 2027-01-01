@@ -48,7 +48,7 @@ def timeout_of(graph, name):
 
 
 def check_deadlines(graph, caps, problems):
-    checked = cut = wrapped = 0
+    checked = cut = wrapped = short = 0
     initial = len(problems)
     for name in sorted(graph.tests()):
         tags = [tag for tag in graph.values(name, "tags") if tag.startswith("deadline:")]
@@ -88,6 +88,11 @@ def check_deadlines(graph, caps, problems):
             problems.append(f"{name}: its deadline of {deadline} s is longer than the {runner} s deadline.sh runs it "
                             "under (its first arg), so deadline.sh ends it before its deadline: give deadline.sh the deadline "
                             "as its first arg, or a shorter deadline")
+        elif runner is not None and deadline < runner:
+            short += 1
+            problems.append(f"{name}: its deadline of {deadline} s is shorter than the {runner} s deadline.sh runs it "
+                            "under (its first arg), so it may run past the deadline its tag gives, the limit the ratchet "
+                            "compares: give deadline.sh the deadline as its first arg")
     skipped = f"; {cut} cut fixture(s) not read" if cut else ""
     if not checked:
         problems.append(f"UNKNOWN: no test of the {len(graph.rules)} rules in the answer "
@@ -96,8 +101,12 @@ def check_deadlines(graph, caps, problems):
     ran = f"; deadline.sh runs {wrapped} of the {checked}"
     faults = len(problems) - initial
     if faults:
-        print(f"{faults} of the {checked} tests with a deadline run under a timeout "
-              f"shorter than it{skipped}{ran}")
+        counts = []
+        if faults > short:
+            counts.append(f"{faults - short} of the {checked} tests with a deadline run under a timeout shorter than it")
+        if short:
+            counts.append(f"{short} of the {checked} tests with a deadline carry one shorter than deadline.sh's first arg")
+        print(f"{'; '.join(counts)}{skipped}{ran}")
         return 1
     print(f"each of the {checked} tests with a deadline runs under a timeout that holds "
           f"it{skipped}{ran}")

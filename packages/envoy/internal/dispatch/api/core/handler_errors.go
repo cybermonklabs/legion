@@ -98,7 +98,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	}
 	names, err := s.participantsSeen(ctx, viewer, original)
 	if err != nil {
-		slog.Warn("dispatch: read whom a concurrent edit refusal may name", "error", err)
+		slog.Warn("dispatch: read whom a concurrent edit refusal may name", apirefusal.LogFields(err)...)
 		return &filtered
 	}
 	for _, participant := range original.Participants {
@@ -323,6 +323,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
+	if docs.IsTransactionSchemaChanged(err) {
+		writeSchemaOvertook(w, r, docs.ErrSchemaChangedDuringWrite)
+		return
+	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguousID) {
 		writeAmbiguousID(w, r, ambiguousID)
@@ -334,27 +338,25 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		message := docs.ErrServiceUnavailable.Error()
-		for _, changed := range []error{docs.ErrSchemaChangedDuringWrite, docs.ErrSchemaChangedDuringRead} {
+		for _, changed := range []error{docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite} {
 			if errors.Is(err, changed) {
-				message = changed.Error()
+				writeSchemaOvertook(w, r, changed)
+				return
 			}
 		}
-		WriteError(w, r, documentCode, message)
+		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
-		WriteError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
+		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		var newer *docs.NewerContentError
-		message := docs.ErrDocNewerContent.Error()
 		var elements []string
 		if errors.As(err, &newer) {
-			message = newer.Error()
 			elements = newer.Elements
 		}
-		WriteError(w, r, documentCode, message)
+		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		s.Log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
@@ -395,10 +397,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var invalidPrecondition *docs.ErrInvalidPrecondition
 	if errors.As(err, &invalidPrecondition) {
 		WriteError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
-		return
-	}
-	if errors.Is(err, docs.ErrPreconditionBusy) {
-		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
 		return
 	}
 	var turn *store.TurnRefusedError
@@ -470,6 +468,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, pmdoc.ErrTargetSpansBlocks) {
 		WriteError(w, r, apicode.TargetSpansBlocks, err.Error())
+		return
+	}
+	var takesNoMark *docs.ErrQuoteTakesNoMark
+	if errors.As(err, &takesNoMark) {
+		WriteError(w, r, apicode.InvalidAnchor, takesNoMark.Error())
 		return
 	}
 	var crossed *docs.ErrFindCrossesSpan
@@ -584,6 +587,9 @@ func init() {
 		(*Server).WriteRoundTrip,
 		(*Server).RefuseKeyed,
 		AskKit.Refuse,
+		AskKit.LogUnread,
+		RefusalConversionFields,
+		(*Server).WriteBrokerUnanswered,
 		refuseFullQueue,
 		WriteError,
 		writeErrorAt,
@@ -609,6 +615,13 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 		return refusal.Error(), true
 	}
 	return sentinel.Error(), true
+}
+
+func writeSchemaOvertook(w http.ResponseWriter, r *http.Request, changed error) {
+	if r != nil {
+		r = r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil))
+	}
+	WriteError(w, r, apicode.DocServiceUnavailable, changed.Error())
 }
 
 type ErrorAnswer struct {
@@ -658,4 +671,24 @@ type ambiguousIDError struct {
 	Candidates []refs.Candidate `json:"candidates"`
 	Code       string           `json:"code"`
 	Error      string           `json:"error"`
+}
+
+func unreadableDocumentWords(err error) string {
+	var newer *docs.NewerContentError
+	var outside *docs.OutsideSchemaError
+	switch code, _ := docs.RefusalCode(err); {
+	case code == apicode.DocNewerContent && errors.As(err, &newer):
+		return newer.Error()
+	case code == apicode.DocSchema && errors.As(err, &outside):
+		return outside.Error()
+	}
+	for _, own := range []error{
+		docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite, docs.ErrServiceUnavailable,
+		docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema, pmdoc.ErrSchemaChangedTwice,
+	} {
+		if errors.Is(err, own) {
+			return own.Error()
+		}
+	}
+	return ""
 }

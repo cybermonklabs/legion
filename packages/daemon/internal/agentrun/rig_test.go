@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 type rig struct {
@@ -77,6 +78,16 @@ func newRig(t *testing.T) *rig {
 		}
 	})
 	return r
+}
+
+// socketPath gives a path that is short enough for a socket, with no symlink in it.
+func socketPath(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(testtmp.Dir(t, "agent.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "agent.sock")
 }
 
 func (r *rig) program() *claudecode.Claude {
@@ -155,12 +166,12 @@ func refusesOnce() func(string) *acp.RequestError {
 
 func (r *rig) journalAway() (back func()) {
 	r.t.Helper()
-	away := r.settings.Journal + ".away"
-	if err := errors.Join(os.Rename(r.settings.Journal, away), os.WriteFile(r.settings.Journal, nil, 0o600)); err != nil {
+	state, away := filepath.Join(r.settings.Journal, "state.json"), r.settings.Journal+".away"
+	if err := errors.Join(os.Rename(state, away), os.Mkdir(state, 0o700)); err != nil {
 		r.t.Error(err)
 	}
 	return sync.OnceFunc(func() {
-		if err := errors.Join(os.Remove(r.settings.Journal), os.Rename(away, r.settings.Journal)); err != nil {
+		if err := errors.Join(os.Remove(state), os.Rename(away, state)); err != nil {
 			r.t.Error(err)
 		}
 	})
@@ -543,24 +554,25 @@ func (p *process) End(ctx context.Context) error {
 var _ io.ReadWriteCloser = (*process)(nil)
 
 type daemon struct {
-	mu       sync.Mutex
-	states   []agentrun.State
-	got      []journal.End
-	waits    []launcherwire.SavedWait
-	reports  []string
-	asked    int
-	down     bool
-	noWaits  bool
-	noReport bool
-	untaken  bool
-	receipt  string
-	refusal  string
-	answer   agentrun.StartAnswer
-	unsent   string
-	onEnd    func()
-	onReport func()
-	onChange func(agentrun.State)
-	takes    agentrun.Orders
+	mu           sync.Mutex
+	states       []agentrun.State
+	got          []journal.End
+	waits        []launcherwire.SavedWait
+	reports      []string
+	asked        int
+	down         bool
+	noWaits      bool
+	noReport     bool
+	untaken      bool
+	receipt      string
+	refusal      string
+	answer       agentrun.StartAnswer
+	unsent       string
+	onEnd        func()
+	onReport     func()
+	onChange     func(agentrun.State)
+	answerReport func(json.RawMessage) (int, string, error)
+	takes        agentrun.Orders
 
 	sendTakes, askTakes time.Duration
 }
@@ -665,6 +677,9 @@ func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, s
 	}
 	if d.down || d.noReport || d.unsent != "" && strings.Contains(string(report), d.unsent) {
 		return 0, "", errDown
+	}
+	if d.answerReport != nil {
+		return d.answerReport(report)
 	}
 	if _, err := launcherwire.DecodeSavedRequest(report); err != nil {
 		return 400, notReadable, nil

@@ -371,7 +371,13 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
   expect(eventDescription(post("message.created", {}))).toEqual([
     {
       prose: "Ship it on Friday.",
-      source: { document: undefined, id: "post-1", issue: "CORE-1", kind: "message" },
+      source: {
+        authorKind: "user",
+        document: undefined,
+        id: "post-1",
+        issue: "CORE-1",
+        kind: "message",
+      },
       taskComments: WHOLE_TEXT,
       tree: undefined,
     },

@@ -51,7 +51,18 @@ func run() error {
 			return errors.New("MERGE_WINDOW_ORIGIN may use plain http only on a loopback host, got " + strconv.Quote(origin))
 		}
 	}
-	server := &http.Server{Addr: addr, Handler: conflicts.NewDiskGuardedHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	handler := conflicts.NewDiskGuardedHandler(gitDir, origin, parallel)
+	if strings.HasPrefix(origin, "https://") {
+		relay, err := conflicts.StartRelay(origin)
+		if err != nil {
+			return err
+		}
+		defer relay.Close()
+		if err := conflicts.ReachOriginThrough(handler, relay.URL); err != nil {
+			return err
+		}
+	}
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err

@@ -10,6 +10,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/build-service.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+export HOME=$work/home
+mkdir "$HOME"
 
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
@@ -164,14 +166,16 @@ bazel_run() {
   cat "$1/args"
 }
 remote=$(printf '%s\n' "$out")
+# Signed in, each command starts with the startup option that gives Bazel's server its 8 GiB heap.
+heap=--host_jvm_args=-Xmx8g
 check "after --jobs in a test" "$(is "$(bazel_run "$work/bazel-1" 'test //:a --jobs=8' BUILD_SERVICE="$secret" "${oidc[@]}" \
-  | sed "s|$work/bazel-1|$signed_in|g")" "$(printf 'test\n//:a\n--jobs=8\n%s' "$remote")")"
+  | sed "s|$work/bazel-1|$signed_in|g")" "$(printf '%s\ntest\n//:a\n--jobs=8\n%s' "$heap" "$remote")")"
 check "before -- in a build" "$(is "$(bazel_run "$work/bazel-2" 'build --jobs=100 -- //:a' BUILD_SERVICE="$secret" "${oidc[@]}" \
-  | sed "s|$work/bazel-2|$signed_in|g")" "$(printf 'build\n--jobs=100\n%s\n--\n//:a' "$remote")")"
+  | sed "s|$work/bazel-2|$signed_in|g")" "$(printf '%s\nbuild\n--jobs=100\n%s\n--\n//:a' "$heap" "$remote")")"
 check "the caller's --keep_going=0 again after them in a build" "$(is "$(bazel_run "$work/bazel-6" 'build --keep_going=0 -- //:a' \
-  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-6|$signed_in|g")" "$(printf 'build\n--keep_going=0\n%s\n--keep_going=0\n--\n//:a' "$remote")")"
+  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-6|$signed_in|g")" "$(printf '%s\nbuild\n--keep_going=0\n%s\n--keep_going=0\n--\n//:a' "$heap" "$remote")")"
 check "the caller's --nokeep_going again after them in a test" "$(is "$(bazel_run "$work/bazel-7" 'test --nokeep_going //:a' \
-  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-7|$signed_in|g")" "$(printf 'test\n--nokeep_going\n//:a\n%s\n--nokeep_going' "$remote")")"
+  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-7|$signed_in|g")" "$(printf '%s\ntest\n--nokeep_going\n//:a\n%s\n--nokeep_going' "$heap" "$remote")")"
 # The keep_going and jobs that Bazel takes last, with --config=remote expanded from .bazelrc's build:remote.
 canonical() {
   python3 -I - "$script_dir/../../.bazelrc" "$@" << 'PY'
@@ -208,7 +212,8 @@ check "a pull request's build stops at its first error, with the service's jobs"
 check "the required tests stop at the first error, with the service's jobs" \
   "$(is "$(canonical_run "$work/bazel-9" 'test --nokeep_going --jobs=8 //:a')" 'keep_going=0 jobs=256')"
 check "main's build goes on after an error" "$(is "$(canonical_run "$work/bazel-10" 'build --keep_going=1 -- //:a')" 'keep_going=1 jobs=256')"
-check "not in another command" "$(is "$(bazel_run "$work/bazel-3" 'info' BUILD_SERVICE="$secret" "${oidc[@]}")" info)"
+check "only the heap in another command, so its server is the same" \
+  "$(is "$(bazel_run "$work/bazel-3" 'info' BUILD_SERVICE="$secret" "${oidc[@]}")" "$(printf '%s\ninfo' "$heap")")"
 check "none without the secret" "$(is "$(bazel_run "$work/bazel-4" 'test //:a --jobs=8')" "$(printf 'test\n//:a\n--jobs=8')")"
 failed=0
 env PATH="$work/bin:$PATH" RUNNER_TEMP="$work/bazel-5" BEP_DIR="$work/bazel-5/bazel-bep" FAKE_CURL_LOG=/dev/null \
@@ -239,8 +244,9 @@ chmod +x "$work/stop/python3" "$work/kill/zstd" "$work/broken/zstd" "$work/marke
 # Runs a test through ci-build-and-test.sh as "Build and test" runs it, signed in when $3 is the
 # secret, with the commands in $2 first on PATH.
 step_test() {
-  mkdir -p "$1"
-  env -u BUILD_SERVICE PATH="$2:$work/bin:$PATH" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG=/dev/null \
+  mkdir -p "$1/home"
+  printf '%s\n' 'startup --host_jvm_args=-Xmx4g' > "$1/home/.bazelrc"
+  env -u BUILD_SERVICE PATH="$2:$work/bin:$PATH" HOME="$1/home" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG=/dev/null \
     BUILD_SERVICE_TAILNET="$tailnet" FAKE_BAZEL_ARGS="$1/args" ${3:+BUILD_SERVICE="$3"} "${oidc[@]}" bash -c 'source "$1"; ci_bazel_prepare 60
       ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json" --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst"' \
     step "$script_dir/ci-build-and-test.sh" > "$1/run.out" 2>&1 || :
@@ -278,6 +284,10 @@ check "the upload directory gets both files, and neither names a private value" 
 check "the event file is JSON and keeps the instance" \
   "$(is "$(jq -r '.optionsParsed.cmdLine[] | select(startswith("--remote_instance_name"))' "$run_dir/bazel-bep/bep.json")" --remote_instance_name=rocq/legion-ci)"
 check "nothing stays in the private directory" "$(is "$(find "$run_dir/build-service/raw" -type f | wc -l)" 0)"
+check "Bazel's server gets an 8 GiB heap from the startup option before the command" \
+  "$(is "$(head -n 2 "$run_dir/args")" "$(printf '%s\ntest' "$heap")")"
+check "the home rc keeps its heap, so the inventory's Bazel servers beside the step keep theirs" \
+  "$(is "$(< "$run_dir/home/.bazelrc")" 'startup --host_jvm_args=-Xmx4g')"
 
 echo "A publish stopped before it starts leaves Bazel's files private, and a later one finishes it:"
 run_dir=$work/stopped
@@ -555,6 +565,7 @@ publish_status=0
 RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || publish_status=$?
 check "publish exits 0" "$(is "$publish_status" 0)"
 check "the event file is unchanged" "$(is "$(cmp -s "$work/unsigned-bep.json" "$run_dir/bazel-bep/bep.json" && echo same)" same)"
+check "the home rc keeps its heap" "$(is "$(< "$run_dir/home/.bazelrc")" 'startup --host_jvm_args=-Xmx4g')"
 
 echo "Signed in or not, Bazel gets neither the OIDC request nor a secret, so no uploaded event file holds them:"
 mkdir "$work/oidc-control"

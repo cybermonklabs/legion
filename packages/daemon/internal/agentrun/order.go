@@ -293,7 +293,7 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	ending := *t.ending
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
-		ending.NextTry = r.nextTry(ending.Error)
+		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {

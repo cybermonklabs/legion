@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"time"
 
@@ -126,6 +127,8 @@ type LauncherTurnEnded struct {
 // LauncherTurnEnd is a saved end. Number counts the ends of the session from 1. Launch is the one that
 // the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
+// LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
+// error: the launcher does not try again by itself.
 type LauncherTurnEnd struct {
 	Turn    string                 `json:"turn"`
 	Number  uint64                 `json:"number"`
@@ -137,6 +140,7 @@ type LauncherTurnEnd struct {
 	CostUSD float64                `json:"costUsd,omitempty"`
 	Error   *LauncherTurnError     `json:"error,omitempty"`
 	NextTry time.Time              `json:"nextTry,omitzero"`
+	LastTry bool                   `json:"lastTry,omitempty"`
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
@@ -219,6 +223,15 @@ func ReadRefusedReport(request json.RawMessage) (RefusedReport, bool) {
 	}
 	err := json.Unmarshal(request, &read)
 	return read.RefusedReport, err == nil && read.Kind == refusedKind
+}
+
+// LostToACorrection reports whether Dispatch refused a saved report because another report of its
+// launch, with other facts, holds that launch's submission. The other report may count, or it may
+// have come after its launch was over and count for nothing; only its own answer tells which.
+func LostToACorrection(status int, body string) bool {
+	var said struct{ Code, Error string }
+	return status == http.StatusConflict && json.Unmarshal([]byte(body), &said) == nil &&
+		said.Code == "RUN_REPORT_CONFLICT" && said.Error == "this submission already holds different report facts"
 }
 
 // LauncherSavedReportAnswer is the final answer to a saved report: the status and the body that
@@ -412,6 +425,9 @@ func (f LauncherTurnEnded) Validate() error {
 		return fmt.Errorf("%w: launcher_turn_ended carries an error for a turn that ended as %s", ErrMalformedFrame, end.Reason)
 	case !end.NextTry.IsZero() && (end.Reason != launcherwire.EndReasonFailed || len(end.Saved) != 0):
 		return fmt.Errorf("%w: launcher_turn_ended carries a nextTry for a turn that ended as %s with %d saved", ErrMalformedFrame, end.Reason, len(end.Saved))
+	case end.LastTry && (end.Reason != launcherwire.EndReasonFailed || len(end.Saved) != 0 || !end.NextTry.IsZero()):
+		return fmt.Errorf("%w: launcher_turn_ended carries a lastTry for a turn that ended as %s with %d saved and a nextTry set %t",
+			ErrMalformedFrame, end.Reason, len(end.Saved), !end.NextTry.IsZero())
 	case end.Launch != nil && !end.Launch.whole():
 		return fmt.Errorf("%w: launcher_turn_ended carries a launch that lacks a field", ErrMalformedFrame)
 	}

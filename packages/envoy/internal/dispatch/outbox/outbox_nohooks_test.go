@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -64,6 +64,6 @@ func setAfterIntentSend(t testing.TB, _ *Deps, _ func(model.DeliveryIntent)) {
 	t.Fatal(needsHooks)
 }
 
-func ExpiryNoticeRefusal(context.Context, KeptLaneReader, bus.StoredMessage) (string, error) {
+func ExpiryNoticeRefusal(context.Context, KeptLaneReader, envoybustest.StoredMessage) (string, error) {
 	return "", errors.New(needsHooks)
 }

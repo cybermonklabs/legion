@@ -389,7 +389,7 @@ func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply
 	}
 
 	registryUnavailable.Store(false)
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2,
 		"target": "session:s1", "body": "It reached me before the outage.",
 	})
@@ -461,7 +461,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 		t.Fatalf("attempt 1 receipts = %q, want the creation receipt and the one %q the outage settle owes", receipts, row)
 	}
 
-	original := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	original := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1,
 		"target": "role:reviewer", "body": "It reached me before the outage.",
 	})
@@ -469,7 +469,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 		t.Fatalf("the original holder's reply after the outage: status=%d body=%s", original.Code, original.Body.String())
 	}
 	first := apitest.DecodeBody[apitest.MentionedCommentRead](t, original)
-	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1,
 		"target": "role:reviewer", "body": "I hold the role now.",
 	})

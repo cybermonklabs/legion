@@ -500,6 +500,11 @@ func TestASearchsLineNamesItsDegradedReasonAndCause(t *testing.T) {
 		{"embedder_unavailable", "embed_failed", []string{"search_fallback=keyword", "search_degraded=embedder_unavailable", "search_embedder_unavailable=embed_failed"}},
 		{"meaning_timeout", "", []string{"search_fallback=keyword", "search_degraded=meaning_timeout"}},
 		{"indexes_building", "", []string{"search_fallback=keyword", "search_degraded=indexes_building"}},
+		{"meaning_partial", "graph_missing", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=graph_missing"}},
+		{"meaning_partial", "graph_cold", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=graph_cold"}},
+		{"meaning_partial", "reach_failed", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=reach_failed"}},
+		{"meaning_partial", "graph_held", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=graph_held"}},
+		{"meaning_partial", "filter_budget", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=filter_budget"}},
 		{"", "", []string{"search_fallback=keyword"}},
 	} {
 		t.Run(row.reason+"/"+row.cause, func(t *testing.T) {
@@ -524,7 +529,7 @@ func TestASearchsLineNamesItsDegradedReasonAndCause(t *testing.T) {
 			}
 			switch {
 			case row.reason == "":
-				for _, field := range []string{`"search_degraded"`, `"search_embedder_unavailable"`} {
+				for _, field := range []string{`"search_degraded"`, `"search_meaning_partial"`, `"search_embedder_unavailable"`} {
 					if strings.Contains(got, field) {
 						t.Errorf("access-log line %q of a search that noted no reason carries %q", got, field)
 					}
@@ -1918,10 +1923,15 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"stream_hold_start_ms", number}, member{"stream_hold_ms", number}, member{"stream_fetches", number},
 		member{"first_byte_ms", number}, member{"stream_end", text}, member{"aborted", truth},
 	)
+	edited := append(slices.Clip(every),
+		member{"edit_queue_wait_ms", number}, member{"edit_lock_wait_ms", number}, member{"edit_lock_held_ms", number},
+		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
+		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
+	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, continued, memberOf)
+		listed := slices.Concat(every, aborted, answered, streamed, edited, continued, memberOf)
 		for _, field := range lineFields(t) {
 			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
 				t.Errorf("no request of this test writes the line's field %q", field)
@@ -2021,6 +2031,20 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			})
 		})
 		check(t, got, streamed)
+	})
+	t.Run("a document edit that reached every step", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			edit := StartEdit(r.Context())
+			edit.AwaitTurn()()
+			edit.ReadHistory(7)
+			edit.AwaitLock()(true)
+			edit.FoundDocument(true)
+			edit.Load()()
+			edit.AskServers()()
+			edit.ReleaseLock()
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
+		check(t, line(t, logged), edited)
 	})
 	t.Run("a later page of a continued list", func(t *testing.T) {
 		logged := capture(t)

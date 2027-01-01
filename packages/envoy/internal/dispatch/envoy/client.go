@@ -277,6 +277,7 @@ type SendInput struct {
 	Urgency        string
 	ExpectsReply   contracts.ExpectsReply
 	ConnectedOnly  bool
+	PlainAgentFrom string
 	DirectSend     *listenerwire.DirectSend
 	Role           string
 	Project        string
@@ -319,6 +320,7 @@ type Client struct {
 	callDeadline    clock.Deadline
 	logger          *slog.Logger
 	sessionCopyForm subjectnames.SessionCopyForm
+	testHooks       clientTestHooks
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -350,24 +352,6 @@ func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow}
 // of the listener's text (apirefusal.LogFields).
 func (e callWindowError) RefusalLogFields() []any { return []any{"call_window", e.window} }
 
-// EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
-// where err holds the call's window error, or is a request's transport failure whose wording
-// dropped it, which windowNamed carries, as a read's and an unsubscribe's do. A window that ends
-// while a response body is read, which its caller formats with %v, is not read back. It is
-// Dispatch's own bound, so a log line may name it, where the call's error may carry the listener's
-// text.
-func EndedWindow(err error) (string, bool) {
-	var named windowNamed
-	if errors.As(err, &named) {
-		return named.window, true
-	}
-	var ended callWindowError
-	if errors.As(err, &ended) {
-		return ended.window, true
-	}
-	return "", false
-}
-
 type windowNamed struct {
 	error
 	window string
@@ -377,6 +361,15 @@ func (e windowNamed) Unwrap() error { return e.error }
 
 // RefusalLogFields is the window that ended the call, as callWindowError gives it.
 func (e windowNamed) RefusalLogFields() []any { return []any{"call_window", e.window} }
+
+func undecoded(what string, err error) error {
+	failure := fmt.Errorf("%w: decode %s: %v", ErrUnavailable, what, err)
+	var ended callWindowError
+	if errors.As(err, &ended) {
+		return windowNamed{error: failure, window: ended.window}
+	}
+	return failure
+}
 
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
@@ -480,8 +473,7 @@ func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
 // New returns a client for an Envoy listener's HTTP control API. It sends through an HTTP client on
 // a transport of its own (listenerTransport) that keeps listenerIdleConnections idle connections to
 // the listener, each for listenerconn.ClientIdleLimit.
-// That transport is built once every option has run, so its timeouts read the final window, clock and
-// call deadline.
+// That transport is built once every option has run, so its timeouts are the final window.
 func New(baseURL string, options ...Option) *Client {
 	client := &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
@@ -508,13 +500,15 @@ func (c *Client) listenerTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = listenerIdleConnections
 	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
-	if c.clock != clock.Real() || !c.callDeadline.IsZero() {
-		return transport
-	}
-	transport.DialContext = (&net.Dialer{Timeout: c.window, KeepAlive: defaultDialKeepAlive}).DialContext
+	transport.DialContext = c.listenerDialer().DialContext
 	transport.TLSHandshakeTimeout = c.window
 	transport.ResponseHeaderTimeout = c.window
+	c.testHooks.afterTimeouts(transport, c.clock, c.callDeadline)
 	return transport
+}
+
+func (c *Client) listenerDialer() *net.Dialer {
+	return &net.Dialer{Timeout: c.window, KeepAlive: defaultDialKeepAlive}
 }
 
 func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
@@ -586,7 +580,7 @@ func (call *listenerCall) outcome(err error) (*listenerclient.Refusal, error) {
 	}
 	var unread *listenerclient.UnreadError
 	if errors.As(err, &unread) {
-		return nil, fmt.Errorf("%w: decode %s: %v", ErrUnavailable, call.answers, unread.Err)
+		return nil, undecoded(call.answers, unread.Err)
 	}
 	if err != nil && !call.sent {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -1127,7 +1121,7 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 	}
 }
 
-// Send delivers a Dispatch frame to an already-resolved session. The answer says what that
+// Send delivers a message to an already-resolved session. The answer says what that
 // session was when the listener stored the message: connected, or stopped and stored for its own
 // consumer (SendResult). A send that set ConnectedOnly and met a stopped session is refused
 // instead, 409 with the listener's reason "the session is stopped", which arrives here as that
@@ -1145,20 +1139,18 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // that the listener kept for the role's next holder is its 202, which names the kept copy
 // (keptSend).
 //
-// Every send carries the source dispatch (sendSource), and a send for a role its role mark, which
-// the listener takes from Dispatch's own identity alone, so every send is made on that identity
-// and never on the shared token (listenerCall, identityAlone): a send the listener's authentication
-// refused on two tries fails here, naming the send, and the delivery records it. A client that
-// presents no identity (neither WithAccountTokenFile nor WithGoogleIdentity) refuses every send
-// before any listener call (ErrNoListenerIdentity, logged at Error): the listener refuses the
-// source dispatch from every other credential, and a send for a role made unmarked would not reach
-// the session that takes the role from the target.
+// Every send is made on Dispatch's own identity and never on the shared token
+// (listenerCall, identityAlone). A task notice uses the agent source and the original sender
+// session so the listener can find the copy it already holds. Other sends carry the source
+// dispatch (sendSource), and a send for a role carries the role mark the listener takes from
+// Dispatch's own identity alone.
+// A send fails if the listener refuses that identity twice or the client presents no identity.
 //
-// A send that the listener refuses for its size (ErrTooLarge) goes out once more with the frame's
+// If the listener refuses a Dispatch frame for its size (ErrTooLarge), Send tries the frame's
 // stand-in as its payload (model.StandInFrame), under the same key.
 func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) {
 	sent, err := c.send(ctx, input)
-	if !errors.Is(err, ErrTooLarge) {
+	if input.PlainAgentFrom != "" || !errors.Is(err, ErrTooLarge) {
 		return sent, err
 	}
 	c.warnStandIn(input.described(), input.IdempotencyKey, err)
@@ -1167,10 +1159,19 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 }
 
 func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) {
-	message := input.EnvelopeMessage()
-	body, err := deliveryBody(message.Source, message.Text, message.Payload, input.IdempotencyKey, message.Urgency, message.ExpectsReply)
-	if err != nil {
-		return SendResult{}, fmt.Errorf("encode POST %s body: %w", sendRoute, err)
+	var body listenerwire.MessageBody
+	project := c.sessionCopyForm.SendProject(input.Project)
+	if input.PlainAgentFrom != "" {
+		body = listenerwire.MessageBody{Source: "agent", SourceSession: input.PlainAgentFrom, Message: input.Message,
+			IdempotencyKey: input.IdempotencyKey, Handoff: new(false)}
+		project = ""
+	} else {
+		message := input.EnvelopeMessage()
+		var err error
+		body, err = deliveryBody(message.Source, message.Text, message.Payload, input.IdempotencyKey, message.Urgency, message.ExpectsReply)
+		if err != nil {
+			return SendResult{}, fmt.Errorf("encode POST %s body: %w", sendRoute, err)
+		}
 	}
 	if !c.presentsIdentity() {
 		err := fmt.Errorf("%w (%s)", ErrNoListenerIdentity, input.described())
@@ -1185,7 +1186,7 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 		ConnectedOnly: input.ConnectedOnly,
 		DirectSend:    input.DirectSend,
 		Role:          input.Role,
-		Project:       c.sessionCopyForm.SendProject(input.Project),
+		Project:       project,
 	}, &answered)
 	if err != nil {
 		return SendResult{}, err

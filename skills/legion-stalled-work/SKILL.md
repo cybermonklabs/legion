@@ -52,7 +52,7 @@ The advice sets no limit, count or gate.
 
 ## A pull request at its third round
 
-Count each return of work after a test failure or request for changes as a round.
+Count each round that ends with a changed result or a request for changes as one return: a test failure, a request for changes, or a CI fix that commits a change. A CI fix that commits no change and whose checks all pass is no return.
 Use the recorded return count.
 
 After the third return, the agents plan the next fix together. Legion sets no limit on further rounds.

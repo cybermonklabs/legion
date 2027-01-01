@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -224,6 +223,7 @@ type WorkflowTaskSlot struct {
 	ID                     string                    `json:"id"`
 	Key                    string                    `json:"key"`
 	Role                   string                    `json:"role"`
+	TakeRepository         string                    `json:"take_repository,omitempty"`
 	Serves                 *string                   `json:"serves"`
 	MergeOccurrence        *string                   `json:"merge_occurrence"`
 	ReadinessRevision      int64                     `json:"readiness_revision"`
@@ -258,11 +258,14 @@ type WorkflowAttempt struct {
 	FixCheck          string            `json:"fix_check,omitempty"`
 	Inputs            []WorkflowInput   `json:"inputs"`
 	Launches          []WorkflowLaunch  `json:"launches"`
+	StartedAt         *time.Time        `json:"started_at,omitempty"`
 	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
 	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
 	Report            *report.Receipt   `json:"report,omitempty"`
 	Decision          string            `json:"decision,omitempty"`
 	CheckSerial       int64             `json:"check_serial,omitempty"`
+	TestedCommit      string            `json:"tested_commit,omitempty"`
+	ChecksNotPassed   []string          `json:"checks_not_passed,omitempty"`
 	Current           bool              `json:"current"`
 	PassStands        bool              `json:"pass_stands"`
 	Delivered         bool              `json:"delivered"`
@@ -284,6 +287,7 @@ type WorkflowLaunch struct {
 	EndedAt          *time.Time        `json:"ended_at,omitempty"`
 	ScopeEndedAt     *time.Time        `json:"scope_ended_at,omitempty"`
 	BindingID        string            `json:"binding_id,omitempty"`
+	RoleType         string            `json:"role_type,omitempty"`
 	EndResult        string            `json:"result,omitempty"`
 	ReportWriteRoute string            `json:"report_write_route,omitempty"`
 }
@@ -376,11 +380,10 @@ type WorkflowCIFailure struct {
 }
 
 type WorkflowPeople struct {
-	Status    WorkflowStatus     `json:"status"`
-	Approvals []WorkflowApproval `json:"approvals"`
-	Asks      []WorkflowAsk      `json:"asks"`
-	Waits     []WorkflowWait     `json:"waits"`
-	Notices   []WorkflowNotice   `json:"notices"`
+	Status  WorkflowStatus   `json:"status"`
+	Asks    []WorkflowAsk    `json:"asks"`
+	Waits   []WorkflowWait   `json:"waits"`
+	Notices []WorkflowNotice `json:"notices"`
 }
 
 type WorkflowStatus struct {
@@ -426,21 +429,6 @@ type WorkflowAskResolution struct {
 	Reason string    `json:"reason"`
 	Actor  Actor     `json:"actor"`
 	At     time.Time `json:"at"`
-}
-
-type WorkflowApproval struct {
-	ArtifactID    string                  `json:"artifact_id"`
-	LatestVersion int                     `json:"latest_version"`
-	Review        *Approval               `json:"review"`
-	Sequence      *int64                  `json:"sequence"`
-	Retired       bool                    `json:"retired"`
-	Gates         []WorkflowPublishedGate `json:"gates"`
-}
-
-type WorkflowPublishedGate struct {
-	Step        string     `json:"step"`
-	Holds       *bool      `json:"holds"`
-	PublishedAt *time.Time `json:"published_at"`
 }
 
 type WorkflowWait struct {
@@ -618,6 +606,11 @@ type TaskLaunchTextClient interface {
 	TaskLaunchText(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (TaskLaunchWord, error)
 }
 
+// TaskLaunchNoticeClient accepts notices in the same Dispatch transaction as its custody check.
+type TaskLaunchNoticeClient interface {
+	PostTaskLaunchNotice(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof, string, string) (report.TaskLaunchNoticeReceipt, error)
+}
+
 // TaskLaunchWord is what Dispatch says of one launch: whether it may receive work, and what it holds
 // of its task text. A Dispatch that keeps no task texts names no text, and so does a launch whose
 // text was never saved.
@@ -638,20 +631,48 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
 		return TaskLaunchWord{}, fmt.Errorf("the current claim has no exact task launch proof")
 	}
-	headers := http.Header{}
-	headers.Set("X-Dispatch-Task-Session", session)
-	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
-	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
+	headers := taskLaunchHeaders(session, proof)
 	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
-	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
+	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
 		return TaskLaunchWord{}, err
 	}
 	var answer report.TaskLaunchEligibility
-	if err := json.Unmarshal(payload, &answer); err != nil {
+	if err := c.decode(payload, &answer); err != nil {
 		return TaskLaunchWord{}, fmt.Errorf("decode the task launch authorization: %w", err)
 	}
 	return TaskLaunchWord{Eligible: answer.Eligible, TaskText: answer.TaskText}, nil
+}
+
+// PostTaskLaunchNotice submits or replays one notice with its original key and launch proof.
+func (c *HTTPClient) PostTaskLaunchNotice(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof, key, text string) (report.TaskLaunchNoticeReceipt, error) {
+	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("the current claim has no exact task launch proof")
+	}
+	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "/notices"
+	input := report.TaskLaunchNotice{Task: launch.Task, NoticeKey: key, Text: text}
+	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodPost, path, "", input, true, taskLaunchHeaders(session, proof))
+	if err != nil {
+		return report.TaskLaunchNoticeReceipt{}, err
+	}
+	var receipt report.TaskLaunchNoticeReceipt
+	if err := c.decode(payload, &receipt); err != nil {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("decode the task launch notice receipt: %w", err)
+	}
+	if receipt.MessageID == "" || receipt.Issue != launch.Issue || receipt.Run != launch.Attempt || receipt.Task != launch.Task ||
+		receipt.Launch != launch.Launch || receipt.Session != session || receipt.TeamRun != proof.TeamRun ||
+		receipt.BindingID != proof.BindingID || receipt.NoticeKey != key {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("Dispatch returned a different receipt for launch %d of %s's %s", launch.Launch, launch.Issue, launch.Task)
+	}
+	return receipt, nil
+}
+
+func taskLaunchHeaders(session string, proof claim.TaskLaunchProof) http.Header {
+	headers := http.Header{}
+	headers.Set("X-Dispatch-Task-Session", session)
+	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
+	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
+	return headers
 }
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {

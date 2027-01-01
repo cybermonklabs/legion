@@ -89,6 +89,9 @@ var subcommands = []subcommand{
 	{name: "census", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{name: "graph-copies", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return graphCopies(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{name: "versions", run: func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
 	}},
@@ -150,6 +153,9 @@ var subcommands = []subcommand{
 	}},
 	{name: "operating-limits", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOperatingLimits(args, stdout, stderr)
+	}},
+	{name: "problem-types", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeProblemTypes(args, stdout, stderr)
 	}},
 	{name: "openapi", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)

@@ -125,23 +125,22 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // each other inside the test's own -parallel slot, and each sends its rows one after another, so
 // a window reads its own world's pool alone and holds no statement of a row another world sends
 // beside it.
-// Statements between windows are checked too. Each world finishes with a two-second observation
-// after its last row, so an unregistered worker cannot escape by writing between requests or
-// after the last response. Such a failure may name the following row or the end of the world,
-// rather than the row that started the worker.
-// The writing-token oracle's own context and its descendants are exempt from gap policy, as in
-// the base test: a writing results read may persist metadata. Unmarked work is never exempt,
-// including an unregistered worker that writes while the oracle is serving.
+// A window ends once every goroutine that its request started, registered or not, has left
+// Dispatch's code, so a worker's write counts for the row that started it. Statements between
+// windows are checked too: a timer that holds no goroutine until it fires may write there, and
+// such a failure may name the following row or the end of the world.
+// The writing-token oracle's request is waited for in the same way, outside a window. Its own
+// context and its descendants are exempt from gap policy, as in the base test: a writing results
+// read may persist metadata. Unmarked work is never exempt, including an unregistered worker that
+// writes while the oracle is serving.
 //
 // In each world, before its first row, a calibration window, GET /api/v1/limits under the
-// deployment's shared token, joins known workers and observes two more seconds for an unknown
-// background writer. It must hold no write. Then the pre-check must see, in its own windows, the
+// deployment's shared token, must hold no write. Then the pre-check must see, in its own windows, the
 // insert into session_owners that ties a session to its person (a read-only token's first read of
 // a session no request has tied), an insert into text_trees (the first read of a version no other
-// test or world has shown), one upsert of route_roster on the server's own context (a read of a
-// stale roster), and the term statistics refresh a related read starts on the server's own
-// context, so a tracer that sees nothing, or sees the request's own context alone, fails before
-// any row, and each window holds its writes to the closed list (readMayWrite).
+// test or world has shown), and one upsert of route_roster on the server's own context (a read of a
+// stale roster), so a tracer that sees nothing, or sees the request's own context alone, fails
+// before any row, and each window holds its writes to the closed list (readMayWrite).
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
 // "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
@@ -165,8 +164,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 							world.DriveRead(t, name, drives[name], &tally)
 						})
 					}
-					tail := world.Tracer.Window(t, "after the world's last row", apitest.DriveCalibrationWindow, func() {})
-					apitest.RequireReadsWrites(t, "", "after the world's last row", apitest.NonOracleStatements(tail))
+					world.Tracer.Settle(t, "after the world's last row")
 					writes := make([]string, 0, len(tally.Writes))
 					for _, write := range slices.Sorted(maps.Keys(tally.Writes)) {
 						writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.Writes[write]))
@@ -219,7 +217,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			}
 			world.Tracer.Settle(t, "before "+target)
 			var answer *httptest.ResponseRecorder
-			world.Tracer.Window(t, target, 0, func() { answer = world.Rig.Serve(writer.Request(t, target)) })
+			world.Tracer.Window(t, target, func() { answer = world.Rig.Serve(writer.Request(t, target)) })
 			if answer.Code != http.StatusOK {
 				t.Fatalf("GET %s answered %d %s", target, answer.Code, apitest.CutBody(answer.Body.String()))
 			}

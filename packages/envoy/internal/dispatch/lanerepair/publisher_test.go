@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -41,6 +45,23 @@ type repairRig struct {
 	reads      []string
 	callers    []string
 	duringRead func()
+}
+
+func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
+	stream, err := p.Bus.CIStreamInfo(ctx, p.CopyStream())
+	if err != nil {
+		return Read{}, err
+	}
+	r, _, err := p.ReadInEpoch(ctx, o, callerKind, stream.Epoch, func(uint64) (bool, error) { return true, nil })
+	return r, err
+}
+
+func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind string) ([]envoybustest.StoredAck, error) {
+	r, err := p.Read(ctx, o, callerKind)
+	if err != nil {
+		return nil, err
+	}
+	return p.PublishRead(ctx, r, f)
 }
 
 func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.HandlerFunc) *repairRig {
@@ -100,7 +121,8 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.Ha
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
-	rig.publisher = &Publisher{GitHub: gh, Bus: client, Readers: map[string]Reader{contracts.GithubCheckRun: ReadCheckRun}}
+	rig.publisher = &Publisher{GitHub: gh, Bus: client, Readers: map[string]Reader{contracts.GithubCheckRun: ReadCheckRun},
+		RawStream: testnatsstream.NotificationsStream}
 	return rig
 }
 
@@ -112,11 +134,9 @@ func ciEventsConfig(t *testing.T) nats.StreamConfig {
 	return config
 }
 
-// stored is the message the notification stream holds at seq: its subject, its message id and its
-// payload decoded as a JSON object.
 type stored struct {
-	subject, id string
-	payload     map[string]json.RawMessage
+	subject, id, sourceEventID string
+	payload                    map[string]json.RawMessage
 }
 
 // messages are the messages the notification stream holds, oldest first, from the sequence from on.
@@ -140,7 +160,7 @@ func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 		if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
 			t.Fatalf("decode the payload at %d: %v", seq, err)
 		}
-		held = append(held, stored{subject: msg.Subject, id: msg.Header.Get(nats.MsgIdHdr), payload: payload})
+		held = append(held, stored{subject: msg.Subject, id: msg.Header.Get(nats.MsgIdHdr), sourceEventID: item.SourceEventID, payload: payload})
 	}
 	return held
 }
@@ -277,7 +297,7 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	rig.publisher.Readers[SuiteRuns] = func(_ context.Context, _ *githubapp.Client, _ string, o Object) ([]Answer, error) {
 		var answers []Answer
 		for id := int64(1); id <= 3; id++ {
-			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(checkRunAnswer(id))})
+			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: json.RawMessage(checkRunAnswer(id))})
 		}
 		return answers, nil
 	}
@@ -290,10 +310,9 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	}
 }
 
-// A token mint GitHub refuses with a 429 whose body it cut off publishes no repair answer: the
-// repair gets GitHub's rate limit, marked incomplete, and the stream is as it was, also when the
-// JSON ends early at a clean end of the transfer. The control: the whole 429 publishes one answer
-// of the token phase with GitHub's status.
+// A token mint GitHub refuses with a 429 publishes no repair answer: the repair gets GitHub's rate
+// limit, and the stream is as it was. The limit is marked incomplete where GitHub cut the body off,
+// also when the JSON ends early at a clean end of the transfer, and not where the 429 is whole.
 func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -321,22 +340,43 @@ func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
 			before, _ := rig.state(t)
 			object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
 			acks, err := rig.publisher.Repair(testwait.Context(t), object, Fields{Reason: contracts.RepairOverdue, Need: "1"}, "ci_repair")
-			if row.cutOff {
-				if after, _ := rig.state(t); after != before || len(acks) != 0 {
-					t.Errorf("cut-off token refusal published a repair answer: sequence %d -> %d, acknowledgements %v", before, after, acks)
-				}
-				if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Held || !limited.Incomplete || limited.Status != http.StatusTooManyRequests {
-					t.Fatalf("Repair error = %v, want a fresh rate limit with GitHub's 429, marked incomplete", err)
-				}
-				return
+			if after, _ := rig.state(t); after != before || len(acks) != 0 {
+				t.Errorf("the token refusal published a repair answer: sequence %d -> %d, acknowledgements %v", before, after, acks)
 			}
-			if err != nil || len(acks) != 1 {
-				t.Fatalf("whole token refusal = %v, %v, want one acknowledgement", acks, err)
+			if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Held || limited.Incomplete != row.cutOff || limited.Status != http.StatusTooManyRequests {
+				t.Fatalf("Repair error = %v, want a fresh rate limit with GitHub's 429, marked incomplete: %t", err, row.cutOff)
 			}
-			messages := rig.messages(t, before+1)
-			if len(messages) != 1 || member[int](t, messages[0], "status") != http.StatusTooManyRequests ||
-				member[string](t, messages[0], "phase") != contracts.RepairPhaseToken {
-				t.Fatalf("whole token refusal published %v, want one token-phase 429", messages)
+		})
+	}
+}
+
+func TestReadInEpochRefusesAnotherEpochBeforeItsClaimAndItsRead(t *testing.T) {
+	rig := newRepairRig(t, nil)
+	rig.runs[7001] = checkRunAnswer(7001)
+	rig.seed(t, 1)
+	_, current := rig.state(t)
+	object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
+	for _, row := range []struct {
+		name  string
+		epoch int64
+		reads int
+	}{
+		{"no epoch", 0, 0},
+		{"an earlier epoch", current - 1, 0},
+		{"the stream's epoch", current, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			claims := 0
+			_, sent, err := rig.publisher.ReadInEpoch(testwait.Context(t), object, "ci_repair", row.epoch, func(uint64) (bool, error) {
+				claims++
+				return true, nil
+			})
+			rig.mu.Lock()
+			reads := len(rig.reads)
+			rig.mu.Unlock()
+			if (err == nil) != (row.reads == 1) || sent != (row.reads == 1) || claims != row.reads || reads != row.reads {
+				t.Errorf("ReadInEpoch with epoch %d of a stream of epoch %d: error %v, sent %t, %d claims and %d reads of GitHub, want %d of each",
+					row.epoch, current, err, sent, claims, reads, row.reads)
 			}
 		})
 	}
@@ -351,7 +391,7 @@ func TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast(t *testing
 	rig.publisher.Readers[SuiteRuns] = func(_ context.Context, _ *githubapp.Client, _ string, o Object) ([]Answer, error) {
 		var answers []Answer
 		for id := int64(1); id <= 3; id++ {
-			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(checkRunAnswer(id))})
+			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: json.RawMessage(checkRunAnswer(id))})
 		}
 		return answers, nil
 	}
@@ -395,7 +435,7 @@ func listing(n int) Read {
 	read := Read{Object: Object{Kind: SuiteRuns, Repo: repairRepo, HeadSHA: repairSHA, ID: 900, Attempt: 1}, Boundary: 1, BoundaryEpoch: 1_796_083_200_000_000,
 		ReadAt: time.Date(2026, 12, 19, 3, 41, 7, 500_000_000, time.UTC)}
 	for id := int64(1); id <= int64(n); id++ {
-		read.Answers = append(read.Answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(`{"id":` + strconv.FormatInt(id, 10) + `}`)})
+		read.Answers = append(read.Answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: json.RawMessage(`{"id":` + strconv.FormatInt(id, 10) + `}`)})
 	}
 	return read
 }
@@ -448,8 +488,9 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 			last, _ := rig.state(t)
 			return last, last == 50
 		})
-		// The 51st publish is refused at once; the publisher's next try is a second after it.
-		testwait.Span(t, 300*time.Millisecond, "the publisher's refused try leaves no state on the stream to wait for; the limit must lift between that try and the next")
+		testwait.UntilBeforeAnswer(t, "it paused after the refused publish", "PublishRead", done, func() (struct{}, bool) {
+			return struct{}{}, len(goroutinetest.ParkedIn("select", "clock.realClock.Sleep(", "lanerepair.(*Publisher).PublishIDs(")) > 0
+		})
 		config := ciEventsConfig(t)
 		config.MaxMsgs, config.Discard = -1, nats.DiscardNew
 		if _, err := rig.js.UpdateStream(&config, testnats.MaxWait(t)); err != nil {
@@ -484,4 +525,82 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 			t.Fatalf("the stream's last sequence is %d, want the seed's 1 alone", last)
 		}
 	})
+}
+
+func keyedBus(t *testing.T) *envoybustest.Client {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "public-message-id-key")
+	if err := os.WriteFile(path, []byte(strings.Repeat("19", 32)), 0o600); err != nil {
+		t.Fatalf("write the message id key: %v", err)
+	}
+	client, err := envoybustest.Connect([]string{testnats.URL(t)}, envoybustest.WithEnvironment(func(name string) (string, bool) {
+		if name == "ENVOY_MESSAGE_ID_KEY_FILE" {
+			return path, true
+		}
+		return "", false
+	}))
+	if err != nil {
+		t.Fatalf("connect a bus that holds the message id key: %v", err)
+	}
+	t.Cleanup(func() { envoybustest.Close(t, client) })
+	return client
+}
+
+func TestAKeyedAnswerIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t, nil)
+	rig.publisher.Bus = keyedBus(t)
+	repair := Fields{Reason: contracts.RepairSuiteShort, Need: "3"}
+	oversized := listing(1)
+	oversized.Answers[0].ID = 2
+	oversized.Answers[0].Body = json.RawMessage(`{"id":2,"output":{"summary":"` + strings.Repeat("a", 1<<20) + `"}}`)
+	for _, row := range []struct {
+		name     string
+		read     Read
+		fields   Fields
+		clearID  string
+		tooLarge bool
+	}{
+		{"a repair", listing(1), repair, "repair:check_run:octo-org/octo-repo:1:1797651667500000000", false},
+		{"a backfill", listing(1), Fields{Reason: contracts.RepairColdStart, Need: "10"},
+			"backfill:check_run:octo-org/octo-repo:1:037c9214eef74cc3:1797651667500000000", false},
+		{"an answer past the hub's payload", oversized, repair, "repair:check_run:octo-org/octo-repo:2:1797651667500000000", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			planted, err := rig.js.Publish(contracts.LegacyAgentSubject("ses_planted"), []byte(`{}`), nats.MsgId(row.clearID))
+			if err != nil {
+				t.Fatalf("store another program's message under %s: %v", row.clearID, err)
+			}
+			var first envoybustest.StoredAck
+			for try := range 2 {
+				acks, ids, err := rig.publisher.PublishIDs(testwait.Context(t), repairSubject, row.read, row.fields)
+				if err != nil || len(acks) != 1 || !slices.Equal(ids, []string{row.clearID}) {
+					t.Fatalf("publish %d = %v under %v, %v; want one acknowledgement under the protocol id %s", try+1, acks, ids, err, row.clearID)
+				}
+				if try == 0 {
+					first = acks[0]
+					if first.Duplicate || first.Sequence <= planted.Sequence {
+						t.Fatalf("the first publish = %+v, want it stored after the message planted at %d", first, planted.Sequence)
+					}
+				} else if !acks[0].Duplicate || acks[0].Sequence != first.Sequence {
+					t.Fatalf("the same publish again = %+v, want a duplicate of sequence %d", acks[0], first.Sequence)
+				}
+			}
+			held := rig.messages(t, planted.Sequence+1)
+			if len(held) != 1 {
+				t.Fatalf("two publishes of one answer stored %d messages, want one", len(held))
+			}
+			m := held[0]
+			if m.sourceEventID != row.clearID {
+				t.Errorf("the stored answer's source_event_id is %q, want %q", m.sourceEventID, row.clearID)
+			}
+			if m.id == "" || m.id == row.clearID || strings.Contains(m.id, repairRepo) {
+				t.Errorf("the answer is stored under %q, want an id that tells nothing of %q", m.id, row.clearID)
+			}
+			_, whole := m.payload["body"]
+			if tooLarge := member[bool](t, m, "too_large"); tooLarge != row.tooLarge || whole == row.tooLarge {
+				t.Errorf("the stored answer has too_large %t and a body %t, want %t and %t", tooLarge, whole, row.tooLarge, !row.tooLarge)
+			}
+		})
+	}
 }

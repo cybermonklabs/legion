@@ -393,3 +393,28 @@ func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *test
 		t.Fatalf("the planner sent %d writes, want a refused one and the last", writes.Load())
 	}
 }
+
+// A change that names the issue an earlier change creates is skipped with the plan's own words
+// where that change is done and made none.
+func TestCommandBarSkipsAChangeWhoseEarlierCreateMadeNoIssue(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
+	child := w.NewChild(t, "Put the fare chart at the gangway", parent)
+	path, _ := w.Propose(t, "Create a beacon test, then move the fare chart under it",
+		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
+			"project": apitest.CommandWitnessProject, "parent": parent, "title": "Test the navigation beacon"})},
+		agentwire.PlanChange{Tool: "dispatch_issue_update", Needs: []int{0},
+			Arguments: apitest.CommandJSON(t, map[string]string{"issue": child, "parent": "$0"})})
+	apitest.RequireCommandStatus(t, "approve both changes", w.Review(t, path, w.ReadPlan(t, path),
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	before := w.Issues(t)
+	apitest.SeedExec(t, w.Db, "end the create with no issue", `update going_plan_rows set state = 'done' where run_id = $1::uuid and row = 0`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+	w.PlannerCarriesOut(t, 0)
+	const want = "required create row 0 did not create an issue"
+	if row := w.Reaches(t, path, "done").Plan.Rows[1]; row.State != "skipped" || row.Reason != want {
+		t.Errorf("the change that needs the issue is %s %q, want it skipped with %q", row.State, row.Reason, want)
+	}
+	w.Unchanged(t, before)
+}

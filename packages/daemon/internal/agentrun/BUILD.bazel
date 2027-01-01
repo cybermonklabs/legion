@@ -19,11 +19,13 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -38,11 +40,14 @@ go_test(
         "export_test.go",
         "failure_test.go",
         "kill_test.go",
+        "last_try_test.go",
         "late_test.go",
+        "new_try_count_test.go",
         "order_test.go",
         "refused_test.go",
         "restart_test.go",
         "rig_test.go",
+        "saved_key_test.go",
         "saved_test.go",
         "socket_test.go",
         "start_test.go",

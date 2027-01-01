@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -77,6 +79,19 @@ func (rig TaskWorkflowRig) SetPlan(t *testing.T, tasks ...map[string]any) {
 func (rig TaskWorkflowRig) Snapshot(t *testing.T) apitest.TaskWorkflowSnapshot {
 	t.Helper()
 	return apitest.DecodeBody[apitest.TaskWorkflowSnapshot](t, apitest.WantStatus(t, "read the intended issue's workflow", rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
+}
+
+// HeldWorkflow reads the issue's task workflow, holds the answer to the route's schema and decodes it
+// into the type that the route declares. The attempts come from the snapshot inside that type: if the
+// type declares attempts of its own, the decoder fills those and leaves the workflow's empty.
+func (rig TaskWorkflowRig) HeldWorkflow(t *testing.T, contract *TourContract) workflowstore.TaskWorkflow {
+	t.Helper()
+	response := apitest.WantStatus(t, "read the issue's task workflow",
+		rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK)
+	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
+	workflow := *apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, response).TaskWorkflow
+	workflow.Attempts = apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).Attempts
+	return workflow
 }
 
 func (rig TaskWorkflowRig) Revision(t *testing.T, task string) int64 {
@@ -153,6 +168,25 @@ func (rig TaskWorkflowRig) ReportRequest(t *testing.T, attempt string, caller To
 func (rig TaskWorkflowRig) Submit(t *testing.T, attempt, binding string, caller TourCaller, facts report.Facts) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.Serve(rig.ReportRequest(t, attempt, caller, report.Submission{Launch: 1, BindingID: binding, Facts: facts}, uuid.NewString()))
+}
+
+const TaskLaunchNoticePattern = "/issues/{key}/runs/{run}/launches/{number}/notices"
+
+func taskLaunchNoticeRequest(t *testing.T, tour *RouteTour, issue apitest.TourIssue) TourRequest {
+	t.Helper()
+	daemon := OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
+	rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: daemon}
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	worker := rig.Worker(t, "session-task-launch-notice")
+	attempt := rig.Take(t, "work", team)
+	binding := rig.Confirm(t, attempt, team, worker)
+	return TourRequest{
+		Path:   map[string]string{"key": issue.Key, "run": attempt, "number": "1"},
+		As:     daemon,
+		Body:   report.TaskLaunchNotice{Task: "default/work", NoticeKey: "design-news:" + binding + ":spec@5", Text: "The approved design changed."},
+		Header: http.Header{"X-Dispatch-Task-Session": {worker.Token}, "X-Dispatch-Task-Team": {team}, "X-Dispatch-Task-Binding": {binding}},
+	}
 }
 
 func ManualOutsideTask(t *testing.T) (TaskWorkflowRig, TaskWorkflowRig, string, func() string) {

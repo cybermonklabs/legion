@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
@@ -101,7 +102,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					t.Fatal(err)
 				}
 				defer tx.Rollback(ctx)
-				stored, err := goingrun.Read(ctx, tx, run, "alice")
+				stored, err := goingrun.Read(ctx, tx, run, person)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -126,8 +127,11 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				}
 				send := callerSend{method: http.MethodPut, target: "/api/v2/going-runs/" + run}
 				if reversal {
-					stopped := w.tour.Send(t, w.tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
-						testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourBearer(w.tour.PersonToken)}, "")
+					stop := callerSend{method: http.MethodPut, target: send.target + "/state", body: map[string]string{"state": "stopped"},
+						header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}.Request(t, "", "")
+					stop.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+					stopped := httptest.NewRecorder()
+					signed.handler.ServeHTTP(stopped, stop)
 					if stopped.Code != http.StatusOK {
 						t.Fatalf("finish the reversal's run: %d %s", stopped.Code, stopped.Body)
 					}
@@ -191,6 +195,23 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
 					w.reopenPrivacyPreparation(t, built.target.project)
+					return built
+				}
+			}
+		}
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		name := http.MethodPost + " " + version + "/broadcasts"
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				testcleanup.Add(t, func() {
+					apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
+				})
+				return func(t *testing.T) callerBuilt {
+					w.tour.Project(t)
+					built := made(t)
+					w.placeSession(t, apitest.TourRecipient, built.target.project)
 					return built
 				}
 			}

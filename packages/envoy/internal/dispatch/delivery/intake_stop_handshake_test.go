@@ -388,7 +388,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 				taken <- err
 			})
 		}
-		delivery.beforeHandBackPublish.Store(&hook)
+		setBeforeHandBackPublish(t, delivery, &hook)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		stopped := row.startStop(ctx)
@@ -471,7 +471,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			}
 		}
 		tuning := tuningFor(t)
-		tuning.stopArmed.Store(&armed)
+		setStopArmed(t, tuning, &armed)
 		row.hold.HoldReconnectUntilEnded(t, row.conn)
 		stopped := row.stopPassingWaits(cancelled())
 		testwait.Receive(t, "the stop to arm its give-up (control)", reached)
@@ -479,7 +479,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		close(proceed)
 		passCallWait(t, row.callClock, callWait(t), "the stop's drain")
 		requireAnswered(t, "StopDelivering", row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", stopped))
-		tuning.stopArmed.Store(nil)
+		setStopArmed(t, tuning, nil)
 		row.reconnect(t)
 		row.requireNoHandBack(t, delivery, naks)
 	})

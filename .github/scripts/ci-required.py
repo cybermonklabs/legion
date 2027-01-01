@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
 
+import ast
 import json
 import os
 import re
@@ -51,7 +52,7 @@ DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.d
 
 BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
-    'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
+    'packages/contracts', 'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
     'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
     'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
     'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
@@ -68,24 +69,43 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+CLIENT = 'packages/daemon/internal/dispatch'
+CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
+CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
+# stub_recordings_test reads the Dispatch document in packages/contracts and the GitHub proxy's contract in githubapi.
+STUB_RECORDINGS = 'packages/dispatch'
+STUB_RECORDINGS_INPUTS = {DISPATCH + '/githubapi'}
+STUB_RECORDINGS_INPUT_TREES = ('packages/contracts',)
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
-OUTBOX = DISPATCH + '/outbox'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
-PUBLISH_ORDER = {
-    'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
-    'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
+BROKER_REFERENCE_SOURCES = 'packages/envoy'
+BROKER_REFERENCE_PACKAGE = 'docs/site'
+GRANT = 'packages/envoy/natsgrant'
+ENVOY = 'packages/envoy'
+DEAD_CODE = ENVOY + '/checks/dead-code'
+SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+RELATED_TESTS = {
+    'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
+                'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
+    FENCE: {'formal_model_dispatch_fence'},
+    'packages/daemon': {'worker_omp_pin_test'},
+    'packages/envoy/infra/core': {'core_test'},
+    'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+    DEAD_CODE: {'deadcode_test', 'unused_test'},
+    **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
+    BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
+    CLIENT: {'api_document_test'},
+    STUB_RECORDINGS: {'stub_recordings_test'},
 }
-# docs/site/cipher_reference.bzl reads the broker's Go sources, all under packages/envoy, and cipher-refgen stops on
-# one it cannot describe, such as a setting with no comment. A change there selects the small checks that run it.
-BROKER_TREE = 'packages/envoy'
-BROKER_PACKAGE = 'docs/site'
-BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
-# The selector names these for changes in other packages, so a change that removed or renamed one would drop that
-# coverage and still pass. check_demotions refuses that as it refuses a demotion.
-BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
+NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
+
+ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
+BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 
 KNOWN_FAILURES = {
 }
@@ -93,6 +113,65 @@ KNOWN_FAILURES = {
 
 def git(*args):
     return subprocess.check_output(['git', *args]).decode('utf-8', 'surrogateescape')
+
+
+SELECTOR = '.github/scripts/ci-required.py'
+
+
+def known_failure_nodes(module):
+    return [node for node in module.body
+            if (isinstance(node, ast.Assign) and
+                any(isinstance(target, ast.Name) and target.id == 'KNOWN_FAILURES' for target in node.targets)) or
+            (isinstance(node, ast.AnnAssign) and node.value is not None and
+             isinstance(node.target, ast.Name) and node.target.id == 'KNOWN_FAILURES')]
+
+
+def listed_failures(module):
+    """The KNOWN_FAILURES that a selector's syntax tree assigns last, read without running the selector."""
+    nodes = known_failure_nodes(module)
+    if not nodes:
+        return set()
+    try:
+        labels = ast.literal_eval(nodes[-1].value)
+    except (TypeError, ValueError):
+        labels = None
+    if not (labels == {} or (isinstance(labels, set) and all(isinstance(label, str) for label in labels))):
+        sys.exit(f'KNOWN_FAILURES in {SELECTOR} must be a set of label strings: the selector reads it without '
+                 'running the file.')
+    return set(labels)
+
+
+def selector_module(commit):
+    if not git('ls-tree', commit, '--', SELECTOR):
+        return None
+    try:
+        return ast.parse(subprocess.check_output(['git', 'show', f'{commit}:{SELECTOR}']))
+    except SyntaxError:
+        sys.exit(f'{SELECTOR} at {commit} does not parse.')
+
+
+def quarantined(base, head):
+    """KNOWN_FAILURES of the tested merge when the change only adds to that list, else nothing."""
+    changed = git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    if changed != SELECTOR + '\0':
+        return set()
+    old, new = selector_module(base), selector_module(head)
+    if old is None or new is None:
+        return set()
+    nodes = known_failure_nodes(old) + known_failure_nodes(new)
+    values = [node.value for node in nodes]
+    for node in nodes:
+        node.value = ast.Constant(None)
+    if ast.dump(old) != ast.dump(new):
+        return set()
+    for node, value in zip(nodes, values):
+        node.value = value
+    listed = listed_failures(new)
+    return listed if listed_failures(old) <= listed else set()
+
+
+def build_service():
+    return os.environ.get('LEGION_BUILD_SERVICE') == 'true' and bool(os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'))
 
 
 def tree_files(commit):
@@ -114,10 +193,12 @@ def is_guide(path, package):
 
 
 def is_broker_input(path):
-    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
+    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchbody/',
+                            'packages/envoy/dispatchwire/')) or path in {
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
+        'packages/contracts/fixtures/envoy-native/role-service.json',
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
         'packages/daemon/internal/daemon/daemon_credentials.go',
         'packages/daemon/internal/fixturegit/jj_rows.yaml',
@@ -223,11 +304,6 @@ def owners(base, head):
     return changed_inputs(base, head)[:5]
 
 
-ENVOY = 'packages/envoy'
-DEAD_CODE = ENVOY + '/checks/dead-code'
-SUBJECT_ORDER = ENVOY + '/checks/subject-order'
-
-
 def within(package, tree):
     return package == tree or package.startswith(tree + '/')
 
@@ -240,24 +316,37 @@ def dead_code_targets(changed):
     if not changes_envoy_module(changed):
         return {}
     server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
-    return {DEAD_CODE: {'deadcode_test', 'unused_test'} if server else {'deadcode_test'}}
+    return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
 
 
 def related_targets(changed, definitions, script_tests):
     targets = dead_code_targets(changed)
+    if unnamed := script_tests - RELATED_TESTS['scripts']:
+        sys.exit(f'RELATED_TESTS does not name the scripts checks {sorted(unnamed)}: name them, so that the selector '
+                 'guards them.')
     if script_tests:
         targets['scripts'] = script_tests
+    if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
+        targets.update({plugin: RELATED_TESTS[plugin] for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
-        targets[FENCE] = {'formal_model_dispatch_fence'}
+        targets[FENCE] = RELATED_TESTS[FENCE]
     if changed & {'', 'bazel/tools'}:
-        targets['packages/daemon'] = {'worker_omp_pin_test'}
-    if 'packages/envoy/natsgrant' in changed:
-        targets['packages/envoy/infra/core'] = {'core_test'}
-        targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
-    if 'tests/models' in changed or any(within(name, OUTBOX) for name in changed):
-        targets[OUTBOX] = PUBLISH_ORDER
-    if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
-        targets[BROKER_PACKAGE] = BROKER_CHECKS
+        targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
+    if GRANT in changed:
+        for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
+            targets[package] = RELATED_TESTS[package]
+    if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
+        targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
+    if changed & CLIENT_INPUTS or any(
+            name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
+        targets[CLIENT] = RELATED_TESTS[CLIENT]
+    if changed & STUB_RECORDINGS_INPUTS or any(
+            name == tree or name.startswith(tree + '/') for name in changed for tree in STUB_RECORDINGS_INPUT_TREES):
+        targets[STUB_RECORDINGS] = RELATED_TESTS[STUB_RECORDINGS]
+    return labels_in(targets, definitions)
+
+
+def labels_in(targets, definitions):
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -350,7 +439,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
-    if mode == 'rules':
+    if mode in ('rules', 'test rules'):
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
@@ -376,6 +465,9 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             loaded.add(package)
         elif entry['type'] == 'RULE' and mode == 'rules':
             labels.add(label)
+        elif entry['type'] == 'RULE' and mode == 'test rules':
+            if rule['ruleClass'].endswith('_test'):
+                labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
             if (package in changed or label in related or extra) and not any(
@@ -394,27 +486,39 @@ def base_tests(base, packages, related, extra_tests):
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
     labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
-    return labels.difference(KNOWN_FAILURES)
+    return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS)
 
 
 def check_demotions(missing, packages):
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
-    for label in sorted(missing - present - BROKER_LABELS):
-        print(f'Removed or renamed required test: {label}', file=sys.stderr)
-    kept = missing & (present | BROKER_LABELS)
-    for label in sorted(kept & DEMOTION_EXCEPTIONS):
-        print(f'Approved change to required test: {label}', file=sys.stderr)
-    refused = kept - DEMOTION_EXCEPTIONS
+    refused = False
+    for label in sorted(missing):
+        if label not in present and label not in NAMED_LABELS:
+            message = 'Removed or renamed required test'
+        elif label in DEMOTION_EXCEPTIONS:
+            message = 'Approved change to required test'
+        else:
+            refused = True
+            message = ('Required test is no longer small and nonmanual' if label in present else
+                       'Removed or renamed a required test that the selector names')
+        print(f'{message}: {label}', file=sys.stderr)
     if refused:
-        for label in sorted(refused & present):
-            print(f'Required test is no longer small and nonmanual: {label}', file=sys.stderr)
-        for label in sorted(refused - present):
-            print(f'Removed or renamed a required test that the selector names: {label}', file=sys.stderr)
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
-                 'approved and merged separately on main, or for a label in BROKER_LABELS, merge a selector that '
-                 'no longer names it. Or keep a small nonmanual test at that label '
+                 'approved and merged separately on main, or for a label that RELATED_TESTS names, merge a selector '
+                 'that no longer names it. Or keep a small nonmanual test at that label '
                  'and add larger coverage at another label.')
+
+
+def check_kept(omitted, packages):
+    present = query_labels({label[2:].partition(':')[0] for label in omitted} & packages, 'test rules')
+    gone = sorted(omitted - present)
+    for label in gone:
+        print(f'No test rule in the merge for a check that every pull request runs: {label}', file=sys.stderr)
+    if gone:
+        sys.exit('KNOWN_FAILURES omits that check from each run, so no run would show that it is gone or no longer '
+                 'a test. For an intentional change, first merge a selector that no longer adds it to every pull '
+                 'request.')
 
 
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum')
@@ -424,6 +528,11 @@ def workspace_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
                     'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
                     'packages/daemon/docker/worker.Dockerfile'))
+
+
+def macros_changed(base, head):
+    return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
+                    ':(glob)**/*.bzl'))
 
 
 def gazelle_changed(base, head):
@@ -438,7 +547,7 @@ def gazelle_changed(base, head):
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
         for status, path in changed:
             parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
             if path.endswith('.go'):
@@ -457,7 +566,7 @@ def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      notes_changed, script_tests) = changed_inputs(base, head)
-    related, previous = set(), set()
+    related, previous, guarded = set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
@@ -466,19 +575,34 @@ def select(base, head, mode='required'):
             extra_tests.add(NOTE_CHECK)
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
-        previous = base_tests(base, before | (order & old_tree.keys()),
-                              related_targets(changed, old_tree, script_tests), extra_tests)
+        compared = related_targets(changed, old_tree, script_tests)
+        if macros_changed(base, head):
+            compared |= labels_in(RELATED_TESTS, old_tree)
+            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
+                       if label[2:].partition(':')[0] not in packages}
+        previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests)
     if workspace_changed(base, head):
         extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
-    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related, extra_tests=extra_tests)
+    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related | guarded,
+                          extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
+        unselected = extra_tests.intersection({GAZELLE_TEST, NOTE_CHECK}) - labels
+        if unselected:
+            sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(unselected))}')
+        labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
+        required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
+        check_kept(required.intersection(KNOWN_FAILURES), new_tree.keys())
+        listed = required.intersection(quarantined(base, head)).difference(KNOWN_FAILURES)
+        labels.update(required)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
-        labels.difference_update(KNOWN_FAILURES)
+        for label in sorted(listed):
+            print(f'Omitted from required check (this change only adds it to KNOWN_FAILURES): {label}', file=sys.stderr)
+        labels.difference_update(KNOWN_FAILURES, listed)
         for module in sorted(modules):
             print(f'Changed module: //{module}', file=sys.stderr)
             labels.update(f'//{module}:{vet}' for vet in VETS[module])

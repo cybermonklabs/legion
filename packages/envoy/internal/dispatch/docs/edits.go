@@ -249,10 +249,6 @@ func (n NamedFind) written() string {
 	return fmt.Sprintf(" (%q) with occurrence %d", n.Quote, *n.Occurrence)
 }
 
-func (e *ErrFindCrossesSpan) Kind() string {
-	return spanKind(e.Span.Mark.Type)
-}
-
 func spanKind(markType string) string {
 	switch markType {
 	case "strong":
@@ -568,8 +564,6 @@ type ErrInvalidPrecondition struct {
 func (e *ErrInvalidPrecondition) Error() string {
 	return "invalid document edit precondition: " + e.Reason
 }
-
-var ErrPreconditionBusy = errors.New("document conditional edit queue is full")
 
 var ErrPreconditionUnavailable = errors.New("an upload repairing a document outside the Proof schema must name no token, since such a document has none")
 
@@ -1115,9 +1109,7 @@ func (s *Service) stillWorkingIn(ctx context.Context) stillWorking {
 		if said.IsZero() {
 			said = time.Now()
 		}
-		if s.whileComputing != nil {
-			s.whileComputing()
-		}
+		s.serviceSeams.runWhileComputing()
 		if lost != nil || time.Since(said) < stillWorkingEvery {
 			return lost
 		}
@@ -1198,6 +1190,7 @@ func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error
 		Unchanged:      b.unchanged,
 		Token:          after,
 		AddedAskBlocks: addedAskBlocks(b.beforeTree, b.tree),
+		reworded:       rewordedAskBlocks(b.beforeTree, b.tree),
 	}, valid, nil
 }
 

@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch accepts design approval notices for the exact active task launch. A failed notice can retry the same message and listener key within the retry window. The receipt indicates when that window ends so the daemon can catch the same launch up under a new key.
+time: 2026-12-31T05:15:52Z
+custom:
+    Issue: INFRA-3570

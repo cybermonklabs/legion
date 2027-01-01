@@ -122,6 +122,7 @@ type Admission struct {
 	proofHash     string
 	notOpen       bool
 	clearTried    bool
+	clears        bool
 	head          bus.LeaderEntry
 	prior         *knownPrior
 }
@@ -145,6 +146,9 @@ func (a Admission) KeyPrincipal() string { return a.keyPrincipal }
 
 func (a Admission) HeldKey() string { return a.keyThumbprint }
 
+// Recorded says that the store holds a record of the session, one that does not decode included.
+func (a Admission) Recorded() bool { return a.head.Kind == bus.LeaderPut }
+
 func (a Admission) Holds(projects TokenProjects, brokerToken bool, keyThumbprint string) bool {
 	return a.holds && a.scoped && a.scope.Same(projects) && a.credential.mayBe(brokerToken) && a.keyThumbprint == keyThumbprint
 }
@@ -155,10 +159,11 @@ const (
 )
 
 func (a Admission) RegistrationKey(presented, proof string, samePerson bool) (key, retainedHash string, issueProof bool, rekey string) {
-	if a.notOpen || presented == "" {
-		return a.keyThumbprint, a.proofHash, false, ""
-	}
 	switch {
+	case a.notOpen:
+		return presented, "", false, ""
+	case presented == "":
+		return a.keyThumbprint, a.proofHash, false, ""
 	case a.keyThumbprint == "" || a.keyThumbprint == presented:
 		return presented, "", true, ""
 	case a.provenBy(proof):
@@ -214,12 +219,31 @@ func (s *KnownSessions) LeaderHoldsProof(ctx context.Context, sessionID, proofHa
 	return err == nil && found && record.ProofHash == proofHash
 }
 
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
-	judged, err := s.judgeRegistration(ctx, sessionID, principal, beforeClear)
-	if err != nil || !judged.clears {
+// StandingEntry reads the entry a session has now, the zero value where it has none or the read fails.
+type StandingEntry func(ctx context.Context) EntryCredential
+
+// AdmitRegistration admits a registration of sessionID by principal. Where the record names another,
+// it clears it, and the cleared record names the session's entry of that moment by its admission
+// token, which it reads with what beforeClear answers. UnnamedRecord tells that entry by it from
+// the entry of a later registration.
+//
+// It reads the entry before the clear and once more after it. A registration that finds nothing to
+// change writes the entry and leaves the record, so the clear's revision does not show it, but it
+// reads the record after it wrote the entry: one that wrote before the clear is in the second read,
+// and one that wrote after the clear finds the record cleared and registers in full. An entry that
+// the second read finds stored after the clear is of such a later registration, and is not named.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) (StandingEntry, error)) (Admission, error) {
+	var standing StandingEntry
+	judged, err := s.judgeRegistration(ctx, sessionID, principal, func(held Admission) (err error) {
+		if beforeClear != nil {
+			standing, err = beforeClear(held)
+		}
+		return err
+	})
+	if err != nil || !judged.admission.clears {
 		return judged.admission, err
 	}
-	cleared, err := s.clearPrincipal(ctx, judged.watcher, sessionID, judged.admission.head, sent)
+	cleared, err := s.clearNamingEntry(ctx, judged, sessionID, standing, sent)
 	if err != nil {
 		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, judged.kv) {
 			return Admission{notOpen: true, clearTried: true}, ErrKnownSessionsUnavailable
@@ -230,22 +254,81 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	return judged.admission, nil
 }
 
+func (s *KnownSessions) clearNamingEntry(ctx context.Context, judged judgedRegistration, sessionID string, standing StandingEntry, sent kvchunk.Sent) (*knownPrior, error) {
+	if standing == nil {
+		return s.clearPrincipal(ctx, judged.watcher, sessionID, judged.admission.head, "", sent)
+	}
+	head, named := judged.admission.head, standing(ctx).AdmissionToken()
+	var clearedAt time.Time
+	for {
+		cleared, err := s.clearPrincipal(ctx, judged.watcher, sessionID, head, named, sent)
+		if err != nil {
+			return nil, err
+		}
+		stands := standing(ctx)
+		if stands.AdmissionToken() == named || stands.AdmissionToken() == "" {
+			return cleared, nil
+		}
+		if head, err = judged.kv.ReadFromLeader(ctx, sessionID); err != nil {
+			return nil, fmt.Errorf("read the record it cleared, to name the entry stored since: %w", err)
+		}
+		if head.Revision != cleared.revision {
+			return cleared, nil
+		}
+		if clearedAt.IsZero() {
+			clearedAt = head.Created
+		}
+		if stands.StoredAt.After(clearedAt) {
+			return cleared, nil
+		}
+		named = stands.AdmissionToken()
+	}
+}
+
 // JudgeRegistration answers no error where AdmitRegistration would admit a registration of sessionID
 // by principal, by the same read of the leader's record and the same question to beforeClear, and
 // beforeClear's error where it refuses. It writes nothing: a registration that is refused for
-// another reason is judged by it before anything of the session changes.
+// another reason is judged by it before anything of the session changes. Its admission is for
+// reading what the record holds (Admission.HeldKey, Admission.Recorded), not for a write.
 //
-// Where the record names no principal, it answers the time the server stored that record at. A
-// registration of another principal clears it before it writes the session's entry and names its own
-// after, and the cleared record keeps the key of the one before. So this judgement still passes a
-// registration with that key, while an entry stored after that time is of a newer registration or
-// role claim.
-func (s *KnownSessions) JudgeRegistration(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (unnamedSince time.Time, err error) {
+// Where the record names no principal, it answers what that record says of the registration that
+// cleared it. That registration clears the record before it writes the session's entry and names
+// itself after, and the cleared record keeps the key of the one before. So this judgement still
+// passes a registration with that key while a newer one is under way.
+func (s *KnownSessions) JudgeRegistration(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (Admission, UnnamedRecord, error) {
 	judged, err := s.judgeRegistration(ctx, sessionID, principal, beforeClear)
 	if err != nil || judged.named {
-		return time.Time{}, err
+		return judged.admission, UnnamedRecord{}, err
 	}
-	return judged.admission.head.Created, nil
+	return judged.admission, UnnamedRecord{Since: judged.admission.head.Created, replaces: judged.replaces}, nil
+}
+
+// UnnamedRecord is a known-session record that names no principal: when the server stored it, and
+// the admission token of the entry the session had as a registration cleared the record. That token
+// is empty where the session had no entry and where its entry could not be read. A listener of an
+// earlier build that clears a record leaves the token that stood there: none, or that of the entry
+// under which a role claim or a clean stop last recorded its scope. The zero value is that of a
+// record that names one.
+type UnnamedRecord struct {
+	Since    time.Time
+	replaces string
+}
+
+// Precedes reports whether entry is of a registration stored after the record was cleared. A role
+// claim's refresh and a repository gap mark store the entry again too, and keep the token of the
+// registration that wrote it, so where the record names a token, the token alone decides. The time
+// would not do there: the record is written again too, by an interest change, and is then stored later
+// than the later registration's entry. A record that names no token is judged by the time alone: every
+// entry stored since is then taken for a later registration's, which a refused registration leaves as
+// it is.
+func (u UnnamedRecord) Precedes(entry EntryCredential) bool {
+	switch {
+	case u.Since.IsZero() || !entry.found:
+		return false
+	case u.replaces != "":
+		return entry.AdmissionToken() != u.replaces
+	}
+	return entry.StoredAt.After(u.Since)
 }
 
 type judgedRegistration struct {
@@ -253,7 +336,7 @@ type judgedRegistration struct {
 	kv        bus.KeyValue
 	admission Admission
 	named     bool
-	clears    bool
+	replaces  string
 }
 
 func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (judgedRegistration, error) {
@@ -281,9 +364,12 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 			keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 		}
 		judged.named = held.PrincipalRecorded
-		judged.clears = judged.named && held.Principal != principal
-		if judged.clears {
+		judged.admission.clears = judged.named && held.Principal != principal
+		if judged.admission.clears {
 			break
+		}
+		if held.Scope != nil {
+			judged.replaces = held.Scope.registration
 		}
 		prior, err := s.priorOf(ctx, kv, sessionID, stored)
 		switch {
@@ -312,13 +398,13 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 			return judgedRegistration{}, err
 		}
 	}
-	if !judged.clears {
+	if !judged.admission.clears {
 		judged.admission.clearTried = true
 	}
 	return judged, nil
 }
 
-func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (*knownPrior, error) {
+func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, replaces string, sent kvchunk.Sent) (*knownPrior, error) {
 	kv, epoch := watcher.Handle()
 	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
 	damaged := errors.Is(err, kvchunk.ErrDamaged)
@@ -355,6 +441,14 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 		record.KeyPrincipal, record.KeyPrincipalThumbprint = record.keyHolder(), record.KeyThumbprint
 	}
 	record.Principal, record.PrincipalRecorded = "", false
+	if record.Scope != nil || replaces != "" {
+		var cleared KnownScope
+		if record.Scope != nil {
+			cleared = *record.Scope
+		}
+		cleared.registration = replaces
+		record.Scope = &cleared
+	}
 	buf, err := store.EncodeKeeping(record, unknown)
 	if err != nil {
 		return nil, err

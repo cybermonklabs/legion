@@ -102,20 +102,12 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		}
 		ask.AskedOf = &login
 	}
-	if input.After != nil && input.Under == nil {
-		return refused(apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it"))
+	if ask.Under, err = UnderOf(owner.Owner, input); err != nil {
+		return refused(err)
 	}
-	if input.Under != nil || input.RespondsTo != nil {
-		if err := refuseUnderBeside(owner, input); err != nil {
+	if ask.Under != nil {
+		if ask.Under.Reader, err = h.Kit.UnderReader(r); err != nil {
 			return refused(err)
-		}
-		reader, err := h.Kit.UnderReader(r)
-		if err != nil {
-			return refused(err)
-		}
-		ask.Under = &asking.Under{After: input.After, RespondsTo: input.RespondsTo, Reader: reader}
-		if input.Under != nil {
-			ask.Under.Address = *input.Under
 		}
 	}
 	if owner.Missing != nil {
@@ -132,7 +124,26 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	return opened, offered(opened.Ask, committed), true
 }
 
-func refuseUnderBeside(owner Owner, input CreateAskInput) error {
+// UnderOf is the place in its issue's conversation tree that a request names for its ask, without the
+// reader whose sight judges it, or nil where the request names none, or why its form is refused.
+func UnderOf(owner asking.Owner, input CreateAskInput) (*asking.Under, error) {
+	if input.After != nil && input.Under == nil {
+		return nil, apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it")
+	}
+	if input.Under == nil && input.RespondsTo == nil {
+		return nil, nil
+	}
+	if err := refuseUnderBeside(owner, input); err != nil {
+		return nil, err
+	}
+	under := &asking.Under{After: input.After, RespondsTo: input.RespondsTo}
+	if input.Under != nil {
+		under.Address = *input.Under
+	}
+	return under, nil
+}
+
+func refuseUnderBeside(owner asking.Owner, input CreateAskInput) error {
 	member := "under"
 	if input.Under == nil {
 		member = "responds_to"

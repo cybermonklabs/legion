@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -17,8 +18,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -158,6 +164,80 @@ func (s restoredStart) awaitRegistered(t *testing.T) {
 	})
 }
 
+func TestASwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
+	t.Parallel()
+	restored := newRestoredStart(t)
+	restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+	process, first := restored.start(t, restored.nats)
+	first.require(t, process, http.StatusOK)
+	answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartAdmin))
+	answered := time.Now()
+	if answer.status != http.StatusOK {
+		t.Fatalf("the switch answers %d %s, want 200:\n%s", answer.status, answer.body, process.Output.String())
+	}
+	process.requireReadsAsMissing(t, "ONE")
+	_, js := streamCheckBus(t, restored.admin)
+	bucket, err := js.KeyValue(topology.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatalf("open the private-projects bucket: %v", err)
+	}
+	key, err := bucket.Get("ONE")
+	if err != nil {
+		t.Fatalf("the switch answered 200, and the bucket holds no key of ONE: %v", err)
+	}
+	if stood := answered.Sub(key.Created()); stood < 3*time.Second {
+		t.Errorf("the switch answered %s after its key was written, want 3s, in which each listener reads it", stood)
+	}
+}
+
+func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
+	t.Parallel()
+	switchTo := func(t *testing.T, process *dispatchProcess) (httpAnswer, time.Duration) {
+		t.Helper()
+		sent := time.Now()
+		answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartOwner))
+		return answer, time.Since(sent)
+	}
+	t.Run("Dispatch runs without NATS", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t)
+		restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+		process, first := restored.start(t, "")
+		first.require(t, process, http.StatusOK)
+		if answer, _ := switchTo(t, process); answer.status != http.StatusOK {
+			t.Errorf("the switch answers %d %s, want 200", answer.status, answer.body)
+		}
+		process.requireReadsAsMissing(t, "ONE")
+	})
+	t.Run("NATS is silent", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t)
+		restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
+		proxy := testnats.StartProxy(t, restored.nats)
+		process, first := restored.start(t, proxy.URL())
+		first.require(t, process, http.StatusOK)
+		proxy.Freeze()
+		answer, took := switchTo(t, process)
+		if answer.status != http.StatusConflict || answer.code() != "PRIVATE_LIST_BEHIND" || took < 10*time.Second {
+			t.Errorf("the switch answers %d %s after %s, want 409 PRIVATE_LIST_BEHIND after 10s", answer.status, answer.body, took)
+		}
+		process.requireReadsAsMissing(t, "ONE")
+		proxy.Restore()
+		_, js := streamCheckBus(t, restored.admin)
+		bucket, err := js.KeyValue(topology.PrivateProjectsBucket)
+		if err != nil {
+			t.Fatalf("open the private-projects bucket: %v", err)
+		}
+		testwait.Eventually(t, "the bucket to hold ONE with no further switch", func() bool {
+			_, err := bucket.Get("ONE")
+			return err == nil
+		})
+		if answer, _ := switchTo(t, process); answer.status != http.StatusOK {
+			t.Errorf("the switch sent once more answers %d %s, want 200", answer.status, answer.body)
+		}
+	})
+}
+
 func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 	t.Parallel()
 	t.Run("a project made private since the backup", func(t *testing.T) {
@@ -212,6 +292,64 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 			t.Errorf("the administrator who owns LOST reads %d %s, want 200", answer.status, answer.body)
 		}
 	})
+}
+
+func TestARoomsProcessFollowsPrivateProjectsWithoutNotifications(t *testing.T) {
+	t.Parallel()
+	restored := newRestoredStart(t)
+	if _, err := restored.database.Pool.Exec(t.Context(), `update projects set owner = $1 where key = 'ONE'`, privateStartOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.database.Pool.Exec(t.Context(), `drop trigger events_notify on events; drop trigger search_items_queue_notify on search_items_queue`); err != nil {
+		t.Fatal(err)
+	}
+	process := startDispatchProcessWith(t, databaseURLOf(t, restored.database), dispatchOptions{
+		NATSURL: restored.nats, SkipProvision: true,
+		Env: map[string]string{"DISPATCH_ADMINS": privateStartAdmin, "DISPATCH_ROLES": roomsRole.String()},
+	})
+	process.WaitForOutput(t, "dispatch: the private-projects bucket holds the private projects")
+	_, js := streamCheckBus(t, restored.admin)
+	list, err := js.KeyValue(topology.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := range 6 {
+		time.Sleep(1200 * time.Millisecond)
+		visibility := model.ProjectPrivate
+		if n%2 == 1 {
+			visibility = model.ProjectPublic
+		}
+		tx, err := restored.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "ONE", visibility, model.Actor{Kind: "user", ID: privateStartOwner}); err != nil {
+			_ = tx.Rollback(t.Context())
+			t.Fatal(err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now()
+		for {
+			_, err := list.Get("ONE")
+			if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatal(err)
+			}
+			listed, want := err == nil, visibility == model.ProjectPrivate
+			took := time.Since(at)
+			if listed == want {
+				if took > 3*time.Second {
+					t.Fatalf("switch %d to %s reached the private-projects list after %v, want at most 3s", n+1, visibility, took)
+				}
+				break
+			}
+			if took >= 3*time.Second {
+				t.Fatalf("switch %d to %s: private-projects list contains ONE = %t after %v, want %t within 3s", n+1, visibility, listed, took, want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 }
 
 func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {

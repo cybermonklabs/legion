@@ -198,10 +198,9 @@ If the new pod can reuse a complete checkout for the same repository on its kept
 The daemon still checks the cache resources that provisioning needs.
 A repository correction needs a new checkout and can still wait for the cache pod.
 A cache pod that needs to restart does not count as ready for the replacement, even if it can still serve requests.
-If an unready cache or an unreadable replacement repository keeps a round over breaking drift from opening for `pod_update_grace_minutes`, the daemon sends a `pod-wait-held` notice to the controller.
-The notice names the pod, the drift kinds, and what held the opening.
-It is sent once for each distinct failure while the hold lasts.
-A sweep that skips the check because of a project limit does not restart the wait.
+While an unready cache or an unreadable replacement repository keeps a round over breaking drift from opening, each sweep writes one line that names the issue, the round, the pod and what holds the opening:
+`supervise: the pod update round waits for the replacement repository cache before opening`, or `supervise: no update round opens while the replacement's repository is unread`.
+Nobody is told: the controller's only automatic notices are of an issue's creation, its close and its priority change.
 No round is open yet.
 The round and its opening log name every kind of drift, including kinds that drain.
 A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
@@ -367,7 +366,7 @@ A round open longer than `pod_update_grace_minutes` would also be past its bound
 So each role of such a round that has not answered is asked by this release at the first sweep that finds it ready, and again at a later sweep while no ask has reached its session, and the round ends `pod_update_grace_minutes` after the deploy at the latest.
 The reset keeps each answer (`update_signalled_at`), the answers that the earlier release took from the end of a turn included, and this release asks no role whose claim holds an answer (`unaskedClaims`).
 The notice mark goes too, because the earlier release set it for another notice under the old clock.
-If the mark stayed, it would stop the one `update-stalled` notice that this release gives past the new bound.
+If the mark stayed, it would stop the one notice of the stalled round that the daemon gives past the new bound.
 The earlier release's `update:` task can still wait on the claim.
 This release drops that task and never sends it, whichever round the task names (`sendPending` in `supervise/delivery.go`).
 The text of that task can tell the role that the end of its turn is its answer, and this release reads no end of a turn as an answer.
@@ -393,10 +392,13 @@ The sweep opens every round of its tick before it makes any pod replacement, and
 a replacement waits its pod out, its call up to a sweep interval, so one made where it is decided would hold every issue behind it in the walk until it finished.
 What the last sweep decided under the two limits is one line of `legion claims list` ([Contract discipline](contract-discipline.md#contract-discipline)).
 
-A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
+A round that outlives its bound is told to the issue's architect once, as a `message-refused` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
+The controller gets no notice of it: its only automatic notices are of an issue's creation, its close and its priority change.
 What holds it is a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a role's machine that is deciding something when the replacement tries to hold its process a sweep interval or more after the bound (`holdRoundMembers`, `busyMemberReason`; at the bound itself the replacement waits one sweep for such a machine), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
 A repository cache that is not ready is named when it holds back a replacement.
-Its `reason` names that hold, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`).
+The notice's text names the round, the issue, the pod, what holds the round, the round's reasons, and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's role, state and whether it answered (`noticeClaims`, `updateStalledWords`).
+It ends by telling the architect that only the controller can stop or retry a role or replace the pod, and that it asks the controller with `escalate` where the round needs that.
+The daemon also logs the round as `supervise: an update round is held past its bound; the issue's architect is told`.
 No process in the round's pod holds a round past its bound only where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
 A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds.
 One round is told once, however many sweeps find it open.

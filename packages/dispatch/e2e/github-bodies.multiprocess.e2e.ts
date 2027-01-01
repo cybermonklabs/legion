@@ -1,6 +1,7 @@
 /** Posts signed GitHub deliveries to the listener and checks which fields it stores on JetStream.
- *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews and pushes carry a projection.
- *  A projection that does not fit goes as an omission marker. With the setting off, these
+ *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews and pushes carry a projection:
+ *  their own envelopes the fields their readers take, their body copy the whole projection. A
+ *  projection that does not fit goes as an omission marker. With the setting off, these
  *  deliveries carry no github_* fields.
  *
  *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
@@ -197,13 +198,14 @@ test("EB-C1 only pull requests, reviews and pushes store a body projection when 
   }
 });
 
-test("EB-C2 a push past the hub's max payload is stored as its marker with the capped payload, answered 200", async () => {
+test("EB-C2 a push past the hub's max payload keeps its cut body and stores its body copy as the marker, answered 200", async () => {
   await waitForListener();
   const fullName = ownRepository("large-push");
   const delivery = largePush(fullName, 1.2 * 1024 * 1024);
   expect(delivery.body.length, "the push's body is past the hub's 1 MiB").toBeGreaterThan(
     1024 * 1024
   );
+  const raw = JSON.parse(delivery.body.toString("utf8")) as { commits: unknown[] };
   const nc = await stackBusConnection();
   try {
     const stored = await postAndRead(nc, delivery);
@@ -216,27 +218,6 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
     const [own, cache, copy] = stored;
     expectRepositoryCacheNotification(cache, fullName, "main");
     for (const { envelope } of githubBodiesRun ? [own, copy] : [own]) {
-      if (githubBodiesRun) {
-        expect(envelope.github_event).toBe("push");
-        expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
-        expect(envelope.github_body_omitted).toMatchObject({
-          body_bytes: delivery.body.length,
-          delivery: delivery.delivery,
-          event: "push",
-          repository: fullName,
-          object_name: "refs/heads/main",
-          head_sha: "5555555555555555555555555555555555555555",
-          before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
-          pusher: "scrubbed-login-1",
-          sender: "scrubbed-login-1",
-          head_subject: "Third change, the head",
-        });
-        expect((envelope.github_body_omitted as Record<string, unknown>).body_omitted).toEqual(
-          expect.any(String)
-        );
-      } else {
-        expect(githubFields(envelope)).toEqual([]);
-      }
       const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
       expect(payload).toMatchObject({
         head_subject: "Third change, the head",
@@ -244,12 +225,48 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
         repo: fullName,
       });
     }
-    if (githubBodiesRun) {
-      expect(
-        { ...copy.envelope, topic: own.envelope.topic },
-        "the body copy's marker envelope beside its push's, past their subjects"
-      ).toEqual(own.envelope);
+    if (!githubBodiesRun) {
+      expect(githubFields(own.envelope)).toEqual([]);
+      return;
     }
+    expect(own.envelope.github_event).toBe("push");
+    expect(own.envelope.github_body_omitted, "the push's own marker").toBeUndefined();
+    expect(typeof own.envelope.github_body, "the push's cut body").toBe("string");
+    const cut = JSON.parse(own.envelope.github_body as string) as Record<string, unknown>;
+    expect(cut).toMatchObject({ ref: "refs/heads/main", repository: { full_name: fullName } });
+    expect(cut, "the cut body leaves out what only the body copy carries").not.toHaveProperty(
+      "compare"
+    );
+    const commits = cut.commits as Record<string, unknown>[];
+    expect(commits.length, "the cut body's commits").toBe(raw.commits.length);
+    expect(Object.keys(commits[0] ?? {}).sort(), "a commit of the cut body").toEqual([
+      "added",
+      "modified",
+      "removed",
+    ]);
+    expect(copy.envelope.github_event).toBe("push");
+    expect(copy.envelope.github_body, "a projection the hub cannot take").toBeUndefined();
+    expect(copy.envelope.github_body_omitted).toMatchObject({
+      body_bytes: delivery.body.length,
+      delivery: delivery.delivery,
+      event: "push",
+      repository: fullName,
+      object_name: "refs/heads/main",
+      head_sha: "5555555555555555555555555555555555555555",
+      before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+      pusher: "scrubbed-login-1",
+      sender: "scrubbed-login-1",
+      head_subject: "Third change, the head",
+    });
+    expect((copy.envelope.github_body_omitted as Record<string, unknown>).body_omitted).toEqual(
+      expect.any(String)
+    );
+    const { github_body: _cut, ...ownIdentity } = own.envelope;
+    const { github_body_omitted: _marker, ...copyIdentity } = copy.envelope;
+    expect(
+      { ...copyIdentity, topic: own.envelope.topic },
+      "the body copy's marker envelope beside its push's, past their subjects and bodies"
+    ).toEqual(ownIdentity);
   } finally {
     await nc.close();
   }

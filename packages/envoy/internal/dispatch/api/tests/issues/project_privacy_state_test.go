@@ -74,35 +74,33 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	agent := apitest.DecodeBody[struct {
 		Token string `json:"token"`
 	}](t, mint).Token
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		prefix := version + "/projects/"
-		open := prefix + "PHASE/privacy-state"
-		hidden := prefix + "HIDDEN/privacy-state"
-		missing := prefix + "MISSING/privacy-state"
-		privacyTestState(t, read(open, listed), "PHASE", "preparing", 8)
-		privacyTestState(t, read(hidden, listed), "HIDDEN", "private", switched)
-		apitest.WantAccess(t, "listed store reads an unknown project", read(missing, listed), http.StatusNotFound, apicode.ProjectNotFound)
-		apitest.WantAccess(t, "access-account credential is not a store credential", read(open, broker), http.StatusUnauthorized, apicode.Unauthorized)
-		apitest.WantAccess(t, "unlisted service credential cannot read privacy state", read(open, unlisted), http.StatusUnauthorized, apicode.Unauthorized)
-		apitest.WantAccess(t, "listed store cannot read membership", read(prefix+"PHASE/membership", listed), http.StatusUnauthorized, apicode.Unauthorized)
-		apitest.WantAccess(t, "access account can read membership", read(prefix+"PHASE/membership", broker), http.StatusOK, apicode.Code{})
-		privacyTestRefusal(t, f.Send(t, http.MethodGet, open, nil, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
-		privacyTestRefusal(t, read(open, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
-		body := map[string]any{"revision": 8, "held": "held"}
-		for _, token := range []string{broker, unlisted} {
-			apitest.WantAccess(t, "an unlisted service cannot acknowledge", apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, token),
-				http.StatusUnauthorized, apicode.Unauthorized)
-		}
-		privacyTestRefusal(t, f.Send(t, http.MethodPut, open+"/acks/archive", body, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
-		privacyTestRefusal(t, apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
-		for _, path := range []string{hidden, missing} {
-			apitest.WantAccess(t, "person cannot see the project", f.Send(t, http.MethodGet, path, nil, apitest.AccessFull), http.StatusNotFound, apicode.ProjectNotFound)
-			apitest.WantAccess(t, "agent cannot see the project", read(path, agent), http.StatusNotFound, apicode.ProjectNotFound)
-			apitest.WantAccess(t, "person cannot acknowledge for an unseen project", f.Send(t, http.MethodPut, path+"/acks/archive", body, apitest.AccessFull),
-				http.StatusNotFound, apicode.ProjectNotFound)
-			apitest.WantAccess(t, "agent cannot acknowledge for an unseen project", apitest.AgentRequest(t, f.Handler, http.MethodPut, path+"/acks/archive", body, agent),
-				http.StatusNotFound, apicode.ProjectNotFound)
-		}
+	const prefix = "/api/v2/projects/"
+	open := prefix + "PHASE/privacy-state"
+	hidden := prefix + "HIDDEN/privacy-state"
+	missing := prefix + "MISSING/privacy-state"
+	privacyTestState(t, read(open, listed), "PHASE", "preparing", 8)
+	privacyTestState(t, read(hidden, listed), "HIDDEN", "private", switched)
+	apitest.WantAccess(t, "listed store reads an unknown project", read(missing, listed), http.StatusNotFound, apicode.ProjectNotFound)
+	apitest.WantAccess(t, "access-account credential is not a store credential", read(open, broker), http.StatusUnauthorized, apicode.Unauthorized)
+	apitest.WantAccess(t, "unlisted service credential cannot read privacy state", read(open, unlisted), http.StatusUnauthorized, apicode.Unauthorized)
+	apitest.WantAccess(t, "listed store cannot read membership", read(prefix+"PHASE/membership", listed), http.StatusUnauthorized, apicode.Unauthorized)
+	apitest.WantAccess(t, "access account can read membership", read(prefix+"PHASE/membership", broker), http.StatusOK, apicode.Code{})
+	privacyTestRefusal(t, f.Send(t, http.MethodGet, open, nil, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
+	privacyTestRefusal(t, read(open, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
+	body := map[string]any{"revision": 8, "held": "held"}
+	for _, token := range []string{broker, unlisted} {
+		apitest.WantAccess(t, "an unlisted service cannot acknowledge", apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, token),
+			http.StatusUnauthorized, apicode.Unauthorized)
+	}
+	privacyTestRefusal(t, f.Send(t, http.MethodPut, open+"/acks/archive", body, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
+	privacyTestRefusal(t, apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
+	for _, path := range []string{hidden, missing} {
+		apitest.WantAccess(t, "person cannot see the project", f.Send(t, http.MethodGet, path, nil, apitest.AccessFull), http.StatusNotFound, apicode.ProjectNotFound)
+		apitest.WantAccess(t, "agent cannot see the project", read(path, agent), http.StatusNotFound, apicode.ProjectNotFound)
+		apitest.WantAccess(t, "person cannot acknowledge for an unseen project", f.Send(t, http.MethodPut, path+"/acks/archive", body, apitest.AccessFull),
+			http.StatusNotFound, apicode.ProjectNotFound)
+		apitest.WantAccess(t, "agent cannot acknowledge for an unseen project", apitest.AgentRequest(t, f.Handler, http.MethodPut, path+"/acks/archive", body, agent),
+			http.StatusNotFound, apicode.ProjectNotFound)
 	}
 	empty := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
 	empty.Project(t, "PHASE")
@@ -115,10 +113,8 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 		control := testserver.NewAccessFixture(t, options)
 		control.Project(t, "PHASE")
 		testserver.SeedPrivacyPreparation(t, control, "PHASE", "preparing", 8)
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			response := apitest.AgentRequest(t, control.Handler, http.MethodGet, version+"/projects/PHASE/privacy-state", nil, broker)
-			privacyTestState(t, response, "PHASE", "preparing", 8)
-		}
+		response := apitest.AgentRequest(t, control.Handler, http.MethodGet, "/api/v2/projects/PHASE/privacy-state", nil, broker)
+		privacyTestState(t, response, "PHASE", "preparing", 8)
 	})
 }
 

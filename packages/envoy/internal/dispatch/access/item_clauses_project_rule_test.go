@@ -161,7 +161,7 @@ func reserveProjectRowNodes(ctx context.Context, t *testing.T, database *store.S
 		case graphstore.KindMessage:
 			node = graphstore.MessageNode(id, project, nil, who, at)
 		}
-		node.Parties = []string{graphstore.PartyPerson(author)}
+		node.Parties = []string{"person:" + author}
 		nodes = append(nodes, node)
 	}
 	if err := rows.Err(); err != nil {

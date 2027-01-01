@@ -18,7 +18,7 @@ body: |-
   limits. Its `ci reconcile pass` line adds `ci_results_run_pages`, `ci_results_runs_listed`,
   `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`,
   `ci_results_runs_pending`, `ci_results_runs_failed` and `ci_results_runs_capped`;
-  `GET /api/v1/ci-reconcile/passes` is unchanged.
+  the list of the reconcile passes is unchanged.
 
   Limits: the listing's watermark and the sweep's position are kept in memory, so each process's
   first pass lists 72 days of runs again, which costs listing pages and no read of a run whose read

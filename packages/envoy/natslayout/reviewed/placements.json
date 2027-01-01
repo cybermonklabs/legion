@@ -27,6 +27,7 @@
   { "step": "first-hold", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
   { "step": "first-hold", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
+  { "step": "first-hold", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
   { "step": "first-hold", "kind": "broker-wake", "user": "service", "account": "BROKER_WAKE" },
   { "step": "first-hold", "kind": "daemon", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "measure", "user": "service", "account": "CLIENTS" },
@@ -45,6 +46,7 @@
     "user": "audit-drill-control",
     "account": "CLIENTS"
   },
+  { "step": "first-hold", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "first-hold", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
@@ -115,6 +117,7 @@
   { "step": "containment", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
   { "step": "containment", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
+  { "step": "containment", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
   { "step": "containment", "kind": "broker-wake", "user": "service", "account": "BROKER_WAKE" },
   { "step": "containment", "kind": "daemon", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "measure", "user": "service", "account": "CLIENTS" },
@@ -133,6 +136,7 @@
     "user": "audit-drill-control",
     "account": "CLIENTS"
   },
+  { "step": "containment", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },

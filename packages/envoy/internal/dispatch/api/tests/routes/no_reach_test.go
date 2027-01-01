@@ -507,12 +507,18 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 
 func routeProbeQueries(owned crossProject) map[string]string {
 	spec := "dispatch://" + owned.issue + "/spec"
-	referenceReads := url.Values{"read": {
+	referenceReads := []string{
 		"/api/v1/issues/" + owned.issue + "/summary",
 		"/api/v1/asks/" + owned.ask,
 		"/api/v1/comments/" + owned.comment,
 		"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-	}}.Encode()
+	}
+	referenceReadsV2 := append(slices.Clone(referenceReads),
+		"/api/v2/issues/"+owned.issue,
+		"/api/v2/asks/"+owned.ask,
+		"/api/v2/comments/"+owned.comment,
+		"/api/v2/asks?"+url.Values{"source": {"comment:" + owned.comment}}.Encode(),
+	)
 	now := time.Now().UTC()
 	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	stampQuery := url.Values{
@@ -529,7 +535,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/search/results":               url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/references":                   url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v1/references/questions":         url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-		"GET /api/v1/reference-reads":              referenceReads,
+		"GET /api/v1/reference-reads":              url.Values{"read": referenceReads}.Encode(),
 		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
 		"GET /api/v1/block-links":                  url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v1/lenses":                       url.Values{"on": {spec}}.Encode(),
@@ -538,7 +544,6 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/credential-requests":          url.Values{"approver": {"me"}}.Encode(),
 		"GET /api/v1/near-copy-checks":             url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/deploys":                      url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v1/ci-verification":              stampQuery,
 		"GET /api/v1/artifacts/{id}/changes":       url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
 		"GET /api/v1/agents/known":                 url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/agents/states":                url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
@@ -547,7 +552,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 
 		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-reads":       referenceReads,
+		"GET /api/v2/reference-reads":       url.Values{"read": referenceReadsV2}.Encode(),
 		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/reference-rows":        referencedBy,
 		"GET /api/v2/reference-row-count":   referencedBy,
@@ -576,9 +581,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
 		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
 		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
 
 		"GET /api/v1/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
