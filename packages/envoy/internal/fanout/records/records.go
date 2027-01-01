@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"golang.org/x/sync/errgroup"
@@ -56,7 +57,8 @@ func (e *UnreadError) Unread() []string { return slices.Sorted(maps.Keys(e.Sessi
 
 var errNoRecord = errors.New("records: the log holds a list of the session, and neither its record nor its row names one")
 
-// stored is an entry of a session. It is open where the record does not tell which entry stands before it.
+// stored is an entry of a session. It is open where the record does not tell which entry stands before it, and its
+// stored time is 0 where the record does not tell when the log took it.
 type stored struct {
 	slice.StoredList
 	logID string
@@ -67,6 +69,8 @@ func (s stored) listed() oldlog.Listed {
 	return oldlog.Listed{Entry: s.Entry, LogID: s.logID, Before: s.Origin.Before, From: s.Origin.From}
 }
 
+// recorded reads the entries in a session's record. Those of a record from before the session records came back can
+// be older than the log's, so it gives ErrNotCompared in their place.
 func (r *Reader) recorded(ctx context.Context, session string) (entries []stored, hasRecord bool, err error) {
 	store, err := r.cfg.Records()
 	if err != nil {
@@ -76,6 +80,9 @@ func (r *Reader) recorded(ctx context.Context, session string) (entries []stored
 	hasRecord = record.Value.Data != nil
 	if err != nil && hasRecord {
 		err = fmt.Errorf("%w: the record of %s: %w", oldlog.ErrListUnreadable, session, err)
+	}
+	if err == nil && hasRecord && held.RecordsID != record.StoreID {
+		err = ErrNotCompared
 	}
 	if err != nil {
 		return nil, hasRecord, err
@@ -125,29 +132,45 @@ func (r *Reader) atNumber(ctx context.Context, seq uint64) (slice.StoredList, er
 	if err != nil {
 		return slice.StoredList{}, err
 	}
+	return decoded(m)
+}
+
+func decoded(m route.Message) (slice.StoredList, error) {
 	list, err := slice.DecodeList(Decoder{}, m)
 	if err != nil {
-		return slice.StoredList{}, fmt.Errorf("%w: message %d: %w", oldlog.ErrListUnreadable, seq, err)
+		return slice.StoredList{}, fmt.Errorf("%w: message %d: %w", oldlog.ErrListUnreadable, m.Seq, err)
 	}
 	return list, nil
 }
 
-// closed finds out which entry stands before one whose record does not say it. Where the log has ended the entry by
-// its age, the one before it has ended too: the number right below then stands for it.
+// closed finds out which entry stands before one whose record does not say it, and when the log took one whose
+// record does not say that. Where the log has ended the entry by its age, the one before it has ended too: the
+// number right below then stands for it, and the time at which the log still kept it at the latest for its own.
 func (r *Reader) closed(ctx context.Context, s stored) (stored, error) {
-	if !s.open {
+	if !s.open && s.Entry.StoredAt != 0 {
 		return s, nil
 	}
-	s.open = false
 	list, err := r.atNumber(ctx, s.Entry.Seq)
 	switch {
 	case err == nil && list.Entry.Session == s.Entry.Session && list.Entry.WriteID == s.Entry.WriteID:
 		s.StoredList = list
 	case err == nil, errors.Is(err, nats.ErrMsgNotFound):
-		s.Origin.Before = s.Entry.Seq - 1
+		if s.open {
+			s.Origin.Before = s.Entry.Seq - 1
+		}
+		if s.Entry.StoredAt == 0 {
+			first, err := r.First(ctx)
+			if err != nil {
+				return s, err
+			}
+			if s.Entry.Seq < first {
+				s.Entry.StoredAt = time.Now().Add(-look.Kept).UnixNano()
+			}
+		}
 	default:
 		return s, err
 	}
+	s.open = false
 	return s, nil
 }
 
@@ -174,9 +197,34 @@ func (r *Reader) inRow(ctx context.Context, session, logID string) ([]stored, er
 	return []stored{{StoredList: list, logID: logID}}, err
 }
 
+// inLog gives the newest entry that the log or the session's row names. The row of a session of another slice can
+// name an older one, and a search of the log can miss one.
+func (r *Reader) inLog(ctx context.Context, session, logID string) ([]stored, error) {
+	named, err := r.inRow(ctx, session, logID)
+	if err != nil {
+		return nil, err
+	}
+	newest, err := r.cfg.Log.Newest(ctx, native.SessionListPrefix+session)
+	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && len(named) > 0 && named[0].Entry.Seq >= newest.Seq {
+		return named, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	list, err := decoded(newest)
+	if err != nil {
+		return nil, err
+	}
+	return []stored{{StoredList: list, logID: logID}}, nil
+}
+
 func (r *Reader) upTo(ctx context.Context, session string, log look.Ancestry, place uint64) (lists []slice.StoredList, known bool, err error) {
 	entries, known, err := r.recorded(ctx, session)
-	if err == nil && !known {
+	switch {
+	case errors.Is(err, ErrNotCompared):
+		entries, err = r.inLog(ctx, session, log.Now.String())
+		known = len(entries) > 0
+	case err == nil && !known:
 		entries, err = r.inRow(ctx, session, log.Now.String())
 		known = len(entries) > 0
 	}
@@ -217,7 +265,9 @@ type onceRead struct {
 	err   error
 }
 
-// Entries implements slice.Entries. A session that can be read by no try comes in an *UnreadError.
+// Entries implements slice.Entries. A handover of a session is followed to the names to which it leads, whatever
+// slice they are of, since only their entries say whether it leads anywhere. A session that can be read by no try
+// comes in an *UnreadError.
 func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64) ([]slice.StoredList, error) {
 	log, err := r.Ancestry(ctx)
 	if err != nil {
@@ -259,7 +309,15 @@ func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64
 			if err != nil {
 				failed = append(failed, err)
 			}
-			for _, name := range append(names, session) {
+			ahead := []string{session}
+			for i := 0; i < len(ahead); i++ {
+				for _, list := range read(at, ahead[i]).lists {
+					if to := list.Entry.Successor; to != "" && !slices.Contains(ahead, to) {
+						ahead = append(ahead, to)
+					}
+				}
+			}
+			for _, name := range append(names, ahead...) {
 				switch one := read(at, name); {
 				case one.err != nil:
 					failed = append(failed, one.err)
@@ -305,6 +363,12 @@ func (r *Reader) Row(ctx context.Context, session string) (native.FanoutRow, err
 // Recorded implements oldlog.Stores.
 func (r *Reader) Recorded(ctx context.Context, session string) ([]oldlog.Listed, error) {
 	entries, _, err := r.recorded(ctx, session)
+	if errors.Is(err, ErrNotCompared) {
+		var log look.Ancestry
+		if log, err = r.Ancestry(ctx); err == nil {
+			entries, err = r.inLog(ctx, session, log.Now.String())
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

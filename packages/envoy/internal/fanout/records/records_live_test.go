@@ -33,6 +33,7 @@ type rig struct {
 	ctx    context.Context
 	js     nats.JetStreamContext
 	store  *stores.Store
+	rows   *state.State
 	logID  string
 	reader *records.Reader
 	of     map[string][]*stores.FinishedList
@@ -71,6 +72,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	kept, log := state.New(kv), look.NewStreamLeader(js, bus.Stream)
+	r.rows = kept
 	info, err := log.Info(r.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -86,12 +88,26 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) list(session string) uint64 {
 	r.t.Helper()
+	return r.entry(session, func(*listentry.List) {})
+}
+
+func (r *rig) handover(session, to string) uint64 {
+	r.t.Helper()
+	r.leads(session, to)
+	return r.entry(session, func(l *listentry.List) {
+		l.Topics, l.Handover = nil, &listentry.HandoverTo{To: to, Since: 1, OfList: 1}
+	})
+}
+
+func (r *rig) entry(session string, set func(*listentry.List)) uint64 {
+	r.t.Helper()
 	entry := listentry.Entry{Write: id.New(), Count: uint64(len(r.of[session]) + 1), List: listentry.List{
 		ContextID: rights, Scope: scope(r.t, native.TokenMemberFull), Topics: []string{}, ListID: "list-" + session, TakenOff: map[string][]string{}, CameBy: at(1),
 	}}
 	if n := len(r.of[session]); n > 0 {
 		entry.WriteBefore, entry.Before = r.of[session][n-1].Write, r.of[session][n-1].Seq
 	}
+	set(&entry.List)
 	header, body, err := listentry.Encode(entry)
 	if err != nil {
 		r.t.Fatal(err)

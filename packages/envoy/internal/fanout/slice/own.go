@@ -82,6 +82,7 @@ func (c *core) doubtEnds(s *session, newest storedEntry, verdict look.Verdict, e
 		return
 	case verdict == look.Damaged:
 		slog.ErrorContext(c.ctx, "fanout: a session's newest copy is damaged, and its next one goes on past it", "slice", c.cfg.Slice, "session", s.name, "copy", s.row.Copy)
+		c.entries.listed(s.row.Copy)
 		c.entries.judgedMissing(c.ctx, s.row.Copy, nil)
 	}
 	before, stands := s.row.Copy, min(newest.Answer.Seq, s.row.Copy)

@@ -3,6 +3,7 @@
 package slice
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -137,6 +138,14 @@ func TestANumberAboveTheEndOfTheLeadersMailboxesIsNotMissing(t *testing.T) {
 	rig.storedCopy(session, served.seq, served.header.LogSeq, messageID)
 	if raw, err := e.at(rig.ctx, next); err != nil || raw.Sequence != next {
 		t.Fatalf("once the leader has number %d it reads as %v (%v)", next, raw, err)
+	}
+}
+
+func TestAReadingThatItsCallerEndsNeverCountsAsWhole(t *testing.T) {
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if _, err := (&entries{}).once(ended, numbers(1, 3), nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a reading that ends before its first read answers with %v, want the end of its caller", err)
 	}
 }
 

@@ -13,6 +13,9 @@ After each of the last four the slice needs a new claim and a new `Start`.
 The package needs inputs of the session records.
 `records` gives `Entries`, `ListOrigin` and `Wakes.Records` in the program.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
+It also has to hold each name to which a handover of the slice's own sessions leads, since a chain that leads nowhere leaves the mail with the session that handed over.
+A handover that the loop itself reads can lead to a name whose list lies below the start.
+The loop then asks `History` for that name before it routes the next message, and waits at that message while the lists cannot be read.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
 `Dependencies.Renew` is the owning process's own renewal of the claim.
@@ -37,6 +40,8 @@ While a note of a loss sign stands, it waits, and the place says `sign_note`.
 It goes on by itself, and `ErrLossSign` or `ErrLogSettings` says only what it waited for when its context ended.
 A row can name a list that `Entries` does not give: then `Take` looks for it at its number in the log.
 If it stands nowhere, that is a sign of loss like one at the place, unless it ended by its age or the row names another log or other session records.
+If it is a handover, `Take` also asks `History` for the lists of the names to which it leads.
+A session record from before the session records came back can name an older list than the log, so `records` takes the newest one that the log or the row names instead.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
 A slice without a place starts where `look` says, and its place gets a new `began`.
 Each owner logs the number at which it begins with the log's last number, and its own number once it has first read to the log's end.
@@ -234,15 +239,21 @@ The place says once why it stands and since when, and the next write that moves 
 
 ## The next connections, a stand and the end
 
-`Move` opens both readings anew and has the claim renewed before the next write of a place, a mark or a sign, since a write of the old connections can still land.
-What an older reading still brings is dropped.
+`Move` has the claim renewed before the next write of a place, a mark or a sign, since a write of the old connections can still land.
+A copy that waits over `Move` was judged on connections that the slice no longer has, so its message is judged again when its turn comes.
+The list and the chain stay those of the message's place in the log, and the private list is the one that the new connections have read.
+The message then goes out whole or cut, is left out, or waits for that list, as a new message does.
+No `project_removed` word comes of it, since only a list takes a project away.
+A gap and a `project_removed` word go out as they are, and waiting mail of the old log is asked of its pass again.
 `Stand` stores the given stop once at the stored positions, and then the slice sends nothing until the next `Move`.
 It reads on meanwhile, up to its look-ahead.
+`Stand`, `Move` and a sign of loss take back what waits in the copy writer's queue.
+A copy that the writer is already writing stays there until it has its result.
 `Settle` ends both readings and returns when no write is open, or when its context ends.
 `StorePlace` then looks once more and stores the place, and the log place covers only what is stored.
 A look that takes more than half of the given time is not waited for: the older place stays, and the next owner reads more.
 The mailbox place keeps the hold for a former owner's late copies.
-A `StorePlace` without an answer lets the slice read on.
+A `StorePlace` without an answer lets the slice read on, and what an older reading still brings is dropped.
 
 ## Identities
 

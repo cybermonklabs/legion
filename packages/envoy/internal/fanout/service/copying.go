@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
@@ -32,7 +35,10 @@ import (
 
 const againAfter = time.Second
 
-var errPrivateUnknown = errors.New("the list of private projects is not read whole, or is too old to count")
+var (
+	errPrivateUnknown = errors.New("the list of private projects is not read whole, or is too old to count")
+	errJudgedBefore   = errors.New("the copy was judged on connections that its slice no longer has")
+)
 
 // Copying is the Take of the slices that copy the log's messages into the mailboxes (internal/fanout/slice). One
 // process makes it once: its slices share one line of copies for each identity of the mailboxes.
@@ -67,6 +73,7 @@ type copying struct {
 
 	on     atomic.Pointer[Stores]
 	slices [native.FanoutSlices]atomic.Pointer[copier]
+	sent   sentCopies
 
 	mu      sync.Mutex
 	writers map[string]*copywrite.Writer
@@ -98,7 +105,7 @@ func (c *copying) writer(mailboxID string) *copywrite.Writer {
 	defer c.mu.Unlock()
 	writer := c.writers[mailboxID]
 	if writer == nil {
-		writer = copywrite.New(c.copies, copywrite.Config{MailboxID: mailboxID, QuietOpen: c.on.Load().QuietCopies, Owned: c.owned})
+		writer = copywrite.New(boundCopies{c.copies, c}, copywrite.Config{MailboxID: mailboxID, QuietOpen: c.on.Load().QuietCopies, Owned: c.owned})
 		c.writers[mailboxID] = writer
 	}
 	return writer
@@ -111,6 +118,109 @@ func (c *copying) owned(session string) error {
 		}
 	}
 	return owner.ErrNotHeld
+}
+
+// sentCopies holds the connections on which each copy without a result was judged, by session and in the order
+// in which the writer takes them.
+type sentCopies struct {
+	mu sync.Mutex
+	on map[string][]*judgedOn
+}
+
+type judgedOn struct{ stores *Stores }
+
+func (c *sentCopies) add(session string, on *Stores) (end func()) {
+	copied := &judgedOn{on}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.on == nil {
+		c.on = make(map[string][]*judgedOn)
+	}
+	c.on[session] = append(c.on[session], copied)
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.on[session] = slices.DeleteFunc(c.on[session], func(other *judgedOn) bool { return other == copied })
+		if len(c.on[session]) == 0 {
+			delete(c.on, session)
+		}
+	}
+}
+
+// first gives the connections of the copy that the writer is writing, and nil for one that nothing binds.
+func (c *sentCopies) first(session string) *Stores {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sent := c.on[session]; len(sent) > 0 {
+		return sent[0].stores
+	}
+	return nil
+}
+
+// boundCopies writes a copy over the connections on which it was judged, also once the process has the next ones,
+// and no more once its slice has others. The writer still looks for it then, and ends it where it does not stand.
+type boundCopies struct {
+	copyHandle
+	of *copying
+}
+
+func (b boundCopies) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	session, _, _ := strings.Cut(strings.TrimPrefix(msg.Subject, native.SessionMailboxPrefix), ".")
+	if on := b.of.sent.first(session); on != nil {
+		if on != b.of.slices[topology.FanoutSliceOf(session)].Load().kept.on.Load() {
+			return nil, errJudgedBefore
+		}
+		b.on = new(atomic.Pointer[Stores])
+		b.on.Store(on)
+	}
+	return b.copyHandle.PublishMsg(ctx, msg, opts...)
+}
+
+// sliceWriter binds each copy of a slice to the connections that the slice has as it sends the copy.
+type sliceWriter struct {
+	*copywrite.Writer
+	of *copier
+}
+
+func (w sliceWriter) Send(c route.Copy, m route.Message, done func(copywrite.Result)) {
+	end := w.of.of.sent.add(c.Session, w.of.kept.on.Load())
+	w.Writer.Send(c, m, func(r copywrite.Result) {
+		end()
+		done(r)
+	})
+}
+
+// passMail is a slice and its judge for the slice's old-log pass. The pass judges beside the slice, so it can
+// judge a message on connections that the slice has left by the time that it gets the copy.
+type passMail struct {
+	passSlice
+	route.Visibility
+	of     *copier
+	judged map[string]*Stores
+}
+
+type passSlice interface {
+	oldlog.Slice
+	OwedAnew(session string, turn uint64)
+}
+
+func (p passMail) Judge(asked route.Judgement) (route.Answer, route.Shown, error) {
+	p.judged[asked.Session] = p.of.of.on.Load()
+	return p.Visibility.Judge(asked)
+}
+
+// Owed holds the lock under which Move tells the slice of its next connections, so the slice gets a copy that was
+// judged on the present ones before that.
+func (p passMail) Owed(session string, turn uint64, m route.Message, copies []route.Copy, done func(error)) {
+	p.of.mu.Lock()
+	defer p.of.mu.Unlock()
+	isMessage := slices.ContainsFunc(copies, func(c route.Copy) bool { return c.Kind == route.KindMessage || c.Kind == route.KindTooLarge })
+	if on := p.judged[session]; isMessage && on != p.of.next && on != p.of.of.on.Load() {
+		done(slice.ErrOwedAgain)
+		p.OwedAnew(session, turn)
+		return
+	}
+	p.passSlice.Owed(session, turn, m, copies, done)
 }
 
 func (c *copying) private() visible.PrivateList { return c.on.Load().private.Now() }
@@ -154,6 +264,10 @@ type copier struct {
 	stop   *native.FanoutStop
 	runner *slice.Runner
 	passes *passes
+}
+
+func (s *copier) writer(mailboxID string) slice.Writer {
+	return sliceWriter{Writer: s.of.writer(mailboxID), of: s}
 }
 
 func (s *copier) run() {
@@ -209,12 +323,13 @@ func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 	ctx, end := context.WithCancelCause(s.ctx)
 	p := &passes{ctx: ctx, slice: s.taken.Slice, owner: start.Owner, state: &s.kept, lost: end}
 	runner := slice.New(cfg, slice.Dependencies{
-		Log: c.log, Mailboxes: c.mailboxes, State: &s.kept, Writer: c.writer(start.Stores.Mailboxes.ID()),
+		Log: c.log, Mailboxes: c.mailboxes, State: &s.kept, Writer: s.writer(start.Stores.Mailboxes.ID()),
 		OwnCopies: look.NewMailboxes(mail, mail, look.Config{Loss: start.Stores.Mailboxes.Now.Loss}),
 		Look:      lookAt(log, start.Stores.Log.Now.Loss), Lists: records.Decoder{}, Visible: c.visible, Routing: c.routing,
 		Renew:  func(ctx context.Context, _ int) (state.Owner, error) { return s.taken.Renew(ctx) },
-		Marked: p.join, Wakes: c.wakesFor(start.Stores.Mailboxes.Ancestry),
+		Marked: p.join, Wakes: c.wakesFor(start.Stores.Mailboxes.Ancestry), History: history,
 	})
+	owed := passMail{passSlice: runner, Visibility: c.visible, of: s, judged: map[string]*Stores{}}
 	p.pass = oldlog.New(oldlog.Config{Slice: cfg.Slice, LogID: start.Stores.Log.ID()}, oldlog.Dependencies{
 		Open: func(ctx context.Context, from uint64) (oldlog.Reader, error) {
 			return logread.OpenDurable(ctx, c.log, bus.Stream, topology.FanoutOldLogReaderName(cfg.Slice), from)
@@ -222,7 +337,7 @@ func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 		StoredAt: func(ctx context.Context, seq uint64) (time.Time, error) {
 			return logread.StoredAt(ctx, c.log, bus.Stream, seq)
 		},
-		Lists: records.Decoder{}, Visible: c.visible, Routing: c.routing, History: history, Slice: runner,
+		Lists: records.Decoder{}, Visible: owed, Routing: c.routing, History: history, Slice: owed,
 		RightsReadable: func() bool { return c.private().State == visible.ListWhole }, Lost: runner.Lost,
 	})
 	s.begin(runner, p)

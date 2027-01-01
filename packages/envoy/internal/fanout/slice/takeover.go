@@ -48,19 +48,21 @@ type Look interface {
 }
 
 // Entries gives the stored list entries that a slice starts from, as the session records keep them: for each
-// session of the slice, and for each name whose replacement chain can lead into it, the newest entry at or
-// below place, and every one above it that the records name. An error with an Unread() []string method names
-// the sessions for which an entry could not be read, beside the entries that could.
+// session of the slice, for each name whose replacement chain can lead into it, and for each name to which a
+// handover of such a session leads, the newest entry at or below place, and every one above it that the records
+// name. An error with an Unread() []string method names the sessions for which an entry could not be read,
+// beside the entries that could.
 type Entries interface {
 	Entries(ctx context.Context, slice int, logID string, place uint64) ([]StoredList, error)
 }
 
 // Takeover is what Take reads from. Claim gives the slice's claim once its write has been answered. Look
 // gives the look at the log under the identity that Take found. History is asked for a session whose row
-// names only lists above the place; its error can name unread sessions as that of Entries does. Lists reads the
-// entry that a row names and Entries lacks. Waits, which can be nil, hears what the slice owes as far as it is known
-// before a Runner can answer, each time that Take comes further or tries again: with the cause in Stopped while
-// Take waits for one. Finds, which can be nil too, hears each fault that Take meets, since no Runner counts it.
+// names only lists above the place, and for one whose row names a handover that Entries lacks; its error can
+// name unread sessions as that of Entries does. Lists reads the entry that a row names and Entries lacks.
+// Waits, which can be nil, hears what the slice owes as far as it is known before a Runner can answer, each time
+// that Take comes further or tries again: with the cause in Stopped while Take waits for one. Finds, which can
+// be nil too, hears each fault that Take meets, since no Runner counts it.
 type Takeover struct {
 	Claim          func(ctx context.Context, slice int) (state.Owner, error)
 	Kept           Kept

@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -428,6 +428,9 @@
- 		}
+@@ -444,6 +444,9 @@
  	}
+ 	clear(c.asked.of)
  	verdict, err := c.route.Apply(m)
 +	if err == nil && len(verdict.Behind) > 0 {
 +		return errors.New("the list of private projects cannot be read")
