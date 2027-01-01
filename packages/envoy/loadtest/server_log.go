@@ -422,9 +422,11 @@ func (f *serverLogFilter) line(text []byte, out *bytes.Buffer) error {
 		return nil
 	}
 	extract, unlisted := f.extracts.next(line)
-	if unlisted != "" && !f.unlisted[unlisted] {
-		f.unlisted[unlisted] = true
-		_, _ = fmt.Fprintf(out, "loadtest: a search answer's %s is on no list, so the answers with it have no line\n", unlisted)
+	for _, field := range unlisted {
+		if !f.unlisted[field] {
+			f.unlisted[field] = true
+			_, _ = fmt.Fprintf(out, "loadtest: a search answer's %s is on no list, so the lines of the answers with it say %s\n", field, searchExtractUnlisted)
+		}
 	}
 	if extract != "" {
 		out.WriteString(extract + "\n")

@@ -317,7 +317,9 @@ func requestLineOf(at time.Time, fields []lineField) (requestLine, error) {
 		case searchFallbackField:
 			line.SearchFallback = field.Value
 		case searchDegradedField:
-			line.SearchDegraded, line.SearchDegradedMarked = field.Value, true
+			if field.Value != searchExtractUnmarked {
+				line.SearchDegraded, line.SearchDegradedMarked = field.Value, true
+			}
 		case searchMeaningPartialField:
 			line.SearchMeaningPartial = field.Value
 		}

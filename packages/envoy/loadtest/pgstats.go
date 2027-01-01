@@ -941,7 +941,8 @@ pg-statements.json fields:
   for each row of search_records in the window: `+strings.Join(searchRecordsColumns, ", ")+`,
   each step as its name, its microseconds and its outcome, with no words, filters or caller, and
   the step of a search's parallel helpers with asked=, those it wanted, and opened=, those that
-  got a connection.
+  got a connection; degraded and degraded_cause are empty for an answer that was not marked, and
+  where the table has no such columns.
   With -queue-count-out, the count goes on after the window's end, on the same connection and
   at the same rate, until a second SIGTERM or SIGINT, and that file holds queue_count's fields
   over the whole count, window_end (the window's ended_at) and ended_at (the count's end);

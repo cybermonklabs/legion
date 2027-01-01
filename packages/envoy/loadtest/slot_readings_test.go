@@ -161,18 +161,24 @@ func TestASearchsStepsGiveItsWaitAndItsHold(t *testing.T) {
 // TestTheWaitsQuantilesAreOfTheSearchesThatWaited: the shares are of the searches that asked for a
 // slot, and the quantiles, by nearest rank, of those that waited, so a window in which few wait does
 // not give 0 for each.
-func TestTheSlotsReadRecordsFromBeforeTheKeywordListsColumns(t *testing.T) {
+func TestTheSlotsReadRecordsFromBeforeTheNewerColumns(t *testing.T) {
 	t.Parallel()
-	step := t.TempDir()
 	record := slotRecord{after: time.Second, shape: "words", steps: "slot_wait 5 ok"}.line()
-	old := strings.Join(searchRecordsColumns[:searchRecordsColumnsBeforeLists], ",") + "\n" +
-		strings.Join(strings.Split(record, ",")[:searchRecordsColumnsBeforeLists], ",") + "\n"
-	if err := os.WriteFile(filepath.Join(step, searchRecordsFile), []byte(old), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	searches, unread, err := readSlotSearches(step)
-	if err != nil || unread != 0 || len(searches) != 1 || searches[0].shape != "words" || len(searches[0].steps) != 1 {
-		t.Errorf("an older step's records read as %+v, %d unread, %v", searches, unread, err)
+	for _, before := range []string{"keyword_read", "degraded"} {
+		n := slices.Index(searchRecordsColumns, before)
+		if n < 0 {
+			t.Errorf("%s has no column %s", searchRecordsFile, before)
+			continue
+		}
+		step := t.TempDir()
+		old := strings.Join(searchRecordsColumns[:n], ",") + "\n" + strings.Join(strings.Split(record, ",")[:n], ",") + "\n"
+		if err := os.WriteFile(filepath.Join(step, searchRecordsFile), []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		searches, unread, err := readSlotSearches(step)
+		if err != nil || unread != 0 || len(searches) != 1 || searches[0].shape != "words" || len(searches[0].steps) != 1 {
+			t.Errorf("the records of a step from before the column %s read as %+v, %d unread, %v", before, searches, unread, err)
+		}
 	}
 }
 
