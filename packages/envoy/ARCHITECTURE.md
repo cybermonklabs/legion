@@ -1112,6 +1112,21 @@ The six share one module, which pins their dependency versions, and one image; t
   For a block with no such rows of its own, the document's `project` and `visibility` rows are the only record of what the block held in the past, so no change may delete or rewrite them.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
+- A new row of `graph_tuples` leaves out its writer, `who`, where the event that caused it is stored and has the same actor, and that event, the row's node and a node that the row points to are all of one project (`store.TupleWriterLeftOutSQL`).
+  Any other row keeps its writer, because a reader can be allowed to see the row and not the event.
+  So read a row's writer through `store.TupleWriterSQL`, never from `who` alone.
+  The event is then the only record of that writer, so no change may delete or rewrite an event that such a row names.
+  An operator's reset of the event log (`truncate events restart identity`) takes those writers away, because `graph_tuples` outlives it.
+  The numbers of the events then start again, so once a new event has the number that such a row names, the row names that event's actor as its writer.
+  The first write of a block leaves out its first `live` state where it also writes the block's first `part_of` and its `in_document` row under one event.
+  It leaves out that `in_document` row too where it has the time and the writer of the `part_of`.
+  The `part_of` row then gives both.
+  `dispatch_block_live_placement` answers which row gives the state.
+  That row gives the join too where no `in_document` row of the block is stored before it, and the first one after it, if there is one, comes after a `gone`.
+  A later row is left out only where it repeats such a row under the event of that `part_of`, which the table refuses for a stored row as well.
+  Each other `gone`, `live` and `in_document` row is stored.
+  For a block with no such rows of its own, its first `part_of` is the only record of them, so no change may delete or rewrite it.
+
 - A link of the reference graph that has two names (`blockwire.RenamedEdges`) is one link, and `graph_edges` may hold it under either, because builds that state the view either way run on one database.
   `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and gives every caller the older name.
   `/api/v1` answers that name, and `/api/v2` answers the newer one to a request that names it and not the older one.
@@ -2088,7 +2103,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The removal of a document leaves no row for the gate in front to judge its repeat by, so whoever removed the document under that key passes before the gate (`ownRemovalFirst`, `internal/dispatch/api/sight.go`).
   The key is read before the row, so that neither the answer nor its time tells a removed document from a hidden one.
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
-  A repeated write of marks is asked first what a first write is asked about each target, before any of these rules, and whether its kept answer is a success or a refusal; both ask it through one function (`requestedMarks` in `internal/dispatch/api/inbox/v2_me.go`), because any difference between the two would tell a hidden target from a missing one.
+  A repeated write of marks is asked first what a first write is asked about each target, before any of these rules, and whether its kept answer is a success or a refusal; both ask it through one function (`requestedMarks` in `internal/dispatch/api/inbox/mark_writes.go`), because any difference between the two would tell a hidden target from a missing one.
   While any project is private, the kept refusal of a broadcast that reaches nobody goes back to nobody, because it lists sessions by title.
   Any other kept refusal of a write whose path names a row keeps its status and its code alone for a caller who does not see every project (`projectKeptRefusal`).
   No rule looks for hidden names in its words: they can quote what the request sent, so the sender would learn from the difference which names exist.
@@ -2306,8 +2321,16 @@ The six share one module, which pins their dependency versions, and one image; t
   A row's inherited priority is the exception: `resolved_priority` and `priority=` read its whole parent chain for every reader, as the issue read does, and `priority_from` is null where the reader may not read the project of the issue it names.
   A continued list (`continuation=true`) holds the rule at its first page, which keeps the keys it read under it, and every project its reader saw, for 15 minutes; a later page reads only those keys, and is refused where its reader does not see one of those projects: with `410 PAGE_TOKEN_EXPIRED`, judged before the token's place and filters, so that no answer tells of the list, or with the `404 PROJECT_NOT_FOUND` of a project route whose own project it is.
   The filters are judged before the place, so that a credential that may not send `pinned=true` or `unread=true` cannot find the length of its person's list by changing the place.
+  A list without `continuation=true` keeps nothing between two pages: the `page_token` in its `next` holds the values of the last row in the list's order, and each page applies the rule anew to the rows behind them.
+  That token is not signed, so an order holds only values that each reader of the list may see.
   These `/api/v1` reads hold it too: the issue list, `issues/resolve`, the issue map, and an issue's own read with its parent, its children and its blockers.
   They leave out a blocker that their reader may not read, and `eligible` of `/api/v2` still counts it.
+
+- A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).
+  An address with cases states none: each case is paged in the orders of its own entry.
+  The decoder opens the page that the query names in such an order, and refuses a `page_token` of another list or other filters before the handler runs (`openPage` in `internal/dispatch/api/usecases`).
+  The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
+  `OwnPage` on the row names the queries whose page the list reads itself: an issue list's `changed_after`, and the token of a continued list.
 
 - A strategic priority belongs to no project, so every full member reads each one, and a limited member, who reads only what their projects hold, reads none.
   An issue goes to a limited member with `advances` empty and `advances_revision` 0, since a revision would tell that the issue has had a priority (`core.WithholdPriorities`).
@@ -4083,6 +4106,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What a limited member writes is stored whether or not an agent gets it, and the answer of the write counts no agent that cannot get it.
   Dispatch judges by the projects that any login of the agent ever named (`agent_sessions.target_project_keys`, `access.CopiesOutOfSight`).
   Where none of the entry's projects is among them, no copy goes to the agent: a mention of it and a message to it fail with a reason, and the recipients of the write leave it out.
+  Such a mention ends before Dispatch asks the listener anything, and its attempt names no session, so the writer reads the same of an agent of another project as of an id that no agent has (`endUnnamed`).
   Where one is, the copy goes out, and the listener judges it by the login that the agent has then.
   A copy of an event for a role is judged when it is handed over to the role's holder, so the answer says that the copy is kept and gives no session.
   A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/resolved_delivery.go`).
