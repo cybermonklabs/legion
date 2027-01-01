@@ -231,7 +231,7 @@ func (f *follows) isChanged(number uint64, r *native.SessionListResult, now time
 }
 
 func (f *follows) takesIn(a *followAdoption) {
-	if a.result.ContextID == f.context {
+	if a.result.ContextID == f.context && !f.unsettled {
 		f.restate.is = false
 	}
 	if f.log != "" && f.log != a.result.List.LogID {

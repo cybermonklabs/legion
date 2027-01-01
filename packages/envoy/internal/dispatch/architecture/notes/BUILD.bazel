@@ -31,6 +31,7 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 600,  # keep
     embed = [":notes"],
+    shards = 1,  # keep
     tags = ["x86_64"],
     tools = ["source_tree"],  # keep
     deps = [

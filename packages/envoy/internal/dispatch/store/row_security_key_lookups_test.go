@@ -3,12 +3,14 @@
 package store
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -18,7 +20,10 @@ type keyLookupCase struct {
 	key, insert                        string
 	direct, call, rows                 string
 	held                               []string
+	owner                              string
 }
+
+func (lookup keyLookupCase) ownKey() string { return cmp.Or(lookup.owner, keyLookupOwner) }
 
 const (
 	keyLookupOwner    = "looked-up"
@@ -42,6 +47,18 @@ var keyLookupCases = []keyLookupCase{
 		call: "public.dispatch_direct_message_keys($1)",
 		rows: "select id::text from public.messages where id = any(array(select found.id from public.dispatch_direct_message_keys($1) found))",
 		held: []string{"copied", "hidden", "open", "owned", "unfilled"},
+	},
+	{
+		table: "comments", function: "dispatch_direct_message_keys", arguments: "text", result: "TABLE(id uuid)",
+		index: "comments_direct_roots", searched: "lower(", rowIndex: "comments_pkey",
+		key: "id::text",
+		insert: `insert into comments (author, body, direct_session_id)
+			select jsonb_build_object('kind', 'user', 'id', upper($1::text)), $2::text, 'worker' from generate_series(1, $3::int)`,
+		direct: `direct_session_id is not null and reply_to is null and author->>'kind' = 'user' and lower(author->>'id') = $1`,
+		call:   "public.dispatch_direct_message_keys($1)",
+		rows:   "select id::text from public.comments where id = any(array(select found.id from public.dispatch_direct_message_keys($1) found))",
+		held:   []string{"copied", "hidden", "open", "owned", "unfilled"},
+		owner:  "looked-up-in-comments",
 	},
 	{
 		table: "asks", function: "dispatch_session_ask_keys", arguments: "text[]", result: "TABLE(id uuid)",
@@ -221,16 +238,17 @@ func (lookup keyLookupCase) read(t *testing.T, tx pgx.Tx, statement, owner strin
 func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	written := map[string]map[string]string{}
 	for _, lookup := range keyLookupCases {
 		labels := map[string]string{}
 		for _, label := range lookup.held {
-			labels[lookup.write(t, database, keyLookupOwner, label, 1)[0]] = label
+			labels[lookup.write(t, database, lookup.ownKey(), label, 1)[0]] = label
 		}
 		lookup.write(t, database, "another", "open", 1)
-		written[lookup.function] = labels
+		written[lookup.function+" "+lookup.table] = labels
 	}
 	outsider := Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}
 	every := []string{"copied", "hidden", "open", "owned", "unfilled"}
@@ -250,7 +268,7 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 		{"the owner's work with no viewer", Viewer{}, true, every},
 	} {
 		for _, lookup := range keyLookupCases {
-			t.Run(reader.name+"/"+lookup.function, func(t *testing.T) {
+			t.Run(reader.name+"/"+lookup.function+" "+lookup.table, func(t *testing.T) {
 				want := slices.DeleteFunc(slices.Clone(reader.want), func(label string) bool { return !slices.Contains(lookup.held, label) })
 				readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
 					if reader.asOwner {
@@ -264,7 +282,7 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 						"select " + lookup.key + " from public." + lookup.table + " where " + lookup.direct,
 						lookup.rows,
 					} {
-						if got := lookup.read(t, tx, statement, keyLookupOwner, written[lookup.function]); !slices.Equal(got, want) {
+						if got := lookup.read(t, tx, statement, lookup.ownKey(), written[lookup.function+" "+lookup.table]); !slices.Equal(got, want) {
 							t.Errorf("%s gives %v, want %v", statement, got, want)
 						}
 					}
@@ -304,7 +322,7 @@ func (lookup keyLookupCase) reads(t *testing.T, database *Store, asRequest bool,
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), "explain (analyze, buffers, format json) "+statement, keyLookupOwner).Scan(&raw); err != nil {
+	if err := tx.QueryRow(t.Context(), "explain (analyze, buffers, format json) "+statement, lookup.ownKey()).Scan(&raw); err != nil {
 		t.Fatalf("explain %s as a request %t: %v", statement, asRequest, err)
 	}
 	if _, err := tx.Exec(t.Context(), "reset role"); err != nil {
@@ -322,16 +340,17 @@ func (lookup keyLookupCase) reads(t *testing.T, database *Store, asRequest bool,
 func TestAKeyLookupKeepsTheIndexThatThePolicyTakesFromTheDirectCondition(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	const others = 2000
 	for _, lookup := range keyLookupCases {
 		for _, label := range lookup.held {
-			lookup.write(t, database, keyLookupOwner, label, 1)
+			lookup.write(t, database, lookup.ownKey(), label, 1)
 		}
 		lookup.write(t, database, "another", "open", others)
 	}
 	for _, lookup := range keyLookupCases {
-		t.Run(lookup.function, func(t *testing.T) {
+		t.Run(lookup.function+" "+lookup.table, func(t *testing.T) {
 			changeRow(t, database, "vacuum (analyze) public."+lookup.table)
 			own := int64(len(lookup.held))
 			few := 2 * own
