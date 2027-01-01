@@ -1348,6 +1348,29 @@ A search with quotes, an OR or an excluded word keeps the rows that meet its con
 Where it ranks by every word that the condition asks for, a row that meets the condition holds such a word, and PostgreSQL drops the second test while it plans.
 That test opens the stored word list of each row. A condition without an order of words is answered by the index by words alone, and a phrase has opened the list once already.
 
+### The index of common word pairs
+
+The index by words, `search_items_search`, knows which words a row holds and not their order, so a phrase opens the word list of every row that holds all its words.
+`search_items_word_pairs` is an index of the pairs of common words that stand side by side, as numbers from the function `search_word_pairs`, and a phrase of common words opens only the rows with its pairs.
+
+A search reads it where pairs hold every word of its condition, or every word of one side of an OR (`searchConditionReader`).
+Each other side of that OR names its rows by its words without their order.
+PostgreSQL tests each row again that the index by words finds for an order of words, and for that it would compute the pairs of the row's whole text.
+For the same reason no search reads both indexes for one condition.
+Every row that the pairs find is tested with the whole condition, because two pairs can share a number.
+The function expects one word at each place below 16383, which holds for the `english` configuration: a dictionary that gives several forms of one word would put them at one place, and a search would miss rows.
+PostgreSQL gives each word after place 16382 the place 16383, so a search also asks for the number that stands for "this word at 16382, and any word behind it".
+
+The list of common words stands in the function alone.
+A search asks the function for the numbers of its pairs, and no number means that a word is not common.
+In the same statement it asks whether the index can be read (`SearchWordPairsReadableSQL`).
+Where the index is missing or not valid, the search sends the statement without pairs and finds the same rows, so the way back is `drop index concurrently search_items_word_pairs`, at any time and without a restart.
+Keep the function until no process runs a build that holds its migration.
+
+Never change the function under its name: the index would keep the numbers of the old list, and a search would miss rows.
+For another list, write a migration with a function and an index of new names, let the search read those, and retire the old index once the new one is valid (`RetiredIndexes`).
+The numbers come from PostgreSQL's `hashtext`, whose result can change with a major version, so run `reindex index concurrently search_items_word_pairs` after such an upgrade, and drop the index before it.
+
 ### The pages of a phrase after a restart
 
 A search with quotes tests the words of every row that holds them all, and long texts lie apart from the table, so it can read hundreds of thousands of pages.
