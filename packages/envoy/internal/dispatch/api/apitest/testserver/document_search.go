@@ -53,6 +53,19 @@ func SeedDocumentSearchFixtureWithTiming(t *testing.T, sheetMarkdown string, ela
 	return seedDocumentSearchFixture(t, handler, database, embedder, sheetMarkdown, elapsed)
 }
 
+func FillDocumentSearchFixture(t *testing.T, database *store.Store, sheetMarkdown string, elapsed func(string, time.Duration)) DocumentSearchFixture {
+	t.Helper()
+	started := time.Now()
+	embedder := documentSearchFixtureEmbedder()
+	handler, _, _, stop := NewStoppableTestServer(t, TestServerOptions{
+		Store: database, Embedder: embedder,
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+	})
+	defer stop()
+	elapsed("open-template-server", time.Since(started))
+	return seedDocumentSearchFixture(t, handler, database, embedder, sheetMarkdown, elapsed)
+}
+
 func documentSearchFixtureEmbedder() *apitest.FakeEmbedder {
 	return &apitest.FakeEmbedder{Vectors: map[string][]float32{
 		apitest.IssueEmbeddingText(apitest.DocumentSearchTitle, apitest.DocumentSearchSpec): apitest.AngledVector(0.9, 2),

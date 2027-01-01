@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -19,6 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -164,9 +169,114 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 
 func row709Fixture(t *testing.T, markdown string) testserver.DocumentSearchFixture {
 	t.Helper()
-	return testserver.SeedDocumentSearchFixtureWithTiming(t, markdown, func(phase string, elapsed time.Duration) {
+	logPhase := func(phase string, elapsed time.Duration) {
 		t.Logf("row709 phase=%s elapsed=%s", phase, elapsed)
+	}
+	var stock testserver.DocumentSearchFixture
+	var want []row709RelationState
+	var fillDone time.Time
+	began := time.Now()
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "row709 full document search " + uuid.NewString(),
+		Fill: func(ctx context.Context, database *store.Store) error {
+			logPhase("open-template-store", time.Since(began))
+			started := time.Now()
+			stock = testserver.FillDocumentSearchFixture(t, database, markdown, logPhase)
+			logPhase("build-stock-template", time.Since(started))
+			started = time.Now()
+			want = row709FixtureState(t, ctx, database, markdown)
+			logPhase("compare-read-stock", time.Since(started))
+			fillDone = time.Now()
+			return nil
+		},
 	})
+	if fillDone.IsZero() {
+		t.Fatal("row709 did not build and read the fresh stock fixture")
+	}
+	logPhase("seal-restore-open-clone", time.Since(fillDone))
+
+	began = time.Now()
+	got := row709FixtureState(t, t.Context(), database, markdown)
+	logPhase("compare-read-clone", time.Since(began))
+	if len(got) != len(want) {
+		t.Fatalf("row709 clone has %d relations, stock has %d", len(got), len(want))
+	}
+	var rows int64
+	for i, relation := range want {
+		if got[i] != relation {
+			t.Fatalf("row709 clone relation %s differs from stock: clone %+v; stock %+v", relation.name(), got[i], relation)
+		}
+		rows += relation.rows
+	}
+	t.Logf("row709 compared 2000 sheets and their full Markdown with stock: %d relations, %d rows and sequence states", len(want), rows)
+	stock.Database = database
+	return stock
+}
+
+type row709RelationState struct {
+	schema, relation, kind string
+	rows                   int64
+	state                  string
+}
+
+func (r row709RelationState) name() string { return pgx.Identifier{r.schema, r.relation}.Sanitize() }
+
+func row709FixtureState(t *testing.T, ctx context.Context, database *store.Store, markdown string) []row709RelationState {
+	t.Helper()
+	const sheets = 2000
+	var artifacts, versions, expected int
+	if err := database.Pool.QueryRow(ctx, `
+		with sheets as (
+			select a.id, a.slug from public.artifacts a
+			where a.project_key = 'DOCS' and a.kind = 'doc' and a.slug like 'sheet-%'
+		), versions as (
+			select s.slug, v.number, v.markdown from sheets s
+			join public.artifact_versions v on v.artifact_id = s.id
+		)
+		select (select count(*) from sheets), (select count(*) from versions),
+		       (select count(*) from generate_series(1, $2::integer) as n
+		        join versions v on v.slug = 'sheet-' || n and v.number = 1 and v.markdown = $1)`, markdown, sheets).
+		Scan(&artifacts, &versions, &expected); err != nil {
+		t.Fatalf("read the row709 full sheet seed: %v", err)
+	}
+	if artifacts != sheets || versions != sheets || expected != sheets {
+		t.Fatalf("row709 requires %d sheets and versions with full Markdown: got %d artifacts, %d versions and %d matching versions", sheets, artifacts, versions, expected)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select n.nspname::text, c.relname::text, c.relkind::text
+		from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'm', 'S') and c.relispopulated and c.relpersistence <> 't'
+		  and left(n.nspname, 3) <> 'pg_' and n.nspname <> 'information_schema'
+		order by n.nspname, c.relname`)
+	if err != nil {
+		t.Fatalf("list row709 fixture relations: %v", err)
+	}
+	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (row709RelationState, error) {
+		var relation row709RelationState
+		err := row.Scan(&relation.schema, &relation.relation, &relation.kind)
+		return relation, err
+	})
+	if err != nil || len(relations) == 0 {
+		t.Fatalf("read row709 fixture relations: %d relations: %v", len(relations), err)
+	}
+	for i := range relations {
+		relation := &relations[i]
+		if relation.kind == "S" {
+			if err := database.Pool.QueryRow(ctx, `select 1, jsonb_build_array(last_value, is_called)::text from `+relation.name()).Scan(&relation.rows, &relation.state); err != nil {
+				t.Fatalf("read row709 sequence %s: %v", relation.name(), err)
+			}
+			continue
+		}
+		// Both databases come from the same cluster and have the same column type IDs.
+		err := database.Pool.QueryRow(ctx, `
+			select count(*), encode(sha256(convert_to(coalesce(string_agg(digest, '' order by digest collate "C"), ''), 'UTF8')), 'hex')
+			from (select encode(sha256(pg_catalog.record_send(fixture_row.*)), 'hex') as digest
+			      from only `+relation.name()+` as fixture_row) as fixture_rows`).Scan(&relation.rows, &relation.state)
+		if err != nil {
+			t.Fatalf("read row709 relation %s: %v", relation.name(), err)
+		}
+	}
+	return relations
 }
 
 const (
