@@ -1652,7 +1652,7 @@ test("a refresh of the titles that fails over the answer Details holds keeps the
   }
 });
 
-test("Blocked by and Blocks draw each issue as one link named by its key, status word and title, with its status as an image and no title", async () => {
+test("Blocked by and Blocks draw each issue as a link named by its key, after its status as an image named by the status word, with its title and no title attribute", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({
     ...issue,
@@ -1671,17 +1671,18 @@ test("Blocked by and Blocks draw each issue as one link named by its key, status
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
-    for (const [label, key, words] of [
-      [PROPERTY_LABELS.blocked_by, "CORE-3", "Todo Fix the build"],
-      [PROPERTY_LABELS.blocks, "CORE-5", "In progress Ship the release"],
+    for (const [label, key, status, title] of [
+      [PROPERTY_LABELS.blocked_by, "CORE-3", "Todo", "Fix the build"],
+      [PROPERTY_LABELS.blocks, "CORE-5", "In progress", "Ship the release"],
     ] as const) {
-      const link = await waitFor(() =>
-        within(detailsRow(label)).getByRole("link", { name: `${key} ${words}` })
-      );
+      await waitFor(() => expect(detailsRow(label)).toHaveTextContent(title));
+      const line = within(detailsRow(label)).getByRole("link", { name: key }).parentElement;
+      if (line === null) throw new Error(`${label} draws ${key} in no line`);
       expect(
-        within(link).queryAllByRole("img"),
-        `${label}: the link to ${key} draws its status as no image`
-      ).toHaveLength(1);
+        within(line).getByRole("img", { name: status }),
+        `${label}: ${key} draws its status as no image`
+      ).toBeInTheDocument();
+      expect(line, `${label}: ${key} draws no title`).toHaveTextContent(title);
       expect(
         detailsRow(label).querySelectorAll("[title]"),
         `${label} carries a title`
@@ -1809,7 +1810,7 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
     expect(
       document.activeElement,
       "the titles answered, and the focus fell to the page rather than to the first issue Blocks draws"
-    ).toBe(blocksRow().getByRole("link", { name: "CORE-5 Ship the release" }));
+    ).toBe(blocksRow().getByRole("link", { name: "CORE-5" }));
   } finally {
     unmount();
     titles.mockRestore();
@@ -2120,6 +2121,7 @@ test("Advances opens the priorities' picker with the focus in its search box, an
     advances: [],
     assignee: "alice",
     blocked_by: ["CORE-3"],
+    needs: ["CORE-3"],
     components: {
       mode: "inherit",
       ids: ["api"],
@@ -2458,6 +2460,7 @@ test("Repository's None on an empty repository row opens the box, with the focus
     advances: [{ id: "PRI-7", inherited: false }],
     assignee: "alice",
     blocked_by: ["CORE-3"],
+    needs: ["CORE-3"],
     components: {
       mode: "inherit",
       ids: ["api"],

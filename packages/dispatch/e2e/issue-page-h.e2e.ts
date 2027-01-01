@@ -616,12 +616,10 @@ test("every property with a value is visible in Details at every width @phone", 
     for (const [index, key] of seeded.keys.blocks.entries()) {
       const title = seeded.titles.blocks[index] ?? "";
       const link = detailsRow(page, PROPERTY_LABELS.blocks).getByRole("link", {
-        name: new RegExp(`^${literally(key)} `, "u"),
+        exact: true,
+        name: key,
       });
       await expect(link, `Blocks draws no ${key}`).toHaveCount(1);
-      await expect(link, `Blocks names ${key} without its title`).toHaveAccessibleName(
-        new RegExp(`^${literally(key)} .+ ${literally(title)}$`, "u")
-      );
       await expect(
         link.locator("xpath=..").locator(":scope > span").last(),
         `Blocks draws ${key} without its title`
