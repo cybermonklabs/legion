@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -123,6 +124,29 @@ func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T
 				},
 			}
 		},
+		"a_rename_of_a_priority_past_the_first_page": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			for at := range 60 {
+				apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": fmt.Sprintf("harbour-%02d", at), "title": fmt.Sprintf("Harbour work %02d", at), "owner": "alice"}, "")
+			}
+			var listed struct{ Items []struct{ ID, Title string } }
+			if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities", http.MethodGet, "/api/v2/priorities?limit=200", nil, http.StatusOK), &listed); err != nil || len(listed.Items) < 56 {
+				t.Fatalf("the priorities list %d items (%v), want the 60 seeded", len(listed.Items), err)
+			}
+			id, was := listed.Items[55].ID, listed.Items[55].Title
+			path := "/api/v2/priorities/" + id
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPatch, path, map[string]any{"title": "Pier timetable"}),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "rename the priority", http.MethodPatch, path, map[string]any{"title": was + " moved"}, http.StatusOK)
+				},
+				shows: changedSinceMember("title", was+" moved"),
+				done: func(t *testing.T) {
+					if title := apitest.ReadTestPriority(t, w.Alice, id).Title; title != "Pier timetable" {
+						t.Errorf("the priority past the first page is called %q after the approved rename, want Pier timetable", title)
+					}
+				},
+			}
+		},
 		"a_close_with_a_new_question": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
 			ask := func(question string) {
 				changedSinceWrite(t, w, "ask on the issue", http.MethodPost, "/api/v2/issues/"+issue+"/asks",
@@ -168,5 +192,38 @@ func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T
 			apitest.ApplyCommandRows(t, client, fresh.Run, []int{0})
 			c.done(t)
 		})
+	}
+}
+
+// TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite: a rename of a priority that lies
+// past the pages of the priorities list that a plan reads. The plan the page reads shows nothing of
+// the priority as it is, says in fixed words that Dispatch could not read it, and is not refused as
+// gone. The priority is renamed outside the bar, and the approval of the plan as it was shown writes
+// the rename once: the write alone judges the priority.
+func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	for at := range 210 {
+		apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": fmt.Sprintf("pier-%03d", at), "title": fmt.Sprintf("Pier work %03d", at), "owner": "alice"}, "")
+	}
+	var past struct{ Items []struct{ ID, Title string } }
+	if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities past the first 200", http.MethodGet, "/api/v2/priorities?limit=50&offset=200", nil, http.StatusOK), &past); err != nil || len(past.Items) == 0 {
+		t.Fatalf("the priorities list %d items past the first 200 (%v), want some of the 210 seeded", len(past.Items), err)
+	}
+	id, was := past.Items[0].ID, past.Items[0].Title
+	path, client := w.Propose(t, "rename a pier priority", apitest.CommandCall(t, http.MethodPatch, "/api/v2/priorities/"+id, map[string]any{"title": "Pier timetable"}))
+	shown := w.ReadPlan(t, path)
+	if len(shown.Rows) != 1 || shown.Rows[0].State != "waiting" || string(shown.Rows[0].Before) != "null" ||
+		shown.Rows[0].Also != "Dispatch could not read what this changes: the list is longer than it reads." {
+		t.Fatalf("the plan shows %+v, want one waiting row that shows nothing of a priority past the pages it reads and says so", shown.Rows)
+	}
+	changedSinceWrite(t, w, "rename the priority outside the bar", http.MethodPatch, "/api/v2/priorities/"+id, map[string]any{"title": was + " moved"}, http.StatusOK)
+	apitest.RequireCommandStatus(t, "approve the plan as it was shown", w.Review(t, path, shown, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	if approved := w.ReadPlan(t, path); approved.State != "approved" || approved.Rows[0].State != "approved" || approved.Rows[0].Also != shown.Rows[0].Also {
+		t.Fatalf("the approval left the plan %s with its row %s saying %q, want it approved as it was shown", approved.State, approved.Rows[0].State, approved.Rows[0].Also)
+	}
+	apitest.ApplyCommandRows(t, client, shown.Run, []int{0})
+	if title := apitest.ReadTestPriority(t, w.Alice, id).Title; title != "Pier timetable" {
+		t.Errorf("the priority past the pages read is called %q after the approved rename, want Pier timetable", title)
 	}
 }
