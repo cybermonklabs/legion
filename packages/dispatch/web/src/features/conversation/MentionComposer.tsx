@@ -3,6 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -32,7 +33,7 @@ import {
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { heldPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -45,8 +46,6 @@ import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
-  dangerHoverBorder,
-  hoverToDangerText,
   pageComposer,
   pageComposerControl,
   pageFailedText,
@@ -54,19 +53,17 @@ import {
   quoteBodyText,
 } from "../../theme/classes";
 import {
-  borderStrong,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
   dangerText,
   primaryButtonBg,
-  secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, uploadFailureNote } from "../artifacts/ArtifactUpload";
 import { useInHeldFoot, useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
-import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
+import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText, useCachedAgentText } from "../refs/AgentName";
 import {
@@ -123,6 +120,8 @@ import {
   type AskOptionDraft,
   type Draft,
   openingSeeds,
+  prefillMentions,
+  replyPrefill,
   type SeededMention,
   seededDraft,
   seedHostedDraft,
@@ -176,6 +175,7 @@ import {
   type ComposerWords,
   EDIT_READ_FAILED,
   KEPT_EDIT_WORDS,
+  OFFER_REFUSAL,
 } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
@@ -207,7 +207,7 @@ import { resetTextareaHistory } from "./textarea-history";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
-import { createDiscard, useComposerMoves } from "./useComposerMoves";
+import { createDiscard, type DraftHost, useComposerMoves } from "./useComposerMoves";
 import { useComposerSend } from "./useComposerSend";
 import { askOptionRows, useAppendToField, useDraftFields } from "./useDraftFields";
 import { type DraftHomes, useDraftHomes } from "./useDraftHomes";
@@ -520,16 +520,14 @@ function OutlineRefusal({
   );
 }
 
-export interface HostDraft {
+export interface HostDraft extends DraftHost {
   readonly starting: string;
   readonly onChange: (body: string) => void;
-  readonly onDiscard: () => void;
   readonly prepareComment?: (body: string) => {
     body: string;
     parties: DraftParties;
     refusal: string | null;
   };
-  readonly onSend?: () => void;
 }
 
 interface MentionComposerProps {
@@ -542,6 +540,7 @@ interface MentionComposerProps {
   readonly closed?: boolean;
   readonly docked?: boolean;
   readonly finishing?: boolean;
+  readonly focusOnReply?: boolean;
   readonly frame?: string;
   readonly edit?: { readonly body: string; readonly id: string };
   readonly hostDraft?: HostDraft;
@@ -560,6 +559,7 @@ interface MentionComposerProps {
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
   readonly palette?: keyof typeof TONES;
+  readonly readPending?: boolean;
   readonly replyKept?: boolean;
   readonly replyTo?: ReplyTarget | null;
   readonly replyParent?: ReplyParent;
@@ -580,6 +580,7 @@ export function MentionComposer({
   closed = false,
   docked = false,
   finishing = false,
+  focusOnReply = true,
   frame,
   edit: hostEdit,
   heldSend = false,
@@ -599,6 +600,7 @@ export function MentionComposer({
   owner,
   ownMoves = 0,
   palette = "main",
+  readPending = false,
   replyKept = false,
   replyParent,
   replyTo = null,
@@ -741,8 +743,8 @@ export function MentionComposer({
     field,
     focusAddedOptionRef: focusAddedOption,
     followedBlocksRef: followedBlocks,
+    host: hostDraft,
     hostSeedsRef: hostSeeds,
-    hosted,
     owner,
     previousBodyRef: previousBody,
     replaceDraft,
@@ -841,12 +843,15 @@ export function MentionComposer({
     focusAddedOption
   );
   const holdsSend = outgoing.held !== undefined;
+  const keepsReplySeeds =
+    outlined || (box === "margin-thread-reply" && replyTo?.mentions !== undefined);
   useReplyPrefill({
     composerName,
     field,
+    focusOnReply,
     holdsSend,
     mountedHeldRef: mountedHeld,
-    outlined,
+    keepsReplySeeds,
     prefilledRef: prefilled,
     previousBody,
     previousReplyRef: previousReply,
@@ -939,7 +944,7 @@ export function MentionComposer({
     replaceDraft,
     replyTo,
     seedMentions,
-    seeds: outlined ? replySeeds : undefined,
+    seeds: keepsReplySeeds ? replySeeds : undefined,
     standing,
     statement,
     stoppedAside,
@@ -1035,6 +1040,7 @@ export function MentionComposer({
     replacement,
     preparedRefusal: preparedComment?.refusal,
     refusalWords,
+    readPending,
   });
   const footId = useId();
   const canSubmit = canSubmitComposer(
@@ -1051,7 +1057,14 @@ export function MentionComposer({
   );
   const { heldFieldset, landed } = createHeldSend({
     client: queryClient,
-    clearDraft,
+    clearDraft: () => {
+      clearDraft();
+      if (box !== "margin-thread-reply" || replyTo?.mentions === undefined) return;
+      const prefill = replyPrefill(replyTo);
+      replySeeds.current = prefillMentions(replyTo);
+      prefilled.current = prefill.body;
+      replaceDraft(prefill);
+    },
     finishingRetry,
     formRef,
     inline,
@@ -1088,7 +1101,6 @@ export function MentionComposer({
     const sentPlainMode = resolvePlainDelivery(owner, replyTo, sentParties, options).plainMode;
     outgoing.send(
       (refused) => {
-        hostDraft?.onSend?.();
         dismissDiscardPrompt();
         closePicker();
         if (!waitsForStates) forgetUnsent();
@@ -1839,13 +1851,17 @@ function renderComposerAskOptionRow(
   index: number,
   optionLabelFields: RefObject<Array<MentionFieldHandle | null>>,
   controls: SharedControls,
-  askFields: AskFields
+  askFields: AskFields,
+  refusal: string | undefined
 ): ReactNode {
   const { pickerIssue, pickerProject, sending } = controls;
   const { addAskOption, updateAskOption } = askFields;
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
-      <div className="space-y-2">
+    <div className="flex flex-wrap items-start gap-2" key={option.id}>
+      <fieldset
+        className="min-w-0 grow basis-16 space-y-2 border-0 p-0"
+        disabled={refusal !== undefined}
+      >
         <MentionField
           body={option.label}
           fieldRef={(handle) => {
@@ -1879,19 +1895,18 @@ function renderComposerAskOptionRow(
           start="line"
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
-      </div>
-      <button
+      </fieldset>
+      <Button
         aria-label={`Remove option ${index + 1}`}
-        className={`self-start rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${secondaryButtonText} ${dangerHoverBorder} ${hoverToDangerText}`}
         onClick={() =>
           askFields.setAskOptions((current) =>
             current.filter((_option, currentIndex) => currentIndex !== index)
           )
         }
-        type="button"
+        {...refusedFor(refusal)}
       >
         Remove
-      </button>
+      </Button>
     </div>
   );
 }
@@ -1957,6 +1972,7 @@ function ComposerControls({
     writes,
   } = controls;
   const { upload } = homes;
+  const refusal = offered === undefined ? undefined : OFFER_REFUSAL;
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -1965,7 +1981,6 @@ function ComposerControls({
       <ComposerReplyRow
         cancelReply={cancelReply}
         field={controls.field}
-        footTone={tones.foot}
         sending={controls.sending}
         standing={standing}
       >
@@ -2021,16 +2036,23 @@ function ComposerControls({
       {controls.deliveryNotices}
       {controls.kind === "ask" ? (
         <ComposerAskSettings
-          disabled={controls.offered !== undefined}
           multiple={askFields.multiple}
           onAddOption={askFields.addAskOption}
           onMultipleChange={askFields.setMultiple}
           onUrgencyChange={askFields.setUrgency}
+          refusal={refusal}
           sending={controls.sending}
           urgency={askFields.urgency}
         >
           {askFields.askOptions.map((option, index) =>
-            renderComposerAskOptionRow(option, index, optionLabelFields, controls, askFields)
+            renderComposerAskOptionRow(
+              option,
+              index,
+              optionLabelFields,
+              controls,
+              askFields,
+              refusal
+            )
           )}
         </ComposerAskSettings>
       ) : null}

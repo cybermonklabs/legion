@@ -27,8 +27,13 @@ type aroundBatch func(ctx context.Context, batch func() (bool, error)) (bool, er
 // before the batch, the batch's duration and the write-ahead log that the whole cluster wrote during it.
 type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration
 
-// FillKeysInBackground is FillKeys under the operator's pause and pace. It reads key_fill_control before each
-// batch, and returns ErrKeyFillPaused while the fill is paused and ErrKeyFillUnwatched once its watch has ended. After
+// FillKeysInBackground gives the rows stored before their table had key columns what they belong to.
+// It commits batches of blocks, or parts of a block that does not fit, and records each batch's
+// counts and completed blocks in key_fills. A later call repeats any partly filled block.
+// A table is done after a walk over all its blocks finds no row left to fill.
+//
+// It runs under the operator's pause and pace: it reads key_fill_control before each batch, and returns
+// ErrKeyFillPaused while the fill is paused and ErrKeyFillUnwatched once its watch has ended. After
 // each batch, whether or not it failed, it sleeps on c for what wait answers. It writes no batch of graph_tuples while a
 // session tuple mark is left.
 func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {

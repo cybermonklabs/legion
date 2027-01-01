@@ -1,10 +1,15 @@
-import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  isEventType,
+  WITHHELD_EVENT_TYPE,
+} from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import {
   blockInvalidDescription,
   checkStateSentence,
+  closedAs,
   nodeChangeSentence,
   noRoleRecorder,
   pullRequestCloseLine,
@@ -58,6 +63,10 @@ export function dayLabel(date: string, today: string): string {
 
 function sameActor(left: Actor, right: Actor): boolean {
   return left.kind === right.kind && left.id === right.id;
+}
+
+export function shownEvents(events: readonly DispatchEvent[]): DispatchEvent[] {
+  return events.filter((event) => (event.type as string) !== WITHHELD_EVENT_TYPE);
 }
 
 export function activityDescription(event: DispatchEvent, previousStatus?: string): SentencePart[] {
@@ -125,7 +134,7 @@ function describe(
         ? `reopened the issue into ${event.payload.status}`
         : "updated the issue";
     case "issue.closed":
-      return "closed the issue";
+      return `closed the issue${closedAs(event.payload.close)}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "claimed the issue"
@@ -154,7 +163,7 @@ function describe(
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "cleared the role holders"
-        : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+        : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "marked the issue ready to start"
@@ -346,13 +355,19 @@ function describe(
       return blockInvalidDescription(event.payload);
     case "result.recorded": {
       const { issue, role } = event.payload;
-      const recorder = role !== "" ? role : noRoleRecorder(event.actor.kind, issue);
+      if (event.payload.verdict === undefined) {
+        return `recorded a result for check ${event.payload.check_block_id}`;
+      }
+      const recorder = role ? role : noRoleRecorder(event.actor.kind, issue);
       return `recorded ${event.payload.verdict} for check ${event.payload.check_block_id} at ${event.payload.commit_sha} as ${recorder}`;
     }
     case "result.retracted":
+      if (event.payload.reason === undefined) {
+        return `retracted a result of check ${event.payload.check_block_id}`;
+      }
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
     case "result.superseded":
-      return `replaced the result for check ${event.payload.check_block_id} at ${event.payload.commit_sha}`;
+      return `replaced the result for check ${event.payload.check_block_id}${event.payload.commit_sha === undefined ? "" : ` at ${event.payload.commit_sha}`}`;
     case "check.state_changed":
       return `reported that ${checkStateSentence(event.payload)}`;
     case "node.changed":
@@ -413,7 +428,7 @@ export function buildActivityItems({ events, lastReadSeq, today }: ActivityInput
   const lines: Extract<ActivityItem, { kind: "event" }>[] = [];
   let previousIssueStatus: string | undefined;
 
-  for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
+  for (const event of shownEvents(events).sort((left, right) => left.seq - right.seq)) {
     lines.push({
       kind: "event",
       id: `activity:${event.id}`,

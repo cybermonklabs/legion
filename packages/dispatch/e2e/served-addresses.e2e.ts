@@ -356,7 +356,7 @@ servedTest(
       await expect(elsewhere.locator(".dispatch-reference")).toHaveCount(0);
 
       await paragraphOf(editor, former).locator(".dispatch-reference").click();
-      await expect(page).toHaveURL(`${served}${path}`);
+      await expect(page).toHaveURL(`${served}${path}/conversation`);
       await expect(page.getByRole("heading", { name: target.title }).first()).toBeVisible();
 
       await page.close();

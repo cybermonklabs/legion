@@ -9,8 +9,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The number of open asks waiting on the caller (the person scope), by the rule the web app " +
 			"applies to the rows of GET /api/v1/inbox (waitingOnYou): an ask the Inbox lists - open, on an open issue " +
@@ -21,11 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(GET /api/v1/me/replies). A snooze that ends moves the count at the next read.",
 		Handler:  (&Server{Server: s}).getAsksWaitingCount,
 		Resource: "waiting-count", Kind: core.KindReportForAPI,
-		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.AsksWaitingCount{},
-			TaggedAtV1: "Every page reads this count again on each ask event and on focus, and most reads find it as " +
-				"it was: a read that names the tag of the count it holds is answered 304 with no body.",
-		},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: AsksWaitingCount{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

@@ -1957,10 +1957,12 @@ test("on the new issue page an open list stands on that page's ground, and its t
 const LEVEL_KEYS: Readonly<Record<string, string>> = { low: "2", mid: "1", top: "0" };
 
 function KeyedMenu({
+  follows = () => true,
   givesClose,
   onPick = () => undefined,
   restore,
 }: {
+  follows?: (open: boolean) => boolean;
   givesClose?: (close: () => void) => void;
   onPick?: (value: string) => void;
   restore?: (card: HTMLElement | null) => HTMLElement | false | null;
@@ -1977,7 +1979,9 @@ function KeyedMenu({
         menuKeys
         label="Level"
         mode="single"
-        onOpenChange={setOpen}
+        onOpenChange={(next) => {
+          if (follows(next)) setOpen(next);
+        }}
         onPick={(picked) => {
           onPick(picked);
           setValue(picked);
@@ -2047,9 +2051,9 @@ test("a held key picks once, and neither the control nor the page hears its repe
   const { picks, trigger, user } = keyedMenu();
   const heard: string[] = [];
   const onPage = ({ key }: KeyboardEvent) => heard.push(key);
-  const repeats = (key: string) => {
+  const repeats = (key: string, code = `Digit${key}`) => {
     for (let at = 0; at < 4; at += 1) {
-      fireEvent.keyDown(document.activeElement as Element, { key, repeat: true });
+      fireEvent.keyDown(document.activeElement as Element, { code, key, repeat: true });
     }
   };
   await user.click(trigger);
@@ -2057,6 +2061,7 @@ test("a held key picks once, and neither the control nor the page hears its repe
   try {
     await user.keyboard("{0>}");
     repeats("0");
+    repeats(")", "Digit0");
     expect(picks).toEqual(["top"]);
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
@@ -2084,7 +2089,7 @@ test("a held key that has picked types nothing into the text box that gets the f
   const box = document.createElement("input");
   document.body.append(box);
   const passes = (key: string, repeat: boolean) =>
-    fireEvent.keyDown(document.activeElement as Element, { key, repeat });
+    fireEvent.keyDown(document.activeElement as Element, { code: `Digit${key}`, key, repeat });
   try {
     const { picks, trigger, user } = keyedMenu({ restore: () => box });
     await user.click(trigger);
@@ -2251,6 +2256,42 @@ function PageWithOpener({ opened }: { opened: () => void }) {
   ]);
   return <KeyedMenu />;
 }
+
+test.each(["2", "l"])(
+  "a page that does not open the list for %s finds it on its value when it opens it later",
+  async (key) => {
+    let refuses = true;
+    const { trigger, user } = keyedMenu({ follows: () => !refuses });
+    act(() => trigger.focus());
+    await user.keyboard(key);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    refuses = false;
+    await user.click(screen.getByRole("button", { name: "Open by key" }));
+    expect(levelBox()).toHaveValue("");
+    expect(markedLevel()).toBe(screen.getByRole("option", { name: "mid" }));
+  }
+);
+
+test("a list that the page keeps open after a pick keeps the focus, and gives it back once the page closes it", async () => {
+  let closes: () => void = () => undefined;
+  const { card, picks, user } = keyedMenu({
+    follows: (next) => next,
+    givesClose: (close) => {
+      closes = close;
+    },
+    restore: (named) => named,
+  });
+  await user.click(screen.getByRole("button", { name: "Open by key" }));
+  await user.keyboard("0");
+  expect(picks).toEqual(["top"]);
+  expect(levelBox()).toHaveFocus();
+  await user.keyboard("2");
+  expect(picks).toEqual(["top", "low"]);
+  expect(levelBox()).toHaveFocus();
+  act(() => closes());
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  expect(card).toHaveFocus();
+});
 
 test("a page's key that acts on a list's control reaches the page there, and every other letter opens the list with it", async () => {
   let opened = 0;

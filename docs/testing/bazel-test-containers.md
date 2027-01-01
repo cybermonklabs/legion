@@ -4,7 +4,7 @@ A test that starts containers is tagged `requires-docker` and names each image i
 `bazel/images/images.MODULE.bazel` pins each pulled image by digest; `bazel/images/tags.bzl` sets its local tag.
 When an image changes, update the pull and its loader together.
 `go_test`, `go_test_part`, `go_tagged_test`, `bun_test`, `with_tools_test` and `tool_harness_test` take `images`; a part starts its base's images unless it names its own, and `images = []` starts none.
-A `go_test_part` with `deadline = 0` loads none, so it is refused images, its base's included; one with `shared = True` loads them under its own wrapper.
+A `go_test_part` with `shared = True` loads them under its own wrapper.
 The target runs `bazel/tools/with-tools.sh`, which runs each loader (a `docker load`) before the test, so the image's bytes are inputs of the test's key: the test runs in the sandbox with `requires-network` and no `external`, and Bazel reuses its result until a digest or another input changes.
 The loaders run inside the test's own time limit, and a runner that builds beside them can take most of a minute for the load and the container's start, so `//packages/envoy/internal/testnats:testnats_natslive_test`, which has 60 seconds, carries `exclusive`: Bazel runs it alone, after the builds and the other tests.
 A target with `images` also declares the `docker` tool, Docker's static client pinned in `bazel/tools/pins.yaml`, first on its `PATH`: the loaders and a test that runs `docker` by name run that client, since the test inherits no `PATH` and so finds no client of the machine's.

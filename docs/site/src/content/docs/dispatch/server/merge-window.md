@@ -69,17 +69,30 @@ GitHub's push time has whole seconds, so a force push, or a push that creates or
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 The branch's saved file lists stay where it does, and are dropped where it does not or where GitHub proves that it no longer holds the stored commit.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
-A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile or repair pass invalidates the branch's saved file lists for it; each pass tries that before it reads GitHub and again after those reads, so a failed queue read or comparison does not leave the old lists in use.
+A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile pass, repair pass or refresh invalidates the branch's saved file lists for it.
+Each pass and each refresh tries that when it starts, for every repository of the window that owes one, before it reads GitHub, so a failed read, or a pass whose time ends before a repository's turn, does not leave the old lists in use.
+A pass tries again at each repository's turn, before the queue read and, where the queue read and comparison succeed, after them.
+A try records each owed branch on its own, so a branch whose record fails stays owed and keeps no other branch owed.
+A try waits at most two seconds for the repository's base lock and for each owed branch's row, which the intake holds for a moment while it owes that branch a newer force push; a row held longer keeps only its own branch owed.
+Where the comparison finds that the tip does not contain the stored one, the record of that also waits at most two seconds for the base lock; where it gives up, the read fails and keeps the stored tip, so the next pass asks again.
+A force push parked after the last try at its repository in a pass or refresh, or whose try failed, waits for the next pass or refresh, even where every read succeeds.
 After invalidation, Dispatch can restore a complete list from the open pull request scan when the returned head matches the held head.
 The conflict worker checks its cached Git history for an ancestor base and the same unique merge base with the pull request head.
 When the worker cannot prove the history, the list stays on the capped REST path.
 The `dispatch: merge window file-list recovery` line counts lists restored from the scan, lists still pending for REST and reasons the scan could not restore them.
 A push whose body was too large for one message arrives as a marker.
 Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip of the old tip's width, so the marker moves the branch as the whole push would.
-Where its fields name no `forced` flag, or another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip: it drops the branch's saved file lists, and those the open pull request scan cannot restore wait for the catch-up allowance of `windowFileBootstrapRequests` requests an hour.
+Where its fields name no `forced` flag and the push deletes no branch, or name another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip: it drops the branch's saved file lists, and those the open pull request scan cannot restore wait for the catch-up allowance of `windowFileBootstrapRequests` requests an hour.
 A marker to the default branch always marks its CODEOWNERS as owed a read, since the marker holds no commit paths that rule out a change to that file; the read itself follows the rules of the code-owner step.
 A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
+The regular file step reads the dropped lists of a confirmed rewrite again, at up to `windowFileReads` pull requests of a repository a pass: of a push whose event says it was forced or that creates or deletes the branch, also when its event was parked and a repair pass records the move, and of a move that GitHub proves a rewrite.
+Within each of its groups, it reads the heads whose last read did not fail before the others, and among those a head with no list first and then the list read longest ago, so a branch rewritten before every pass does not keep another branch's lists unread.
+A move that the window cannot judge, from a push that names no `forced` flag, drops only the lists read since the branch's last confirmed rewrite to the catch-up allowance of `windowFileBootstrapRequests` requests an hour, which every replica shares, so a busy repository's lists can take hours to read again.
+A forced push that is applied after a later push with no `forced` flag still confirms the rewrite of the lists read before its push time, by GitHub's clock; the lists read between the two pushes still wait for the allowance.
+A confirmed rewrite also sends the lists that the upgrade to saved file lists left to the allowance to the regular file step, where they were read before the rewrite.
+Parked moves of one branch that a repair pass records together count as one confirmed rewrite if any of them is one.
+During a roll, a replica of an earlier release still records every parked move as uncertain.
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
@@ -265,7 +278,7 @@ No other unread fact sets a retry of its own, though the retry of another issue'
 GitHub drops its `mergeable` answer for many pull requests at each push to the default branch.
 Until it answers again, the bot's answer is unread only for a pull request that nothing else keeps out: one that its checks, its own CI, its design gate or its issue's results keep out holds nothing meanwhile.
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
-It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
+It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow`'s `window.evaluate`), and posts changed verdicts.
 
 A changed pass clears the shared completed input before it posts, and only a complete pass writes it again, so neither a partial pass nor another replica skips a stale verdict.
 An evaluator must run and reach its database and GitHub to replace an existing conclusion.

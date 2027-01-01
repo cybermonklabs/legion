@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -569,12 +568,8 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 func TestAnUnknownReplyQuoteWaitsForTheOriginalProjectCheck(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	payload := comment("PUB-1", "public reply")
-	payload.ReplyBlock = &model.ReplyBlock{
-		Node: "comment/11111111-1111-4111-8111-111111111111#quoted", BlockID: "quoted",
-		Text: "private quote", Quote: new("private quote"),
-	}
-	data := routed(t, issueEvent("PUB", "comment.created", payload), contracts.LegacyAgentSubject(privOwner), "")
+	data := dispatchEventFrame(t, "PUB", "comment.created", json.RawMessage(
+		`{"id":"c-1","body":"public reply","reply_block":{"node":"comment/11111111-1111-4111-8111-111111111111#quoted","block_id":"quoted","text":"private quote","quote":"private quote"}}`), contracts.LegacyAgentSubject(privOwner), "")
 	if strings.Contains(string(data), "reply_block_projects") {
 		t.Fatal("the legacy reply unexpectedly names its quote's projects")
 	}

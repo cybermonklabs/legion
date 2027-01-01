@@ -1,3 +1,4 @@
+import { sameEnds, selectionEnds } from "../../components/selection-ends";
 import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import {
   acrossTheBox,
@@ -20,24 +21,6 @@ const LIMIT_MS = 30_000;
 const CORRECTION_SCROLL_MS = 250;
 
 const STILL_PX = 1;
-
-type SelectionPoints = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
-
-function selectionNow(): SelectionPoints | null {
-  const selection = document.getSelection();
-  if (selection === null) return null;
-  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-  return { anchorNode, anchorOffset, focusNode, focusOffset };
-}
-
-function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): boolean {
-  return (
-    a?.anchorNode === b?.anchorNode &&
-    a?.anchorOffset === b?.anchorOffset &&
-    a?.focusNode === b?.focusNode &&
-    a?.focusOffset === b?.focusOffset
-  );
-}
 
 export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): () => void {
   const diagrams = mermaidDrawsWaiting();
@@ -64,7 +47,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     leftAcross = acrossTheBox(box);
     stood = whereTheDocumentStands();
   };
-  let thePagesSelection = selectionNow();
+  let thePagesSelection = selectionEnds();
   const stop = () => {
     if (done) return;
     done = true;
@@ -128,7 +111,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   const selected = () => {
     if (drawn === undefined) return;
     const selection = document.getSelection();
-    if (selection === null || sameSelection(selection, thePagesSelection)) return;
+    if (selection === null || sameEnds(selection, thePagesSelection)) return;
     const { anchorNode, focusNode } = selection;
     if (
       (anchorNode !== null && drawn.contains(anchorNode)) ||
@@ -145,7 +128,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       const box = carryingBox();
       const from = whereTheReaderIs(box);
       const fromAcross = acrossTheBox(box);
-      const selectedBefore = selectionNow();
+      const selectedBefore = selectionEnds();
       if (drawn !== undefined) thePageWillScroll(box);
       refocus();
       if (
@@ -154,8 +137,8 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       ) {
         thePageLeftIt(box);
       }
-      const selectedAfter = selectionNow();
-      if (!sameSelection(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
+      const selectedAfter = selectionEnds();
+      if (!sameEnds(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
       corrected(box);
     });
   };

@@ -23,6 +23,18 @@ export const BROKEN_CLIENTS: Record<string, Breaks> = {
     call: (verb, rights, body, answer) =>
       out.call(verb, rights, verb === "claim" ? without(body, "if_epoch") : body, answer),
   }),
+  "names another epoch at the next try of a claim by force": (out) => {
+    let tries = 0;
+    return {
+      call: (verb, rights, body, answer) => {
+        const { mode, if_epoch: named } = JSON.parse(body);
+        const isByForce = verb === "claim" && mode === "hard" && named !== undefined;
+        if (isByForce) tries += 1;
+        const isAgain = isByForce && tries > 1;
+        out.call(verb, rights, isAgain ? changed(body, { if_epoch: named + 1 }) : body, answer);
+      },
+    };
+  },
   "claims under the name of another process": (out) => ({
     call: (verb, rights, body, answer) => {
       const other = { client_instance_id: "another" };

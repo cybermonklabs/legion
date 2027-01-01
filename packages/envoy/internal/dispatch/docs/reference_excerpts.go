@@ -102,8 +102,6 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered.offsets, rendered.tree, settled, nil)
 }
 
-var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
-
 const wholeVersionStatementTimeout = versionInsertStatementTimeout
 
 func withWholeVersionBound(ctx context.Context) context.Context {

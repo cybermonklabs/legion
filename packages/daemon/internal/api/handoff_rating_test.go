@@ -32,7 +32,7 @@ func TestARatingOnAProductionChecksReportIsTakenAndDropped(t *testing.T) {
 		opts.Record = &records
 	})
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false)
 	worker := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 	invalidGrant, validGrant := worker.grant(t), worker.grant(t)
 	records.planUnavailable.Store(true)

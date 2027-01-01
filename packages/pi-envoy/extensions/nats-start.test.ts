@@ -6,6 +6,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { natsFailureReason } from "@legion/envoy-client/errors";
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage";
 import { NATS_DIAL_PLAN } from "@legion/envoy-client/nats-connection";
+import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, nkeys } from "@nats-io/nats-core";
 import type { connect as realConnect } from "@nats-io/transport-node";
@@ -35,9 +36,51 @@ import {
   standInFetch,
   stillOn,
 } from "../test/listener-stand-in";
+import { RecordLoopSlice } from "../src/host-records";
+import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
+
+const OLDER_MESSAGE = "55555555-5555-4555-8555-555555555555";
+
+const olderPluginEntries = (session: string) => {
+  const timestamp = new Date(Date.now() - 60_000).toISOString();
+  return [
+    {
+      type: "custom",
+      id: "older-attempt",
+      timestamp,
+      customType: HANDLED_ATTEMPT_ENTRY,
+      data: { message_id: OLDER_MESSAGE, attempt: 1 },
+    },
+    {
+      type: "custom",
+      id: "older-take",
+      timestamp,
+      customType: MESSAGE_TAKEN_ENTRY,
+      data: { session_id: session, message_id: OLDER_MESSAGE },
+    },
+  ];
+};
+
+async function withPacedReads(
+  next: (() => Promise<void>) | undefined,
+  run: () => Promise<void>
+): Promise<void> {
+  const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
+  if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
+  if (next !== undefined) {
+    Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
+  }
+  try {
+    await run();
+  } finally {
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", spent);
+    Reflect.deleteProperty(RecordLoopSlice.prototype, "next");
+  }
+}
 
 describe("envoy OMP extension", () => {
   // If this test fails because it is brittle, delete it.
@@ -320,6 +363,160 @@ describe("envoy OMP extension", () => {
   );
 
   test(
+    "a start ends at the first yield of its records' takeover, before the takeover writes its initialization",
+    inRow(async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const session = "ses_paced_start";
+      const context: SessionContext = {
+        ...sessionContext(session),
+        sessionManager: {
+          ...topLevelSession,
+          getSessionId: () => session,
+          getEntries() {
+            return [...olderPluginEntries(session), ...topLevelSession.getEntries.call(this)];
+          },
+        },
+      };
+      await withPacedReads(undefined, async () => {
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-start");
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const initialized = () => JSON.stringify(fixture.lines).includes('"kind":"initialization"');
+        await onPassClock(async (clock) => {
+          await clock.run("the start", fixture.handlers.get("session_start")?.({}, context));
+          expect(initialized()).toBe(false);
+          await clock.steppingUntil("the takeover's initialization", initialized, 1_000, 5);
+        });
+        expect(initialized()).toBe(true);
+      });
+    })
+  );
+
+  test(
+    "a switch to another session does not wait for the takeover of the session it leaves",
+    inRow(async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const left = "ses_paced_left";
+      let current = left;
+      const held = Promise.withResolvers<void>();
+      let confirms = 0;
+      const told: string[] = [];
+      const context: SessionContext = {
+        ...sessionContext(left),
+        ui: { ...sessionContext(left).ui, notify: (message) => told.push(message) },
+        sessionManager: {
+          ...topLevelSession,
+          getSessionId: () => current,
+          getEntries() {
+            const own = topLevelSession.getEntries.call(this);
+            return current === left ? [...olderPluginEntries(left), ...own] : own;
+          },
+          async flushSyncThenConfirm() {
+            confirms += 1;
+            if (confirms === 2) await held.promise;
+          },
+        },
+      };
+      try {
+        await withPacedReads(undefined, async () => {
+          const { default: envoyExtension }: EnvoyModule = await import(
+            "./envoy.ts?paced-switch"
+          );
+          const fixture = createPi();
+          await envoyExtension(fixture.pi);
+          await onPassClock(async (clock) => {
+            await clock.run("the start", fixture.handlers.get("session_start")?.({}, context));
+            await clock.steppingUntil("the first part's save", () => confirms === 2, 1_000, 5);
+            current = "ses_paced_next";
+            await clock.stepping(
+              "the switch",
+              fixture.handlers.get("session_switch")?.({ reason: "resume" }, context),
+              1_000,
+              5
+            );
+          });
+          const leftInitialized = fixture.lines
+            .map((line) => JSON.stringify(line))
+            .filter((line) => line.includes('"kind":"initialization"') && line.includes(left));
+          expect(leftInitialized).toEqual([]);
+          expect(told.filter((message) => message.includes("not registered"))).toEqual([]);
+        });
+      } finally {
+        held.resolve();
+      }
+    })
+  );
+
+  test(
+    "an Envoy tool called once the records' read has released the start waits for the read, and ends with its signal or after 30 s",
+    inRow(async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const session = "ses_paced_tool";
+      const context: SessionContext = {
+        ...sessionContext(session),
+        sessionManager: {
+          ...topLevelSession,
+          getSessionId: () => session,
+          getEntries() {
+            return [...olderPluginEntries(session), ...topLevelSession.getEntries.call(this)];
+          },
+        },
+      };
+      const held = Promise.withResolvers<void>();
+      try {
+        await withPacedReads(
+          () => held.promise,
+          async () => {
+            const { default: envoyExtension }: EnvoyModule = await import(
+              "./envoy.ts?paced-tool"
+            );
+            const fixture = createPi();
+            await envoyExtension(fixture.pi);
+            const follow = fixture.tools.find(({ name }) => name === "envoy_subscribe");
+            if (follow === undefined) throw new Error("envoy_subscribe was not registered");
+            await onPassClock(async (clock) => {
+              await clock.run("the start", fixture.handlers.get("session_start")?.({}, context));
+              const stop = new AbortController();
+              const stopped = follow.execute(
+                "",
+                { topics: ["team.paced-stop"] },
+                stop.signal,
+                undefined,
+                context
+              );
+              let isLateDone = false;
+              const late = follow
+                .execute("", { topics: ["team.paced-late"] }, undefined, undefined, context)
+                .finally(() => {
+                  isLateDone = true;
+                });
+              await clock.turns(8, "the tools' wait");
+              stop.abort(new Error("the call was stopped"));
+              expect(JSON.stringify(await clock.run("the stopped call", stopped))).toContain(
+                "the call was stopped"
+              );
+              await clock.advance(29_000);
+              expect(isLateDone).toBe(false);
+              await clock.advance(1_000);
+              expect(JSON.stringify(await clock.run("the late call", late))).toContain(
+                "still being read after 30 s"
+              );
+            });
+          }
+        );
+      } finally {
+        held.resolve();
+      }
+    })
+  );
+
+  test(
     "a start whose first NATS dial opens waits for its pass, though another dial of the session is dialed again meanwhile",
     inRow(async () => {
       process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
@@ -575,7 +772,7 @@ describe("envoy OMP extension", () => {
               "the follow",
               subscribe.execute("", { topics: ["team.relay-lost"] })
             );
-            expect(String(followed.details.registrationError)).toContain(reason);
+            expect(String(followed.details.registration_error)).toContain(reason);
             for (const part of Object.values(told())) {
               expect(part).toHaveLength(1);
               expect(part[0]).toContain(reason);
@@ -728,7 +925,9 @@ describe("envoy OMP extension", () => {
         stillOn(ownRow, `following ${topic}`);
         const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
         if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
-        return String((await subscribe.execute("", { topics: [topic] })).details.registrationError);
+        return String(
+          (await subscribe.execute("", { topics: [topic] })).details.registration_error
+        );
       },
       stop: async () => {
         stopSink();

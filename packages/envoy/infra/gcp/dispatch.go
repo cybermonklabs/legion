@@ -134,6 +134,7 @@ type DispatchArgs struct {
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
+	RoleDelivery   string             `pulumi:"roleDelivery,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
@@ -165,6 +166,7 @@ type DispatchArgs struct {
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
+	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
 
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
@@ -228,6 +230,8 @@ type DispatchArgs struct {
 	PreStopSeconds                *int               `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int               `pulumi:"terminationGracePeriodSeconds,optional"`
 	MigrateDeadlineSeconds        *int               `pulumi:"migrateDeadlineSeconds,optional"`
+
+	ListenerAlarms *ListenerAlarmsArgs `pulumi:"listenerAlarms,optional"`
 
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
@@ -457,6 +461,9 @@ func dispatchOutageIssueProjects(projects []string) ([]string, error) {
 }
 
 func dispatchSeededInput(args *DispatchArgs) (string, bool) {
+	if input, ok := args.ListenerAlarms.seededInput("listenerAlarms"); ok {
+		return input, true
+	}
 	for _, value := range []struct {
 		input string
 		value string
@@ -471,6 +478,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeWindowImage", args.MergeWindowImage},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
+		{"roleDelivery", args.RoleDelivery},
 		{"signInClientId", args.SignInClientId},
 		{"signInClientSecretName", args.SignInClientSecretName},
 		{"signInClientSecretKey", args.SignInClientSecretKey},
@@ -778,6 +786,7 @@ type dispatchSettings struct {
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	requireOutsideTaskArchitectSession          bool
+	forwardMergeManualResults                   bool
 	issueCreateOutageProjects                   []string
 	meaningGraphBuildMemory                     *string
 	meaningGraphBuildCPUs                       *int
@@ -795,6 +804,7 @@ type dispatchSettings struct {
 	broker                                      dispatchBroker
 	natsAudience                                string
 	ownReplyInbox                               bool
+	roleService                                 bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -1211,6 +1221,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
+		{"forwardMergeManualResults", args.ForwardMergeManualResults},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
 		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
@@ -1243,6 +1254,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
 		{"ownReplyInbox", args.OwnReplyInbox},
+		{"roleDelivery", args.RoleDelivery != ""},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
@@ -1284,6 +1296,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
+		{"listenerAlarms", args.ListenerAlarms != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
 		{"connectionBudget", args.ConnectionBudget != nil},
@@ -1933,6 +1946,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.ClusterOnly != nil && *args.ClusterOnly {
 		return newDispatchClusterOnlySettings(args)
 	}
+	if err := args.ListenerAlarms.check("listenerAlarms"); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2243,6 +2259,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
 	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
+	s.forwardMergeManualResults = args.ForwardMergeManualResults
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2273,6 +2290,13 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.broker = broker
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
+	switch args.RoleDelivery {
+	case "", "listener":
+	case "service":
+		s.roleService = true
+	default:
+		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
+	}
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)

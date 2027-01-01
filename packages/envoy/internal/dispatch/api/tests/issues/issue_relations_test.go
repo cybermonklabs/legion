@@ -17,8 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,15 +42,6 @@ func requireIssueSummaryWaits(t *testing.T, what string, issue displaymodel.Issu
 	if issue.Needs == nil || issue.BlockedBy == nil || !slices.Equal(issue.Needs, want) || !slices.Equal(issue.BlockedBy, want) {
 		t.Fatalf("%s needs = %v, blocked_by = %v, want both %v", what, issue.Needs, issue.BlockedBy, want)
 	}
-}
-
-func v1ListedIssues(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/issues?%s: status=%d body=%s", query, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[[]displaymodel.IssueSummary](t, response)
 }
 
 func requireDependencyIssueUnchanged(t *testing.T, handler http.Handler, what string, before model.Issue) {
@@ -157,7 +150,7 @@ func TestIssueDependencyReadsKeepNeedsAndDeployedArtifactFields(t *testing.T) {
 			}
 		}
 	}
-	v1Summary, found := listedRow(v1ListedIssues(t, handler, "project=READREL"), keys[0])
+	v1Summary, found := issuestest.ListedRow(issuestest.V1ListedIssues(t, handler, "project=READREL"), keys[0])
 	if !found {
 		t.Fatal("the v1 listing contains no waiting issue")
 	}
@@ -167,7 +160,7 @@ func TestIssueDependencyReadsKeepNeedsAndDeployedArtifactFields(t *testing.T) {
 		t.Fatalf("v2 list: %d %s", listedV2.Code, listedV2.Body.String())
 	}
 	v2Page := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, listedV2)
-	summary, found := listedRow(v2Page.Items, keys[0])
+	summary, found := issuestest.ListedRow(v2Page.Items, keys[0])
 	if !found {
 		t.Fatal("the v2 listing contains no waiting issue")
 	}
@@ -262,11 +255,11 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		}
 	}
 
-	cached := core.CreateIssueInputForTest{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
+	cached := issuekit.CreateIssueInputForTest{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
 	if err := cached.ValidateJSONBody(nil); err != nil {
 		t.Fatalf("ValidateJSONBody: %v", err)
 	}
-	resolved, err := core.ResolveIssueWaitsForTest(core.CreateIssueInputWaitsForTest(&cached))
+	resolved, err := issuekit.ResolveIssueWaitsForTest(issuekit.CreateIssueInputWaitsForTest(&cached))
 	if err != nil || !slices.Equal(core.IssueWaitsInputTargetsForTest(&resolved), []string{"SPELL-1", "SPELL-2"}) {
 		t.Fatalf("resolveIssueWaits = %+v, err %v", resolved, err)
 	}
@@ -567,7 +560,7 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	requireIssueWaits(t, "the replayed OLD-2 entry", answer.Changed[0].Issue, []string{"OLD-9"})
 	requireIssueWaits(t, "the replayed OLD-1 entry", answer.Changed[1].Issue, []string{"OLD-8", "OLD-9"})
 	for _, issue := range []map[string]json.RawMessage{answer.Issue, answer.Changed[0].Issue, answer.Changed[1].Issue} {
-		requireNoIssueEligibility(t, "the replayed v1 status change", issue)
+		issuestest.RequireNoIssueEligibility(t, "the replayed v1 status change", issue)
 	}
 }
 

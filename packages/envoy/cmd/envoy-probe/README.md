@@ -22,6 +22,7 @@ The probe starts with no command-line argument, and refuses any but its one comm
 | `ENVOY_PROBE_METRICS_ADDR` | Required. The address `/metrics` is served on, such as `:9090`; port 0 binds a port of the system's choosing, which the probe writes. |
 | `ENVOY_PROBE_TOKEN_FILE` | The file holding a bearer the listener admits (its `ENVOY_API_TOKEN`), presented by both sessions and read again for each request. Unset, each session presents a broker session credential instead. |
 | `ENVOY_PROBE_NATIVE_SESSION_ID` | The session the probe holds on the native path, a third id. Unset, the probe holds none, and serves, writes and logs nothing of it. It needs broker credentials, so it is refused beside `ENVOY_PROBE_TOKEN_FILE`. |
+| `NATIVE_NATS_URLS` | The NATS servers that the session of `ENVOY_PROBE_NATIVE_SESSION_ID` dials, in the form of `NATS_URLS`. Empty, that session dials `NATS_URLS`. The other two sessions, the receipts and `role-send` stay on `NATS_URLS`. Refused without `ENVOY_PROBE_NATIVE_SESSION_ID`, and where it is not empty and names no server. |
 | `ENVOY_MACHINE_ID`, `AGENTBOX_HOST`, `ENVOY_MACHINE_LABEL` | The machine and its label in that session's presence, as an agent's plugin reads them. The machine is `ENVOY_MACHINE_ID`, else `AGENTBOX_HOST`, else the host's name. The label is left out by default. |
 | `ENVOY_PROBE_CONTROL_ADDR` | The observation build's control server, a loopback address; every other build refuses it at the start. |
 
@@ -56,6 +57,8 @@ The probe dials the hub with `bus.Dial` (`internal/bus`), so the hub's rules are
 
 - A NATS URL the bus would read other than as written is refused before any dial; the connection reconnects for ever once it has connected.
 
+The rules on other machines, the proxy and the form of a URL hold for `NATIVE_NATS_URLS` too, and the probe checks them before it dials any server.
+
 A hub it cannot connect to within the bus's ten first tries ends the probe, exit 1.
 
 ### The credential of the session on the native path
@@ -65,7 +68,8 @@ The broker's answer names the session's path, and what the session may do.
 The probe makes the first of these trades once it has connected its first session and subscribed for it, and no refusal of it ends the probe.
 
 The probe dials the hub for this session only while the broker names the path `native`, since the hub stores the path of a session at its first login for good.
-It then connects as the session, on a connection of its own to one server of `NATS_URLS` at a time, through the same proxy and with the same rule on other machines as above.
+It then connects as the session, on a connection of its own to one server at a time of `NATIVE_NATS_URLS`, or of `NATS_URLS` where that is empty, through the same proxy and with the same rule on other machines as above.
+Where one server of that list is written with `tls` or `wss`, it asks each of them for TLS, as `bus.Dial` does.
 A new token brings the session's new rights, and other rights bring a new connection.
 A connection that runs goes on when a token request fails, and the probe writes no line of that.
 The same is true when the broker names the path `native` with the problem `another_list`: the token brings another list of projects than the login that runs, and the hub admits it once the last login with the older list is over (`infra/docs/nats-hub.md`, "One list of projects").
@@ -76,7 +80,7 @@ Before a deployment sets `ENVOY_PROBE_NATIVE_SESSION_ID`:
 
 - the broker admits that id for the machine identity of the probe, as it admits the other two;
 
-- the read service answers heartbeats at the hub.
+- the read service answers heartbeats at the servers that this session dials.
 
 A stack that offers the path `native` to every session may start this one there, and then no further step is needed.
 A stack that offers it to named sessions alone may not.
@@ -120,6 +124,8 @@ A probe with a session on the native path serves three more, with no `path`:
 | `envoy_probe_native_heartbeat_missing_since_timestamp_seconds` | gauge | Since when the session has no standing heartbeat, on the probe's clock, in whole Unix seconds: the send time of its first heartbeat with no answer that it stands, or the moment from which it could send none, whichever came first. 0 while the last heartbeat stands. No sample until the broker's first answer or failure, and none while the session is not offered the path: from an answer that names another path, or neither a path nor a problem, until one that names `native`. |
 | `envoy_probe_native_heartbeats_total` | counter | Each heartbeat, by `result`: `stands`, `refused`, `unanswered`, or `other` for an answer that cannot be read and for a heartbeat whose connection ended, or that the session gave up, while it waited. |
 | `envoy_probe_native_changes_total` | counter | Each change of what the probe says of the session, by `state`: `stands`, `lost`, `refused`, `not_offered`, or `other`, which the probe never writes. |
+
+A fleet reading adds each of the two counters.
 
 `testdata/served-series.txt` lists each series' `# TYPE` line, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less these three.
 

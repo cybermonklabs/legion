@@ -148,7 +148,7 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	token := func(login string) string {
 		apitest.SeedExec(t, rig.Database, login+"'s project access", `insert into project_access (project_key, principal_kind, principal, added_by)
 			values ($1, 'person', $2, '{"kind":"user","id":"alice"}') on conflict do nothing`, apitest.BrokerTestProject, login)
-		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 			"name": "agent", "projects": []string{apitest.BrokerTestProject},
 		}, login)
 		if minted.Code != http.StatusCreated {
