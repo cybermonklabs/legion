@@ -178,7 +178,7 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		if position == nil {
 			return Plan{}, ErrDocumentOrderOwed
 		}
-		document.Position = *position
+		document.Position, document.TextVersion = *position, document.Version
 		n.Document, n.Kind, n.Role, n.MadeAt = document, "block", "query", madeAt
 		n.Parent = &displaymodel.IssueTreeParent{ID: n.Issue, Kind: "issue", Supertag: "issue", FirstLine: issues[n.Issue].title}
 		n.Author = []model.Actor{}

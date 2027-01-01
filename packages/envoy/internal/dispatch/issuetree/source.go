@@ -392,7 +392,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
-	d.block_id,d.artifact_id::text,da.slug,d.position,indexed.version,a.id::text,c.author
+	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
@@ -402,10 +402,11 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
 	left join document_block_versions indexed on indexed.artifact_id=d.artifact_id
+	left join lateral (select ` + refs.BlockTextVersion("d", "indexed") + ` as version) stands on true
 	left join artifacts da on da.id=d.artifact_id
 	left join lateral (
 		select t.text from document_block_history t
-		where t.artifact_id=d.artifact_id and t.block_id=d.block_id and t.version<=indexed.version
+		where t.artifact_id=d.artifact_id and t.block_id=d.block_id and t.version<=stands.version
 		order by t.version desc limit 1
 	) bt on true
 	order by p.position,k.order_key collate "C"`
@@ -465,10 +466,10 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		var actor, attrs, commentAuthor []byte
 		var block, document, slug *string
 		var artifactID *string
-		var position, indexedVersion *int
+		var position, textVersion *int
 		var made *time.Time
 		n := &child.Node
-		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &indexedVersion, &artifactID, &commentAuthor); err != nil {
+		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &textVersion, &artifactID, &commentAuthor); err != nil {
 			return nil, fmt.Errorf("read tree node: %w", err)
 		}
 		if n.Kind == "artifact" && artifactID != nil {
@@ -513,11 +514,11 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 			n.Attributes[key] = text
 		}
 		if block != nil && document != nil && slug != nil {
-			if position == nil || indexedVersion == nil {
+			if position == nil || textVersion == nil {
 				return nil, ErrDocumentOrderOwed
 			}
 			n.BlockID = *block
-			n.Document = &displaymodel.IssueTreeDocument{ArtifactID: *document, Slug: *slug, Position: *position}
+			n.Document = &displaymodel.IssueTreeDocument{ArtifactID: *document, Slug: *slug, Position: *position, TextVersion: *textVersion}
 		}
 		result[i-1].Rows = append(result[i-1].Rows, child)
 	}

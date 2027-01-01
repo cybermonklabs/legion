@@ -274,4 +274,6 @@ type IssueTreeDocument struct {
 	Slug       string `json:"slug"`
 	Position   int    `json:"position"`
 	Version    int    `json:"version,omitempty"`
+	// TextVersion is the version of the document that the node's text is of.
+	TextVersion int `json:"-"`
 }

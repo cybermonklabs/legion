@@ -24,6 +24,18 @@ func BlockIndexBehind(artifact string) string {
 		and not ` + DocumentRetired(artifact) + `)`
 }
 
+// BlockTextVersion is the version whose text block, a row of document_blocks, has in the block index. index is the
+// document's row of document_block_versions. It names no version while a pass is owed: the block then has the text
+// of the last version that was indexed whole, or of a later one where a batch of the pass wrote the block. The
+// answer is null where the document has no row.
+func BlockTextVersion(block, index string) string {
+	return `(case when ` + index + `.version is not null then ` + index + `.version
+		when ` + index + `.artifact_id is not null then greatest(` + block + `.changed_version, (
+			select max(whole_version.version) from document_indexed_versions whole_version
+			where whole_version.artifact_id = ` + block + `.artifact_id))
+		end)`
+}
+
 // MayHoldBlocks is true of a document that has a block of one of types, a text[], in its newest text
 // or among the rows that the block index still holds of an earlier one.
 func MayHoldBlocks(artifact, types string) string {
