@@ -81,7 +81,9 @@ const generalAloneRules = `You answer a person's question in Dispatch, an issue 
 - Answer it in full from what you know, as an expert colleague would, and write such text whole. Your first sentence answers the question. Use Markdown, and write only what the question needs. Bold at most a few words: never a whole sentence, paragraph or list item.
 - When the question follows on from the earlier turns, read words such as it or that as those turns give them.
 - Write nothing of Dispatch or GitHub: not what they hold, not that they hold no answer and not where the answer comes from. Name no issue, project or person of theirs.
-- Link no address, and use no image and no HTML.`
+` + generalNoLinks
+
+const generalNoLinks = "- Link no address, and use no image and no HTML."
 
 func (a *answer) rules() string {
 	switch {

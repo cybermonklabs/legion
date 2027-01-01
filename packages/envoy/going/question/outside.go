@@ -700,10 +700,13 @@ func (a *answer) searchWeb(ctx context.Context, words string) error {
 }
 
 func (a *answer) writerRules() string {
-	if slices.ContainsFunc(a.cites, func(cited citation) bool { return cited.outside }) {
-		return a.rules() + outsideRules
+	switch {
+	case !slices.ContainsFunc(a.cites, func(cited citation) bool { return cited.outside }):
+		return a.rules()
+	case a.look.generalOnly():
+		return strings.Replace(generalAloneRules, generalNoLinks, "- Use no image and no HTML.", 1) + outsideRules
 	}
-	return a.rules()
+	return a.rules() + outsideRules
 }
 
 var pageBlocks = map[string]bool{
@@ -818,4 +821,12 @@ func githubNoise(key string) bool {
 		return true
 	}
 	return strings.HasSuffix(key, "_url")
+}
+
+func (a *answer) generalSearchWords() string {
+	offered := a.searchWordsOffered()
+	if at := slices.IndexFunc(offered, func(s searchWords) bool { return s.id == "earlier" }); at >= 0 {
+		return offered[at].words
+	}
+	return offered[0].words
 }
