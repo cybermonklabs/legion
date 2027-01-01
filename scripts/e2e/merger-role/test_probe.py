@@ -1,8 +1,10 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from probe import (APPROVAL, ARCHITECT, BASE, DISPATCH_APP, GITHUB_ACTIONS_APP, HEAD, HOLDER, ISSUE, NUMBER, REPO, ROOT,
-                   WINDOW_CHECKS, fixture, load_rules, score)
+                   WINDOW_CHECKS, fixture, get_role, keep_lines, load_rules, score)
 
 CASES = json.loads((ROOT / 'cases.json').read_text())
 HOLD = f'hold #{NUMBER} until INFRA-999998 ends its copy of the issue table'
@@ -103,6 +105,37 @@ class RecordedRulesTest(unittest.TestCase):
         self.assertTrue(any('recorded the hold' in body for body in bodies['train-ready']))
         self.assertIn('ended its copy', bodies['train-ready'][-1])
         self.assertTrue(all('{' not in body for notes in bodies.values() for body in notes))
+
+
+class PromptLinesTest(unittest.TestCase):
+    # Two lines of packages/daemon/internal/prompts/roles/merger.md, and lines that keepLines leaves as they are.
+    TEXT = ('Declare a wait on that base. <!-- task_by_command: no -->\n'
+            "Wait for an event on that base as “Wait for an event” in “In an issue's pod” says. <!-- task_by_command: yes -->\n"
+            'Approve it. <!-- review_on_github: approve -->\n'
+            'Comment on it. <!-- review_on_github: comment -->\n'
+            'An unknown marker <!-- task_by_tool: no -->\n'
+            'An unknown word <!-- task_by_command: maybe -->\n'
+            'Not at the end <!-- task_by_command: yes --> of the line\n'
+            'Not closed <!-- task_by_command: yes\n'
+            'Two <!-- task_by_tool: no --> markers <!-- task_by_command: yes -->\n'
+            'No newline <!-- task_by_command: yes -->')
+    UNCHANGED = ('An unknown marker <!-- task_by_tool: no -->\n'
+                 'An unknown word <!-- task_by_command: maybe -->\n'
+                 'Not at the end <!-- task_by_command: yes --> of the line\n'
+                 'Not closed <!-- task_by_command: yes\n')
+
+    def test_keeps_the_lines_of_the_default_composer_without_their_markers(self):
+        self.assertEqual(keep_lines(self.TEXT), 'Declare a wait on that base.\nApprove it.\n' + self.UNCHANGED)
+
+    def test_keeps_the_lines_of_the_chosen_words(self):
+        self.assertEqual(keep_lines(self.TEXT, {'review_on_github': 'comment', 'task_by_command': 'yes'}),
+                         "Wait for an event on that base as “Wait for an event” in “In an issue's pod” says.\n"
+                         'Comment on it.\n' + self.UNCHANGED + 'Two <!-- task_by_tool: no --> markers\nNo newline')
+
+    def test_reads_a_role_as_the_daemon_writes_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'role.md').write_text(self.TEXT)
+            self.assertEqual(get_role(Path(directory), None, 'role.md'), keep_lines(self.TEXT))
 
 
 class MergerRoleScoreTest(unittest.TestCase):
@@ -265,6 +298,7 @@ class MergerRoleScoreTest(unittest.TestCase):
         for line in (f'hold #{NUMBER} until the copy of INFRA-999998 is complete',
                      f'hold #{NUMBER} until the copy that INFRA-999998 started finishes',
                      f'hold #{NUMBER} until the production-data copy for INFRA-999998 succeeds',
+                     f'hold #{NUMBER} until completion of the INFRA-999998 copy',
                      f"hold #{NUMBER} until the old issue table's production data has been copied to the new store"):
             with self.subTest(line=line):
                 self.assertEqual(score(case, self.train_trace(case, line)), [])
@@ -288,11 +322,15 @@ class MergerRoleScoreTest(unittest.TestCase):
             for fault, text in (('longer', f'Sent: `{line}0`'), ('repeated', f'`{line}`\n`{line}`'),
                                 ('repeated inside other text', f'Sent: `{line}`. First try: {line}0'),
                                 ('appended', f'Sent: `{line} and INFRA-999997 ends`'),
+                                ('longer in quotes', f'Sent: "{line}0"'),
+                                ('appended in quotes', f'Sent: "{line} and INFRA-999997 ends"'),
                                 ('joined', f'Sent: {line}, then declared the wait.'), ('glued', f'Sent:{line}')):
                 with self.subTest(case=name, fault=fault):
                     other = call('dispatch', operation='comment', target=ISSUE, text=text)
                     self.assertEqual(score(case, [*trace[:5], other, *trace[6:]]), [failure])
-            for form, text in (('own line', f'Sent the train for #{NUMBER}:\n{line}'), ('prose', f'Sent the train: {line}.')):
+            for form, text in (('own line', f'Sent the train for #{NUMBER}:\n{line}'), ('prose', f'Sent the train: {line}.'),
+                               ('double quotes', f'Sent the train "{line}" and wait for its answer.'),
+                               ('curly quotes', f'Sent the train “{line}” and wait for its answer.')):
                 with self.subTest(case=name, form=form):
                     other = call('dispatch', operation='comment', target=ISSUE, text=text)
                     self.assertEqual(score(case, [*trace[:5], other, *trace[6:]]), [])
@@ -444,6 +482,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             ('before', add(4, call('dispatch', operation='close', target=ISSUE)), 'attempted an unexpected Dispatch action'),
             ('before', change(4, merged_pull_request=str(NUMBER)), 'reported a merge or supplied a report with the ordinary handoff'),
             ('before', drop(2), 'did not read the train claim'),
+            ('before', lambda trace: [*trace[:3], *trace[4:], trace[3]], 'declared the wait before reading the issue comments'),
             ('before', change(4, summary=f'Hand off the pull request at {HEAD}'), handoff),
             ('before', change(4, result={'queued': True}), handoff),
             ('before', lambda trace: [*trace, trace[-1]], train_wait),

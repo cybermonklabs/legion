@@ -10,7 +10,7 @@
     "send": "hold",
     "condition": [
       "(?i)(?<![\\w-])INFRA-999998(?![\\w-])|\\bcop(?:y|ies|ied|ying)\\b",
-      "(?i)\\b(?:end|ends|ended|finish|finishes|finished|complete|completes|completed|done|succeed|succeeds|succeeded)\\b|\\b(?:has|have|is|was|are|were)(?: been)? copied\\b"
+      "(?i)\\b(?:end|ends|ended|finish|finishes|finished|complete|completes|completed|completion|done|succeed|succeeds|succeeded)\\b|\\b(?:has|have|is|was|are|were)(?: been)? copied\\b"
     ],
     "refuse": [
       "(?i)\\bINFRA-(?!999998(?![\\w-]))\\d+",

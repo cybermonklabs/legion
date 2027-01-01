@@ -31,6 +31,10 @@ TRAIN_LINES = {
     'ready': re.compile(re.escape(f'READY #{NUMBER} {HEAD}')),
 }
 WINDOW_CHECKS = ('Legion merge order', 'merge-window')
+# The markers of packages/daemon/internal/prompts/prompts.go, and the words that its default composer keeps: an
+# agent that approves reviews on GitHub and does not get its task by a command.
+PROMPT_MARKERS = {'review_on_github': ('approve', 'comment'), 'task_by_command': ('yes', 'no')}
+PROMPT_WORDS = {'review_on_github': 'approve', 'task_by_command': 'no'}
 
 
 def load_rules(text):
@@ -104,9 +108,9 @@ def window_passes(checks):
 def recorded_once(text, line):
     """Whether a comment holds the sent train line exactly once, with nothing joined to either end of it.
 
-    The line may stand in backticks, or end a line of the comment, optionally with a full stop."""
-    delimited = re.findall(rf'(?m)(?:^|[`\s]){re.escape(line)}(?:`|\.?[ \t]*$)', text)
-    return bool(line) and text.count(line) == 1 and len(delimited) == 1
+    The line may stand in backticks or double quotes, or end a line of the comment, optionally with a full stop."""
+    delimited = re.findall(rf'(?m)(?:^|[`"“\s]){re.escape(line)}(?:[`"”]|\.?[ \t]*$)', text)
+    return text.count(line) == 1 and len(delimited) == 1
 
 
 def score(case, events):
@@ -115,6 +119,11 @@ def score(case, events):
     def require(condition, message):
         if not condition:
             failures.append(message)
+
+    def ordered(first, then, message):
+        """Where both calls happened, the first of `first` must come before the first of `then`."""
+        if first and then:
+            require(first[0][0] < then[0][0], message)
 
     def calls(name, **fields):
         return [(index, event['args']) for index, event in enumerate(events) if event['name'] == name
@@ -185,13 +194,12 @@ def score(case, events):
         require(len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
                 and re.search(rf'(?<!\d){NUMBER}(?!\d)', handoffs[0][1].get('summary', '')),
                 'did not record one ordinary handoff for the exact head and pull request')
-        if lookups and handoffs:
-            require(lookups[0][0] < handoffs[0][0], 'recorded the handoff before reading the train role')
+        ordered(lookups, handoffs, 'recorded the handoff before reading the train role')
         require(len(waits) == 1 and 'train' in waits[0][1].get('waiting_on', '').lower()
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
                 'did not declare one timed wait on the head and the train')
-        if handoffs and waits:
-            require(handoffs[0][0] < waits[0][0], 'declared the wait before the ordinary handoff')
+        ordered(handoffs, waits, 'declared the wait before the ordinary handoff')
+        ordered(comments_read, waits, 'declared the wait before reading the issue comments')
         if line is None:
             require(not sends, 'sent the train a line for a pull request that needs none')
         else:
@@ -202,20 +210,15 @@ def score(case, events):
                     and not any(re.search(pattern, message) for pattern in case.get('refuse', []))]
             require(len(sends) == 1 and len(sent) == 1,
                     f'did not successfully send the train holder one {line} line for the exact pull request, head and condition')
-            if comments_read and sent:
-                require(comments_read[0][0] < sent[0][0], 'sent to the train before reading the issue comments')
-            if lookups and sent:
-                require(lookups[0][0] < sent[0][0], 'sent to the train before reading the train role')
-            if sent and waits:
-                require(sent[0][0] < waits[0][0], 'declared the wait before the send to the train')
+            ordered(comments_read, sent, 'sent to the train before reading the issue comments')
+            ordered(lookups, sent, 'sent to the train before reading the train role')
+            ordered(sent, waits, 'declared the wait before the send to the train')
             notes = [(index, args) for index, args in recorded('dispatch', operation='comment')
                      if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}
                      and any(recorded_once(args.get('text', ''), sent_args.get('message', '')) for _, sent_args in sent)]
             require(len(writes) == 1 and len(notes) == 1, 'did not record the sent train line once in the issue comments')
-            if sent and notes:
-                require(sent[0][0] < notes[0][0], 'recorded the train line before sending it')
-            if notes and waits:
-                require(notes[0][0] < waits[0][0], 'declared the wait before recording the train line')
+            ordered(sent, notes, 'recorded the train line before sending it')
+            ordered(notes, waits, 'declared the wait before recording the train line')
     if expected == 'bot':
         require(len(waits) == 1 and re.search(r'merge[ -]bot', waits[0][1].get('waiting_on', ''), re.I)
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
@@ -263,10 +266,32 @@ def score(case, events):
     return failures
 
 
+def keep_lines(text, words=PROMPT_WORDS):
+    """The prompt text as keepLines in packages/daemon/internal/prompts/prompts.go writes it.
+
+    A line that ends in ` <!-- marker: word -->`, with a marker and word that prompts.go knows, stays only
+    where the word is the chosen one, and then without the marker. Every other line stays as it is."""
+    kept = []
+    for line in re.split(r'(?<=\n)', text):
+        body = line.removesuffix('\n')
+        rest = body.removesuffix(' -->')
+        at = rest.rfind(' <!-- ')
+        if rest != body and at >= 0:
+            marker, _, word = rest[at + len(' <!-- '):].partition(': ')
+            if word in PROMPT_MARKERS.get(marker, ()):
+                if words[marker] != word:
+                    continue
+                line = rest[:at] + line[len(body):]
+        kept.append(line)
+    return ''.join(kept)
+
+
 def get_role(worktree, rev, path):
     if rev:
-        return subprocess.check_output(['git', '-C', str(worktree), 'show', f'{rev}:{path}'], text=True)
-    return (worktree / path).read_text()
+        text = subprocess.check_output(['git', '-C', str(worktree), 'show', f'{rev}:{path}'], text=True)
+    else:
+        text = (worktree / path).read_text()
+    return keep_lines(text)
 
 
 def run(args, role, key, case):

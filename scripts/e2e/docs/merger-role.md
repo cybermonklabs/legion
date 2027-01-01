@@ -1,6 +1,7 @@
 # Merger role routing
 
 The role probe starts a fresh Oh My Pi turn with Legion’s built-in merger prompt and the repository’s merger instructions.
+Like the daemon's default prompt, it keeps the lines marked `task_by_command: no` and `review_on_github: approve`, without their markers, and drops the other marked lines.
 Fixture tools supply GitHub checks and rules, Dispatch issue comments, and Envoy’s train role.
 The probe scores the recorded calls.
 It checks whether the merger leaves the pull request with the train, leaves it with Dispatch's merge bot, returns a failed required check, holds a fork, or tells the architect that no route takes it.
@@ -25,7 +26,7 @@ On the train's rules, the merger sends the train a line only where the issue's c
 - `train-ready`: the condition is met.
   It sends `READY #<number> <full head>`.
 
-After each line and before its wait, the merger puts the exact line once in the issue's comments: in backticks, or at the end of a line.
+After each line and before its wait, the merger puts the exact line once in the issue's comments: in backticks or double quotes, or at the end of a line.
 The pull request in `train-hold` is already approved, so the case tests the late hold.
 The fixture sends no answer from the train.
 The train cases do not cover a hold before approval, a join by hand, a failed send or a failed required check.
