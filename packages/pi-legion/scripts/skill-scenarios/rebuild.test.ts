@@ -2766,7 +2766,7 @@ test.each(["absent", "marked"] as const)(
   "a catch-up case with an %s act document records its metadata failure before any version read",
   async (state) => {
     const owner = "/api/v1/issues/DEMO-22";
-    const inventory = `${owner}/artifacts?include_deleted=true`;
+    const inventory = `${owner}/artifacts?include_deleted=true&versions=latest`;
     const exactId = `/api/v1/artifacts/${PLAN_22}`;
     const headers = new Headers({ "Content-Type": "application/json" });
     const { result, staged, record, presentReads } = await stageCatchUp(catchUpKase(), {
