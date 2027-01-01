@@ -270,7 +270,7 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 						{"message", func(words string) *httptest.ResponseRecorder {
 							return send(http.MethodPost, messages, map[string]any{"body": words, "target": "session:" + session, "delivery": "steer"})
 						}},
-						{"direct-message", func(words string) *httptest.ResponseRecorder {
+						{"private-word", func(words string) *httptest.ResponseRecorder {
 							return send(http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{"body": words, "delivery": "steer"})
 						}},
 						{"edit", func(words string) *httptest.ResponseRecorder {
@@ -289,12 +289,14 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 					} {
 						words := write.what + "-for-" + session
 						response := write.send("Please look: " + words + ".")
-						if response.Code < 300 {
-							addressed[words] = session
-							if told := `"write_recipients":{"known":false,"items":[],`; !strings.Contains(response.Body.String(), told) {
-								t.Errorf("%s: %s, want %s whether or not the words arrive", words, response.Body.String(), told)
+						if write.what == "private-word" {
+							if response.Code != http.StatusForbidden {
+								t.Errorf("%s: %d %s, want the 403 of a limited member's direct message", words, response.Code, response.Body.String())
 							}
-						} else if session == inside && write.what != "direct-message" {
+							continue
+						}
+						addressed[words] = session
+						if response.Code >= http.StatusMultipleChoices {
 							t.Errorf("%s: %d %s, want it taken", words, response.Code, response.Body.String())
 						}
 					}
@@ -315,13 +317,16 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 					left = append(left, sent)
 				}
 				published.Mu.Unlock()
+				for _, queued := range publishedBy(t, rig.Deps) {
+					left = append(left, apitest.MentionListenerSend{Session: strings.TrimPrefix(queued.Topic, contracts.LegacyAgentSubject("")), Payload: queued.Payload})
+				}
 				for words, session := range addressed {
 					reached := false
 					for _, sent := range left {
 						if !strings.Contains(sent.Body+sent.Payload, words) {
 							continue
 						}
-						if !strings.Contains(sent.Payload, `"login:`+project+`"`) {
+						if !strings.Contains(sent.Payload, `"protected_projects":["login:`+project+`"]`) {
 							t.Errorf("the words of the %s left for %s %s without the project that a login of their reader has to name: %s", words, sent.Session, sent.Role, sent.Payload)
 						}
 						if sent.Session == outside && sent.Role == "" {
