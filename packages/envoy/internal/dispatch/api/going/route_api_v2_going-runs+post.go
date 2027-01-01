@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:      core.SightOwnForAPI,
 		OwnerRules: []store.OwnerRule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant},
 		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation. " +
-			"Once a project is private, a context that names a project or an issue which doesn't exist, or which the caller doesn't see, gets 404 PROJECT_NOT_FOUND or 404 ISSUE_NOT_FOUND and records nothing.",
+			"Once a project is private, a context that names a project or an issue which doesn't exist, or which the caller doesn't see, gets 404 PROJECT_NOT_FOUND or 404 ISSUE_NOT_FOUND and records nothing. " +
+			"A limited member is held to this while every project is public too.",
 		Handler: (&Server{Server: s}).createGoingRun, Resource: "going-runs", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingRunInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: goingrun.Run{}},

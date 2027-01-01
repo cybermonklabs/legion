@@ -57,6 +57,8 @@ _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
+    "native-stops",
     "repeats",
     "saves",
     "shell",
@@ -68,6 +70,7 @@ _HOST_RECORDS = [
 _OMP = glob(["extensions/*-omp.test.ts"])
 
 _OMP_NATS = [
+    "extensions/admission-omp.test.ts",
     "extensions/ask-form-packed-omp.test.ts",
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
@@ -92,6 +95,9 @@ _OMP_PARTS = {
         "subagent": "a task subagent",
         "interrupts": "an RPC abort",
         "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
+    },
+    "extensions/live-stop-omp.test.ts": {
+        "host": "a real host Stop",
     },
     "extensions/session-surface-context-omp.test.ts": {
         "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",

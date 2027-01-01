@@ -9,7 +9,7 @@ body: |-
   stay within the CPU budget, and at most twice the CPUs are in flight; a graph that needs more
   than the memory budget builds last and alone at the budget, logged at WARN. The defaults build
   one graph at a time at up to 1 GB. The builds and their lock watches leave two connections of the
-  shared pool to all other callers, one of them for the lock of the decisions step, so the least
+  shared pool to all other callers, so the least
   `DISPATCH_POOL_SIZE_SHARED` is now 3 for the shared pool, plus the 6 of the background index
   builds in a process whose roles include `worker`: 9 there, not 8, and 3, not 2, without it.
   `envoy-infra`'s `gcp:Dispatch` refuses a `poolSizes.shared` below that. In a deployment that

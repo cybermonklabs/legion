@@ -4,7 +4,8 @@ package legion_test
 
 import (
 	"net/http"
-	"net/url"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,173 +17,288 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-const (
-	ownCheckBeforeMerge = ":::check{#k1 when=\"before_merge\"}\nThe command exits successfully.\n:::\n"
-	ownCheckAfterMerge  = ":::check{#k1 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
-)
+const ownCheckAfterMerge = ":::check{#k1 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
 
-// TestAGeneratedProductionTaskIsReadyOnlyForConfiguredPostMergeWork holds the generated
-// production task of a protected delivery to its issue's own Verification: the task is offered
-// and taken only while the checks verified close requires list an after_merge or default_branch
-// check that names no ci_check. A standing pass of that check does not change the answer, and a
-// check only in a draft that waits for approval is no such check: the task is not ready and holds
-// no close. The store's own readiness of the task is the control: it is ready in every case, so a
-// refused take is the Verification's answer and not a stale revision.
-func TestAGeneratedProductionTaskIsReadyOnlyForConfiguredPostMergeWork(t *testing.T) {
+func TestProtectedDeliveryDoesNotOfferAnAutomaticTester(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, verification, pass string
-		draft, ready             bool
-	}{
-		{name: "an issue with no Verification"},
-		{name: "a Verification with only a check before the merge", verification: ownCheckBeforeMerge},
-		{name: "a Verification with only a check proved by CI", verification: apitest.CiCheckBlock("c1", `when="before_merge" `+apitest.CiCheckKept)},
-		{name: "an after_merge check only in a draft that waits for approval", verification: ownCheckAfterMerge, draft: true},
-		{name: "a default_branch check", verification: apitest.CloseDocumentCheck, ready: true},
-		{name: "a default_branch check with a standing pass", verification: apitest.CloseDocumentCheck, pass: "d1", ready: true},
-		{name: "an after_merge check", verification: ownCheckAfterMerge, ready: true},
-		{name: "an after_merge check with a standing pass", verification: ownCheckAfterMerge, pass: "k1", ready: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	f := deliverProductionInput(t, apitest.CloseDocumentCheck)
+	merge := strings.Repeat("a", 40)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+
+	workflow := f.Workflow(t)
+	input := apitest.TaskSlotIn(t, workflow, "input")
+	if attempt := apitest.TaskAttemptIn(t, workflow, input.Attempt); !attempt.Delivered {
+		t.Fatalf("input has no protected delivery: %+v", attempt)
+	}
+	key := "generated/production/1/" + input.Key
+	for _, slot := range workflow.Tasks {
+		if slot.Key == key {
+			t.Fatalf("the delivered workflow exposed an automatic tester: %+v", slot)
+		}
+	}
+}
+
+func TestPlanWritesIgnoreTheRetiredProductionCheckRole(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			merge := strings.Repeat("a", 40)
-			verification := tc.verification
-			if tc.draft {
-				verification = ""
+			rig := testserver.NewTaskWorkflowRig(t)
+			plan := uuid.NewString()
+			route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+				Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + "/plans/" + plan,
+			}})
+			body := map[string]any{
+				"source": "default", "generation": 1, "production_check_role": "tester",
+				"tasks": []map[string]any{{"id": "work", "role": "implementer"}},
 			}
-			f := deliverProductionInput(t, verification)
-			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
-			if tc.draft {
-				// The project requires approval of the Verification: version 1, with no check after the
-				// merge, is approved, and version 2, which adds the after_merge check, is a draft.
-				apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
-				close.ApproveVerification(t, "The delivery needs no check after the merge.\n")
-				apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", tc.verification)
-			}
-			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
-			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-			if tc.pass != "" {
-				passAfterMerge(t, f, tc.pass, merge)
-			}
-			stored := productionTaskOf(t, f)
-			offered := offeredProductionTasks(t, f)
-			take := f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(stored.Key)+"/take", f.Daemon,
-				apitest.TakeTaskBody(f.Team, uuid.NewString(), stored.ReadinessRevision))
-			if tc.ready {
-				if len(offered) != 1 || !offered[0].Ready {
-					t.Fatalf("configured post-merge work offered production tasks %+v, want one ready task", offered)
+			key := uuid.NewString()
+			for _, action := range []string{"write the older client's plan", "replay the older client's write"} {
+				response := apitest.WantStatus(t, action, rig.Send(t, route, testserver.TourRequest{As: rig.Daemon, Body: body}, key), http.StatusOK)
+				selected := apitest.DecodeBody[model.PlanRecord](t, response)
+				if strings.Contains(response.Body.String(), "production_check_role") ||
+					selected.ID != plan || len(selected.Tasks) != 1 || selected.Tasks[0].ID != "work" {
+					t.Fatalf("%s did not return the selected plan without its retired member: %s", action, response.Body)
 				}
-				apitest.WantStatus(t, "take the production task that has a check to run", take, http.StatusOK)
-				return
 			}
-			if len(offered) != 0 {
-				t.Fatalf("a production task with no check to run was offered: %+v", offered)
-			}
-			apitest.WantStatus(t, "refuse the production task that has no check to run", take, http.StatusConflict)
-			if !strings.Contains(take.Body.String(), "no check to run") {
-				t.Fatalf("the refused take does not give its reason: %s", take.Body)
-			}
-			if after := productionTaskOf(t, f); after.Attempt != "" {
-				t.Fatalf("the refused take left an attempt: %+v", after)
-			}
-			if tc.draft {
-				testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+			var role *string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select attributes->>'production_check_role'
+				from workflow_nodes where kind = $1 and id = $2`, workflowstore.KindPlan, plan).Scan(&role); err != nil || role != nil {
+				t.Fatalf("the selected plan stored its retired member: %v, %v", role, err)
 			}
 		})
 	}
 }
 
-// TestATakenProductionTaskWhoseCheckWasRemovedHoldsNoClose takes the generated production task
-// while the Verification lists an after-merge check, then removes that check in each way the checks
-// verified close counts can change: a new live text, a newly approved version, and the project's
-// criteria gate turned on with no approved version. A take reads the Verification once and holds no
-// lock against these writes, so each of them can land just after a take read the check. The granted
-// task then holds no close, because the close reads the same checks again. A project write leaves the
-// issue's revision as it was, so in the gate case the close is the daemon's repeat of its refused
-// request.
-func TestATakenProductionTaskWhoseCheckWasRemovedHoldsNoClose(t *testing.T) {
+func TestVerifiedTaskCloseRequiresTheArchitectsPassOnABuildContainingTheMerge(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name                string
-		approved, gateLater bool
-	}{
-		{name: "a new live text removes the check"},
-		{name: "a newly approved version removes the check", approved: true},
-		{name: "the criteria gate turns on with no approved version", gateLater: true},
+	for _, tc := range []struct{ phase, check, verification string }{
+		{"after_merge", "k1", ownCheckAfterMerge},
+		{"default_branch", "d1", apitest.CloseDocumentCheck},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.phase, func(t *testing.T) {
 			t.Parallel()
-			merge := strings.Repeat("a", 40)
 			f := deliverProductionInput(t, "")
 			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
-			var verification string
-			if tc.approved {
-				apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
-				verification = close.Verification(t, apitest.CloseDocumentCheck)
-				apitest.ApproveVersion(t, f.Handler, verification, "alice", 1)
-			} else {
-				listAfterMergeCheck(t, f)
-			}
-			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+			apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
+			close.ApproveVerification(t, tc.verification)
+			merge := strings.Repeat("a", 40)
+			head := apitest.TaskWorkflowHead
+			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, f.Issue.Key, "main", merge)
 			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-			passAfterMerge(t, f, "d1", merge)
-			offered := offeredProductionTasks(t, f)
-			if len(offered) != 1 || !offered[0].Ready {
-				t.Fatalf("configured post-merge work offered production tasks %+v, want one ready task", offered)
-			}
-			key := offered[0].Key
-			testserver.TakeGeneratedRolesTask(t, f, offered[0])
-			request, revision := uuid.NewString(), close.Revision(t)
-			testserver.WantCloseRefused(t, close.Close(t, close.Daemon, request, revision), apicode.CloseCheckPending, key)
-			switch {
-			case tc.approved:
-				close.Verification(t, "The production tasks already taken check the delivery.\n")
-				// Until it is approved the new version is a draft, and the approved version still lists
-				// the check.
-				testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, key)
-				apitest.ApproveVersion(t, f.Handler, verification, "alice", 2)
-			case tc.gateLater:
-				apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
-			default:
-				dropAfterMergeCheck(t, f)
-			}
-			if after := productionTaskOf(t, f); after.Attempt == "" {
-				t.Fatalf("the taken production task lost its attempt: %+v", after)
-			}
-			if tc.gateLater {
-				// With the gate on and no approved version, verified close counts no check of the
-				// Verification, so the production task has no check to run. The project write leaves
-				// the issue's revision as it was, so the daemon's next pass sends the refused request
-				// again, and that repeat closes the issue.
-				if moved := close.Revision(t); moved != revision {
-					t.Fatalf("the gated steps write moved the issue from revision %d to %d", revision, moved)
+
+			requirePending := func() {
+				t.Helper()
+				testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, tc.check)
+				state := close.CloseState(t, close.Daemon)
+				if state.State != "open" || len(state.Blockers) != 1 || !slices.Equal(state.Blockers[0].Keys, []string{tc.check}) ||
+					close.Events(t, "issue.closed") != 0 {
+					t.Fatalf("verified close is not waiting solely for %s: %+v", tc.check, state)
 				}
-				closed := close.Close(t, close.Daemon, request, revision)
-				testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
-				if again := close.Close(t, close.Daemon, request, revision); again.Code != closed.Code || again.Body.String() != closed.Body.String() {
-					t.Fatalf("the repeat after the close answered %d %s, want the close %s", again.Code, again.Body, closed.Body)
-				}
-			} else {
-				testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
 			}
-			if closed := close.Events(t, "issue.closed"); closed != 1 {
-				t.Fatalf("the issue closed %d times, want once", closed)
+			requirePending()
+
+			architect := f.Worker(t, "session-architect")
+			testserver.HoldRole(t, f.Handler, f.Issue.Key, "architect", architect.Token)
+			record := func(commit string) apitest.RecordedResult {
+				t.Helper()
+				serveVerificationCommit(f, commit, func(w http.ResponseWriter, _ *http.Request) {
+					core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+				})
+				return apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the architect's check",
+					f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody(tc.check, "pass", commit, map[string]any{"role": ""})), http.StatusCreated))
 			}
+			later := strings.Repeat("c", 40)
+			apitest.SeedExec(t, f.Database, "record which commits contain the delivered merge", `insert into commit_holds
+				(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $4, false, now()), ($1, $3, $4, true, now())`,
+				apitest.SettlementRepo, head, later, merge)
+			record(head)
+			requirePending()
+			result := record(later).Result
+			if result.ID == "" || result.CommitSHA != later || result.Session != architect.Token {
+				t.Fatalf("the result on the build containing the merge lacks the architect's evidence: %+v", result)
+			}
+			requireVerifiedCloseOnce(t, close)
 		})
 	}
 }
 
-// TestAGatedStepsWriteDuringAVerifiedCloseHoldsTheProductionTask clears the project's gated steps
-// while a verified close waits for the project's owner lock: after the close compared its check
-// inputs and before it writes. With the criteria gate on and no approved Verification the close
-// counted no check, so the generated production task held nothing. With the gate off the live
-// default_branch check counts: it has no result, and the production task has no report, so the
-// close is refused for both and the issue stays open.
-func TestAGatedStepsWriteDuringAVerifiedCloseHoldsTheProductionTask(t *testing.T) {
+func TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery(t *testing.T) {
+	t.Parallel()
+	for _, group := range []string{"default", "owner-alone"} {
+		t.Run(group, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t)
+			work := nextChangeWork{head: apitest.TaskWorkflowHead, merge: apitest.MergeCommit, pull: apitest.SettlementPull}
+			openNextChangePulls(t, f, work)
+			closing := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			apitest.PublishGatedSteps(t, f.Handler, closing.Project, []string{model.GatedStepCriteria})
+			const verification = ":::check{#k1 when=\"after_merge\"}\nThe deployed build answers GET /healthz with HTTP 200.\n:::\n"
+			closing.ApproveVerification(t, verification)
+			architect := f.Worker(t, "session-architect")
+			apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+			implement := map[string]any{"id": "implementer", "role": "implementer", "type": "implementation"}
+			tasks := []map[string]any{implement}
+			accepts := "implementer"
+			implementer := architect
+			if group == "default" {
+				implementer = f.Worker(t, "session-implementer")
+				tasks = append(tasks, map[string]any{"id": "reviewer", "role": "reviewer", "type": "review", "needs": []string{"implementer"}, "attests": []string{"implementer"}})
+				accepts = "reviewer"
+			} else {
+				implement["agent"] = "owner"
+			}
+			tasks = append(tasks, map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{accepts}})
+			planPath := "/plans/" + uuid.NewString()
+			put := func(definitions []map[string]any) *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Call(t, http.MethodPut, planPath, f.Daemon, map[string]any{
+					"source": "default", "generation": 1, "plan_group": group, "tasks": definitions,
+				})
+			}
+			selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the fixed experiment plan", put(tasks), http.StatusOK))
+			if selected.PlanGroup != group || len(selected.Tasks) != len(tasks) {
+				t.Fatalf("Dispatch selected the wrong fixed plan: %+v", selected)
+			}
+			finish := func(task string, worker testserver.TourCaller, facts report.Facts) string {
+				t.Helper()
+				attempt := f.Take(t, task, f.Team)
+				f.ReportFor(t, attempt, work.confirm(t, f, attempt, worker, work.head), worker, facts)
+				return attempt
+			}
+			implemented := finish("implementer", implementer, work.published("The change is ready"))
+			if group == "default" {
+				finish("reviewer", f.Worker(t, "session-reviewer"), report.Facts{Summary: "Independent review", Verdict: "pass", Commit: work.head, Body: "{}"})
+			}
+			finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: work.head})
+			settleRounds(t, f.Settler, f.Issue.Key)
+			merger := nextChangeMergerOf(t, f.Workflow(t), "implementer")
+			mergeAttempt := testserver.TakeGeneratedRolesTask(t, f, merger)
+			mergeWorker := f.Worker(t, "session-merger")
+			mergeBinding := work.confirm(t, f, mergeAttempt, mergeWorker, work.head)
+			work.merged(t, f)
+			f.ReportFor(t, mergeAttempt, mergeBinding, mergeWorker, report.Facts{Summary: "Merged the accepted change", Commit: work.head,
+				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: work.pull, MergeCommit: work.merge}})
+			merged := f.Workflow(t)
+			if attempt := apitest.TaskAttemptIn(t, merged, implemented); !attempt.Delivered {
+				t.Fatalf("the fixed plan did not deliver its accepted work: %+v", attempt)
+			}
+			for _, slot := range merged.Tasks {
+				if slot.Serves != nil && slot.Ready && slot.Role != "merger" {
+					attempt := testserver.TakeGeneratedRolesTask(t, f, slot)
+					worker := f.Worker(t, "session-after-merge-"+slot.Role)
+					binding := work.confirm(t, f, attempt, worker, work.head)
+					if slot.Role == "retro" {
+						f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Reviewed how the plan ran"})
+					}
+				}
+			}
+			read := func() string {
+				t.Helper()
+				now := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the fixed plan and launches",
+					f.Call(t, http.MethodGet, "/workflow", closing.Daemon, nil), http.StatusOK))
+				if now.TaskWorkflow == nil || !reflect.DeepEqual(now.Plan, &selected) {
+					t.Fatalf("the selected fixed plan changed: got %+v, want %+v", now.Plan, selected)
+				}
+				for _, attempt := range now.Attempts {
+					for _, launch := range attempt.Launches {
+						if attempt.Definition.Role == "tester" || strings.HasPrefix(attempt.TaskKey, "generated/production/") {
+							t.Fatalf("the fixed plan launched a tester after merge: task %s, attempt %s, launch %d", attempt.TaskKey, attempt.ID, launch.Number)
+						}
+					}
+				}
+				var count int
+				var launches string
+				if err := f.Database.Pool.QueryRow(t.Context(), `select count(*),
+					coalesce(jsonb_agg(to_jsonb(l) order by l.run_id, l.launch), '[]')::text
+					from workflow_run_launches l where l.issue_key = $1`, f.Issue.Key).Scan(&count, &launches); err != nil {
+					t.Fatal(err)
+				}
+				if count != len(tasks)+2 {
+					t.Fatalf("want the fixed plan's %d launches and its merger and retro, got %d", len(tasks), count)
+				}
+				for _, slot := range now.Tasks {
+					if slot.Role == "tester" || strings.HasPrefix(slot.Key, "generated/production/") {
+						t.Fatalf("the fixed plan exposed a tester after merge: %+v", slot)
+					}
+				}
+				return launches
+			}
+			before := read()
+			requireSameLaunches := func(stage string) {
+				t.Helper()
+				if after := read(); before != after {
+					t.Fatalf("%s changed launches from %v to %v", stage, before, after)
+				}
+			}
+			added := append(slices.Clone(tasks), map[string]any{"id": "check-delivery", "role": "tester", "needs": []string{"acceptance"},
+				"text": "Run the deployed health check."})
+			apitest.ExpectRefusal(t, "add a task for the deployed check", put(added), http.StatusBadRequest, apicode.PlanInput.Name(), "allows only the default work task's text to change")
+			requireSameLaunches("refusing the check task")
+			testserver.WantCloseRefused(t, closing.Close(t, closing.Daemon, uuid.NewString(), closing.Revision(t)), apicode.CloseCheckPending, "k1")
+
+			deployed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/healthz" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("X-Build-Revision", apitest.IntegrationCommit)
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(deployed.Close)
+			health, err := deployed.Client().Get(deployed.URL + "/healthz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := health.Body.Close(); err != nil {
+				t.Fatal(err)
+			}
+			revision := health.Header.Get("X-Build-Revision")
+			if health.StatusCode != http.StatusOK || revision == "" {
+				t.Fatalf("the deployed health check did not pass at a known revision: status %s, revision %q", health.Status, revision)
+			}
+			apitest.SeedExec(t, f.Database, "the deployed build contains the protected merge", `insert into commit_holds
+				(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`,
+				apitest.SettlementRepo, apitest.IntegrationCommit, work.merge)
+			serveVerificationCommit(f, revision, func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+			})
+			result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the architect's direct pass",
+				f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody("k1", "pass", revision,
+					map[string]any{"role": "", "run": "GET /healthz", "observed": health.Status})), http.StatusCreated)).Result
+			if result.ID == "" || result.Role != "architect" || result.Session != architect.Token || result.Verdict != "pass" ||
+				result.CheckBlockID != "k1" || result.CheckVersion != 1 || result.CommitSHA != apitest.IntegrationCommit {
+				t.Fatalf("Dispatch lost the architect's direct result on the deployed build: %+v", result)
+			}
+			requireSameLaunches("recording the direct pass")
+			requireVerifiedCloseOnce(t, closing)
+			if mark := closing.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+				t.Fatalf("Dispatch did not persist a verified close: %+v", mark)
+			}
+			requireSameLaunches("verified close")
+		})
+	}
+}
+
+func requireVerifiedCloseOnce(t *testing.T, close testserver.CloseRig) {
+	t.Helper()
+	request, revision := uuid.NewString(), close.Revision(t)
+	first := close.Close(t, close.Daemon, request, revision)
+	testserver.WantClosed(t, first, core.CloseOutcomeClosedForTest)
+	again := close.Close(t, close.Daemon, request, revision)
+	if again.Code != first.Code || again.Body.String() != first.Body.String() || close.Events(t, "issue.closed") != 1 {
+		t.Fatalf("the close did not replay its single transition: first %d %s, replay %d %s", first.Code, first.Body, again.Code, again.Body)
+	}
+}
+
+func TestAGatedStepsWriteDuringAVerifiedCloseMakesTheLiveCheckRequired(t *testing.T) {
 	t.Parallel()
 	f := deliverProductionInput(t, "")
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
@@ -190,122 +306,62 @@ func TestAGatedStepsWriteDuringAVerifiedCloseHoldsTheProductionTask(t *testing.T
 	listAfterMergeCheck(t, f)
 	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("a", 40))
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	key := productionTaskOf(t, f).Key
-	if offered := offeredProductionTasks(t, f); len(offered) != 0 {
-		t.Fatalf("with the gate on and no approved Verification the workflow offered production tasks %+v, want none", offered)
-	}
 	if state := close.CloseState(t, close.Daemon); len(state.Blockers) != 0 {
 		t.Fatalf("with the gate on and no approved Verification the close has blockers %+v, want none", state.Blockers)
 	}
 	response := close.CloseAcrossGatedStepsWrite(t, close.Daemon, uuid.NewString(), close.Revision(t), []string{})
-	testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "d1", key)
+	testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "d1")
 	if closed, status := close.Events(t, "issue.closed"), close.Status(t); closed != 0 || status == "done" {
 		t.Fatalf("the close across the gated steps write left %d issue.closed events and status %s, want none and the issue open", closed, status)
 	}
 }
 
-// TestACheckAddedAfterARefusedProductionTakeHoldsTheCloseOnlyForItsOfferedTask adds an after-merge
-// check to the Verification after a take of the generated production task was refused for having
-// no check to run, as an edit that lands while a take reads the old Verification would. Nothing
-// waits on a task that is never taken: the next workflow read offers the task, a take is granted,
-// and until the task reports at the delivered merge the close is held for that task alone.
-func TestACheckAddedAfterARefusedProductionTakeHoldsTheCloseOnlyForItsOfferedTask(t *testing.T) {
+func TestAnUnapprovedEditCannotRemoveTheRequiredPostMergeCheck(t *testing.T) {
 	t.Parallel()
-	merge := strings.Repeat("a", 40)
 	f := deliverProductionInput(t, "")
-	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
-	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	stored := productionTaskOf(t, f)
-	if offered := offeredProductionTasks(t, f); len(offered) != 0 {
-		t.Fatalf("a production task with no check to run was offered: %+v", offered)
-	}
-	refused := f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(stored.Key)+"/take", f.Daemon,
-		apitest.TakeTaskBody(f.Team, uuid.NewString(), stored.ReadinessRevision))
-	apitest.WantStatus(t, "refuse the production task before its check is added", refused, http.StatusConflict)
-	if !strings.Contains(refused.Body.String(), "no check to run") {
-		t.Fatalf("the refused take does not give its reason: %s", refused.Body)
-	}
-
-	listAfterMergeCheck(t, f)
-	passAfterMerge(t, f, "d1", merge)
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
-	heldOnlyByTheTask := func(stage string) {
-		t.Helper()
-		testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, stored.Key)
-		state := close.CloseState(t, close.Daemon)
-		if close.Events(t, "issue.closed") != 0 || len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckPending.Name() ||
-			!slices.Equal(state.Blockers[0].Keys, []string{stored.Key}) {
-			t.Fatalf("%s the close has blockers %+v, want only %s pending", stage, state.Blockers, stored.Key)
-		}
-	}
-	offered := offeredProductionTasks(t, f)
-	if len(offered) != 1 || !offered[0].Ready {
-		t.Fatalf("after the check was added the workflow offered production tasks %+v, want one ready task", offered)
-	}
-	heldOnlyByTheTask("before the take,")
-	if offered = offeredProductionTasks(t, f); len(offered) != 1 {
-		t.Fatalf("the refused close changed the offered production tasks to %+v", offered)
-	}
-	attempt := testserver.TakeGeneratedRolesTask(t, f, offered[0])
-	heldOnlyByTheTask("after the take and before its report,")
-	tester := f.Worker(t, "session-production-tester")
-	f.ReportFor(t, attempt, f.ConfirmAt(t, attempt, tester, merge), tester, report.Facts{
-		Summary: "Check of the protected delivery", Body: "{}", Commit: merge, Verdict: "pass",
-	})
-	testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
-	if closed := close.Events(t, "issue.closed"); closed != 1 {
-		t.Fatalf("the issue closed %d times, want once", closed)
-	}
-}
-
-// TestAnExactRetryOfAnOutsideProductionTakeReturnsItsGrant takes the generated production task
-// for an outside team while the Verification lists an after-merge check, removes the check, and
-// repeats the same take: only a new grant needs a check to run, so the retry returns the saved
-// grant.
-func TestAnExactRetryOfAnOutsideProductionTakeReturnsItsGrant(t *testing.T) {
-	t.Parallel()
-	merge := strings.Repeat("a", 40)
-	f := deliverProductionInput(t, apitest.CloseDocumentCheck)
-	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
+	verification := close.Verification(t, ownCheckAfterMerge)
+	apitest.ApproveVersion(t, f.Handler, verification, "alice", 1)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", apitest.MergeCommit)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	stored := productionTaskOf(t, f)
-	executing, team := testserver.ActiveTaskTeam(t, f.RouteTour)
-	path := "/tasks/" + url.PathEscape(stored.Key) + "/take"
-	take := apitest.OutsideTaskTakeBody(executing.Issue.Key, team, stored.ReadinessRevision, apitest.SettlementRepo, "tester")
-	grant := apitest.DecodeBody[workflowstore.TaskGrant](t, apitest.WantStatus(t, "the outside team takes the production task of an unpassed check",
-		f.Call(t, http.MethodPost, path, executing.Daemon, take), http.StatusOK))
-	dropAfterMergeCheck(t, f)
-	retry := apitest.DecodeBody[workflowstore.TaskGrant](t, apitest.WantStatus(t, "repeat the take after the check was removed",
-		f.Call(t, http.MethodPost, path, executing.Daemon, take), http.StatusOK))
-	if retry != grant {
-		t.Fatalf("the exact retry returned %+v, want the saved grant %+v", retry, grant)
-	}
+	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
+
+	close.Verification(t, "The approved delivery requires no post-merge check.\n")
+	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
+	apitest.ApproveVersion(t, f.Handler, verification, "alice", 2)
+	requireVerifiedCloseOnce(t, close)
 }
 
-// TestAVerifiedCloseWaitsForNoProductionTaskWithNoCheckToRun closes an issue whose protected
-// delivery has a generated production task and whose Verification configures no work after the
-// merge: the task is never offered, so it holds no close.
-func TestAVerifiedCloseWaitsForNoProductionTaskWithNoCheckToRun(t *testing.T) {
+func TestProtectedDeliveryWithoutVerificationCloses(t *testing.T) {
 	t.Parallel()
 	f := deliverProductionInput(t, "")
 	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("a", 40))
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	if offered := offeredProductionTasks(t, f); len(offered) != 0 {
-		t.Fatalf("a production task with no check to run was offered: %+v", offered)
+	var generated int
+	if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_task_slots
+		where issue_key = $1 and task_key like 'generated/production/%'`, f.Issue.Key).Scan(&generated); err != nil || generated != 0 {
+		t.Fatalf("the protected delivery left %d automatic tester slots: %v", generated, err)
+	}
+	for _, slot := range f.Workflow(t).Tasks {
+		if strings.HasPrefix(slot.Key, "generated/production/") {
+			t.Fatalf("the delivery left an automatic tester slot: %+v", slot)
+		}
 	}
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 	testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
-func deliverProductionInput(t *testing.T, verification string) testserver.TaskSettlementFixture {
+func deliverProductionInput(t *testing.T, verification string, additionalTasks ...map[string]any) testserver.TaskSettlementFixture {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 	rig.HoldSettlementRepository(t)
-	apitest.WantStatus(t, "register the plan with production verification",
+	tasks := append([]map[string]any{{"id": "input", "role": "implementer", "merges": true}}, additionalTasks...)
+	apitest.WantStatus(t, "register the merging plan task",
 		f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
 			"source": "default", "generation": 1, "production_check_role": "tester",
-			"tasks": []map[string]any{{"id": "input", "role": "implementer", "merges": true}},
+			"tasks": tasks,
 		}), http.StatusOK)
 	apitest.SeedExec(t, f.Database, "record the default branch", `insert into merge_window_repositories
 		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
@@ -326,34 +382,6 @@ func deliverProductionInput(t *testing.T, verification string) testserver.TaskSe
 	return f
 }
 
-func productionTaskOf(t *testing.T, f testserver.TaskSettlementFixture) workflowstore.TaskSlot {
-	t.Helper()
-	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
-	if err != nil || stored.Plan == nil {
-		t.Fatalf("read the stored workflow of %s: %v", f.Issue.Key, err)
-	}
-	key := workflowstore.GeneratedProductionTaskKey(stored.Plan.Generation, "default/input")
-	slot := stored.Slot(key)
-	if slot == nil || (!slot.Ready && slot.Attempt == "") {
-		t.Fatalf("the store holds no ready production task %s for the protected delivery: %+v", key, slot)
-	}
-	return *slot
-}
-
-// offeredProductionTasks reads the issue's workflow and returns each offer of the generated
-// production task of its protected delivery.
-func offeredProductionTasks(t *testing.T, f testserver.TaskSettlementFixture) []workflowstore.TaskSlot {
-	t.Helper()
-	key := productionTaskOf(t, f).Key
-	var offered []workflowstore.TaskSlot
-	for _, slot := range f.Workflow(t).Tasks {
-		if slot.Key == key {
-			offered = append(offered, slot)
-		}
-	}
-	return offered
-}
-
 func passAfterMerge(t *testing.T, f testserver.TaskSettlementFixture, check, commit string) {
 	t.Helper()
 	recordPassAt(t, f, check, commit, func(w http.ResponseWriter, _ *http.Request) {
@@ -366,6 +394,12 @@ func passAfterMerge(t *testing.T, f testserver.TaskSettlementFixture, check, com
 
 func recordPassAt(t *testing.T, f testserver.TaskSettlementFixture, check, commit string, compare http.HandlerFunc) {
 	t.Helper()
+	serveVerificationCommit(f, commit, compare)
+	recorded := testserver.RecordResult(t, f.Handler, f.Issue.Key, apitest.ResultBody(check, "pass", commit, map[string]any{"role": ""}))
+	apitest.WantStatus(t, "record the pass of "+check, recorded, http.StatusCreated)
+}
+
+func serveVerificationCommit(f testserver.TaskSettlementFixture, commit string, compare http.HandlerFunc) {
 	repository := "/repos/" + apitest.SettlementRepo
 	answer := func(path string, body any) {
 		f.Github.Answer(http.MethodGet, repository+path, func(w http.ResponseWriter, _ *http.Request) {
@@ -375,16 +409,9 @@ func recordPassAt(t *testing.T, f testserver.TaskSettlementFixture, check, commi
 	answer("/commits/"+commit, map[string]any{"sha": commit})
 	answer("/commits/"+commit+"/pulls", []any{})
 	f.Github.Answer(http.MethodGet, repository+"/compare/main..."+commit, compare)
-	recorded := testserver.RecordResult(t, f.Handler, f.Issue.Key, apitest.ResultBody(check, "pass", commit, map[string]any{"role": ""}))
-	apitest.WantStatus(t, "record the pass of "+check+" at the protected merge", recorded, http.StatusCreated)
 }
 
 func listAfterMergeCheck(t *testing.T, f testserver.TaskSettlementFixture) {
 	t.Helper()
 	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", apitest.CloseDocumentCheck)
-}
-
-func dropAfterMergeCheck(t *testing.T, f testserver.TaskSettlementFixture) {
-	t.Helper()
-	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", "The production tasks already taken check the delivery.\n")
 }

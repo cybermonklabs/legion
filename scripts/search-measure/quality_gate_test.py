@@ -3,19 +3,17 @@
 import io
 import os
 import tempfile
-import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from measure_test import FakeClock
-from quality_judge_test import PROMPT
+from quality_judge_test import IN_PROCESS_RESAMPLES, publish_prompt
 from quality_outcome_test import baseline_row
 from quality_run import MODES, write_saved_run
-from quality_run_test import SearchHandler, write_rows
-from quality_score_test import answer
+from quality_run_test import search_server, write_rows
+from quality_score_test import answer, run_main
 from quality_set import REFERENCE_SET_ISSUE
 from quality_set_test import ISSUE, ITEM, agent, context, data, header, sourced
 from score_set import main
@@ -44,14 +42,30 @@ class DispatchFixture(V2Reads):
                 meta=header(version, frozen=version != 3))
 
 
+class GateRun:
+    """A test that runs the gate in process against self.client: each artifact the gate writes is kept
+    in self.records, and each bootstrap takes IN_PROCESS_RESAMPLES resamples."""
+
+    def patch_gate(self, enter):
+        def write_artifact(issue, name, path, **_):
+            self.records.setdefault((issue, name), []).append(Path(path).read_bytes())
+
+        enter(patch("quality_score.BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES))
+        for target in ("score_set.ReadOnlyDispatch", "quality_gate.ReadOnlyDispatch"):
+            enter(patch(target, return_value=self.client))
+        for target in ("quality_gate.write_artifact", "score_set.write_artifact", "quality_judge.write_artifact"):
+            enter(patch(target, side_effect=write_artifact))
+
+    def run_gate(self, commit, *args, status=0):
+        argv = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
+                "--cache", str(self.root / "cache"), "--model-under-test", "none", "--aim", "short", *args]
+        return run_main(self, argv, status)
+
+
 class EarlyRefusalTest(unittest.TestCase):
     def test_bad_inputs_refuse_before_search_item_reads_or_writes(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        server = self.enterContext(HTTPServer(("127.0.0.1", 0), SearchHandler))
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
+        server = search_server(self, [])
         url = f"http://127.0.0.1:{server.server_port}"
 
         qid = "A001"
@@ -81,7 +95,6 @@ class EarlyRefusalTest(unittest.TestCase):
 
         full, keywords = saved("full"), saved("keywords", mode="keywords_only")
         set_index = f"/api/v2/issues/{ISSUE}/artifacts"
-        prompt_path = "/api/v2/artifacts/parcel-rubric"
         item_path = "/api/v2/artifacts/parcel-extra"
         env = {"DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": str(bearer), "ANTHROPIC_BASE_URL": url,
                "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
@@ -125,8 +138,7 @@ class EarlyRefusalTest(unittest.TestCase):
                 item_issue = f"/api/v2/issues/{ITEM.split(':', 1)[1]}"
                 client.routes[item_issue] = {"status": "todo", "title": "Parcel label",
                                              "created_at": "2026-11-01T00:00:00Z"}
-                client.routes[set_index].append({"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
-                client.routes[prompt_path] = {"markdown": PROMPT}
+                publish_prompt(client.routes, client.routes[set_index])
 
                 argv = [command.split()[0]]
                 case_cache = cache / str(index)
@@ -141,31 +153,24 @@ class EarlyRefusalTest(unittest.TestCase):
                         argv.append(flag)
                         if value is not True:
                             argv.append(str(value))
-                stdout, stderr = io.StringIO(), io.StringIO()
                 server.requests = []
                 server.answers = [(200, {"items": []})] * 2
                 upload = Mock()
-                with (redirect_stdout(stdout), redirect_stderr(stderr),
-                      patch.dict(os.environ, env | variables),
+                with (patch.dict(os.environ, env | variables),
                       patch("quality_dispatch.ReadOnlyDispatch", return_value=client),
                       patch("score_set.ReadOnlyDispatch", return_value=client),
                       patch("score_set.write_artifact", upload), patch("quality_gate.write_artifact", upload),
                       patch("quality_judge.write_artifact", upload),
                       patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)) as judge_call,
                       patch("quality_run.time", FakeClock()), patch("score_set.time", FakeClock())):
-                    try:
-                        result = main(argv)
-                    except SystemExit as error:
-                        result = error.code
+                    stdout, stderr = run_main(self, argv, status)
                 owner_root = f"/api/v2/issues/{REFERENCE_SET_ISSUE}"
-                self.assertEqual((result, message in stderr.getvalue(), server.requests, upload.call_count,
-                                  judge_call.call_count, stdout.getvalue(), case_out.exists()),
-                                 (status, True, [], 0, 0, "", False), stderr.getvalue())
+                self.assertEqual((message in stderr, server.requests, upload.call_count, judge_call.call_count,
+                                  stdout, case_out.exists()), (True, [], 0, 0, "", False), stderr)
                 item_reads = [path for path in client.reads
                               if path.startswith(item_path) or path in (item_issue, owner_root)]
                 self.assertEqual(item_reads, [])
                 self.assertFalse(case_cache.exists())
-
 
     def test_scorer_commands_refuse_invalid_args_without_echo_or_effects(self):
         hidden = "synthetic private command value"

@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -60,14 +60,14 @@ func TestTwoUnnamedCheckFailuresReturnTheSoleAttestedAttemptOnceInEitherOrder(t 
 				}
 			}
 
-			ciPending := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "no_result", CiCase: "not_completed", Version: 1})
-			proof := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
+			ciPending := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "no_result", CiCase: "not_completed", Version: 1})
+			proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
 			f.PublishAt(t, head, nil, ciPending, proof)
 			var testReceipt, reviewReceipt report.Receipt
 			reportTest := func() {
 				testReceipt = f.ReportFor(t, test, testBinding, tester,
 					report.Facts{Summary: "The test fails the pinned work", Commit: head, Body: `{"finding":"test"}`})
-				(*apiMoveDelivery.CheckStateAtReasonForTest(&proof)) = "fail"
+				(*apidelivery.CheckStateAtReasonForTest(&proof)) = "fail"
 				f.PublishAt(t, head, nil, ciPending, proof)
 				f.RequireStoredDecision(t, testReceipt.ID, "fail")
 			}

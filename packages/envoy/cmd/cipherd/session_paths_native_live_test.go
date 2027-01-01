@@ -169,7 +169,7 @@ func TestAReleaseBuildGivesANamedSessionOnNativeItsRights(t *testing.T) {
 
 	own, otherContext := ".session."+name+"."+contextID, ".session."+name+"."+strings.Repeat("0", 64)
 	otherSession := ".session.ses_other." + contextID
-	catchupVerbs := []string{"heartbeat", "list", "mail", "receipt", "refuse"}
+	catchupVerbs := []string{"heartbeat", "list", "mail", "receipt", "refuse", "read"}
 
 	t.Run("its own calls are answered", func(t *testing.T) {
 		answering, err := service.Subscribe("envoy.*.v1.>", func(msg *nats.Msg) { _ = msg.Respond([]byte("answer to " + string(msg.Data))) })
@@ -190,7 +190,7 @@ func TestAReleaseBuildGivesANamedSessionOnNativeItsRights(t *testing.T) {
 
 	t.Run("nothing else goes out", func(t *testing.T) {
 		refused := []string{
-			"envoy.catchup.v1.read" + own,
+			"envoy.catchup.v1.delete" + own,
 			"envoy.roles.v1.send" + otherSession, "envoy.roles.v1.send" + otherContext,
 			"envoy.roles.v1.claim" + otherSession, "envoy.roles.v1.claim" + otherContext,
 			"notifications.envoy.deliver." + name,

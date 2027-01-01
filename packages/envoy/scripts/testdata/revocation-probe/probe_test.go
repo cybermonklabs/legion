@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestRevocationPhaseRejectsLateSend(t *testing.T) {
@@ -744,10 +745,6 @@ func TestEdgeRowsFailEachControl(t *testing.T) {
 	}
 }
 
-type probeRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f probeRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 type observedRequestBody struct {
 	io.ReadCloser
 	reads int
@@ -774,7 +771,7 @@ func TestBatchObservationsMatchTheRequestWithoutReadingItAgain(t *testing.T) {
 	held := transport.hold(func(got []string) bool { return slices.Equal(got, tokens) })
 	close(held.release)
 	var body *observedRequestBody
-	transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+	transport.base = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if body.reads != 0 {
 			t.Errorf("the harness read its own batch request %d times before the underlying transport", body.reads)
 		}
@@ -791,7 +788,7 @@ func TestBatchObservationsMatchTheRequestWithoutReadingItAgain(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}}]}`))}, nil
 	})
 	renewer := newRenewer("http://broker.example", "account", transport, tokens, newLedger())
-	renewer.client.Transport = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+	renewer.client.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		body = &observedRequestBody{ReadCloser: r.Body}
 		r.Body = body
 		return transport.RoundTrip(r)
@@ -827,7 +824,7 @@ func TestBatchRenewalReportsTimeOutsideTheTransport(t *testing.T) {
 			return noFault
 		}
 		transport.setDelay(40 * time.Millisecond)
-		transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+		transport.base = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			time.Sleep(50 * time.Millisecond)
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
 				Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}}]}`))}, nil
@@ -853,7 +850,7 @@ func TestBatchRenewalReportsTimeOutsideTheTransport(t *testing.T) {
 func TestBatchTransportRefusesMissingObservationTokens(t *testing.T) {
 	t.Parallel()
 	transport := newHolderTransport()
-	transport.base = probeRoundTripper(func(*http.Request) (*http.Response, error) {
+	transport.base = roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Fatal("a batch without observation metadata reached the broker")
 		return nil, nil
 	})
@@ -932,7 +929,7 @@ func TestTheReportFailsAWarmUpWithARefusalAndRenewalsWithoutADelay(t *testing.T)
 }
 
 func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
-	for cycle, inAPhase := range checkScheduled {
+	for cycle, inAPhase := range map[time.Duration]int{8 * time.Second: 173600, 6 * time.Second: 231467} {
 		if warm := scheduledBefore(cycle, cycle, checkPopulation); warm != checkPopulation {
 			t.Errorf("a warm-up of %s schedules %d validations, want each of the %d tokens once", cycle, warm, checkPopulation)
 		}
@@ -943,7 +940,7 @@ func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
 			}
 		}
 	}
-	for tokens, want := range map[int]float64{checkPopulation: 2712.5, 200: 25} {
+	for tokens, want := range map[int]float64{checkPopulation: 2712.5, 43400: 5425, 200: 25} {
 		if rate := checkRate(defaultScalarCycle, tokens); rate != want {
 			t.Errorf("a run of %d tokens that names no interval offers %g validations a second, want %g", tokens, rate, want)
 		}
@@ -952,8 +949,8 @@ func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
 
 func TestTheReportTakesAPhaseThatPlacesItsWholeScheduleAlone(t *testing.T) {
 	const shortSteady = 56 * time.Second
-	for cycle := range checkScheduled {
-		for _, tokens := range []int{checkPopulation, 200} {
+	for _, cycle := range checkCycles {
+		for _, tokens := range []int{checkPopulation, 43400, 200} {
 			for phase := range tenfoldPhases {
 				begins := cycle + time.Duration(phase)*checkSteady
 				whole := scheduledBefore(begins+checkSteady, cycle, tokens) - scheduledBefore(begins, cycle, tokens)

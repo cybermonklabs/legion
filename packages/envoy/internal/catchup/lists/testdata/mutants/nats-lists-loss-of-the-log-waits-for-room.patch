@@ -1,0 +1,18 @@
+# nats-lists-loss-of-the-log-waits-for-room: a loss of the log waits until a full record has room.
+# package: ./internal/catchup/lists/
+# must fail: TestALossOfAStoreGoesIntoAFullRecord
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -202,7 +202,11 @@
+ 			MailboxID: r.Mailboxes.Name, Parts: parts, RecordsRestored: records, Gap: gap, JoinedID: joined, Newest: r.Mailboxes.Info.State.LastSeq,
+ 		}).Record
+ 	} else {
+-		numbers.Gaps = mailrules.AddLoss(numbers.Gaps, gap, joined)
++		added := mailrules.AddGap(numbers.Gaps, gap, joined)
++		if !added.Write {
++			return old, nil, &TryAgain{Why: "the session's record has no room for a gap", GapsFull: true}
++		}
++		numbers.Gaps = added.Gaps
+ 	}
+ 	next := old
+ 	next.LogID, next.RecordsID, next.FanoutID = r.Log.Name, r.RecordAt.StoreID, r.FanoutID

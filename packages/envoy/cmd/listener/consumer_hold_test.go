@@ -189,7 +189,7 @@ func (r *holdRig) requireAcknowledged(t *testing.T, delivered uint64) {
 func (r *holdRig) take(t *testing.T) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	pull, err := r.consumers.Pull(ctx, r.target, r.name)
+	pull, err := r.consumers.Pull(ctx, r.target, r.name, nil)
 	if err != nil {
 		t.Fatalf("pull the consumer of %s: %v", r.target, err)
 	}
@@ -813,7 +813,7 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		seq := store(t, target)
 		taken(t, target, first.Name, seq)
 		later := store(t, target)
-		pull, err := consumers.Pull(ctx, target, first.Name, bus.PullRequeued(2))
+		pull, err := consumers.Pull(ctx, target, first.Name, nil, bus.PullRequeued(2))
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", target, err)
 		}

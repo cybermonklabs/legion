@@ -38,7 +38,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"count leaves out, an issue named by key, an issue or document matched by its title or name alone (a word "+
 	"of the name that its text does not hold as a word, as legion in Dispatch/Legion/Envoy or main in main.go), "+
 	"or a meaning hit, so total may exceed the cap (total_capped says "+
-	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
+	"the count stopped at its cap, or ran out of the search's time and total is reachable, so more may match), and reachable, how many the pages can reach "+
 	"(%s, and each issue added above its own document). A search of the "+
 	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
 	"that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on "+

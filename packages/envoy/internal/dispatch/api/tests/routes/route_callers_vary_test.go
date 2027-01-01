@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -458,9 +458,8 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 	{code: apicode.ProjectOwnerRequired, check: "the access writes' hold of the caller to the project's owner or an administrator (mayChangeAccess)",
 		why: "the access writes admit every credential that holds person and approve, and only the write's transaction reads the project's owner, under the locks an access write takes (writeProjectAccess)",
-		mounts: []string{"PUT /api/v1/projects/{key}/access", "PUT /api/v2/projects/{key}/access",
-			"PUT /api/v1/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
-			"DELETE /api/v1/projects/{key}/access/persons/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}"},
+		mounts: []string{"PUT /api/v2/projects/{key}/access", "PUT /api/v2/projects/{key}/access/persons/{email}",
+			"DELETE /api/v2/projects/{key}/access/persons/{email}"},
 		witness: callerMounted{server: callerServer{public: true}, mount: "PUT /api/v2/projects/{key}/access"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			person := v.credentialActor(t, v.built)
@@ -487,6 +486,30 @@ var callerHandlerChecks = []callerHandlerCheck{
 			api.ServerDepsForTest(v.w.served).OutageIssueProjects = append(slices.Clone(prior), key)
 			defer func() { api.ServerDepsForTest(v.w.served).OutageIssueProjects = prior }()
 			return v.Send(t, v.built.send.rekeyed(), v.built.target)
+		}},
+	{code: apicode.CheckInNotOwner, check: "the check-in removal's hold of the caller to the person who turned the check-in on (deleteCheckIn)",
+		why:     "the person rule admits every person who may see the issue, and only the write's transaction reads, under the issue's lock, who owns the issue's check-in",
+		mounts:  []string{"DELETE /api/v2/issues/{key}/check-in"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "DELETE /api/v2/issues/{key}/check-in"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			person := v.credentialActor(t, built)
+			login := person.ID
+			if person.Owner != nil {
+				login = *person.Owner
+			}
+			v.Exec(t, `update check_ins set owner_login = $2 where issue_key = $1`, v.mount.pathValue(built.send.target, "{key}"), model.CanonicalLogin(login))
+			return v.Send(t, built.send, built.target)
+		}},
+	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
+		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
+		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/check-in/reminders"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			v.Exec(t, `update check_ins set session_id = $2 where issue_key = $1 and state <> 'removed'`,
+				v.mount.pathValue(built.send.target, "{key}"), v.credentialActor(t, built).ID)
+			return v.Send(t, built.send, built.target)
 		}},
 }
 
@@ -638,14 +661,14 @@ func (v callerVary) ownSearch(t *testing.T) (string, displaymodel.SearchResult) 
 	return answer.SearchID, answer.Items[0]
 }
 
-func (v callerVary) searchToured(t *testing.T) apiMoveSearch.SearchResultsV2ForTest {
+func (v callerVary) searchToured(t *testing.T) apisearch.SearchResultsV2ForTest {
 	t.Helper()
 	response := httptest.NewRecorder()
 	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, apitest.CutBody(response.Body.String()))
 	}
-	return apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	return apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 }
 
 func (mount callerMount) segmentBefore(wildcard string) string {

@@ -267,14 +267,16 @@ describe("the broker token's authenticator", () => {
     const proof = verifiedProof(auth.sig);
     expect(proof.header.typ).toBe("dpop+jwt");
     expect(proof.header.alg).toBe("ES256");
-    expect(proof.claims.nonce).toBe("nonce-1");
-    expect(proof.claims.htm).toBe("CONNECT");
-    expect(proof.claims.htu).toBe("nats:connect");
-    expect(proof.claims.ath).toBe(createHash("sha256").update(auth.auth_token).digest("base64url"));
+    expect(proof.claims["nonce"]).toBe("nonce-1");
+    expect(proof.claims["htm"]).toBe("CONNECT");
+    expect(proof.claims["htu"]).toBe("nats:connect");
+    expect(proof.claims["ath"]).toBe(
+      createHash("sha256").update(auth.auth_token).digest("base64url")
+    );
     expect(await thumbprintOf(proof.header.jwk)).toBe(minted?.jkt ?? "no key");
     const again = credential.authenticator("nonce-2") as { auth_token: string; sig: string };
     expect(again.auth_token).toBe(auth.auth_token);
-    expect(verifiedProof(again.sig).claims.nonce).toBe("nonce-2");
+    expect(verifiedProof(again.sig).claims["nonce"]).toBe("nonce-2");
     for (const nonce of [undefined, ""]) {
       expect(() => credential.authenticator(nonce)).toThrow(
         "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so unset NATS_AUTH for this hub"
@@ -298,9 +300,9 @@ describe("one token per session for HTTP and NATS", () => {
     await credential.ready();
     const auth = credential.authenticator("nonce-1") as { auth_token: string; sig: string };
     expect(broker.state.minted).toHaveLength(1);
-    expect(headers.Authorization).toBe(`DPoP ${auth.auth_token}`);
+    expect(headers["Authorization"]).toBe(`DPoP ${auth.auth_token}`);
     const httpKey = JSON.parse(
-      Buffer.from((headers.DPoP ?? "").split(".")[0] ?? "", "base64url").toString("utf8")
+      Buffer.from((headers["DPoP"] ?? "").split(".")[0] ?? "", "base64url").toString("utf8")
     ) as { readonly jwk: JsonWebKey };
     expect(await thumbprintOf(verifiedProof(auth.sig).header.jwk)).toBe(
       await thumbprintOf(httpKey.jwk)
@@ -445,7 +447,8 @@ describe.skipIf(!envoyStackEnabled)(
         const rowDeadline = started + RECONNECT_ROW_MS - ROW_ROOM_MS;
         const trace: string[] = [];
         const note = (what: string) => trace.push(`${Date.now() - started} ms: ${what}`);
-        const broker = stubBroker(3);
+        const outage = Promise.withResolvers<void>();
+        const broker = stubBroker(3, outage.promise);
         const hub = await startCalloutHub("reconnect", broker.url, rowDeadline);
         note("the hub is up");
         let connection: NatsConnection | undefined;
@@ -493,6 +496,7 @@ describe.skipIf(!envoyStackEnabled)(
           });
 
           note("the broker goes away");
+          const initialTrades = broker.state.trades;
           broker.state.down = true;
           const reconnectMs = RETRY_FIRST_WAIT_MS + BROKER_REDIAL_CAP_MS + BROKER_REDIAL_POLL_MS;
           const until = async (holds: () => boolean, by: number) => {
@@ -509,13 +513,20 @@ describe.skipIf(!envoyStackEnabled)(
                 hub.logs(),
               ].join("\n")
             );
-          const refusedBy = rowDeadline - reconnectMs - TRADE_DEADLINE_MS;
+          const refusedBy = Math.min(rowDeadline - reconnectMs, Date.now() + TRADE_DEADLINE_MS);
           if (!(await until(() => hub.refusals() >= 2, refusedBy)))
             throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
           expect(opened.isClosed()).toBe(false);
-          const warnedBy = rowDeadline - reconnectMs;
-          if (!(await until(() => warnings.length > 0, warnedBy)))
-            throw failed(`the keeper had not warned by ${into(warnedBy)}`);
+          expect(broker.state.failuresSent).toBe(0);
+          expect(broker.state.trades - initialTrades).toBe(1);
+          outage.resolve();
+          const tradedWhileDown = () =>
+            warnings.some((line) => line.includes("could not be renewed"));
+          if (!(await until(tradedWhileDown, rowDeadline - reconnectMs)))
+            throw failed(
+              `the keeper had not warned of a failed broker trade by ${into(rowDeadline - reconnectMs)}`
+            );
+          expect(broker.state.failuresSent).toBe(1);
           for (const one of broker.state.minted) {
             expect(warnings.join("\n")).not.toContain(one.value);
           }
@@ -531,6 +542,7 @@ describe.skipIf(!envoyStackEnabled)(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")
           ).toBeGreaterThanOrEqual(0);
         } finally {
+          outage.resolve();
           stopKeeping();
           await closeWithin(connection);
           await hub.stop();
