@@ -13,16 +13,14 @@ export function Avatar({
   size?: PersonAvatarProps["size"];
 }): ReactNode {
   const tooltips = useTooltips();
-  const text = useAgentText(actor);
-  const agent = actor.kind === "session";
-  const unnamed = agent && text.label(actor).startsWith("session:");
+  const name = useAgentText(actor).name(actor);
   return (
     <PersonAvatar
       size={size}
       solid={!tooltips}
       value={{
-        kind: agent ? "agent" : "person",
-        ...(unnamed ? {} : { initials: text.initials(actor) }),
+        kind: actor.kind === "session" ? "agent" : "person",
+        ...(name === undefined ? {} : { name }),
       }}
     />
   );

@@ -1,16 +1,11 @@
-import { AUTHOR_SIGNS, KIND_SIGNS } from "@legion/design/forms";
+import { isSignName, Sign } from "@legion/design/forms";
 import type { ReactNode } from "react";
 
 import { GLYPH_NAMES } from "./page-words";
 
 const ASK_CLOSED = "M3 3 l10 10 M13 3 l-10 10";
 
-const GLYPH_PATHS: Readonly<Record<string, string>> = {
-  ...KIND_SIGNS,
-  ask: KIND_SIGNS.question,
-  "author-agent": AUTHOR_SIGNS.agent,
-  "author-person": AUTHOR_SIGNS.person,
-  "author-unknown": AUTHOR_SIGNS.unknown,
+const STATE_PATHS: Readonly<Record<string, string>> = {
   "ask-answered": "M2 9 l4 4 l8 -10",
   "ask-open": "M8 2 a6 6 0 1 0 0.01 0 Z M8 6 v3 M8 11.5 v0.5",
   "ask-declined": ASK_CLOSED,
@@ -37,18 +32,13 @@ const GLYPH_PATHS: Readonly<Record<string, string>> = {
 };
 
 export function NodeGlyph({ className, token }: { className?: string; token: string }): ReactNode {
+  const named = token === "ask" ? "question" : token;
   return (
-    <svg
-      aria-label={GLYPH_NAMES[token]}
+    <Sign
       className={className ?? "h-4 w-4 shrink-0"}
       data-glyph={token}
-      fill="none"
-      role="img"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      viewBox="0 0 16 16"
-    >
-      <path d={GLYPH_PATHS[token] ?? "M2 8 h12"} />
-    </svg>
+      name={GLYPH_NAMES[token]}
+      sign={isSignName(named) ? named : { path: STATE_PATHS[token] ?? "M2 8 h12" }}
+    />
   );
 }

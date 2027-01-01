@@ -627,7 +627,7 @@ test("the title block draws its lower line from the first pixel scrolled", async
           "the properties line holds no label"
         ).toBeVisible();
         await expect(
-          propertiesLine(page).locator("[data-initial]"),
+          propertiesLine(page).locator("[data-person-avatar]"),
           "the properties line holds no photo"
         ).toBeVisible();
       }

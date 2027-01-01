@@ -3,12 +3,6 @@ import { render } from "@testing-library/react";
 import { PersonAvatar } from "./PersonAvatar";
 
 test.each([
-  ["the host's initials", { kind: "agent", name: "Legion architect", initials: "🚦" }, "🚦"],
-  [
-    "the host's initials with their accent",
-    { kind: "agent", name: "Planner", initials: "E\u0301K" },
-    "E\u0301K",
-  ],
   ["the first letters of two words", { kind: "person", name: "ada kim williams" }, "AK"],
   ["a name's leading icon whole", { kind: "agent", name: "🚦 Blue" }, "🚦"],
   ["an accented letter whole", { kind: "person", name: "e\u0301 Kim" }, "E\u0301K"],

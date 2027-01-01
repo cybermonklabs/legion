@@ -1,6 +1,5 @@
 import { Tooltip } from "../ui/Tooltip";
 import { useTooltipsOn } from "../ui/TooltipsOff";
-import { AUTHOR_SIGNS, type AuthorName } from "./kind-signs";
 import { Link } from "./Link";
 import { PersonAvatar, personName } from "./PersonAvatar";
 import { Sign } from "./Sign";
@@ -8,6 +7,8 @@ import { Status } from "./Status";
 import type { PersonValue, StatusValue } from "./types";
 
 const WRAP_NAME = "max-w-full [overflow-wrap:anywhere]";
+
+type AuthorName = "agent" | "person" | "unknown";
 
 const SIGN_NAMES = {
   agent: "Written by an agent",
@@ -20,7 +21,7 @@ function AuthorSign({ author }: { readonly author: AuthorName }) {
     <Sign
       className="size-3 shrink-0 self-center"
       name={SIGN_NAMES[author]}
-      path={AUTHOR_SIGNS[author]}
+      sign={`author-${author}`}
     />
   );
 }
@@ -56,18 +57,10 @@ export interface PersonProps {
   readonly prefix?: string;
   readonly suffix?: string;
   readonly mark?: "avatar" | "sign" | "none";
-  readonly tooltip?: boolean;
   readonly truncate?: boolean;
 }
 
-export function Person({
-  value,
-  prefix,
-  suffix,
-  mark = "avatar",
-  tooltip = true,
-  truncate = false,
-}: PersonProps) {
+export function Person({ value, prefix, suffix, mark = "avatar", truncate = false }: PersonProps) {
   const tooltips = useTooltipsOn();
   const name = personName(value);
   const word = name ?? "Author unknown";
@@ -79,7 +72,7 @@ export function Person({
       <span
         {...value.dataAttributes}
         className={nameClass}
-        {...(tooltip ? { "data-design-focus": "", tabIndex: tooltips ? 0 : undefined } : {})}
+        {...(tooltips ? { "data-design-focus": "", tabIndex: 0 } : {})}
       >
         {word}
       </span>
@@ -102,7 +95,11 @@ export function Person({
             <LiveMark status={value.status} description={value.statusDescription} />{" "}
           </>
         )}
-        {tooltip ? <Tooltip label={value.tooltip ?? word}>{drawn}</Tooltip> : drawn}
+        {tooltips || value.tooltip !== undefined ? (
+          <Tooltip label={value.tooltip ?? word}>{drawn}</Tooltip>
+        ) : (
+          drawn
+        )}
         {value.attribution === undefined ? null : (
           <>
             {" "}

@@ -1,5 +1,4 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { initialsOf } from "@legion/design/forms";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -18,6 +17,7 @@ import {
   type RegistryTitles,
   resolveAgent,
   SessionAgentName,
+  sessionTitle,
 } from "./SessionName";
 
 const NO_TITLES: RegistryTitles = { title: () => undefined, titles: new Map() };
@@ -120,7 +120,7 @@ export interface AgentText {
   part(part: AgentPart): string;
   sessionText(sessionId: string, storedTitle: string | undefined): string;
   sessionShown(sessionId: string, storedTitle: string | undefined): string;
-  initials(actor: Actor): string;
+  name(actor: Actor): string | undefined;
 }
 
 export function actorLabelText(actor: Actor): string {
@@ -189,11 +189,11 @@ export function useAgentText(...sources: readonly [unknown, ...unknown[]]): Agen
         if (actor !== undefined) nameRef({ actor });
         return cached.author(actor);
       },
-      initials: (actor: Actor) => {
-        nameRef({ actor });
-        return initialsOf(resolveAgent({ actor }, registry).name);
-      },
       label: (actor: Actor) => label({ actor }),
+      name: (actor: Actor) => {
+        nameRef({ actor });
+        return isSessionActor(actor) ? sessionTitle({ actor }, registry) : actor.id;
+      },
       part: (part: AgentPart) => (typeof part === "string" ? part : label(part)),
       sessionShown: (sessionId: string, storedTitle: string | undefined) => {
         name(sessionId);

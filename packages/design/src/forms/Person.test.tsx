@@ -88,7 +88,9 @@ test("an unrecorded author is explicit and never links to a stale profile", () =
 
 test("a signed author says who wrote with a named sign, and its name is plain text", () => {
   const { container } = render(
-    <Person mark="sign" tooltip={false} value={{ kind: "agent", name: "Planner" }} />
+    <TooltipsOff>
+      <Person mark="sign" value={{ kind: "agent", name: "Planner" }} />
+    </TooltipsOff>
   );
   expect(screen.getByRole("img", { name: "Written by an agent" })).toBeDefined();
   expect(container.textContent).toBe("Planner");
@@ -100,18 +102,16 @@ test.each([
   ["an author nobody recorded", { kind: "unknown" }, "Author unknown"],
   ["an author nobody recorded", { kind: "person", name: " " }, "Author unknown"],
 ] as const)("the sign of %s stands before the name", (who, value, words) => {
-  const { container } = render(<Person mark="sign" tooltip={false} value={value} />);
+  const { container } = render(<Person mark="sign" value={value} />);
   expect(screen.getByRole("img", { name: `Written by ${who}` })).toBeDefined();
   expect(container.textContent).toBe(words);
 });
 
 test("only the reader's own name stands out", () => {
   const { container, rerender } = render(
-    <Person mark="sign" tooltip={false} value={{ kind: "person", name: "Ada Kim" }} />
+    <Person mark="sign" value={{ kind: "person", name: "Ada Kim" }} />
   );
   expect(container.querySelector(".font-semibold")).toBeNull();
-  rerender(
-    <Person mark="sign" tooltip={false} value={{ kind: "person", name: "Ada Kim", reader: true }} />
-  );
+  rerender(<Person mark="sign" value={{ kind: "person", name: "Ada Kim", reader: true }} />);
   expect(container.querySelector(".font-semibold")?.textContent).toBe("Ada Kim");
 });

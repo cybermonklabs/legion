@@ -1,9 +1,10 @@
+import { PersonAvatar } from "@legion/design/forms";
 import { type ReactNode, useState } from "react";
 
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import { badgeLow, badgePrimary, pageAvatar, pageLabelChip, pagePaneBg } from "../../theme/classes";
+import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
@@ -80,11 +81,7 @@ export function AssigneeControl({
               {...mark}
             >
               {assignee === null ? null : (
-                <span
-                  aria-hidden="true"
-                  className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
-                  data-initial={assignee.charAt(0).toUpperCase()}
-                />
+                <PersonAvatar solid value={{ kind: "person", name: assignee }} />
               )}
               <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
             </span>

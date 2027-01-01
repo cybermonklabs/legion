@@ -22,11 +22,11 @@ export function PersonAvatar({ value, size = "small", solid = false }: PersonAva
   const agent = value.kind === "agent";
   const name = personName(value);
   const photo = name !== undefined && !agent ? value.avatarUrl : undefined;
-  const letters = value.initials ?? (name === undefined ? undefined : initialsOf(name));
+  const letters = name === undefined ? undefined : initialsOf(name);
   return (
     <span
       aria-hidden="true"
-      className={`grid shrink-0 place-content-center place-items-center overflow-hidden font-semibold whitespace-nowrap ${SIZES[size]} ${agent ? "rounded-md" : "rounded-full"} ${solid ? "bg-page-ink text-page-paper" : "bg-surface-muted-strong text-text-muted"}`}
+      className={`grid shrink-0 place-content-center place-items-center overflow-hidden font-semibold whitespace-nowrap select-none ${SIZES[size]} ${agent ? "rounded-md" : "rounded-full"} ${solid ? "bg-page-ink text-page-paper" : "bg-surface-muted-strong text-text-muted"}`}
       data-person-avatar=""
     >
       {photo !== undefined ? (

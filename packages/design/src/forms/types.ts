@@ -22,7 +22,6 @@ export interface PriorityValue {
 export interface PersonValue {
   readonly kind: "person" | "agent" | "role" | "unknown";
   readonly name?: string;
-  readonly initials?: string;
   readonly reader?: boolean;
   readonly href?: string;
   readonly avatarUrl?: string;

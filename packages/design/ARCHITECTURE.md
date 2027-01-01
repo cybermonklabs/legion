@@ -26,13 +26,14 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/forms` renders typed values of an issue, including its kind, a person, its priority and urgency, its status, a timestamp, and a link to an issue or pull request.
   The person, priority and time displays use the shared tooltip from `@legion/design/ui`.
-  A `Person` with `tooltip={false}`, and a `Time` whose value has no `full` date, have no tooltip and take no Tab stop.
+  Inside `TooltipsOff` a `Person` has no tooltip and its plain name takes no Tab stop; a `Time` whose value has no `full` date has neither anywhere.
   `Kind`, `Person` with `mark="sign"` and `Time` with the words of `shortDay` are the labels of an issue page's row: a 12 px sign with its word in the kind's colour, the author behind a sign that says who wrote, and the day.
   A `Person` and a `Time` take the size and the colour of the line they stand in.
-  `src/forms/kind-signs.ts` holds the one set of signs for the kinds and the authors.
-  `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards.
+  `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/forms/kind-signs.ts`.
+  Two other sets stand beside them: the filled signs of `KindGlyph`, and the icons of `refs/kind-icons.tsx` in Dispatch's search and reference picker.
+  `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards and of an agent without a name.
   `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
-  `initialsOf` reads the initials from a name: its leading icon alone, or the first letters of its first two words.
+  The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.

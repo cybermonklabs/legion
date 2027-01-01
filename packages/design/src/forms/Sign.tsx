@@ -1,11 +1,12 @@
 import type { ComponentPropsWithRef } from "react";
+import { SIGNS, type SignName } from "./kind-signs";
 
-export interface SignProps extends Omit<ComponentPropsWithRef<"svg">, "children" | "path"> {
-  readonly path: string;
-  readonly name?: string;
+export interface SignProps extends Omit<ComponentPropsWithRef<"svg">, "children" | "name"> {
+  readonly sign: SignName | { readonly path: string };
+  readonly name?: string | undefined;
 }
 
-export function Sign({ path, name, ...props }: SignProps) {
+export function Sign({ sign, name, ...props }: SignProps) {
   return (
     <svg
       {...props}
@@ -17,7 +18,7 @@ export function Sign({ path, name, ...props }: SignProps) {
       strokeWidth="1.5"
       viewBox="0 0 16 16"
     >
-      <path d={path} />
+      <path d={typeof sign === "string" ? SIGNS[sign] : sign.path} />
     </svg>
   );
 }

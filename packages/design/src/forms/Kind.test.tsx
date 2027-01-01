@@ -29,6 +29,14 @@ test("a sign without its word is an image with the word as its name", () => {
   expect(container.textContent).toBe("");
 });
 
+test.each([
+  ["question", "M8 1 L15 8 L8 15 L1 8 Z"],
+  ["requirement", "M3 1 h10 v14 l-5 -4 l-5 4 Z"],
+] as const)("the sign of a %s keeps its shape", (kind, shape) => {
+  const { container } = render(<Kind markOnly value={{ kind, word: kind }} />);
+  expect(container.querySelector("path")?.getAttribute("d")).toBe(shape);
+});
+
 test("each kind has a sign of its own", () => {
   const kinds = Object.keys(KIND_SIGNS) as KindName[];
   const drawn = kinds.map((kind) => {

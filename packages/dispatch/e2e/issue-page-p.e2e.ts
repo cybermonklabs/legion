@@ -222,7 +222,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
         ["Details", detailsControl(page), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", priorityTrigger(page, seeded.key), "P1"],
-        ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
+        ["the assignee", assigneeTrigger(page, seeded.key).getByText("alice", { exact: true })],
         [
           "the children's progress",
           header.getByTestId("issue-progress-children"),
@@ -858,7 +858,9 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       await expect(waitingCount(alice)).toHaveText("Waiting on you (1)");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
-      await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
+      await expect(
+        assigneeTrigger(bob, issue.key).getByText("alice", { exact: true })
+      ).toBeVisible();
       await expect(waitingCount(bob), "a question waiting on alice counts for bob").toHaveCount(0);
 
       const bobsQuestion = await createAsk(
@@ -869,7 +871,9 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       expect(await waitingOnPersonOf(bobsQuestion.id)).toBe("alice");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
-      await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
+      await expect(
+        assigneeTrigger(bob, issue.key).getByText("alice", { exact: true })
+      ).toBeVisible();
       await expect(waitingCount(bob), "bob's own question raised bob's count").toHaveCount(0);
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expect(waitingCount(alice)).toHaveText("Waiting on you (2)");
@@ -880,7 +884,9 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       await expect(waitingCount(bob)).toHaveText("Waiting on you (2)");
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(alice);
-      await expect(assigneeTrigger(alice, issue.key)).toHaveText("bob");
+      await expect(
+        assigneeTrigger(alice, issue.key).getByText("bob", { exact: true })
+      ).toBeVisible();
       await expect(
         waitingCount(alice),
         "the count stayed with alice after the issue went to bob"

@@ -141,6 +141,32 @@ test("a badge holds the whole first characters of a name and stays 20 or 32 px w
   );
 });
 
+test("a selection and a copy of an author take the name and leave the badge's letters", async ({
+  page,
+}) => {
+  await openRows(page, 1440);
+  const author = page.getByTestId("badged-authors").locator(":scope > span").first();
+  await expect(author.locator("[data-person-avatar]")).toHaveText("AK");
+  const selected = await author.evaluate((element) => {
+    const all = document.createRange();
+    all.selectNode(element);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(all);
+    return selection?.toString().trim();
+  });
+  expect.soft(selected, "the selection").toBe("Ada Kim-Williams");
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.evaluate(() => {
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    field.focus();
+  });
+  await page.keyboard.press("ControlOrMeta+v");
+  const pasted = await page.locator("body > textarea").inputValue();
+  expect(pasted.trim(), "the clipboard").toBe("Ada Kim-Williams");
+});
+
 test("the general Row folds without overflow at desktop and phone widths", async ({
   page,
 }, info) => {

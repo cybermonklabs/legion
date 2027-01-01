@@ -50,6 +50,9 @@ const KINDS: readonly KindValue[] = [
   { kind: "handoff", word: "handoff" },
   { kind: "image", word: "image" },
   { kind: "issue", word: "issue" },
+  { kind: "approval", word: "approval" },
+  { kind: "thread", word: "thread" },
+  { kind: "file", word: "file" },
 ];
 const BADGE_NAMES = ["🚦 Blue", "e\u0301 Kim", "Ada Kim"] as const;
 const STATES = [
@@ -206,7 +209,7 @@ const COMPACT_ROWS = [
     id: "approved",
     label: "Mark approved requirement",
     writer: { kind: "person", name: "Robin Diaz" },
-    kind: { kind: "question", word: "Approval" },
+    kind: { kind: "approval", word: "Approval" },
     reference: { key: "CORE-72" },
     title: "Keep approval on the same line",
     previewText: "Verification approved the changes.",
@@ -216,7 +219,7 @@ const COMPACT_ROWS = [
     id: "changed",
     label: "Mark changed approval",
     writer: { kind: "person", name: "Robin Diaz" },
-    kind: { kind: "question", word: "Approval" },
+    kind: { kind: "approval", word: "Approval" },
     reference: { key: "CORE-73" },
     title: "The record changed after approval",
     previewText: "Read the change before approving again.",
@@ -226,7 +229,7 @@ const COMPACT_ROWS = [
     id: "refused",
     label: "Mark changes requested",
     writer: { kind: "person", name: "Robin Diaz" },
-    kind: { kind: "question", word: "Approval" },
+    kind: { kind: "approval", word: "Approval" },
     reference: { key: "CORE-74" },
     title: "Make the evidence easier to find",
     previewText: "Verification requests one change.",
@@ -236,7 +239,7 @@ const COMPACT_ROWS = [
     id: "not-requested",
     label: "Mark unrequested approval",
     writer: { kind: "person", name: "Robin Diaz" },
-    kind: { kind: "question", word: "Approval" },
+    kind: { kind: "approval", word: "Approval" },
     reference: { key: "CORE-75" },
     title: "Approval has not been requested",
     previewText: "The description is ready for a first read.",
@@ -373,14 +376,12 @@ export function Page() {
           data-testid="signed-forms"
         >
           <Kind quiet value={{ kind: "question", word: "quiet question" }} />
-          <Person mark="sign" tooltip={false} value={{ kind: "person", name: "Ada Kim" }} />
-          <Person
-            mark="sign"
-            tooltip={false}
-            value={{ kind: "person", name: "Robin Diaz", reader: true }}
-          />
-          <Person mark="sign" tooltip={false} value={{ kind: "agent", name: "Planner" }} />
-          <Person mark="sign" tooltip={false} value={{ kind: "unknown" }} />
+          <TooltipsOff>
+            <Person mark="sign" value={{ kind: "person", name: "Ada Kim" }} />
+            <Person mark="sign" value={{ kind: "person", name: "Robin Diaz", reader: true }} />
+            <Person mark="sign" value={{ kind: "agent", name: "Planner" }} />
+            <Person mark="sign" value={{ kind: "unknown" }} />
+          </TooltipsOff>
           <Time value={{ relative: shortDay(AGE.dateTime), dateTime: AGE.dateTime }} />
         </div>
         <div className="flex flex-wrap items-center gap-4">
@@ -400,7 +401,10 @@ export function Page() {
           )}
         </div>
         {/* design-allow handHeader: a gallery of the forms side by side, not a card's byline */}
-        <div className="flex flex-wrap items-center gap-4 text-xs text-text-muted">
+        <div
+          className="flex flex-wrap items-center gap-4 text-xs text-text-muted"
+          data-testid="badged-authors"
+        >
           <Person value={{ kind: "person", name: "Ada Kim-Williams", href: "#row" }} />
           <Person
             value={{

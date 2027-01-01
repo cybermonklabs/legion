@@ -447,7 +447,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › issueStatusScale.retro": ["bg=amber-500/amber-500", "text=slate-900/slate-900"],
   "classes.ts › issueStatusScale.done": ["bg=emerald-700/emerald-700", "text=white/white"],
   "classes.ts › newDividerLine": ["bg=sky-200/sky-900"],
-  "classes.ts › pageAvatar": ["bg=page-ink/slate-100", "text=page-paper/slate-950"],
   "classes.ts › pageComposer.answering": [
     "border=page-waiting/orange-400",
     "focus-within:border=page-waiting/orange-400",
