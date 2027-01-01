@@ -1,11 +1,15 @@
 package agentrun_test
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 func TestStopIsSavedBeforeTheProgramHearsIt(t *testing.T) {
@@ -200,9 +205,9 @@ func TestStopAnswersForItsOwnTurnOnly(t *testing.T) {
 func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		message, work bool
-		ends          []launcherwire.EndReason
-		prompts       []string
+		message, work, output bool
+		ends                  []launcherwire.EndReason
+		prompts               []string
 	}{
 		"when nobody says anything": {
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
@@ -213,10 +218,15 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted},
 			prompts: []string{"Do it.", "And this."},
 		},
+		"when the program then works, and says nothing but its output": {
+			output:  true,
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
+			prompts: []string{"Do it."},
+		},
 		"when the program then starts a turn that fails": {
 			work:    true,
-			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted},
-			prompts: []string{"Do it.", "failed with an error of the model"},
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonFailed},
+			prompts: []string{"Do it."},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -231,8 +241,9 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 					<-turn.Done()
 					turn.Dismiss()
 					turn.Show()
+					turn.Say("I stop.")
 					<-late
-					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}}
+					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}, Subagent: tc.output}
 				}
 				r.launch()
 				r.turn("m1", "Do it.").silent()
@@ -246,6 +257,13 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 				pass(time.Second)
 				if tc.work {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+				}
+				if tc.output {
+					r.agent.Send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock("The subagent is done.")})
+					pass(time.Second)
+					if r.running() == "" {
+						t.Error("the program works, and the daemon sees no turn")
+					}
 				}
 				pass(time.Hour)
 				ends := r.daemon.ends()
@@ -295,7 +313,7 @@ func TestStopHoldsBackTheMessagesOfItsTurn(t *testing.T) {
 			if turn.Text() == "Shown." {
 				turn.Show()
 			}
-			return turn.Hold()
+			return turn.Hold().WithoutRow()
 		}
 		r.launch()
 		first := r.turn("m1", "Not shown.")
@@ -480,5 +498,49 @@ func TestMessageStoppedBeforeItsPromptGoesOutGetsALaterTurn(t *testing.T) {
 			t.Fatalf("the program never got the stopped message, and its repeat got %+v, want a new turn", answer)
 		}
 		wantPrompts(t, r, "Do it.", "And this.", "The next work.")
+	})
+}
+
+var claudeRuns = map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"}
+
+// A turn of Claude Code itself that waited behind a stop is saved, and then that the stop ended it. A launcher that dies
+// between the two starts nothing.
+func TestADeathBeforeTheStopOfAWaitingTurnIsSavedStartsNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		state := filepath.Join(r.settings.Journal, "state.json")
+		var first atomic.Pointer[[]byte]
+		r.watch = func() {
+			var saved struct{ Open *journal.Turn }
+			data, err := os.ReadFile(state)
+			if err == nil && json.Unmarshal(data, &saved) == nil && saved.Open != nil && saved.Open.Kind == journal.KindProgram {
+				first.CompareAndSwap(nil, &data)
+			}
+		}
+		r.launch()
+		r.turn("m-0", "Hello.").next()
+		pass(time.Second)
+		var answer func(string)
+		r.agent.Aside = func(_ string, answers func(string)) { answer = answers }
+		r.turn("m-1", "Begin.")
+		pass(time.Millisecond)
+		r.agent.Raw(claudeRuns, map[string]any{"type": "system", "subtype": "status", "status": "requesting"})
+		pass(time.Millisecond)
+		r.stopTurn(r.running())
+		pass(time.Millisecond)
+		answer(string(acp.StopReasonCancelled))
+		pass(time.Second)
+		if first.Load() == nil {
+			t.Fatal("no state on the disk has the turn that waited")
+		}
+		if err := os.WriteFile(state, *first.Load(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.agent.Aside = nil
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Hello.", "Begin.")
+		r.worksOn()
 	})
 }

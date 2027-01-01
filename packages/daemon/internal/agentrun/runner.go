@@ -8,10 +8,9 @@
 // each end at any moment. What must survive that is in the agent's journal and in the directory of
 // its saved requests, and the runner saves it there before it acts on it.
 //
-// A stop ends the turn that it names and no other, with one exception: ACP's session/cancel names the
-// conversation and not the turn, so when the named turn ends by itself in the same instant and the
-// program then starts a turn of its own, the stop can end that one, which then ends as completed and is
-// not continued.
+// A stop ends the turn that it names, and all that the program had or waited to do at that moment. ACP's
+// session/cancel names the conversation and not the turn, so when the program starts a turn of its own in
+// the same instant, the stop can cut off that one too.
 //
 // The runner knows no pod, no pane and no connection to the daemon: the caller brings a Host and a
 // Daemon. What differs between agent programs is in one Program each, such as package claudecode.
@@ -130,12 +129,13 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		log:      settings.Log,
 		journal:  kept,
 		changed:  make(chan struct{}),
+		steps:    1,
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
+		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
 		writers:  make(map[part]written),
-		claims:   make(map[string][]written),
 		saved:    make(map[string]bool),
 		passed:   make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
@@ -171,10 +171,11 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
+	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
+		r.findEarlier()
 		r.items = r.heldItems()
 	}
-	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
 }
@@ -207,7 +208,7 @@ type runner struct {
 	endsUnsent   bool
 	closing      bool
 	turn         *turn
-	past         int
+	steps        int
 	queue        []*turn
 	work         *turn
 	unread       []*turn
@@ -216,7 +217,6 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
-	claims       map[string][]written
 	saved        map[string]bool
 	played       part
 	untaken      map[string]bool
@@ -225,10 +225,13 @@ type runner struct {
 	commands     map[string]bool
 	messages     map[string]*message
 	running      []journal.Held
+	listed       []journal.Held
 	cut          []journal.Held
 	dead         bool
 	passed       map[string]bool
 	gotAt        map[string]time.Time
+	gave         map[string]*turn
+	halted       bool
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -402,6 +405,10 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	})
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
+	}
+	if agent := conn.Agent(); string(agent.Meta[legionacp.KeyMessageID]) != "true" {
+		about := cmp.Or(agent.AgentInfo, &acp.Implementation{Name: "the adapter"})
+		return process, conn, exited, fmt.Errorf("%s %s: %w", about.Name, about.Version, ErrNoMessageID)
 	}
 	return process, conn, exited, r.open(ctx, conn)
 }

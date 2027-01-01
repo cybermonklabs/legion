@@ -4,7 +4,7 @@
 # This is the part without Dispatch: no daemon and no Dispatch take part.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-cases='own-turns'
+cases='own-turns message-ids'
 
 usage() {
   echo "usage: scripts/e2e/agent-view.sh --program <claude|codex|omp> --case <case>" >&2
@@ -43,12 +43,32 @@ esac
 case $proof in
 own-turns)
   case $program in
+  claude)
+    test=TestOwnTurnsOnClaudeCode
+    needs=(LEGION_TEST_CLAUDE_ACP LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
+    ;;
   codex)
     test=TestOwnTurnsOnCodex
     needs=(LEGION_TEST_CODEX_ACP LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
     ;;
   *)
     echo "agent-view.sh: the case own-turns has no test for $program" >&2
+    exit 2
+    ;;
+  esac
+  ;;
+message-ids)
+  case $program in
+  claude)
+    test=TestMessageIDsOnClaudeCode
+    needs=(LEGION_TEST_CLAUDE_ACP LEGION_TEST_CLAUDE LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
+    ;;
+  codex)
+    test=TestMessageIDsOnCodex
+    needs=(LEGION_TEST_CODEX_ACP LEGION_TEST_CODEX LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
+    ;;
+  *)
+    echo "agent-view.sh: the case message-ids has no test for $program" >&2
     exit 2
     ;;
   esac
