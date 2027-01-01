@@ -161,7 +161,7 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
 });
 
 // SLOW(>=2s): Open the same answered card twice, once for each kind of press.
-test("the card's own Change answer puts the focus on the form it opens, by key and by mouse", async ({
+test("the card's own Change answer puts the focus on the form it opens, by key and by mouse, and Cancel gives it back", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -188,7 +188,14 @@ test("the card's own Change answer puts the focus on the form it opens, by key a
     await expect
       .poll(() => focusLabel(first, "Ship"), { message: `${press}: the focus after the press` })
       .toBe("Ship");
-    await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+    const cancel = card.getByRole("button", { exact: true, name: "Cancel" });
+    if (press === "key") {
+      await cancel.focus();
+      await page.keyboard.press("Enter");
+    } else {
+      await cancel.click();
+    }
+    await expect(change, `${press}: Cancel gives the focus back to Change answer`).toBeFocused();
   }
 });
 
@@ -523,9 +530,9 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(entries.nth(0)).not.toContainText("Changed since");
     await expect(entries.nth(1)).toContainText("Changed since");
     await expect(card.locator('[data-ask-result="answered"]')).toContainText("You chose Hold");
-    await expect(card.locator('ul[aria-label="Options"] li[data-selected="true"]')).toContainText(
-      "Hold"
-    );
+    await expect(
+      card.getByRole("list", { name: "Not chosen" }).locator("[data-ask-option-label]")
+    ).toHaveText(["Ship"]);
     await card.getByText("Show 1 earlier answer").click();
     await expect(card).toContainText("Freeze after the run.");
 
