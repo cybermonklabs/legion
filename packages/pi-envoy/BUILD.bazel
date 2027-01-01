@@ -99,7 +99,7 @@ _OMP_PARTS = {
         "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
     },
     "extensions/session-surface-omp.test.ts": {
-        "fresh_sessions": "a (switch to a model with no context window |Send reading .GIT_DIR. )",
+        "fresh_sessions": "(a (switch to a model with no context window |Send reading .GIT_DIR. )|after an abort )",
         "home_profile": "a Send of `!pwd -P`",
         "shell_limits": "a (Send of `!sleep 600`|second `!` sent while one runs|`!sleep` holds none)",
         "replay": "(the brief a role message brings|after omp (restarts|moves off the session))",
