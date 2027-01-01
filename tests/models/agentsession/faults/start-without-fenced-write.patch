@@ -3,7 +3,7 @@
 # a call runs once under each epoch's Run (refutes NoSecondStart).
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -56,7 +56,6 @@
+@@ -57,7 +57,6 @@
      all {
        not(stale(cmd)),
        records.get(c) == "none",

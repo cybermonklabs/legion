@@ -1,8 +1,7 @@
-# The invariant has a state, so it must not imply a property replaced by false. The context
-# reaches `action step = P::stepOnce`, which only module agentsessionInd holds.
---- a/tests/models/agentsession/agentsession.qnt
-+++ b/tests/models/agentsession/agentsession.qnt
-@@ -2568,7 +2568,7 @@
+# The invariant has a state, so it must not imply a property replaced by false.
+--- a/tests/models/agentsession/agentsession_ind.qnt
++++ b/tests/models/agentsession/agentsession_ind.qnt
+@@ -9,7 +9,7 @@ module agentsessionInd {
    action init = P::init
    action step = P::stepOnce
  

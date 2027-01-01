@@ -458,6 +458,7 @@
             "trace_module": "agentsessionSim"
           },
           "inductive": {
+            "main": "agentsession_ind.qnt",
             "invariant": "IndInv",
             "module": "agentsessionInd",
             "timeout": "4m",
@@ -602,6 +603,7 @@
             "timeouts": { "witness": "5m", "fault": "10m", "transpile": "2m" }
           },
           "inductive": {
+            "main": "agentsession_ind.qnt",
             "invariant": "IndInv",
             "module": "agentsessionInd",
             "timeout": "4m",

@@ -6,16 +6,17 @@ The Go code it describes is under `packages/daemon/internal/agentsession/` and `
 ## Files and modules
 
 [`protocol.qnt`](protocol.qnt) composes the finite [`protocol_state.qnt`](protocol_state.qnt) with the gateway, driver, executor, stop and reaper transition modules. It defines the properties, witnesses, inductive invariant and steps.
+Each transition module imports `protocol_state` and exports it again. Quint 0.35.0 needs that export: without it, the definitions a module copies from `protocol_state` stay marked hidden, the copies that `protocol` exports are skipped as already added, and an instance of `protocol` (`P::drvEpoch`) cannot find those variables, which fails the flattening of `agentsessionInd` with `QNT404`.
 
-[`agentsession.qnt`](agentsession.qnt) holds five modules:
+[`bounds.qnt`](bounds.qnt) holds module `bounds`, the instance every check reads: 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2.
+[`agentsession_ind.qnt`](agentsession_ind.qnt) holds module `agentsessionInd`, the inductive check: `stepOnce`, the holds, `TypeOK`, `Bounds` and `IndInv`. It has its own file so that compiling it reads only the protocol and the bounds, not the scripted runs.
+[`agentsession.qnt`](agentsession.qnt) holds the other three modules:
 
 | Module | What reads it |
 | --- | --- |
-| `bounds` | Every other module: 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2. |
 | `agentsession` | The manifest's `quint.module`: the scripted runs, `Agrees`, and `TestSimulation`'s replay (`packages/daemon/internal/agentsession/sim`). It keeps the session's log (`log`) and the tool starts (`startList`) as history no guard reads. |
 | `agentsessionSim` | Sampled runs: `init` and `protocol`'s `stepWeighted`, the 9 holds and the 8 witnesses. |
 | `agentsessionTlc` | TLC: `protocol`'s `stepOnce`, the holds, the witnesses and `ViewSym`, which counts a state and its swap of `d1` and `d2` as one. |
-| `agentsessionInd` | The inductive check: `stepOnce`, the holds, `TypeOK`, `Bounds` and `IndInv`. |
 
 Each instance module imports `protocol` as `P` and declares again each property and witness it checks (`val NoLostInput = P::NoLostInput`): the manifest validator reads the main module's own text, and a TLA+ transpile drops an imported module's definitions that the main module does not use.
 A trace names `protocol`'s variables `agentsession::P::<name>`, and the main module's own variables by their names.
@@ -325,7 +326,7 @@ Random simulation did not find this trace, before or after the fix's fault was p
 
 ## Fault patches
 
-The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
+The patches in [`faults/`](faults/) change the protocol modules or `agentsession.qnt`.
 
 | Patch | Change | Refutes |
 | --- | --- | --- |
@@ -407,9 +408,10 @@ Install the pinned tools as [Tools](../README.md#tools) says (`tools --java` for
 ```sh
 MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth ci --enforce-limit
 quint typecheck tests/models/agentsession/agentsession.qnt
+quint typecheck tests/models/agentsession/agentsession_ind.qnt
 quint test tests/models/agentsession/agentsession.qnt --main agentsession
 bash tests/models/agentsession/steps-agree.sh tests/models/agentsession/protocol.qnt \
-  tests/models/agentsession/agentsession.qnt tests/models/manifest.json
+  tests/models/agentsession/agentsession_ind.qnt tests/models/manifest.json
 bash tests/models/agentsession/proof-controls-applies.sh
 ```
 
@@ -423,7 +425,7 @@ The inductive check runs against an Apalache server of its own, on a port no oth
 
 ```sh
 JVM_ARGS='-Xmx3g -Xss16m' "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=28822 &
-quint verify tests/models/agentsession/agentsession.qnt --main agentsessionInd --server-endpoint localhost:28822 \
+quint verify tests/models/agentsession/agentsession_ind.qnt --main agentsessionInd --server-endpoint localhost:28822 \
   --inductive-invariant IndInv --invariants NoLostInput OneResultPerCall NoSecondStart FencedWrites \
   CheckpointKeepsPairs MayHaveRunOnlyWithoutRecord NoStartAfterNewerReconcile NoStartAfterCancel \
   NotStartedOnlyWithoutStart

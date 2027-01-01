@@ -86,6 +86,7 @@ def agentsession_targets(catalog_reads):
         data = [
             _CONTROL_SCRIPT,
             "agentsession/agentsession.qnt",
+            "agentsession/bounds.qnt",
             "agentsession/faults/summary-drifts.patch",
             "agentsession/protocol.qnt",
             "agentsession/protocol_state.qnt",
@@ -136,11 +137,11 @@ def agentsession_targets(catalog_reads):
         src = "agentsession/steps-agree.sh",
         args = [
             "$(rootpath agentsession/protocol.qnt)",
-            "$(rootpath agentsession/agentsession.qnt)",
+            "$(rootpath agentsession/agentsession_ind.qnt)",
             "$(rootpath manifest.json)",
         ],
         data = [
-            "agentsession/agentsession.qnt",
+            "agentsession/agentsession_ind.qnt",
             "agentsession/protocol.qnt",
             "manifest.json",
             "//:bazel_pins",
@@ -165,6 +166,7 @@ def agentsession_targets(catalog_reads):
     native.exports_files(
         [
             "agentsession/agentsession.qnt",
+            "agentsession/bounds.qnt",
             "agentsession/protocol.qnt",
             "agentsession/protocol_state.qnt",
             "agentsession/protocol_gateway.qnt",

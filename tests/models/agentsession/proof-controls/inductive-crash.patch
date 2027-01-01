@@ -1,7 +1,7 @@
 # exCrashWith writes a crash count beyond the model bound.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -305,7 +305,7 @@
+@@ -306,7 +306,7 @@
      records' = without(crashRecords(released), dropped),
      if (released) recordStart(busyCall, busyEpoch) else keepStarts,
      reconciledAt' = reconciledAt, dupSeen' = dupSeen,
