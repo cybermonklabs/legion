@@ -248,8 +248,7 @@ func TestControllerClaimWritesDoNotPublishSelectedPresence(t *testing.T) {
 	trace := &claimsTrace{}
 	st := tracedStore(t, r.pool.Config().ConnString(), trace)
 	r.claims, r.pool, r.runner.pool, r.workflow.pool = st, st.Pool(), st.Pool(), st.Pool()
-	publication := installSelectedClaimPublication(st, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow)
-	publication.worker, r.workflow.selectedClaims = r.workflow, publication
+	r.workflow.selectedClaims = installSelectedClaimPublication(st, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow, r.workflow)
 	read := bootSelectedPresence(t, r)
 	wakes := watchSelectedPresenceWakes(t, r.stateRig, r.workflow)
 	ctx := t.Context()
@@ -493,13 +492,30 @@ func TestStandaloneClaimWritesDoNotPublishStateEvents(t *testing.T) {
 				st.PublishRoleHolders(nil)
 			}
 			ctx := t.Context()
-			publication := installSelectedClaimPublication(st, r.runner.dispatchProject, r.runner.project, r.runner.now)
+			publication := installSelectedClaimPublication(st, r.runner.dispatchProject, r.runner.project, r.runner.now, nil)
+			workflow := &workflowRuntime{records: projectRecords{Store: r.records, project: r.runner.dispatchProject}, dispatchProject: r.runner.dispatchProject}
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				schema, err := st.SchemaVersionTx(ctx, tx)
+				if err != nil {
+					return err
+				}
+				return workflow.queueStateBoot(ctx, tx, stateTestRun, api.Settings{}, int64(schema), nil)
+			}); err != nil {
+				t.Fatalf("enable the state publication as a boot with a workflow does: %v", err)
+			}
+			read := 0
+			expectSelectedPresence(t, r, &read, 1)
+			const published, issue = "LEGION-303", "LEGION-304"
+			if _, err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, published, claim.RoleTester), Project: "legion", Tree: published, Issue: published,
+				Role: claim.RoleTester, Generation: 1, State: supervise.StateRegistered}); err != nil {
+				t.Fatal(err)
+			}
+			expectSelectedPresence(t, r, &read, 1, published+` null -> "unrecorded"`)
 			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				return publication.records.DisableSelectedClaims(ctx, tx)
 			}); err != nil {
 				t.Fatalf("disable the standalone state publication: %v", err)
 			}
-			const issue = "LEGION-304"
 			if _, err := st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
@@ -507,7 +523,6 @@ func TestStandaloneClaimWritesDoNotPublishStateEvents(t *testing.T) {
 				Role: claim.RoleTester, Generation: 1}
 			delivery := supervise.Delivery{ID: "standalone-delivery", Task: "test it", Generation: 1,
 				QueuedAt: stateGoldenStart, DeliveredAt: stateGoldenStart, ConfirmedAt: stateGoldenStart}
-			read := 0
 			for _, step := range []struct {
 				name  string
 				state supervise.ClaimState

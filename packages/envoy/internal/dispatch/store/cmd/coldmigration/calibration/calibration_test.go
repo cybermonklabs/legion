@@ -1,6 +1,7 @@
 package calibration
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -10,24 +11,27 @@ import (
 
 func measured() Record {
 	return Record{
-		Baseline: "20261229092756_baseline.up.sql",
-		Commit:   strings.Repeat("a", 40),
-		Job:      "https://github.com/example/repository/actions/runs/1/job/2",
-		Runner:   "example-runner",
-		Race:     true,
-		Set:      Migration{Files: 74, Time: 2_826_302_242, Blocks: 760_299},
-		Replay:   Migration{Files: 955, Time: 14_811_826_300, Blocks: 917_643},
-		Newest:   Migration{Files: 300, Time: 5_937_797_400, Blocks: 363_259},
+		Baseline:  "20261229092756_baseline.up.sql",
+		Commit:    strings.Repeat("a", 40),
+		Job:       "https://github.com/example/repository/actions/runs/1/job/2",
+		Runner:    "example-runner",
+		Processor: "Example CPU @ 2.70GHz",
+		Load:      "59.84",
+		Race:      true,
+		Set:       Migration{Files: 74, Time: 2_826_302_242, Blocks: 760_299},
+		Replay:    Migration{Files: 955, Time: 14_811_826_300, Blocks: 917_643},
+		Newest:    Migration{Files: 300, Time: 5_937_797_400, Blocks: 363_259},
 	}
 }
 
 func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) {
 	t.Parallel()
 	of := func(set, replay, newest Migration) Record { return Record{Set: set, Replay: replay, Newest: newest} }
-	tailDearer := of(Migration{Time: 4 * time.Second, Blocks: 500_000}, Migration{Time: 12 * time.Second, Blocks: 900_000}, Migration{Time: 6 * time.Second, Blocks: 300_000})
+	tailDearer := of(Migration{Time: 4 * time.Second, Blocks: 500_000}, Migration{Time: 48 * time.Second, Blocks: 900_000}, Migration{Time: 24 * time.Second, Blocks: 300_000})
 	replayDearer := tailDearer
 	replayDearer.Newest.Time = 3 * time.Second
-	averageLower := of(Migration{Time: 4 * time.Second, Blocks: 500_000}, Migration{Time: 2 * time.Second, Blocks: 4_000_000}, Migration{Time: time.Second, Blocks: 1_000_000})
+	averageLower := replayDearer
+	averageLower.Set = Migration{Time: 16 * time.Second, Blocks: 250_000}
 	for _, row := range []struct {
 		name    string
 		r       Record
@@ -35,11 +39,11 @@ func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) 
 		seconds float64
 		figure  int64
 	}{
-		{"the tail dearer, 20 s", tailDearer, 20e-6, 20, 1_300_000},
-		{"the tail dearer, 12 s", tailDearer, 20e-6, 12, 900_000},
-		{"the tail dearer, a fractional block", tailDearer, 20e-6, 12.00001, 900_000},
-		{"the whole replay dearer, 20 s", replayDearer, 1.0 / 75_000, 20, 1_700_000},
-		{"the average lower, 20 s", averageLower, 1e-6, 20, 2_500_000},
+		{"the tail dearer, 20 s", tailDearer, 80e-6, 20, 700_000},
+		{"the tail dearer, 12 s", tailDearer, 80e-6, 12, 600_000},
+		{"the tail dearer, a fractional block", tailDearer, 80e-6, 12.00001, 600_000},
+		{"the whole replay dearer, 20 s", replayDearer, 1.0 / 18_750, 20, 800_000},
+		{"the average lower, 20 s", averageLower, 1.0 / 18_750, 20, 312_500},
 	} {
 		if cost := row.r.Cost(); cost != row.cost {
 			t.Errorf("%s: Cost() = %g s a block, want %g", row.name, cost, row.cost)
@@ -50,14 +54,86 @@ func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) 
 	}
 }
 
-func TestTheBoundIsTheTwentySecondFigureRoundedDown(t *testing.T) {
+func figureInCI(r Record, factor float64) int64 {
+	blocks, took := float64(r.Set.Blocks), r.Set.Time.Seconds()*factor
+	cost := max(r.Replay.Time.Seconds()/float64(r.Replay.Blocks), r.Newest.Time.Seconds()/float64(r.Newest.Blocks)) * factor
+	return int64(math.Floor(min(blocks*20/took, blocks+(20-took)/cost)))
+}
+
+func TestTheFigureOfEachMachineIsThatOfCI(t *testing.T) {
 	t.Parallel()
-	r := measured()
-	if figure := r.Figure(20); figure != 1_810_941 {
-		t.Errorf("the 20 s figure is %d blocks, want 1810941", figure)
+	if ciOverReference < 1 {
+		t.Fatalf("ci takes %g times as long as the machine of the reference; want 1 or more", ciOverReference)
 	}
-	if bound := r.Bound(); bound != 1_810_000 {
-		t.Errorf("the bound is %d blocks, want 1810000", bound)
+	const figureOfTheReference = 1_382_036
+	for _, row := range []struct {
+		name            string
+		r               Record
+		overThisMachine float64
+		atRatioOne      int64
+		figure          int64
+		twelve          int64
+		ownSet          bool
+	}{
+		{"the reference", Record{
+			Set:    Migration{Files: 342, Time: 10_351_209_280, Blocks: 1_037_501},
+			Replay: Migration{Files: 1223, Time: 26_654_960_141, Blocks: 1_241_008},
+			Newest: Migration{Files: 300, Time: 8_612_781_696, Blocks: 307_542},
+		}, 1, figureOfTheReference, 1_225_815, 939_655, false},
+		{"a machine with a load average of 84.94", Record{
+			Set:    Migration{Files: 342, Time: 10_098_898_513, Blocks: 1_037_606},
+			Replay: Migration{Files: 1223, Time: 24_507_977_278, Blocks: 1_238_559},
+			Newest: Migration{Files: 300, Time: 7_835_342_375, Blocks: 303_617},
+		}, 1.085457, 1_360_255, 1_204_072, 887_395, false},
+		{"a machine with a load average of 59.84", Record{
+			Set:    Migration{Files: 342, Time: 8_285_729_338, Blocks: 1_044_888},
+			Replay: Migration{Files: 1223, Time: 18_058_814_049, Blocks: 1_230_478},
+			Newest: Migration{Files: 300, Time: 5_511_627_947, Blocks: 315_570},
+		}, 1.463484, 1_352_937, 1_181_776, 807_834, false},
+		{"a machine of ubuntu-24.04, whose own figure is 2,158,845", Record{
+			Set:    Migration{Files: 342, Time: 5_261_600_477, Blocks: 1_040_650},
+			Replay: Migration{Files: 1223, Time: 12_826_416_960, Blocks: 1_232_133},
+			Newest: Migration{Files: 300, Time: 4_107_802_105, Blocks: 311_657},
+		}, 2.063268, 1_376_885, 1_216_009, 898_674, false},
+		{"another set", measured(), 1.330665, 1_506_894, 1_305_753, 1_018_409, true},
+	} {
+		over := row.r.LoadFactor() / ciOverReference
+		if math.Abs(over-row.overThisMachine) > 0.00001 {
+			t.Errorf("%s: LoadFactor() is %.6f times the ratio of ci, want %g", row.name, over, row.overThisMachine)
+		}
+		known := figureInCI(row.r, over)
+		if known != row.atRatioOne {
+			t.Errorf("%s: with a ratio of 1, the 20 s figure is %d blocks, want %d", row.name, known, row.atRatioOne)
+		}
+		figure := row.r.Figure(20)
+		if figure != row.figure {
+			t.Errorf("%s: the 20 s figure is %d blocks, want %d", row.name, figure, row.figure)
+		}
+		if twelve := row.r.Figure(12); twelve != row.twelve {
+			t.Errorf("%s: the 12 s figure is %d blocks, want %d", row.name, twelve, row.twelve)
+		}
+		if bound := row.r.Bound(); bound != figure-figure%1000 {
+			t.Errorf("%s: the bound is %d blocks, want the 20 s figure %d rounded down to a thousand", row.name, bound, figure)
+		}
+		if away := math.Abs(float64(known)/figureOfTheReference - 1); !row.ownSet && away >= 0.03 {
+			t.Errorf("%s: with a ratio of 1, the 20 s figure is %d blocks, which is %.1f %% away from that of the reference; want less than 3 %%", row.name, known, 100*away)
+		}
+	}
+}
+
+func TestAMachineSlowerThanCIKeepsItsOwnFigure(t *testing.T) {
+	t.Parallel()
+	times := func(took time.Duration) time.Duration { return time.Duration(float64(took) * ciOverReference * 1.2) }
+	slower := Record{
+		Set:    Migration{Files: 342, Time: times(10_351_209_280), Blocks: 1_037_501},
+		Replay: Migration{Files: 1223, Time: times(26_654_960_141), Blocks: 1_241_008},
+		Newest: Migration{Files: 300, Time: times(8_612_781_696), Blocks: 307_542},
+	}
+	if factor := slower.LoadFactor(); factor != 1 {
+		t.Errorf("LoadFactor() = %g, want 1", factor)
+	}
+	if figure, own := slower.Figure(20), figureInCI(slower, 1); figure != own {
+		t.Errorf("the 20 s figure is %d blocks, want its own, %d", figure, own)
 	}
 }
 

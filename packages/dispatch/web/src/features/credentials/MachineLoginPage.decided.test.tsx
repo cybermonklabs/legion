@@ -58,7 +58,10 @@ for (const [button, word] of [
       credential_id: "cred-9",
       state: "approved",
     });
-    const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
+    const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({
+      ...machineRecord(),
+      state: "denied",
+    });
     try {
       await lookUp();
       await user.click(screen.getByRole("button", { name: button }));

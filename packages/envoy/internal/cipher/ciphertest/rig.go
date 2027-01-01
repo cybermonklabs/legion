@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -133,6 +134,7 @@ type rigConfig struct {
 	projectAccess       *projectaccess.Client
 
 	projectAccessNow func() time.Time
+	dispatchReads    clock.Clock
 
 	projects projectaccess.Access
 
@@ -192,6 +194,8 @@ type providerConfig struct {
 	paneAccounts   []string
 	paneEntries    []string
 	jobAccounts    string
+
+	dispatchReadLimit time.Duration
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -253,8 +257,19 @@ func WithObserver(observe func(*http.Request)) Option {
 }
 
 func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() time.Time) Option {
+	return withDispatchReads(nil, baseURL, account, now)
+}
+
+// WithPatientDispatchAccess is WithDispatchAccess for a test that measures no limit of the broker's reads
+// of Dispatch: each read waits until t gives up, so that a slow machine is not a Dispatch out of order.
+func WithPatientDispatchAccess(t testing.TB, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
+	return withDispatchReads(clocktest.TimeoutsAtGiveUp(t, clock.Real()), baseURL, account, now)
+}
+
+func withDispatchReads(clk clock.Clock, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
 	return func(c *rigConfig) {
-		c.projectAccess = projectaccess.New(baseURL, account, nil)
+		c.dispatchReads = clk
+		c.projectAccess = projectaccess.NewOn(clk, baseURL, account, nil)
 		if now != nil {
 			c.projectAccess.UseClock(now)
 		}
@@ -474,10 +489,13 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			now = config.accessClock.Now
 			config.projectAccess.UseClock(now)
 		}
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: now})
+		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: now, Clock: config.dispatchReads})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
 			c.projectAccess = config.projectAccess
 			c.hold = gate
+			if config.dispatchReads != nil {
+				c.dispatchReadLimit = 2 * time.Hour
+			}
 		})
 	}
 	if config.projects != nil {
@@ -725,6 +743,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
 		ActorPilot:  config.actorPilot,
+
+		DispatchReadLimit: config.dispatchReadLimit,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},
@@ -746,11 +766,28 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
 		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
 		AccessTokenNow: accessNow, IntrospectionNow: accessNow,
+		Paths: storedPaths(t, st),
 	}, oauthStore)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)
 	}
 	return provider
+}
+
+func storedPaths(t *testing.T, st *store.Store) oauth.PathSettings {
+	t.Helper()
+	paths := sessionpath.Store{Pool: st.Pool}
+	if err := st.Pool.QueryRow(testwait.Context(t), `select current_schema()`).Scan(&paths.Schema); err != nil {
+		t.Fatalf("read the schema of the sessions' mail paths: %v", err)
+	}
+	return oauth.PathSettings{
+		Stored: func(ctx context.Context, login sessionpath.Login) (sessionpath.Standing, error) {
+			return paths.Stored(ctx, sessionpath.Rules{}, login)
+		},
+		Serves: func(ctx context.Context, login sessionpath.Login) (sessionpath.Standing, error) {
+			return paths.Serves(ctx, sessionpath.Rules{}, login)
+		},
+	}
 }
 
 func request(

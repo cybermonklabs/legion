@@ -148,3 +148,16 @@ func TestATurnEndFromAnEarlierPodIsNotSavedAndCannotResetTheCurrentPodsNotices(t
 		t.Fatalf("the current pod saved %+v and shortened %d notices, want one of each", got, shortened)
 	}
 }
+
+func TestATurnEndOfAnAgentThatIsGoneIsSaved(t *testing.T) {
+	t.Parallel()
+	recorder := &endRecorder{}
+	runs, token := turnEndRuns(t, recorder, time.Now())
+	runs.Forgot(token, false)
+	if err := runs.TurnEnded(t.Context(), token, "pod-8", turnEnd(8, "ses-8", "last-turn", 1)); err != nil {
+		t.Fatalf("the agent died before its launcher could tell the end of its turn, and no run of it comes any more: %v", err)
+	}
+	if got := recorder.ends(); len(got) != 1 {
+		t.Fatalf("the daemon saved the ends %+v, want the one of the dead agent", got)
+	}
+}

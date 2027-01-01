@@ -4,14 +4,30 @@ package apitest
 
 import (
 	"net/http"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const OtherControllerProject = "OTH"
 
 func ControllerAPIPath(project string) string { return "/api/v1/projects/" + project + "/controller" }
+
+// PublishControllers stores the record by which Dispatch writes a project's feeds.
+func PublishControllers(t *testing.T, database *store.Store, projects ...string) {
+	t.Helper()
+	for revision, project := range projects {
+		if _, err := database.Pool.Exec(t.Context(), `
+			insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+			values ($1, null, now(), $2, null)`, project, revision+1); err != nil {
+			t.Fatalf("publish the controller record of %s: %v", project, err)
+		}
+	}
+}
+
+func ControllerReadPath(project string) string { return "/api/v2/projects/" + project + "/controller" }
 
 type ControllerAPIRecord struct {
 	Session       *string    `json:"session"`
@@ -42,7 +58,7 @@ type ControllerP0Case struct {
 
 func (c ControllerP0Case) Request() (method, path string) {
 	if c.Key == "" {
-		return http.MethodPost, "/api/v1/issues"
+		return http.MethodPost, "/api/v2/issues"
 	}
-	return http.MethodPatch, "/api/v1/issues/" + c.Key
+	return http.MethodPatch, "/api/v2/issues/" + c.Key
 }

@@ -40,6 +40,54 @@ func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process, and panics in a parallel test.
+func TestStreamCapturesReadsATopicLiterallyAndAllocatesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		topic string
+		want  bool
+	}{
+		{"private.PUB.notifications.legion.wake", true},
+		{"private.*.notifications.legion.wake", true},
+		{"private..notifications.legion.wake", false},
+		{"private.notifications.legion.wake", false},
+		{"private.PUB.PUB.notifications.legion.wake", false},
+		{"private.PUB.notifications.legion.wake.more", false},
+		{"private.PUB.notifications.legion.wakes", false},
+		{"private.PUB.notifications.legion.pub.wake", false},
+		{"private.PUB.notifications.dispatch.issue.PUB.PUB-1.issue.updated", false},
+		{"private.>", false},
+		{"notifications.legion.wake", true},
+		{"notifications.github.pr.1.checks", true},
+		{"notifications.github.>", true},
+		{"notifications.github.", false},
+		{"notifications.github", false},
+		{"notifications.githubx.pr", false},
+		{"notifications.role.reviewer", false},
+	} {
+		if got := StreamCaptures(tc.topic); got != tc.want {
+			t.Errorf("StreamCaptures(%q) = %t, want %t", tc.topic, got, tc.want)
+		}
+		if allocations := testing.AllocsPerRun(100, func() { StreamCaptures(tc.topic) }); allocations != 0 {
+			t.Errorf("StreamCaptures(%q) makes %v allocations, want none: a publish can ask it", tc.topic, allocations)
+		}
+	}
+}
+
+func TestStreamCapturesAgreesWithTheNATSRulesOnEachStoredSubject(t *testing.T) {
+	t.Parallel()
+	for _, subject := range streamCarriedSubjects {
+		taken := strings.NewReplacer("*", "x", ">", "y").Replace(subject)
+		if !StreamCaptures(taken) {
+			t.Errorf("StreamCaptures(%q) = false, and the stream carries %s", taken, subject)
+		}
+		for _, topic := range []string{taken + ".more", taken[:strings.LastIndex(taken, ".")]} {
+			if got, want := StreamCaptures(topic), subjectsCapture(streamCarriedSubjects, topic); got != want {
+				t.Errorf("StreamCaptures(%q) = %t beside %s, want %t", topic, got, subject, want)
+			}
+		}
+	}
+}
+
 func TestTokensOverlapAnswersAsSubjectsOverlap(t *testing.T) {
 	t.Parallel()
 	var subjects []string

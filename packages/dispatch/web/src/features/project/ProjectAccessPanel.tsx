@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -16,7 +16,6 @@ import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -146,8 +145,8 @@ function stillHolds(record: ProjectAccess, change: RefusedChange): boolean {
   return !asWanted(record, change.input);
 }
 
-function refusalText(project: string, change: RefusedChange): string {
-  const { error, input } = change;
+function refusalText(change: RefusedChange): string {
+  const { error } = change;
   if (envoyIsBehind(change)) {
     return "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
   }
@@ -158,8 +157,10 @@ function refusalText(project: string, change: RefusedChange): string {
     return "Dispatch is still sending an approval for this person. Try again in a moment.";
   }
   if (error instanceof SendStoppedError) {
-    const request = accessRequest(project, input);
-    return stoppedWriteNote("the access change", "saved", { ...request, stopped: error });
+    return stoppedWriteNote("the access change", "saved", {
+      anew: "Making the change again is a new write, so check first that nobody has made a newer change.",
+      stopped: error,
+    });
   }
   return apiErrorMessage(error, "Could not change project access.");
 }
@@ -264,9 +265,7 @@ export function ProjectAccessPanel({
   const refusals = new Set(
     refused
       .filter((change) => stillHolds(record, change))
-      .map(
-        (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
-      )
+      .map((change) => `${accessChangeLabel(project, change.input)}: ${refusalText(change)}`)
   );
   const restricted = me.data?.member_kind === "restricted";
   const person = me.data?.person;
@@ -309,26 +308,14 @@ export function ProjectAccessPanel({
         </p>
         <div className={`flex flex-wrap items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
           {canEdit ? (
-            <button
-              aria-checked={isPrivate}
-              aria-label="Private project"
-              className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
+            <Switch
+              checked={isPrivate}
+              label="Private project"
               {...heldPress(busy, () => {
                 if (isPrivate) setAskingPublic(true);
                 else submit({ kind: "visibility", visibility: "private" });
               })}
-              role="switch"
-              type="button"
-            >
-              <span
-                aria-hidden
-                className={`inline-flex h-5 w-9 items-center rounded-full ${isPrivate ? switchOnBg : switchOffBg}`}
-              >
-                <span
-                  className={`h-4 w-4 rounded-full ${switchThumbBg} ${isPrivate ? "translate-x-4.5" : "translate-x-0.5"}`}
-                />
-              </span>
-            </button>
+            />
           ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
@@ -450,7 +437,6 @@ export function ProjectAccessPanel({
       ) : null}
       {askingPublic && canEdit ? (
         <ConfirmDialog
-          body="Everybody can then read it."
           confirmLabel="Make public"
           focusFirst="cancel"
           onCancel={() => setAskingPublic(false)}
@@ -459,15 +445,12 @@ export function ProjectAccessPanel({
             setAskingPublic(false);
           }}
           title={`Make ${project} public?`}
-        />
+        >
+          Everybody can then read it.
+        </ConfirmDialog>
       ) : null}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog
-          body={
-            <span className={wrap}>
-              Give ownership of {project} to {newOwner}?
-            </span>
-          }
           confirmLabel="Transfer ownership"
           onCancel={() => setNewOwner(undefined)}
           onConfirm={() => {
@@ -475,7 +458,9 @@ export function ProjectAccessPanel({
             setNewOwner(undefined);
           }}
           title="Transfer ownership?"
-        />
+        >
+          {`Give ownership of ${project} to ${newOwner}?`}
+        </ConfirmDialog>
       )}
     </div>
   );

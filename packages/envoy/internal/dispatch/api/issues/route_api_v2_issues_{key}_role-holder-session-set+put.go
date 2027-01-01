@@ -6,6 +6,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -39,8 +41,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"appends one issue event, issue.role_holders_changed, in the fold's one-session-per-role shape; a write "+
 			"that keeps every fold pair appends nothing. The event is quiet and notifies nobody, and the write takes "+
 			"a closed issue. Answers 200 the stored set by session, %s, each {role, session, claim, works_step, "+
-			"recorded_at} ordered by role then session; a body naming the stored set already, in any order, whose "+
-			"stored fold and publisher proof also match, answers that set and writes nothing. Compared with a "+
+			"recorded_at} ordered by role then session; a body naming the stored set already, in any order, "+
+			"answers that set and writes nothing where the publisher proof also matches. Compared with a "+
 			"shared-token publication, a proved publication of the same set records the daemon's proof. "+
 			"A body without holders, a session that is not a session id or is "+
 			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session "+
@@ -49,11 +51,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
 		Handler:  (&Server{Server: s}).putIssueRoleHolderSessionSet,
 		Resource: "role-holder-session-set", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueRoleHolderSetInput{}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: core.IssueRoleHolderSet{}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: legionkit.IssueRoleHolderSetInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: legionkit.IssueRoleHolderSet{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},

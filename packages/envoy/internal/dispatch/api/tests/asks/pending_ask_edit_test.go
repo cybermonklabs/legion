@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,38 +50,63 @@ func (s *pendingPatchStore) AppendRoomFlush(ctx context.Context, room string, fl
 	return s.PgVersioned.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-func (s *pendingPatchStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, int, error) {
+func (s *pendingPatchStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, []docs.BrowserUpdate, error) {
 	if s.refuse && s.appended == nil && len(updates) > 0 {
 		s.refusedInTx.Store(true)
-		return 0, 0, docs.ErrIssueClosed
+		return 0, nil, docs.ErrIssueClosed
 	}
-	first, count, err := s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
+	first, stored, err := s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
 	if err == nil && s.appended != nil && len(updates) > 0 {
 		s.refusedInTx.Store(true)
-		s.appended <- count
-		return first, count, docs.ErrIssueClosed
+		s.appended <- len(stored)
+		return first, stored, docs.ErrIssueClosed
 	}
-	return first, count, err
+	return first, stored, err
+}
+
+const (
+	pendingPatchOriginal = "Which transport?"
+	pendingPatchAsked    = "Which transport should we ship next?"
+)
+
+type pendingPatch struct {
+	name        string
+	refuse      bool
+	rollback    bool
+	installs    int
+	status      int
+	urgencyOnly bool
+	stored      string
 }
 
 func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 	t.Parallel()
-	const original = "Which transport?"
-	const asked = "Which transport should we ship next?"
-	for _, row := range []struct {
-		name        string
-		refuse      bool
-		rollback    bool
-		status      int
-		urgencyOnly bool
-		stored      string
-	}{
-		{name: "store accepts the edit", status: http.StatusOK, stored: asked},
-		{name: "store refuses the edit", refuse: true, status: http.StatusConflict, stored: original},
-		{name: "rolls back the append on refusal", refuse: true, rollback: true, status: http.StatusConflict, stored: original},
-		{name: "unchanged urgency saves the browser edit", urgencyOnly: true, status: http.StatusOK, stored: asked},
-	} {
+	patchPendingBrowserEdits(t, []pendingPatch{
+		{name: "store accepts the edit", status: http.StatusOK, stored: pendingPatchAsked},
+		{name: "store refuses the edit", refuse: true, status: http.StatusConflict, stored: pendingPatchOriginal},
+		{name: "rolls back the append on refusal", refuse: true, rollback: true, status: http.StatusConflict, stored: pendingPatchOriginal},
+		{name: "unchanged urgency saves the browser edit", urgencyOnly: true, status: http.StatusOK, stored: pendingPatchAsked},
+	})
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAPatchMatchingAPendingBrowserEditThatInstallsOvertakeStoresItOnce(t *testing.T) {
+	patchPendingBrowserEdits(t, []pendingPatch{
+		{name: "the wording, one install", installs: 1, status: http.StatusOK, stored: pendingPatchAsked},
+		{name: "the wording, two installs", installs: 2, status: http.StatusOK, stored: pendingPatchAsked},
+		{name: "the urgency, one install", installs: 1, urgencyOnly: true, status: http.StatusOK, stored: pendingPatchAsked},
+		{name: "the urgency, two installs", installs: 2, urgencyOnly: true, status: http.StatusOK, stored: pendingPatchAsked},
+	})
+}
+
+func patchPendingBrowserEdits(t *testing.T, rows []pendingPatch) {
+	t.Helper()
+	const original, asked = pendingPatchOriginal, pendingPatchAsked
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			if row.installs > 0 {
+				pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			}
 			pending := &pendingPatchStore{queued: make(chan string, 1), release: make(chan struct{}), finished: make(chan struct{}), refuse: row.refuse}
 			if row.rollback {
 				pending.appended = make(chan int, 1)
@@ -167,7 +193,16 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 				t.Fatalf("the stored ask before PATCH has %q, want %q", initialQuestion, original)
 			}
 			priorUpdates := apitest.StoredUpdateCount(t, database, artifact)
-			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
+			var checks *atomic.Int32
+			if row.installs > 0 {
+				checks = apitest.InstallAtDirectCommit(t, []pmdoc.BlockSchema{
+					pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1),
+				}[:row.installs]...)
+			}
+			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+id, input)
+			if checks != nil && int(checks.Load()) != row.installs+1 {
+				t.Errorf("the PATCH compared the schema %d times before its COMMIT, want one more than the %d installs", checks.Load(), row.installs)
+			}
 			beforeRelease, version := stored()
 			updates := apitest.StoredUpdateCount(t, database, artifact)
 			if response.Code != row.status {
@@ -230,7 +265,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 				t.Errorf("stored ask after release = %q at %q, want %q at %q", after, afterEdit, row.stored, savedEdit)
 			}
 			if !row.refuse {
-				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
+				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+id, input)
 				if repeated.Code != http.StatusOK {
 					t.Fatalf("an edit of the already saved wording: %d %s", repeated.Code, repeated.Body.String())
 				}

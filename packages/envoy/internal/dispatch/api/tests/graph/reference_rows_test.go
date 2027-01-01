@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -298,10 +299,10 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	handler := rig.Handler
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
 	apitest.CreateReferenceAPIProject(t, handler, "PRIV")
-	issue := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at", "spec": "# Spec\n\nThe work.\n"}, "alice").Key
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at", "spec": "# Spec\n\nThe work.\n"}, "alice").Key
 	reference := "dispatch://" + issue
-	other := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
-	privateIssue := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PRIV", "title": "Private work"}, "alice").Key
+	other := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
+	privateIssue := apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "Private work"}, "alice").Key
 
 	paragraphs := func(name string, count int) string {
 		var markdown strings.Builder
@@ -326,11 +327,11 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 			testserver.CreateProjectDocument(t, handler, "ACME", "Second notes", paragraphs("Second notes", 5))
 		}
 	}
-	privateChild := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PRIV", "title": "Private child", "parent": issue}, "alice").Key
+	privateChild := apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "Private child", "parent": issue}, "alice").Key
 	for index := range 3 {
-		apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index+1), "parent": issue}, "alice")
+		apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index+1), "parent": issue}, "alice")
 	}
-	apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "blocked_by": []string{issue}}, "alice")
+	apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "blocked_by": []string{issue}}, "alice")
 	own := apitest.CreateReferenceAPIComment(t, handler, issue, "This issue, "+reference+", holds the plan.")
 	apitest.CreateReferenceAPIComment(t, handler, issue, "And "+reference+" holds the risk.")
 	apitest.CreateReferenceAPIAsk(t, handler, issue, "Should "+reference+" land first?")
@@ -463,9 +464,9 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
-	issue := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue the notes cite"}, "alice").Key
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue the notes cite"}, "alice").Key
 	reference := "dispatch://" + issue
-	other := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
+	other := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
 	const documents = 20
 	var refs []string
 	for index := range documents {
@@ -474,7 +475,7 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 		refs = append(refs, "dispatch://ACME/artifact/"+testserver.CreateProjectDocument(t, handler, "ACME", name, markdown).Slug)
 		apitest.CreateReferenceAPIComment(t, handler, other, fmt.Sprintf("Comment %d waits on %s.", index, reference))
 		if index%3 == 2 {
-			apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index), "parent": issue}, "alice")
+			apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index), "parent": issue}, "alice")
 		}
 	}
 	reader := referenceRowsPerson(handler, "alice", true)
@@ -495,7 +496,7 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 						t.Fatalf("the row of %s carries the excerpt %+v, want its sentence that calls its note", document, excerpt)
 					}
 					noted := bytes.Contains(excerpt.TextTree, []byte(`"footnote_reference"`))
-					if want := index >= documents-core.FootnoteDocumentsMax; noted != want {
+					if want := index >= documents-graphkit.FootnoteDocumentsMax; noted != want {
 						t.Errorf("the excerpt of %s, written %d of %d, draws its call as a footnote: %v, want %v: %s",
 							document, index+1, documents, noted, want, excerpt.TextTree)
 					}
@@ -513,12 +514,12 @@ func referenceRowsParentFixture(t *testing.T, options testserver.TestServerOptio
 	apitest.CreateReferenceAPIProject(t, handler, "PRIV")
 	for _, project := range []string{"ACME", "PRIV"} {
 		for index := range 2 {
-			apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Issue %d of %s", index+1, project)}, "alice")
+			apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Issue %d of %s", index+1, project)}, "alice")
 		}
 	}
 	apitest.SeedExec(t, database, "each ACME issue's parent in PRIV", `update issues set parent_key = 'PRIV-' || number where project_key = 'ACME'`)
 	for index := 3; index <= 4; index++ {
-		apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Issue %d of ACME", index)}, "alice")
+		apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Issue %d of ACME", index)}, "alice")
 	}
 	apitest.SeedExec(t, database, "ACME-3's parent ACME-4", `update issues set parent_key = 'ACME-4' where key = 'ACME-3'`)
 	apitest.SeedExec(t, database, "ACME-2's and ACME-3's mentions of ACME-1",
@@ -604,7 +605,9 @@ func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 // A source in PRIV that cites ACME-1 adds one to the count of alice, who reads PRIV, on each
 // surface, and nothing to the count of bob, an open member who does not, nor of
 // carol, a restricted member on ACME alone; and an issue of PRIV is 404 NOT_FOUND to carol on both
-// routes, as an issue that does not exist is, and 200 to alice.
+// routes, as an issue that does not exist is, and 200 to alice. A constraint and a lens that alice
+// stands under ACME-1 and reserves for herself add one each to her count alone: the routes give
+// either the issue's own project, so its author's reservation is all that can hide one here.
 func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{})
@@ -641,7 +644,7 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 			before[reader.login+" "+target] = read
 		}
 	}
-	source := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PRIV", "title": "A source of ACME-1 in PRIV"}, "alice").Key
+	source := apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "A source of ACME-1 in PRIV"}, "alice").Key
 	apitest.SeedExec(t, database, source+"'s mention of ACME-1",
 		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('issue', $1, 'issue', 'ACME-1', 'mentions', now())`, source)
 	for _, reader := range readers {
@@ -649,6 +652,36 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 			counted := before[reader.login+" "+target]
 			if got, want := count(reader.login, target), counted+reader.grows; got != want {
 				t.Errorf("GET %s as %s counts %d once %s, an issue of PRIV, cites ACME-1, and %d before, want %d", target, reader.login, got, source, counted, want)
+			}
+		}
+	}
+	for at, reserved := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": "author"}},
+		{"lenses", map[string]any{"on": reference, "kind": "trade-off", "verdict": "The build fits in the window.", "visibility": "author"}},
+	} {
+		if written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/ACME-1/"+reserved.path, reserved.body, "alice"); written.Code != http.StatusCreated {
+			t.Fatalf("reserve one of ACME-1's %s: status=%d body=%s", reserved.path, written.Code, written.Body.String())
+		}
+		for _, reader := range readers {
+			for _, target := range targets {
+				want := before[reader.login+" "+target] + reader.grows*(at+2)
+				if got := count(reader.login, target); got != want {
+					t.Errorf("GET %s as %s counts %d once alice reserves one of ACME-1's %s, want %d", target, reader.login, got, reserved.path, want)
+				}
+			}
+		}
+	}
+	for _, reader := range readers {
+		for _, surface := range []string{"header", "details"} {
+			query, rows := apitest.ReferenceRowsQuery(reference, surface), 0
+			for _, page := range readReferenceRowsPages(t, referenceRowsPerson(handler, reader.login, false), query, 0) {
+				rows += len(page.Items)
+			}
+			if counted := count(reader.login, "/api/v2/reference-row-count?"+query.Encode()); rows != counted {
+				t.Errorf("the %s pages hold %d rows for %s, whose count is %d", surface, rows, reader.login, counted)
 			}
 		}
 	}
@@ -675,13 +708,13 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 			t.Parallel()
 			var armed, ran atomic.Bool
 			var act func()
-			hooks := &core.ReferenceReadHooks{AfterViewer: func() {
+			afterViewer := func() {
 				if armed.CompareAndSwap(true, false) {
 					act()
 					ran.Store(true)
 				}
-			}}
-			handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferenceReadHooks: hooks}})
+			}
+			handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{AfterReferencesViewer: afterViewer}})
 			testserver.SeedMember(t, database, deps, erin, "full", "PRIV")
 			target := route + "?" + apitest.ReferenceRowsQuery(reference, "header").Encode()
 			read := func(login string) string {
@@ -699,7 +732,7 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 					_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "PRIV", access.PrincipalPerson, erin, model.Actor{Kind: "user", ID: "alice"})
 					return err
 				})
-				source = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PRIV", "title": "Written once the viewer was read"}, "alice").Key
+				source = apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "Written once the viewer was read"}, "alice").Key
 				apitest.SeedExec(t, database, source+"'s mention of ACME-1",
 					`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('issue', $1, 'issue', 'ACME-1', 'mentions', now())`, source)
 			}
@@ -717,5 +750,81 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 				t.Fatalf("control: GET %s as alice, who owns PRIV, answers %s both before and after %s cites ACME-1", target, owner, source)
 			}
 		})
+	}
+}
+
+func TestReferencedByListsNoLinkOfTheConversationTree(t *testing.T) {
+	t.Parallel()
+	const placed = 40
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "ACME")
+	cited := createUnderIssue(t, handler, "ACME", "Cited and discussed")
+	other := createUnderIssue(t, handler, "ACME", "Beside it")
+	quiet := createUnderIssue(t, handler, "ACME", "Discussed alone")
+	cite := func(name string) {
+		for at := range 6 {
+			postUnderComment(t, handler, other, "alice", map[string]any{"body": fmt.Sprintf("%s %d waits on dispatch://%s.", name, at, cited)})
+		}
+	}
+	discuss := func(issue string) {
+		under, first := "dispatch://"+issue, ""
+		for at := range placed {
+			id := postUnderComment(t, handler, issue, "alice", map[string]any{"body": fmt.Sprintf("Thought %d.", at), "under": under})
+			if at == 0 {
+				first = under + "/comment/" + id
+			}
+		}
+		postUnderComment(t, handler, issue, "alice", map[string]any{"body": "A reply under the first.", "under": first})
+		postUnderComment(t, handler, issue, "alice", map[string]any{"body": "A response to the first.", "responds_to": first})
+		asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+			map[string]any{"question": "Which one?", "under": under, "actor": apitest.SessionActor()}, "alice")
+		if asked.Code != http.StatusCreated {
+			t.Fatalf("place an ask: status=%d body=%s", asked.Code, asked.Body.String())
+		}
+	}
+	cite("Early")
+	discuss(cited)
+	postUnderComment(t, handler, cited, "alice", map[string]any{"body": "Placed here, and it names dispatch://" + cited + ".", "under": "dispatch://" + cited})
+	cite("Late")
+	discuss(quiet)
+
+	reader := referenceRowsPerson(handler, "alice", true)
+	for _, listed := range []struct {
+		issue string
+		rows  map[string]int
+	}{
+		{cited, map[string]int{"header": 14, "details": 13}},
+		{quiet, map[string]int{"header": 1, "details": 1}},
+	} {
+		issue := listed.issue
+		var comments, asks int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where from_kind = 'comment'), count(*) filter (where from_kind = 'ask')
+			from graph_tuples where to_kind = 'issue' and to_id = $1 and kind = 'part_of' and asserted`, issue).Scan(&comments, &asks); err != nil {
+			t.Fatal(err)
+		}
+		if comments < placed || asks < 1 {
+			t.Fatalf("%s holds %d placed comments and %d placed asks, so the case proves nothing", issue, comments, asks)
+		}
+		node, whole := referenceRowsWhole(t, reader, "dispatch://"+issue)
+		for _, surface := range []string{"header", "details"} {
+			want := referenceRowsOracle(whole, issue, surface, func(referenceRowsEdge) bool { return false })
+			if len(want.edges) != listed.rows[surface] {
+				t.Fatalf("the whole read lists %d links of %s on %s, want %d: its spec, each comment that names it, and none that only stands under it",
+					len(want.edges), issue, surface, listed.rows[surface])
+			}
+			query := apitest.ReferenceRowsQuery("dispatch://"+issue, surface)
+			counted := reader.get(t, "/api/v2/reference-row-count?"+query.Encode())
+			if counted.Code != http.StatusOK {
+				t.Fatalf("count %s on %s: %d %s", issue, surface, counted.Code, counted.Body.String())
+			}
+			if count := apitest.DecodeBody[struct {
+				Count int `json:"count"`
+			}](t, counted).Count; count != len(want.edges) {
+				t.Errorf("%s on %s counts %d links, want the %d of the whole read", issue, surface, count, len(want.edges))
+			}
+			for _, size := range []int{5, 20} {
+				requireReferenceRowsPages(t, readReferenceRowsPages(t, reader, query, size), node, want, size)
+			}
+		}
 	}
 }

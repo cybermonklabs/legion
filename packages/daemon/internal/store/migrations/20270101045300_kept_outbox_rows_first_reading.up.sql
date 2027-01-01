@@ -1,0 +1,24 @@
+-- 20270101045300_kept_outbox_rows_first_reading.up.sql: the kept outbox rows take the outbox's
+-- newest column.
+--
+-- 20261224031636 and 20261224031758 keep the outbox rows they delete whole, in
+-- daemon_task_writes_removed and task_branch_rows_removed. Their ways back copy every column that
+-- outbox has then from those tables. 20270101045242 gave outbox the column first_reading and left
+-- the kept rows without it, so both ways back, also the ones inside the release before, failed on a
+-- column that does not exist. The new column is null on every kept row, as it is on every outbox row
+-- that no person's handover was attempted for. A store that kept no rows can lack either table, and
+-- nothing changes there.
+--
+-- A migration that adds a column to outbox adds it to both tables too.
+--
+-- The release before reads the tables only in those ways back, which now run. So no row is lost in
+-- either direction. The way back is the one transaction that closes this header (migrations.WayBack),
+-- run with every daemon of the database stopped.
+--
+-- begin;
+-- alter table if exists task_branch_rows_removed drop column if exists first_reading;
+-- alter table if exists daemon_task_writes_removed drop column if exists first_reading;
+-- delete from schema_version where version = 20270101045300;
+-- commit;
+alter table if exists task_branch_rows_removed add column if not exists first_reading bigint;
+alter table if exists daemon_task_writes_removed add column if not exists first_reading bigint;

@@ -9,9 +9,11 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const BlockIDAttr = "blockId"
+const BlockIDAttr = text.BlockIDAttr
 
 var blockIDGenerator = struct {
 	sync.RWMutex
@@ -226,8 +228,16 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 	if tree == nil || tree.Type != "doc" {
 		return "", ErrTargetNotFound
 	}
+	return blockIDForRange(r, walkOf(tree)), nil
+}
+
+func (d ValidDocument) BlockIDForRange(r Range) string {
+	return blockIDForRange(r, d.near(r))
+}
+
+func blockIDForRange(r Range, walk treeWalk) string {
 	var blockID string
-	walk(tree, func(node *Node, _ []int, pos, end int) bool {
+	walk(func(node *Node, _ []int, pos, end int) bool {
 		if node.Type == "doc" || isInlineNodeType(node.Type) || r.From < pos || r.To > end {
 			return true
 		}
@@ -236,7 +246,7 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 		}
 		return true
 	})
-	return blockID, nil
+	return blockID
 }
 
 type RangeBlock struct {
