@@ -274,13 +274,20 @@ func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 }
 
 func (startup *startupState) startMergeBot(ctx context.Context, bot *mergebot.Bot, repos []string) {
-	bot.Stagings = bot.Stagings.(*mergebotstore.Store).WithProcessOf(ctx, func() string {
-		if registration := startup.registered.Load(); registration != nil {
-			return registration.ID
-		}
-		return ""
-	})
-	registered := func() bool {
+	bot.Stagings = bot.Stagings.(*mergebotstore.Store).WithProcessOf(ctx, startup.registeredInstance)
+	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos, startup.servingUnless(ctx), startup.wakes.mergeBot)
+	startup.waitMergeBot = func() { waitForJob(stopped) }
+}
+
+func (startup *startupState) registeredInstance() string {
+	if registration := startup.registered.Load(); registration != nil {
+		return registration.ID
+	}
+	return ""
+}
+
+func (startup *startupState) servingUnless(ctx context.Context) func() bool {
+	return func() bool {
 		select {
 		case <-ctx.Done():
 			return false
@@ -288,6 +295,4 @@ func (startup *startupState) startMergeBot(ctx context.Context, bot *mergebot.Bo
 			return true
 		}
 	}
-	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos, registered, startup.wakes.mergeBot)
-	startup.waitMergeBot = func() { waitForJob(stopped) }
 }
