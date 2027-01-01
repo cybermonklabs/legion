@@ -24,12 +24,14 @@
 // The journal holds IDs, times, the model, the cost and the error of a turn, the titles of the tool
 // calls that an interrupted turn left without an answer, and the names of the background jobs whose end
 // the conversation does not show yet. Such a title or name can be a whole command line, with all that it
-// holds, as in the conversation's own file. The journal holds no text of a message, a prompt or a task,
-// and no result of a job.
+// holds, as in the conversation's own file. The journal holds the words of a message only from Steer on and only
+// until the conversation shows it, for a program that has it nowhere but in its memory. It holds no other text of
+// a message, no prompt, no task and no result of a job.
 package journal
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -37,6 +39,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -420,7 +423,7 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 		if conversation.ID != s.Conversation.ID {
 			s.Held, s.Halted = nil, false
 			for id, m := range s.Messages {
-				m.Inside = false
+				m.Inside, m.Words = false, nil
 				s.Messages[id] = m
 			}
 		}
@@ -604,7 +607,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Words: m.Words, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 		}
 		return nil
 	})
@@ -636,8 +639,9 @@ func (j *Journal) Asked(turn string) error {
 
 // Steer saves that the client's message of this actor, with this number of blocks, goes into the turn that
 // runs, before the program gets it, and gives the new ID under which it goes in. A message that a stop holds
-// stays held until a turn completes.
-func (j *Journal) Steer(message, actor string, blocks int) (string, error) {
+// stays held until a turn completes. words is the message itself, for a program that has it only in its memory until
+// the conversation shows it, and empty for each other one. Words gives it back.
+func (j *Journal) Steer(message, actor string, blocks int, words json.RawMessage) (string, error) {
 	sent := uuid.NewString()
 	err := j.change(func(s *state, now time.Time) error {
 		m := s.Messages[message]
@@ -647,10 +651,44 @@ func (j *Journal) Steer(message, actor string, blocks int) (string, error) {
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Words: words, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 		return nil
 	})
 	return sent, err
+}
+
+// Words is a message that Steer saved with its words.
+type Words struct {
+	Message string
+	Blocks  json.RawMessage
+}
+
+// Words gives each message that Steer saved with its words and that has no proof yet, in the order in which they went in.
+// A turn of its own changes nothing here. Forget and another conversation take a message out.
+func (j *Journal) Words() []Words {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var said []Words
+	for id, m := range j.state.Messages {
+		if m.Words != nil {
+			said = append(said, Words{Message: id, Blocks: slices.Clone(m.Words)})
+		}
+	}
+	slices.SortFunc(said, func(a, b Words) int {
+		return cmp.Or(j.state.Messages[a.Message].Went.Compare(j.state.Messages[b.Message].Went), strings.Compare(a.Message, b.Message))
+	})
+	return said
+}
+
+// Forget records that the launcher does not give this message to the model again by itself.
+func (j *Journal) Forget(message string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if m, known := s.Messages[message]; known {
+			m.Words = nil
+			s.Messages[message] = m
+		}
+		return nil
+	})
 }
 
 // Blocks gives how many blocks the message has that went in under this ID, or 0 when the journal knows none.

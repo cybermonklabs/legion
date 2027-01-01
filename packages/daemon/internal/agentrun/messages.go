@@ -3,6 +3,7 @@ package agentrun
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
@@ -28,6 +30,7 @@ type message struct {
 	going   bool
 	steered bool
 	waiting bool
+	lost    bool
 }
 
 func (a asked) firstWriter(m acphub.Message) string {
@@ -77,8 +80,8 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
 		}
-		sent, err := a.journal.Steer(m.ID, m.Actor, a.program.Size(m.Blocks))
-		if err := a.failure(err); err != nil {
+		sent, err := a.saveSteer(m)
+		if err != nil {
 			a.mu.Unlock()
 			return answer, internal(err)
 		}
@@ -108,6 +111,17 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 	}
 }
 
+func (a asked) saveSteer(m acphub.Message) (sent string, err error) {
+	var words json.RawMessage
+	if a.program.Keeps() {
+		if words, err = json.Marshal(m.Blocks); err != nil {
+			return "", err
+		}
+	}
+	sent, err = a.journal.Steer(m.ID, m.Actor, a.program.Size(m.Blocks), words)
+	return sent, a.failure(err)
+}
+
 func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
 	if refusal := a.refuses(m); refusal != nil {
 		return "", refusal
@@ -122,6 +136,12 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		changed, t, held := a.changed, a.turn, a.messages[m.ID]
 		kept, known := a.commandWaits(m.Blocks)
 		switch {
+		case held != nil && held.lost && !held.waiting:
+			a.mu.Unlock()
+			if refusal := await(ctx, changed); refusal != nil {
+				return "", refusal
+			}
+			continue
 		case held != nil:
 		case in && t != nil && t.id == a.journal.Message(m.ID).Turn:
 			held = &message{turn: t}
@@ -239,6 +259,30 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 	}
 }
 
+func (r *runner) takeUp() {
+	if held, known := r.journal.Conversation(); !known || held.ID != r.settings.Conversation {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, said := range r.journal.Words() {
+		var blocks []acp.ContentBlock
+		if err := json.Unmarshal(said.Blocks, &blocks); err != nil {
+			r.log.Error("the words of a message cannot be read, so it goes in only when its sender repeats it", "message", said.Message, "error", err)
+			continue
+		}
+		saved := r.journal.Message(said.Message)
+		end, known := r.journal.End(saved.Turn)
+		if !known {
+			end.Reason = launcherwire.EndReasonInterrupted
+		}
+		over := &turn{id: saved.Turn, conversation: saved.Conversation, ending: &end.Ending, done: make(chan struct{})}
+		close(over.done)
+		r.messages[said.Message] = &message{actor: saved.Actor, blocks: blocks, turn: over, steered: true, lost: true}
+		r.watchers.Go(func() { r.watchFor(over, said.Message) })
+	}
+}
+
 func (r *runner) watchFor(t *turn, id string) {
 	most, late, newest := slowestLook, 0, ""
 	for wait := firstLook; ; wait = min(2*wait, most) {
@@ -324,27 +368,29 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return true
 	case looks < missedLooks:
 		return false
-	case m.steered && r.program.Keeps():
+	case m.lost && r.journal.Halted():
+		r.waitForPrompt(id, m)
+		return false
+	case m.steered && !m.lost && r.program.Keeps():
 		if read && !m.waiting {
 			if err := r.failure(r.journal.Keep(id)); err != nil {
 				r.log.Error("the journal does not say that the program keeps a message", "message", id, "error", err)
 				return false
 			}
-			m.waiting = true
-			r.hub.MessageState(id, legionacp.MessageWaiting)
-			r.notify()
+			r.waitForPrompt(id, m)
 		}
 		return false
-	case t.stopped, read && r.journal.Message(id).Dropped:
+	case t.stopped, read && !m.lost && r.journal.Message(id).Dropped:
 		r.forgetMessage(t, id, read)
 		return true
 	case read && r.journal.Message(id).Lost >= mostLost:
 		delete(r.messages, id)
 		delete(r.unshown, id)
+		r.forgetWords(id)
 		r.refuse(acphub.Message{ID: id, Actor: m.actor, Blocks: m.blocks}, legionacp.ReasonProgramDied)
 		r.notify()
 		return true
-	case !read || !r.free() || r.owes() || r.triesAgain() || r.behind(id):
+	case !read || r.session == nil || !r.free() || r.owes() || r.triesAgain() || r.behind(id):
 		return false
 	}
 	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
@@ -354,6 +400,21 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return false
 	}
 	return true
+}
+
+func (r *runner) waitForPrompt(id string, m *message) {
+	if m.waiting {
+		return
+	}
+	m.waiting = true
+	r.hub.MessageState(id, legionacp.MessageWaiting)
+	r.notify()
+}
+
+func (r *runner) forgetWords(id string) {
+	if err := r.failure(r.journal.Forget(id)); err != nil {
+		r.log.Error("the journal still has the words of a message that does not go in again", "message", id, "error", err)
+	}
 }
 
 func (r *runner) behind(id string) bool {
@@ -373,6 +434,7 @@ func (r *runner) forgetMessage(t *turn, id string, certain bool) {
 	delete(r.messages, id)
 	if certain && (t.stopped || r.journal.Message(id).Dropped) {
 		delete(r.unshown, id)
+		r.forgetWords(id)
 		r.hub.MessageState(id, legionacp.MessageDropped)
 	}
 	r.notify()

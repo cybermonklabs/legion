@@ -62,6 +62,7 @@ type entry struct {
 	Own          bool               `json:"own,omitempty"`
 	Inside       bool               `json:"inside,omitempty"`
 	Kept         bool               `json:"kept,omitempty"`
+	Words        json.RawMessage    `json:"words,omitempty"`
 	Pointed      string             `json:"pointed,omitempty"`
 	Alone        bool               `json:"alone,omitempty"`
 	Lost         int                `json:"lost,omitempty"`
@@ -81,7 +82,9 @@ func (m entry) into() bool { return m.Inside && m.Proof == "" && !m.Client }
 
 func (m entry) unread() bool { return m.Inside && (m.Kept || m.Proof != "") }
 
-func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife && !m.unread() }
+func (m entry) old(now time.Time) bool {
+	return now.Sub(m.At) > messageLife && !m.unread() && m.Words == nil
+}
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
