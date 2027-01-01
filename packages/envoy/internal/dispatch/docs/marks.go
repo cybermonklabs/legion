@@ -146,7 +146,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 				}
 				return
 			}
-			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
+			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, mark)
 		})
 		return markErr
 	}))
@@ -204,8 +204,8 @@ func (e *ErrQuoteTakesNoMark) Error() string {
 	return fmt.Sprintf("A %s cannot stand on text in %s. Quote a paragraph or a heading beside it.", noun, e.Place)
 }
 
-func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
-	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
+func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence *int, spec MarkSpec) (pmdoc.Range, error) {
+	range_, err := pmdoc.FindQuote(doc, quote, occurrence)
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
