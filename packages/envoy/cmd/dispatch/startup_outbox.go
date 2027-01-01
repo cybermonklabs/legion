@@ -111,7 +111,7 @@ func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
-	deps := outbox.Deps{Store: database}
+	deps := outbox.Deps{Store: database, RolesAtService: startup.boot.RoleDelivery == roleDeliveryService}
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders

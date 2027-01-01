@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roles"
 )
 
 const (
@@ -49,7 +50,8 @@ type OwedDestination struct {
 
 // OldestOwed reads the oldest thing the outbox owes a destination, nil where it owes none, by the
 // rules that send it: no destination is taken from an earlier record. It reads through Store,
-// UnsentReads, TaskPlanDependents, RoleClaims and Sessions of deps, and writes nothing. It answers
+// UnsentReads, TaskPlanDependents, RoleClaims and Sessions of deps, and writes nothing. RoleSender or
+// RolesAtService of deps says how the publisher sends to roles, and nothing is sent. It answers
 // an error, and nothing beside it, where any of its reads failed or it ran out of time.
 func OldestOwed(ctx context.Context, deps Deps) (*Owed, error) {
 	at := time.Now()
@@ -332,7 +334,7 @@ func (r *owedReader) resolve(ctx context.Context, events []*batchEvent) ([]owedE
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("resolve the unsent events' role holders: %w", err)
 	}
-	attempts, err := loadMentionAttempts(ctx, r.tx, deps.RoleSender != nil, slices.Sorted(maps.Keys(comments)), lostIntents)
+	attempts, err := loadMentionAttempts(ctx, r.tx, deps.atService(), slices.Sorted(maps.Keys(comments)), lostIntents)
 	if err != nil {
 		return nil, err
 	}
@@ -382,6 +384,15 @@ func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent,
 	if dest.postIntentComment == "" {
 		return true, nil
 	}
+	// A copy that waits after a holder could not be read may be owed or not, so that read fails the count.
+	var unread error
+	deps.roleHolder = func(ctx context.Context, role string) (roles.Resolution, error) {
+		resolution, err := r.holders.holder(ctx, role)
+		if err != nil && !errors.Is(err, errSendRefused) {
+			unread = fmt.Errorf("resolve the holder of role:%s: %w", role, err)
+		}
+		return resolution, err
+	}
 	state, err := decideIntentCopy(ctx, deps, &chainSend{event: event, dest: dest})
 	if err != nil {
 		return false, err
@@ -389,17 +400,13 @@ func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent,
 	if state != waiting {
 		return state != skipped, nil
 	}
-	var unread error
 	for _, one := range event.intents {
 		if one.laterRelease || one.intent.State != model.IntentPending {
 			continue
 		}
 		holder := ""
 		if role := intentRole(one.intent); role != "" {
-			resolution, err := r.holders.holder(ctx, role)
-			if err != nil && !errors.Is(err, errSendRefused) {
-				unread = fmt.Errorf("resolve the holder of %s: %w", one.intent.Target, err)
-			}
+			resolution, _ := deps.roleHolder(ctx, role)
 			holder = resolution.Holder
 		}
 		if intentKey(one.intent, holder) == dest.key() || intentKey(one.intent, "") == dest.owedKey() {

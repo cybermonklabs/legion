@@ -95,8 +95,12 @@ func awaitForward(ctx context.Context, forward *roleForward, answer <-chan error
 	return awaitAnswer(ctx, answer)
 }
 
+// atService is whether copies for roles go through Envoy's role service: this outbox's own, or those of the
+// publisher that it counts for (Deps.RolesAtService).
+func (d Deps) atService() bool { return d.RoleSender != nil || d.RolesAtService }
+
 func (d Deps) earlierTryCause(failed bool) string {
-	if d.RoleSender != nil && failed {
+	if d.atService() && failed {
 		return rolesend.UnconfirmedCause
 	}
 	return ""

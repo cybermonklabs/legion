@@ -48,7 +48,7 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // lane use) and forwards to the holder's own subject, as a copy addressed to that session goes, so
 // nothing of Dispatch's crosses notifications.role.*. Exactly one of five holds:
 //
-//   - service is the copy's send through Envoy's role service, set wherever Deps.RoleSender is and
+//   - service is the copy's send through Envoy's role service, set wherever roles are at service (Deps.atService) and
 //     none of skip and err holds;
 //   - keptFor names a role no claim holds, whose copy is kept on that role's kept lane for the
 //     holder that claims it next (keepOrSkip, send), and is empty for every other forward;
@@ -132,7 +132,7 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 		forward.heldState = heldControllerVacant
 		forward.err = errControllerVacant
 	}
-	if deps.RoleSender != nil {
+	if deps.atService() {
 		if result.resolution.State == roles.Unclaimed && roles.Valid(role) {
 			forward.skip = ""
 		}

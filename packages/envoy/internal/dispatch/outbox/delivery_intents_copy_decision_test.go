@@ -713,7 +713,8 @@ func TestTheRoleHoldersCopyDoesNotWaitForAnAbandonedUnpinnedMention(t *testing.T
 // A session that a rule leaves out of a comment's edit gets it where no attempt of the comment's
 // mentions reached it. The first attempt of a role's mention named the session and failed, and its
 // Retry names none before the relay sends it. The edit waits for the Retry only where that can still
-// reach the session: while the session holds the role, or the holder cannot be read. The role service
+// reach the session: while the session holds the role, or the holder cannot be read. At service a claim
+// that names another holder is enough, though that one's record does not answer. The role service
 // takes a Retry to the role's present holder, also one that names another session, and a mention that it
 // keeps comes to that holder, whose edit is skipped. Where the answer of the edit's own mention was lost,
 // the edit goes under the key of that mention, which the session may have. The outbox reads
@@ -734,6 +735,8 @@ func TestAnUndecidedCopyWaitsForTheRetryOfARoleItsSessionMayHold(t *testing.T) {
 		atService  bool
 		holder     string
 		unreadable bool
+		// unrecorded is whether the holder's session record does not answer, though the claim names the holder.
+		unrecorded bool
 		arrange    string
 		wait       bool
 		skip       bool
@@ -742,6 +745,8 @@ func TestAnUndecidedCopyWaitsForTheRetryOfARoleItsSessionMayHold(t *testing.T) {
 		{name: "the session holds the role", holder: session, wait: true},
 		{name: "the role's holder cannot be read", holder: session, unreadable: true, wait: true},
 		{name: "another session holds the role", holder: other},
+		{name: "another session holds the role, and its record does not answer", holder: other, unrecorded: true, wait: true},
+		{name: "at service, another session holds the role, and its record does not answer", atService: true, holder: other, unrecorded: true},
 		{name: "no session holds the role"},
 		{name: "the Retry is abandoned", holder: session,
 			arrange: `update comment_deliveries set created_at = now() - interval '80 hours', claimed_at = null where comment_id = $1 and attempt = 2`},
@@ -782,6 +787,9 @@ func TestAnUndecidedCopyWaitsForTheRetryOfARoleItsSessionMayHold(t *testing.T) {
 			}
 			if row.unreadable {
 				deps.RoleClaims = unreadableRoleClaims{}
+			}
+			if row.unrecorded {
+				deps.Sessions = recordedSessions{standInRoles: claims, err: errors.New("the session's record does not answer")}
 			}
 			var want error
 			if row.wait {

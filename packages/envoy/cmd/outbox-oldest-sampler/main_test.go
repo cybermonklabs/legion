@@ -111,15 +111,16 @@ func TestSamplerInstallsTheSameExecutableIntoTheRunnerVolume(t *testing.T) {
 	}
 }
 
-func TestSamplerUsesTheCapturedProductWindows(t *testing.T) {
+func TestSamplerProvesTheCapturedProductSettings(t *testing.T) {
 	t.Parallel()
 	commit := strings.Repeat("a", 40)
 	for _, row := range []struct {
 		name, environment string
 		live, horizon     int64
+		roleDelivery      string
 	}{
-		{"unset", `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`, int64(5 * time.Minute), int64(time.Hour)},
-		{"overrides", `{"ENVOY_SESSION_LIVE_WINDOW":"30m","ENVOY_SESSION_GONE_HORIZON":"3h"}`, int64(30 * time.Minute), int64(3 * time.Hour)},
+		{"unset", `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":null}`, int64(5 * time.Minute), int64(time.Hour), "listener"},
+		{"overrides", `{"ENVOY_SESSION_LIVE_WINDOW":"30m","ENVOY_SESSION_GONE_HORIZON":"3h","DISPATCH_ROLE_DELIVERY":"service"}`, int64(30 * time.Minute), int64(3 * time.Hour), "service"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -141,12 +142,13 @@ func TestSamplerUsesTheCapturedProductWindows(t *testing.T) {
 					Live    int64 `json:"live_ns"`
 					Horizon int64 `json:"horizon_ns"`
 				} `json:"effective_windows"`
+				EffectiveRoleDelivery string `json:"effective_role_delivery"`
 			}
 			if err := json.Unmarshal(stdout.Bytes(), &proof); err != nil {
 				t.Fatal(err)
 			}
 			if proof.Schema != 1 || proof.API != "outbox.OldestOwed" || proof.Commit != commit || proof.ProductCommit != commit ||
-				proof.EffectiveWindows.Live != row.live || proof.EffectiveWindows.Horizon != row.horizon {
+				proof.EffectiveWindows.Live != row.live || proof.EffectiveWindows.Horizon != row.horizon || proof.EffectiveRoleDelivery != row.roleDelivery {
 				t.Fatalf("configuration proof = %s", stdout.Bytes())
 			}
 			raw, err := json.Marshal(proof.ProductEnvironment)
@@ -165,27 +167,32 @@ func TestSamplerUsesTheCapturedProductWindows(t *testing.T) {
 	}
 }
 
-func TestSamplerRefusesUnprovedOrInvalidProductWindowsBeforeCredentials(t *testing.T) {
+func TestSamplerRefusesUnprovedOrInvalidProductSettingsBeforeCredentials(t *testing.T) {
 	t.Parallel()
 	commit := strings.Repeat("a", 40)
-	for _, body := range []string{
-		`{}`,
-		`{"product_commit":"` + strings.Repeat("b", 40) + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}}`,
-		`{"product_commit":"` + commit + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null}}`,
-		`{"product_commit":"` + commit + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":"","ENVOY_SESSION_GONE_HORIZON":null}}`,
-		`{"product_commit":"` + commit + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":"bad","ENVOY_SESSION_GONE_HORIZON":null}}`,
-		`{"product_commit":"` + commit + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":"0s"}}`,
+	captured := func(environment string) string {
+		return `{"product_commit":"` + commit + `","product_environment":` + environment + `}`
+	}
+	for _, row := range []struct{ body, refusal string }{
+		{`{}`, "product commit"},
+		{`{"product_commit":"` + strings.Repeat("b", 40) + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":null}}`, "product commit"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"DISPATCH_ROLE_DELIVERY":null}`), "no captured value for ENVOY_SESSION_GONE_HORIZON"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"","ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":null}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"bad","ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":null}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":"0s","DISPATCH_ROLE_DELIVERY":null}`), "duration for ENVOY_SESSION_GONE_HORIZON"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`), "no captured value for DISPATCH_ROLE_DELIVERY"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":"Service"}`), `DISPATCH_ROLE_DELIVERY="Service" (expected listener, service or unset)`},
 	} {
 		path := filepath.Join(t.TempDir(), "outbox-sampler.json")
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(row.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		output := filepath.Join(t.TempDir(), "private.jsonl")
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), []string{"-expect-commit", commit, "-product-config", path, "-pg-file", "/missing",
 			"-nats", "nats://127.0.0.1:1", "-out", output}, commit, &stdout, &stderr)
-		if code != 2 || strings.Contains(stderr.String(), "credential") || stdout.Len() != 0 {
-			t.Fatalf("invalid product configuration returned %d, stdout %s, stderr %s", code, stdout.String(), stderr.String())
+		if code != 2 || !strings.Contains(stderr.String(), row.refusal) || strings.Contains(stderr.String(), "credential") || stdout.Len() != 0 {
+			t.Fatalf("invalid product configuration returned %d, stdout %s, stderr %s, want a refusal that says %q", code, stdout.String(), stderr.String(), row.refusal)
 		}
 		if _, err := os.Stat(output); !os.IsNotExist(err) {
 			t.Fatalf("invalid product configuration opened output: %v", err)

@@ -138,6 +138,11 @@ type Deps struct {
 	// again among them. Nil leaves them to the forwards and keeps of this package. No copy goes from
 	// one way to the other. It is the API server's own (core.Deps.RoleSender).
 	RoleSender rolesend.Sender
+	// RolesAtService is for a caller that sends nothing and so has no RoleSender (OldestOwed,
+	// SelectWriteDestinations): whether the publisher that it answers for sends to roles through the role
+	// service. That publisher skips or holds back copies of a comment that one at the listener sends, and the
+	// service keeps a copy whose holder does not respond. An outbox that sends says it by its RoleSender.
+	RolesAtService bool
 	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
 	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set

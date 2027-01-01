@@ -170,7 +170,7 @@ func (a mentionAttempt) key(commentID string) string {
 // role goes through the role service without the holder's name, so a holder has it under the key of
 // the role's message.
 func (a mentionAttempt) heldKey(deps Deps, commentID, sessionID string) string {
-	if deps.RoleSender != nil && strings.HasPrefix(a.target, "role:") {
+	if deps.atService() && strings.HasPrefix(a.target, "role:") {
 		return contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: envoybus.PublishDedupePrefix + a.key(commentID)}, sessionID)
 	}
 	return contracts.AgentSendDedupeKey(sessionID, a.key(commentID))
@@ -234,7 +234,7 @@ func (d Deps) copyAttempts(
 	loaded := d.mentionAttempts
 	if loaded == nil {
 		if err := d.lanes.statement(func() (err error) {
-			loaded, err = loadMentionAttempts(ctx, d.Store.Pool, d.RoleSender != nil, []string{commentID}, lostIntents)
+			loaded, err = loadMentionAttempts(ctx, d.Store.Pool, d.atService(), []string{commentID}, lostIntents)
 			return err
 		}); err != nil {
 			return nil, err
@@ -291,7 +291,7 @@ func (a intentCopyAttempt) canName(sessionID string) bool {
 // answer. Envoy ends a mention that is kept for a session that lacks its mode, so such a session gets its copy.
 func keptMentionComesTo(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) (bool, error) {
 	role, ofRole := strings.CutPrefix(read.target, "role:")
-	if !ofRole || deps.RoleSender == nil || sessionID == "" || read.sessionID != nil || !model.DeliveryTaken(read.state) {
+	if !ofRole || !deps.atService() || sessionID == "" || read.sessionID != nil || !model.DeliveryTaken(read.state) {
 		return false, nil
 	}
 	resolved, err := copyHolder(ctx, deps, role)
@@ -380,11 +380,11 @@ func mayReachSession(ctx context.Context, deps Deps, read intentCopyAttempt, ses
 		return true
 	}
 	role, ofRole := strings.CutPrefix(read.target, "role:")
-	if !ofRole || read.sessionID != nil && deps.RoleSender == nil {
+	if !ofRole || read.sessionID != nil && !deps.atService() {
 		return false
 	}
 	resolved, err := copyHolder(ctx, deps, role)
-	return resolved.Holder == sessionID || err != nil && (resolved.Holder == "" || deps.RoleSender == nil)
+	return resolved.Holder == sessionID || err != nil && (resolved.Holder == "" || !deps.atService())
 }
 
 // decideIntentCopy evaluates D4's rule for one send of a copy of an event whose comment has

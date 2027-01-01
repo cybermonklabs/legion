@@ -99,6 +99,7 @@ SMALL_PARTS = {
         "TestTheMentionQueryReadsItsOwnersOwedEventsHoweverManyOtherOwnersOwe",
     ],
     "outbox_owed_test": [
+        "TestACopyBesideAMentionKeptForItsSessionsRoleIsOwedOnlyAtListener",
         "TestACountThatFailsAtItsLastReadServesNothing",
         "TestAnEventPublishedInItsStateRowAloneIsNotOwed",
         "TestAnEventWithoutAStateRowIsOwedByItsOwnColumns",
