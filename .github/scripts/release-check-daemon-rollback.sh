@@ -46,7 +46,7 @@ records=(--records)
 if [[ -n $reserved ]]; then
   records+=(--release)
 fi
-"$scratch/checker" "${records[@]}" "$candidate"
+"$scratch/checker" "${records[@]}" "$previous_ref" "$candidate"
 
 path=':(glob)packages/daemon/internal/store/migrations/*.up.sql'
 added=$(git diff --name-only --no-renames --diff-filter=A "$previous" "$candidate" -- "$path")
