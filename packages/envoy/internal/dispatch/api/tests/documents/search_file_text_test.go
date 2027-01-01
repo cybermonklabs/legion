@@ -91,3 +91,15 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchFindsAnUploadedTextFileByItsName: a word of an uploaded text file's name that its text
+// does not hold finds the file, as a word of a document's name finds the document.
+func TestSearchFindsAnUploadedTextFileByItsName(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	issue := testserver.FileIssue(t, handler)
+	file, _ := testserver.UploadFileVersion(t, handler, issue, "zephyrine-ledger.txt", "text/plain", []byte("The audit closed with no findings.\n"))
+	if _, ok := searchFileHit(t, handler, "zephyrine", file); !ok {
+		t.Error("a search for zephyrine, a word of the file's name and not of its text, finds no hit for the file zephyrine-ledger.txt")
+	}
+}

@@ -5,6 +5,7 @@ package issuestate_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -137,7 +139,7 @@ func protectedDeliveryCounts(t *testing.T, database *store.Store, issue string) 
 	t.Helper()
 	if err := database.Pool.QueryRow(t.Context(), `
 		select t_delivery.integrations, t_delivery.qualified, t_delivery.owed
-		from issues t`+store.IssueBlockerDecisionJoin("t")+` where t.key = $1`, issue).
+		from issues t`+store.IssueBlockerDecisionJoin("t", "array[$1]")+` where t.key = $1`, issue).
 		Scan(&integrations, &qualified, &owed); err != nil {
 		t.Fatalf("read the delivery counts of %s: %v", issue, err)
 	}
@@ -293,7 +295,7 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 // merges nothing only at verified close. A blocker with no pull request at all closes to done
 // through Dispatch's own close, which runs no Verification check where there is no merged pull
 // request ("An issue with no merged pull request or no Verification document closes as before",
-// api/close_checks.go:29) and records that close ordinary, so nothing of it is verified and its
+// api/core/close_checks.go) and records that close ordinary, so nothing of it is verified and its
 // waiter must stay ineligible.
 func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
 	t.Parallel()
@@ -371,6 +373,81 @@ func TestAPlannedMergeWithNoPullRequestYetKeepsTheWait(t *testing.T) {
 
 	requireDeliveryCounts(t, rig.Database, "with one planned merge landed and the other still to open its pull request", blocker, 2, 1, 1)
 	testserver.RequireListedEligibility(t, rig.Handler, "with the second planned merge still to open its pull request", dependent, false, []string{blocker})
+}
+
+// A page judges the delivery of all its blockers in one call of issue_blocker_deliveries, because
+// PostgreSQL sets the function's plan up again for each call, and in none while the rule is off. A
+// read at a past time has no delivery evidence, so it does not take the present delivery for one.
+func TestAPageJudgesItsBlockersInOneCallAndNeverAtAPastTime(t *testing.T) {
+	t.Parallel()
+	rig, worker := newDeliveryRig(t)
+	delivered := rig.Issue.Key
+	rig.SetPlan(t, map[string]any{"id": "first", "role": "implementer"})
+	reportTaskPull(t, rig, "first", uuid.NewString(), worker, 76)
+	storeDeliveryHead(t, rig, delivered, 76, "main", "merged")
+	owing := testserver.NewRule7Issue(t, rig, "A blocker that still owes its merge")
+	apitest.SeedExec(t, rig.Database, "a planned merge of "+owing, `
+		insert into workflow_task_slots (issue_key, task_key, task_id, merges) values ($1, 'default/first', 'first', true)`, owing)
+	apitest.SeedExec(t, rig.Database, "leave "+delivered+" open", `update issues set status = 'in_progress' where key = $1`, delivered)
+	released, held := newDeliveryWaiter(t, rig, delivered), newDeliveryWaiter(t, rig, owing)
+
+	trace := &testserver.SpeedTrace{}
+	page, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, Tracer: trace, Identity: apitest.HeaderIdentity(rig.Database)})
+	calls := func(what string) int {
+		t.Helper()
+		trace.Take()
+		apitest.WantStatus(t, what, apitest.CountedGet(t, page, "/api/v2/issues?limit=50"), http.StatusOK)
+		sent, _ := trace.Take()
+		sent = slices.DeleteFunc(sent, func(statement apitest.SpeedStatement) bool {
+			return !strings.Contains(statement.Sql, "issue_blocker_deliveries")
+		})
+		if len(sent) != 1 {
+			t.Fatalf("%s, the page sent %d statements that judge blockers, want 1", what, len(sent))
+		}
+		tx, err := rig.Database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(t.Context()) }()
+		if _, err := tx.Exec(t.Context(), `set local track_functions = 'pl'`); err != nil {
+			t.Fatal(err)
+		}
+		counted := func() (called int) {
+			t.Helper()
+			if err := tx.QueryRow(t.Context(), `
+				select coalesce(sum(calls), 0) from pg_stat_xact_user_functions where funcname = 'issue_blocker_deliveries'`).Scan(&called); err != nil {
+				t.Fatal(err)
+			}
+			return called
+		}
+		before := counted()
+		if _, err := tx.Exec(t.Context(), sent[0].Sql, sent[0].Arguments...); err != nil {
+			t.Fatalf("%s, run the page's statement: %v", what, err)
+		}
+		return counted() - before
+	}
+	testserver.RequireListedEligibility(t, page, "with its blocker delivered", released, true, []string{})
+	testserver.RequireListedEligibility(t, page, "with its blocker's merge owed", held, false, []string{owing})
+	if called := calls("with the rule on"); called != 1 {
+		t.Errorf("a page with two blockers judged their delivery in %d calls, want 1", called)
+	}
+
+	past, err := asof.Bind(`select `+store.IssueUnmetBlockersOf("$1"), asof.CutAt(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unmet []string
+	if err := rig.Database.Pool.QueryRow(t.Context(), past, released).Scan(&unmet); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(unmet, []string{delivered}) {
+		t.Errorf("at a past time %s waits on %v, want %s: no record says what a blocker had delivered then", released, unmet, delivered)
+	}
+
+	apitest.DisablePlannedBlockerDelivery(t, rig.Database)
+	if called := calls("with the rule off"); called != 0 {
+		t.Errorf("a page judged its blockers' delivery in %d calls while the rule is off, want none", called)
+	}
 }
 
 // R40, AdmissionFlow's case, and the open-issue release on the combined tree: once the plan's

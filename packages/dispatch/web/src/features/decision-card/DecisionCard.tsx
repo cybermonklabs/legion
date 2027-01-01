@@ -1,6 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
-import { type FormEvent, type MouseEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
@@ -40,9 +40,10 @@ import {
   usePlainHeadline,
 } from "../refs/plain-text";
 import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
-import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
+import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
+import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
+import { keptChangeNote } from "./change-anchor";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -391,6 +392,7 @@ interface CardButtonProps {
   readonly onClick: (event: MouseEvent<HTMLElement>) => void;
   readonly palette: CardPalette;
   readonly pending?: boolean;
+  readonly ref?: Ref<HTMLButtonElement>;
   readonly refused?: string | undefined;
   readonly type?: "button" | "submit";
 }
@@ -403,6 +405,7 @@ function CardButton({
   onClick,
   palette,
   pending = false,
+  ref,
   refused,
   type = "button",
 }: CardButtonProps): ReactNode {
@@ -413,6 +416,7 @@ function CardButton({
         aria-expanded={expanded}
         onClick={onClick}
         pending={pending}
+        ref={ref}
         type={type}
         {...refusedFor(refused)}
         {...face}
@@ -434,6 +438,7 @@ function CardButton({
       onKeyDown={(event) => {
         if (event.repeat && event.key === "Enter") event.preventDefault();
       }}
+      ref={ref}
       type={type}
       {...marks?.pageChrome}
     >
@@ -465,13 +470,13 @@ function DecisionActs({
     field.write("");
     setChanging(false);
   };
-  const { acts, cancel, formLeft } = useChangeCancel<HTMLDivElement>(close);
+  const { cancel, formLeft, opener } = useChangeCancel(close);
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2" ref={acts}>
+    <div className="space-y-2">
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <CardButton
@@ -494,6 +499,7 @@ function DecisionActs({
             marks={marks}
             onClick={() => (changing ? close() : setChanging(true))}
             palette={palette}
+            ref={opener}
           >
             {DECISION_ACT_WORDS.change}
           </CardButton>
@@ -502,13 +508,12 @@ function DecisionActs({
       {keep === undefined || keep.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert" {...marks?.pageChrome}>
           {}
-          {keep.error instanceof SendStoppedError
-            ? stoppedWriteNote(
-                `${stopped.keep.before}${name}${stopped.keep.after}`,
-                stopped.keep_done,
-                { anew: stopped.keep_anew }
-              )
-            : keep.error.message}
+          {doubtedNote(
+            keep.error,
+            `${stopped.keep.before}${name}${stopped.keep.after}`,
+            stopped.keep_done,
+            stopped.keep_anew
+          ) ?? keep.error.message}
         </p>
       )}
       {}
@@ -517,19 +522,13 @@ function DecisionActs({
           {change.kept.refusal instanceof SendInterruptedError ? (
             <QueryError
               alert={change.kept.alert}
-              message={keptNote(change.kept, stopped.change, stopped.change_done)}
+              message={keptChangeNote(change.kept)}
               onRetry={change.kept.retry}
               retrying={change.pending}
             />
           ) : (
             <>
-              <QueryError
-                alert={change.kept.alert}
-                message={stoppedWriteNote(stopped.change, stopped.change_done, {
-                  anew: stopped.change_anew,
-                  stopped: change.kept.refusal,
-                })}
-              />
+              <QueryError alert={change.kept.alert} message={keptChangeNote(change.kept)} />
               {change.kept.body === undefined ? null : (
                 <CardButton
                   look="primary"
@@ -618,7 +617,7 @@ function ChangeForm({
   onDone: () => void;
   onSend: () => void;
   palette: CardPalette;
-  ref: ChangeCancel<HTMLDivElement>["formLeft"];
+  ref: ChangeCancel["formLeft"];
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
@@ -655,12 +654,8 @@ function ChangeForm({
       {change.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert">
           {}
-          {change.error instanceof SendStoppedError
-            ? stoppedWriteNote(stopped.change, stopped.change_done, {
-                anew: stopped.change_anew,
-                stopped: change.error,
-              })
-            : change.error.message}
+          {doubtedNote(change.error, stopped.change, stopped.change_done, stopped.change_anew) ??
+            change.error.message}
         </p>
       )}
       <div className={`flex flex-wrap gap-2 ${pressClearance}`}>

@@ -24,6 +24,7 @@ const (
 	calloutsDocument = ":::callout{#c1}\nInside the first callout.\n:::\n\nOutside paragraph.\n\n" +
 		":::callout{#c2}\nInside the second callout.\n:::\n\nLast paragraph.\n"
 	calloutKindDefault = ` kind="note"`
+	calloutKindThird   = ` kind="warning"`
 )
 
 type schemaInstallReading struct {

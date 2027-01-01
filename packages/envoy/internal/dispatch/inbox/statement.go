@@ -158,15 +158,28 @@ func bindFragment(fragment string, values ...string) string {
 var askTypes = askrows.Judged(askrows.ID, askrows.Type)
 
 // rankOf is the highest-ranked priority, live now, that the issue issue names advances, its own or
-// inherited (priority_members), as a lateral of three columns: its id, its title and its rank.
+// inherited (priority_members), as a lateral of three columns: its id, its title and its rank. An
+// inherited one counts for the viewer where a parent that advances it itself is reached through parents
+// the viewer sees, as the v2 issue list counts it (api/issues/issue_list_v2.go). Every issue between a
+// member and the parent it inherits from is a member too, so a priority with no member hidden from the
+// viewer counts without the climb.
 func rankOf(issue string) string {
+	seen := func(alias string) string { return access.ProjectClause(alias+".project_key", viewer) }
 	return `left join lateral (
 			select pn.id, pn.attributes->>'` + prioritystore.AttributeTitle + `' as title,
 			       pn.attributes->>'` + prioritystore.AttributeRank + `' as rank
 			from priority_members pm
 			join priority_nodes pn on pn.kind = '` + prioritystore.KindPriority + `' and pn.id = pm.priority_id
 			     and pn.state = '` + prioritystore.StateLive + `'
-			where pm.issue_key = ` + issue + `
+			where pm.issue_key = ` + issue + ` and (pm.own or case when ` + access.EveryRowSeen(viewer) + ` then true
+				else pm.priority_id not in (
+					select held.priority_id from priority_members held where (` + seen("held") + `) is not true
+				) or exists (
+				with recursive ` + refs.IssueChainTermByKey("seen_chain", "issues i where i.key = "+issue, seen) + `
+				select from seen_chain c
+				join priority_members origin on origin.issue_key = c.key and origin.priority_id = pm.priority_id and origin.own
+				where c.depth > 0 and c.seen_open
+				offset 0) end)
 			order by pn.attributes->>'` + prioritystore.AttributeRank + `' collate "C", pn.id
 			limit 1
 		) rank on true`
@@ -236,8 +249,9 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	// At a cut the resolver still reads the present ACL tables, not the historical row shadows.
 	ctes := `
 	request_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
-	const viewer = `(select arg from request_visibility)`
-	var entries, needing, asksWaiting, threadsUnread string
+	var entries string
+	needing := `select w.type from waiting_asks w`
+	asksWaiting, threadsUnread := `(select count(*) from waiting_asks)`, `0`
 	if asks && st.counting && !atCut {
 		// The count reads open asks waiting on the reader, at a person's turn, whose snooze has
 		// expired or is absent, in two steps. `mine` picks the reader's by the ask's row, its issue
@@ -256,8 +270,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		where a.open and a.turn = 'human'
 		  and (` + snoozeColumn + ` is null or ` + snoozeColumn + ` <= now())
 	)`
-		needing = `select w.type from waiting_asks w`
-		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
 	} else if asks {
 		// open_asks is every open ask the Inbox lists, with whom it waits on, whose turn it is and
 		// the reader's snooze, read once for the entries and for the counts, which are the reader's
@@ -293,8 +305,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	)`
 		}
 		entries = `select * from ask_entries`
-		needing = `select w.type from waiting_asks w`
-		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
 	} else {
 		ctes += `,
 	unread_threads as materialized (
@@ -454,6 +464,8 @@ const (
 	pageReplies = `(select ids from reply_ids)::uuid[]`
 	pageRoots   = `(select ids from page_roots)::text[]`
 )
+
+const viewer = `(select arg from request_visibility)`
 
 // askPartColumns and threadPartColumns are how many columns each half's own parts take (columns,
 // read.go), which the other half answers as null.

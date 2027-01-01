@@ -67,8 +67,8 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	serverURL := flags.String("database-url", "", "the URL of the Postgres server to make the empty database on (required)")
 	record := flags.String("calibrate", "", "the file to write a calibration's record to: measure the figures a bound is set from, on two empty databases, in place of a migration against the bound in force")
 	commit := flags.String("commit", "", "the commit that this binary was built from, which the record names (required with --calibrate)")
-	job := flags.String("job", "", "the URL of the CI job that runs the calibration, which the record names (required with --calibrate)")
-	runner := flags.String("runner", "", "the class of the CI runner that the job runs on, which the record names (required with --calibrate)")
+	job := flags.String("job", "", "the job or run that takes the calibration, which the record names (required with --calibrate)")
+	runner := flags.String("runner", "", "the class of the machines that the calibration runs on, which the record names (required with --calibrate)")
 	if err := flags.Parse(args); err != nil {
 		return exitUnmeasured
 	}

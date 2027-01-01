@@ -68,8 +68,16 @@ func NewWithHandler(machineID string, handler slog.Handler) *Logger {
 // A string with no credential stays byte for byte as slog wrote it. A string with one is encoded
 // again, so a character that was escaped without need, such as < written as \u003c, is written as
 // itself.
-func NewCloudHandler(w io.Writer) slog.Handler {
-	return cloudHandler{Handler: slog.NewJSONHandler(maskJSON(w), cloudOptions)}
+func NewCloudHandler(w io.Writer) slog.Handler { return NewCloudHandlerReplacing(w, nil) }
+
+// NewCloudHandlerReplacing is NewCloudHandler with each attribute of its line, the severity and the
+// message included, passed through replace, as slog.HandlerOptions.ReplaceAttr is called.
+func NewCloudHandlerReplacing(w io.Writer, replace func(groups []string, attr slog.Attr) slog.Attr) slog.Handler {
+	attr := cloudAttr
+	if replace != nil {
+		attr = func(groups []string, a slog.Attr) slog.Attr { return replace(groups, cloudAttr(groups, a)) }
+	}
+	return cloudHandler{Handler: slog.NewJSONHandler(maskJSON(w), &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: attr})}
 }
 
 // NewCloudHandlerThrough is NewCloudHandler for a program that has a mask of its own. mask makes the

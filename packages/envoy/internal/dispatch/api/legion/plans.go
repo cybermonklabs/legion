@@ -14,10 +14,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -44,6 +46,12 @@ func (s *Server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 	if filter.Limit > 0 {
 		read.Total, read.FinishedTotal = &finished.Total, &finished.FinishedTotal
 	}
+	if texttrees.Wanted(r) {
+		core.WriteTreesJSON(w, r, ProjectPlansRead{
+			Project: read.Project, Issues: finishedIssueReads(read.Issues), Total: read.Total, FinishedTotal: read.FinishedTotal,
+		})
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
@@ -56,7 +64,7 @@ type finishedIssuesRead struct {
 // snapshot, so an answer holds no issue written after the moment its access was checked.
 func (s *Server) readProjectFinished(ctx context.Context, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	var read finishedIssuesRead
-	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err

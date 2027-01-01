@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -43,6 +44,8 @@ type answersFixture struct {
 	t        failer
 	database *store.Store
 	batch    *pgx.Batch
+	// Backfill tests need events with no recipient rows, or write those rows themselves.
+	rowless bool
 	answersValues
 }
 
@@ -148,10 +151,21 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.issue("AN-2", 2, "The queue's pool", new("role:reviewer"), &reader)
 	f.issue("AN-3", 3, "The other sessions' work", new("role:reviewer"), nil)
 	f.issue("AN-4", 4, "The reader's earlier work", new("session:"+answersReader), nil)
+	f.issue("AN-5", 5, "The other sessions' earlier work", new("role:reviewer"), nil)
+	f.writeEarlierNoise()
 	f.items = f.writeItems()
 	f.writeNoise()
 	f.placeOtherSessions()
 	f.send()
+	pass, err := f.database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
+	switch {
+	case err != nil:
+		f.t.Fatalf("run the catch-up pass over the fixture: %v", err)
+	case pass.Hidden || pass.Bound.IsZero():
+		f.t.Fatalf("the catch-up pass over the fixture computed no bound, so it set no cursor: %+v", pass)
+	case pass.Written != 0:
+		f.t.Fatalf("the catch-up pass wrote %d rows the fixture had not written beside its events", pass.Written)
+	}
 	if err := testdb.ExecSetupMaintenance(ctx, f.database.Pool, `vacuum (analyze)`); err != nil {
 		f.t.Fatalf("vacuum and analyze the fixture: %v", err)
 	}
@@ -273,11 +287,58 @@ func (f *answersFixture) writeNoise() {
 	}
 }
 
-func (f *answersFixture) delivered(session string, since time.Time) int {
+const (
+	earlierNoiseEvents   = 20_000
+	earlierNoiseBatch    = 4_000
+	earlierNoiseSessions = 2_000
+	earlierNoiseReceipts = 4_000
+)
+
+// Older deliveries to many sessions prevent this small fixture from favoring a scan of every event,
+// and the receipts of older mentions a scan of every mention's receipts.
+// Tests count no delivery older than a week, so these rows need not be retained in f.events.
+func (f *answersFixture) writeEarlierNoise() {
+	owner := issueOwner("AN-5")
+	f.seqs[owner.key] = earlierNoiseEvents
+	for first := 1; first <= earlierNoiseEvents; first += earlierNoiseBatch {
+		f.exec(`
+			with noise as (
+				select n, (array['ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved'])[1 + n % 5] as type,
+				       'session-earlier-' || lpad((n % $9::int)::text, 4, '0') as session,
+				       $2::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
+				from generate_series($1::int, $10::int) n
+			), written as (
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+				select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at, at,
+				       array[$5 || type, $6 || session]
+				from noise
+				returning id, seq, created_at
+			)
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+			select written.id, $7, noise.session, $8, 1, true, false, written.created_at
+			from written join noise on noise.n = written.seq
+		`, first, f.now, owner.key, f.encode(bob), owner.topicStem, contracts.AgentTopicPrefix,
+			model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions, first+earlierNoiseBatch-1)
+	}
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		select 0, 'comment.delivery', $1::jsonb,
+		       jsonb_build_object('comment_id', gen_random_uuid()::text, 'target', 'session:' || session, 'attempt', 1,
+		                          'delivery', 'steer', 'session_id', session, 'state', 'sent'),
+		       false, at, at
+		from generate_series(1, $2::int) n
+		cross join lateral (
+			select 'session-earlier-' || lpad((n % $3::int)::text, 4, '0') as session,
+			       $4::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
+		) old
+	`, f.encode(bob), earlierNoiseReceipts, earlierNoiseSessions, f.now)
+}
+
+func (f *answersFixture) delivered(session string, since, until time.Time) int {
 	count := 0
 	for _, event := range f.events {
 		if event.actor.Kind == "user" && slices.Contains(personWordTypes, event.eventType) &&
-			!event.at.Before(since) && slices.Contains(event.topics, agentTopic(session)) {
+			!event.at.Before(since) && !event.at.After(until) && slices.Contains(event.topics, agentTopic(session)) {
 			count++
 		}
 	}
@@ -350,7 +411,24 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	`, owner.issueKey, owner.artifactID, seq, eventType, f.encode(actor), f.encode(payload), actor.Kind == "user", at, publishedAt, destinations)
+	if sessions := publishedSessions(destinations); !f.rowless && len(sessions) > 0 && actor.Kind == "user" && slices.Contains(personWordTypes, eventType) {
+		f.exec(`
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+			select `+store.LatestEventID+`, $2, s.addressee, $3, s.place, true, false, $4
+			from unnest($1::text[]) with ordinality s (addressee, place)
+		`, sessions, model.RecipientKindSession, model.RecipientReasonPublished, at)
+	}
 	f.events = append(f.events, fixtureEvent{eventType: eventType, actor: actor, at: at, topics: destinations})
+}
+
+func publishedSessions(destinations []string) []string {
+	var sessions []string
+	for _, topic := range destinations {
+		if session, ok := subjectnames.SessionOfSubject(topic); ok && !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions
 }
 
 type fixtureAsk struct {
@@ -507,6 +585,11 @@ func (f *answersFixture) commentDelivery(c *writtenComment, session, state strin
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
 		values ($1, $2, 1, 'steer', $3, $4, $5)
 	`, c.ID, "session:"+session, session, state, at)
+	if state != model.DeliveryStatePending {
+		f.event(c.owner, "comment.delivery", relay, model.CommentDeliveryEventPayload{
+			CommentID: c.ID, Target: "session:" + session, Attempt: 1, Delivery: "steer", SessionID: &session, State: state,
+		}, at)
+	}
 }
 
 func (f *answersFixture) commentReceipt(c *writtenComment, session, state string, at time.Time) {
@@ -520,7 +603,14 @@ func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, s
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		values ($1, 1, $2, $3, $4, $5)
 	`, m.ID, delivery, session, state, at)
+	if state != model.DeliveryStatePending {
+		f.event(m.owner, "message.delivery", relay, model.MessageDeliveryEventPayload{
+			MessageID: m.ID, Attempt: 1, Delivery: delivery, SessionID: session, State: state,
+		}, at)
+	}
 }
+
+var relay = model.Actor{Kind: "system", ID: "dispatch"}
 
 func newCommandAnswersFixture(t *testing.T) *answersFixture {
 	t.Helper()

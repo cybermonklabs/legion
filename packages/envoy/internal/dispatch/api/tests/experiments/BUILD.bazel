@@ -79,6 +79,7 @@ go_test(
         "//packages/envoy/internal/dispatch/telemetry/experimenttest",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

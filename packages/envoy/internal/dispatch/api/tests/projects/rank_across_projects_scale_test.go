@@ -72,7 +72,7 @@ func testCrossRankScalePlan(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, r.Db.Pool, `analyze issues`); err != nil {
 		t.Fatal(err)
 	}
-	everyProject, oneProject := []string{"issues_rank_order", "issues_rank_list_order"}, []string{"issues_project_rank_order"}
+	everyProject, oneProject := []string{"issues_rank_list_order"}, []string{"issues_project_rank_order"}
 	var v1Pages []string
 	for _, texts := range []issues.ListingTextsForTest{issues.RankListingsV1ForTest, issues.RankProjectListingsV1ForTest} {
 		v1Pages = append(v1Pages, issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&texts))), issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsRoutedForTest(&texts))))
@@ -259,9 +259,6 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := os.Getenv(storetest.DatabaseURLEnv)
-	if override := os.Getenv(os.Getenv(storetest.DatabaseURLFromEnv)); override != "" {
-		adminURL = override
-	}
 	if adminURL == "" {
 		t.Fatal("DISPATCH_TEST_DATABASE_URL must name the test server")
 	}

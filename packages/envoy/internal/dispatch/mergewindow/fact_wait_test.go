@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,9 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -81,14 +79,14 @@ func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
 		r.h.Approve(1, head)
 		start := r.h.Clock.Now()
 		r.h.Pass()
-		r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
+		r.requireNotJudged(t, "the first pass", 1, "the required checks of #1")
 		r.requireNoRun(t, "the first pass", head)
 		if due := r.later(bound - time.Second); due.IsZero() || due.After(start.Add(bound)) {
 			t.Errorf("the pass a second before the bound asks to run again at %s, want no later than %s, when the fact reaches it", due, start.Add(bound))
 		}
 		r.requireNoRun(t, "a second before the bound", head)
 		r.later(time.Second)
-		unread := r.requireRun(t, "at the bound", head, "action_required", "Not judged: #1 waits for its checks")
+		unread := r.requireRun(t, "at the bound", head, "action_required", "Not judged: #1 waits for its required checks")
 
 		r.h.Settle(1, head)
 		r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
@@ -273,6 +271,13 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 				t.Fatalf("recovery recorded read_at %s, want a read after %s", readAt, staleAt)
 			}
 			r.h.Clock.Set(time.Now().UTC().Truncate(time.Microsecond))
+			if tc.neverRead {
+				// The first read turns the check public, so it owes every open pull request a
+				// read, due at the read's end, which the refresh the read wakes answers: it reads
+				// #1 from GitHub, where its issue's external link credits it again.
+				r.h.GitHub.ServePullReads()
+				r.h.Refresh()
+			}
 			r.h.Pass()
 			cleared := r.requireRun(t, "after a complete read", head, "success", freeTitle(1))
 			if cleared.Head != unread.Head || cleared.Status != "completed" || cleared.ID <= unread.ID {
@@ -282,26 +287,21 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 	}
 }
 
-func TestInvalidatedCodeOwnerFileListRevokesItsOwnAndItsPeersSettlements(t *testing.T) {
+// A repository read GitHub refuses leaves read_at where it was, so once GitHubReadBound passes the
+// window replaces the held and free settlements of both pull requests with action_required runs
+// that name the last read, and the next complete read publishes new judgments after them, which
+// the check-run list with filter=all shows in order.
+// Fails where a refused read moves read_at, where the gap keeps the earlier settlements, or where
+// recovery edits the action_required runs in place of posting new ones.
+func TestARefusedRepositoryReadReplacesSettlementsUntilACompleteRead(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	x := newPair(t)
 	h := x.h
 	h.Evaluator.FactWait = -1
-	h.RequireCodeOwnerReview("s.txt @alice\n")
 	h.Approve(2, x.q)
 	h.Reconcile()
 
-	currentLists := func(want ...int) {
-		t.Helper()
-		var got []int
-		err := h.Store.Pool.QueryRow(t.Context(), `
-			select array(select number from merge_window_current_file_lists where repo = $1 order by number)`,
-			mergewindowtest.Repo).Scan(&got)
-		if err != nil || !slices.Equal(got, want) {
-			t.Fatalf("current file lists = %v, want %v: %v", got, want, err)
-		}
-	}
 	readAt := func() time.Time {
 		t.Helper()
 		var at time.Time
@@ -311,35 +311,11 @@ func TestInvalidatedCodeOwnerFileListRevokesItsOwnAndItsPeersSettlements(t *test
 		}
 		return at
 	}
-	currentLists(1, 2)
-	h.Clock.Set(readAt().Add(time.Second))
-	h.Pass()
-	held := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
-	cleared := requireLatestPublication(t, h, x.q, "success", freeTitle(2))
-
-	main := h.Commit(x.base, "main changes an unrelated file", map[string]string{"unrelated.txt": "main\n"})
-	h.PushMain(x.base, main)
-	currentLists()
-	refusal := &refuseCodeOwnerFileList{}
-	client := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: refusal}))
-	reconcile := h.CaughtUp(delivery.NewWindowReconcile(h.Store.Pool, client, h.CI, []string{mergewindowtest.Repo}, nil))
-	if _, err := reconcile.Sweep(t.Context(), true); err != nil {
-		t.Fatalf("reconcile with #2's files refused: %v", err)
-	}
-	if refusal.requests == 0 {
-		t.Fatal("reconcile never attempted to refill #2's invalidated list")
-	}
-	currentLists(1)
 	lastRead := readAt()
 	h.Clock.Set(lastRead.Add(time.Second))
 	h.Pass()
-	const owners = "changed files or CODEOWNERS data for #2"
-	inherited := requireUnreadPublication(t, h, x.p, owners)
-	own := requireUnreadPublication(t, h, x.q, owners)
-	if inherited.ID <= held.ID || own.ID <= cleared.ID {
-		t.Fatalf("the unread file list did not replace both earlier settlements: #%d -> #%d, #%d -> #%d",
-			held.ID, inherited.ID, cleared.ID, own.ID)
-	}
+	held := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+	cleared := requireLatestPublication(t, h, x.q, "success", freeTitle(2))
 
 	h.GitHub.FailQueueReads(1)
 	if err := h.TryReconcile(); err == nil {
@@ -353,30 +329,22 @@ func TestInvalidatedCodeOwnerFileListRevokesItsOwnAndItsPeersSettlements(t *test
 	missing := "GitHub not read since " + lastRead.UTC().Format(time.RFC3339)
 	gapPeer := requireUnreadPublication(t, h, x.p, missing)
 	gapOwner := requireUnreadPublication(t, h, x.q, missing)
+	if gapPeer.ID <= held.ID || gapOwner.ID <= cleared.ID {
+		t.Fatalf("the read gap did not replace both earlier settlements: #%d -> #%d, #%d -> #%d",
+			held.ID, gapPeer.ID, cleared.ID, gapOwner.ID)
+	}
 
 	h.Reconcile()
-	currentLists(1, 2)
 	h.Clock.Set(readAt().Add(time.Second))
 	h.Pass()
 	peer := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 	owner := requireLatestPublication(t, h, x.q, "success", freeTitle(2))
 	if peer.ID <= gapPeer.ID || owner.ID <= gapOwner.ID {
-		t.Fatalf("the reconciled file lists did not publish new judgments: #%d -> #%d, #%d -> #%d",
+		t.Fatalf("the complete read did not publish new judgments: #%d -> #%d, #%d -> #%d",
 			gapPeer.ID, peer.ID, gapOwner.ID, owner.ID)
 	}
 	requireSettlementHistory(t, h, x.p, gapPeer.ID, peer.ID, "failure")
 	requireSettlementHistory(t, h, x.q, gapOwner.ID, owner.ID, "success")
-}
-
-type refuseCodeOwnerFileList struct{ requests int }
-
-func (r *refuseCodeOwnerFileList) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/repos/"+mergewindowtest.Repo+"/pulls/2/files") {
-		return http.DefaultTransport.RoundTrip(req)
-	}
-	r.requests++
-	return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header),
-		Body: io.NopCloser(strings.NewReader(`{"message":"Resource not accessible by integration"}`)), Request: req}, nil
 }
 
 func requireUnreadPublication(t *testing.T, h *mergewindowtest.Harness, head, fact string) mergewindowtest.PostedCheckRun {
@@ -475,14 +443,14 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 		}
 		r.h.PushUnread(n, r.h.Commit(opened[n], "edits the subject's file", map[string]string{"s.txt": "peer\n"}))
 		r.h.Pass()
-		r.requireNotJudged(t, fmt.Sprintf("the push of #%d", n), 1, fmt.Sprintf("the checks of #%d", n))
+		r.requireNotJudged(t, fmt.Sprintf("the push of #%d", n), 1, fmt.Sprintf("the GitHub facts of #%d", n))
 		r.later(10 * time.Minute)
 		if after := r.requireRun(t, fmt.Sprintf("ten minutes after the push of #%d", n), subject, "success", freeTitle(1)); after.ID != before.ID {
 			t.Fatalf("the push of #%d changed the check run from %+v to %+v", n, before, after)
 		}
 	}
-	r.later(5 * time.Minute)
-	r.requireRun(t, "one fact missing for the bound", subject, "action_required", "Not judged: #1 waits for whether #5 holds it; the checks of #5")
+	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
+	r.requireRun(t, "one fact missing for the bound", subject, "action_required", "Not judged: #1 waits for whether #5 holds it; the GitHub facts of #5")
 }
 
 func missingFactRig(t *testing.T) (*verdictRig, *heldLabels) {
@@ -493,11 +461,11 @@ func missingFactRig(t *testing.T) (*verdictRig, *heldLabels) {
 	return r, labels
 }
 
-// TestMergeWindowMissingFact: Dispatch lacks a fact that a decision needs, here the checks of a
-// new head of another pull request. A push delivers that head; then each case moves the clock and
+// TestMergeWindowMissingFact: Dispatch lacks a fact that a decision needs, here the GitHub facts of
+// a new head of another pull request. A push delivers that head; then each case moves the clock and
 // delivers no event.
 //
-//   - kept_until_15_minutes: #1 holds #2, and #1 is pushed with its checks unread. Until the fact
+//   - kept_until_15_minutes: #1 holds #2, and #1 is pushed with its GitHub facts unread. Until the fact
 //     has been missing for GitHubReadBound (15 minutes), the fake GitHub takes no write to #2's
 //     check run, and its merge-window:held label gets no write. A pass that another wake
 //     runs comes 67 seconds after the push, off the evaluator's own five-minute steps. Then each
@@ -505,11 +473,11 @@ func missingFactRig(t *testing.T) (*verdictRig, *heldLabels) {
 //     the first pass at or after the bound runs at the bound: there the check says "Not judged"
 //     and names the fact, and the label goes. Fails where the check or the label changes before
 //     the bound, or where no pass is asked for at the bound.
-//   - times_do_not_add: the checks of #2 are missing for ten minutes, then read, and the checks
+//   - times_do_not_add: the GitHub facts of #2 are missing for ten minutes, then read, and those
 //     of #3 are missing for ten minutes more. The check of #1 stays. It says "Not judged" once the
-//     checks of #3 alone have been missing for the bound. Fails where the wait adds the times of
-//     the two facts.
-//   - only_where_needed: #3 conflicts with neither #1 nor #2, so it does not need #1's checks.
+//     GitHub facts of #3 alone have been missing for the bound. Fails where the wait adds the times
+//     of the two facts.
+//   - only_where_needed: #3 conflicts with neither #1 nor #2, so it does not need #1's facts.
 //     #2's posted "Held by #1" stays until the bound and then changes, and #3's check run and
 //     label stay as they are. Fails where a pull request that does not need the fact changes.
 //   - bot_takes_nothing_on_kept_check: #1's passing check stays while whether #2 holds it is not
@@ -518,7 +486,7 @@ func missingFactRig(t *testing.T) (*verdictRig, *heldLabels) {
 func TestMergeWindowMissingFact(t *testing.T) {
 	t.Parallel()
 	const bound = mergewindow.GitHubReadBound
-	held := "Not judged: #2 waits for whether #1 holds it; the checks of #1"
+	held := "Not judged: #2 waits for whether #1 holds it; the GitHub facts of #1 at its current head and base"
 	type postedRun struct {
 		run    mergewindowtest.PostedCheckRun
 		writes int
@@ -558,7 +526,7 @@ func TestMergeWindowMissingFact(t *testing.T) {
 		r.h.PushUnread(1, r.h.Commit(holder, "#1 edits s.txt again", map[string]string{"s.txt": "#1 again\n"}))
 		start := r.h.Clock.Now()
 		r.h.Pass()
-		r.requireNotJudged(t, "the push of #1", 2, "the checks of #1")
+		r.requireNotJudged(t, "the push of #1", 2, "the GitHub facts of #1 at its current head and base")
 		keeps(t, r, "the push of #1", lower, before)
 		requireWrites(t, "the push of #1", labels)
 		due := r.later(67 * time.Second)
@@ -598,20 +566,21 @@ func TestMergeWindowMissingFact(t *testing.T) {
 		before := posted(t, r, "the first pass", subject, "success", freeTitle(1))
 		r.h.PushUnread(2, r.h.Commit(opened[2], "edits the subject's file", map[string]string{"s.txt": "peer\n"}))
 		r.h.Pass()
-		r.requireNotJudged(t, "the push of #2", 1, "the checks of #2")
+		r.requireNotJudged(t, "the push of #2", 1, "the GitHub facts of #2 at its current head and base")
 		r.later(10 * time.Minute)
-		keeps(t, r, "the checks of #2 missing for ten minutes", subject, before)
+		keeps(t, r, "the GitHub facts of #2 missing for ten minutes", subject, before)
 		apart := r.h.Commit(opened[2], "leaves the subject's file again", map[string]string{"other2.txt": "again\n"})
 		r.h.Push(2, apart)
 		r.h.Settle(2, apart)
 		r.h.Approve(2, apart)
 		r.h.PushUnread(3, r.h.Commit(opened[3], "edits the subject's file", map[string]string{"s.txt": "peer\n"}))
 		r.h.Pass()
-		r.requireNotJudged(t, "the push of #3", 1, "the checks of #3")
+		r.requireNotJudged(t, "the push of #3", 1, "the GitHub facts of #3 at its current head and base")
 		r.later(10 * time.Minute)
 		keeps(t, r, "twenty minutes of missing facts, ten of each", subject, before)
 		r.later(bound - 10*time.Minute)
-		r.requireRun(t, "the checks of #3 missing for the bound", subject, "action_required", "Not judged: #1 waits for whether #3 holds it; the checks of #3")
+		r.requireRun(t, "the GitHub facts of #3 missing for the bound", subject, "action_required",
+			"Not judged: #1 waits for whether #3 holds it; the GitHub facts of #3 at its current head and base")
 	})
 
 	t.Run("only_where_needed", func(t *testing.T) {
@@ -631,7 +600,7 @@ func TestMergeWindowMissingFact(t *testing.T) {
 		before := posted(t, r, "the first pass", other, "success", freeTitle(3))
 		r.h.PushUnread(1, r.h.Commit(holder, "#1 edits s.txt again", map[string]string{"s.txt": "#1 again\n"}))
 		r.h.Pass()
-		r.requireNotJudged(t, "the push of #1", 2, "the checks of #1")
+		r.requireNotJudged(t, "the push of #1", 2, "the GitHub facts of #1 at its current head and base")
 		keeps(t, r, "the push of #1", lower, heldBefore)
 		keeps(t, r, "the push of #1", other, before)
 		r.later(bound)
@@ -650,6 +619,9 @@ func TestMergeWindowMissingFact(t *testing.T) {
 		peer := r.open(2, "ACME-2", true, "t.txt")
 		r.pass(true)
 		before := posted(t, r, "the first pass", subject, "success", freeTitle(1))
+		// Each pull request belongs to an issue, so the merge bot takes it only with its issue's
+		// acceptance required and passed (mergebot.issueReadinessWithWait).
+		accepted := mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true}
 		takes := func(step string) bool {
 			t.Helper()
 			e, s := r.last(t)
@@ -657,7 +629,7 @@ func TestMergeWindowMissingFact(t *testing.T) {
 				t.Fatalf("%s: the pass's snapshot holds no #1", step)
 			}
 			g := mergebot.Build(mergebot.Input{Repo: s.Repo, Now: r.h.Clock.Now(), Mode: mergebot.ModePrint, Snapshot: s, Evaluation: e,
-				Results: map[int]mergebot.IssueResults{1: {Read: true}, 2: {Read: true}}, Size: 4})
+				Results: map[int]mergebot.IssueResults{1: accepted, 2: accepted}, Size: 4})
 			return slices.ContainsFunc(g.Members, func(m mergebot.Member) bool { return m.Number == 1 })
 		}
 		if !takes("the first pass") {
@@ -665,7 +637,7 @@ func TestMergeWindowMissingFact(t *testing.T) {
 		}
 		r.h.PushUnread(2, r.h.Commit(peer, "#2 edits s.txt", map[string]string{"s.txt": "#2\n"}))
 		r.h.Pass()
-		r.requireNotJudged(t, "the push of #2", 1, "the checks of #2")
+		r.requireNotJudged(t, "the push of #2", 1, "the GitHub facts of #2 at its current head and base")
 		for _, step := range []string{"the push of #2", "a second before the bound"} {
 			if step == "a second before the bound" {
 				r.later(bound - time.Second)
@@ -730,7 +702,7 @@ func TestTheBoundCountsAcrossReplicas(t *testing.T) {
 // A pass that cannot read the merge bot's facts need not name the facts missing before it, so their
 // times go on.
 //
-// Fails where that pass drops them: the checks of #1 count from the pass after it, and nothing is
+// Fails where that pass drops them: the required checks of #1 count from the pass after it, and nothing is
 // posted at the bound.
 func TestAPassWithoutTheBotsFactsKeepsTheOtherTimes(t *testing.T) {
 	t.Parallel()
@@ -741,17 +713,17 @@ func TestAPassWithoutTheBotsFactsKeepsTheOtherTimes(t *testing.T) {
 	r.h.OpenLinked(1, "ACME-1", head, "b1", "main")
 	r.h.Approve(1, head)
 	r.h.Pass()
-	r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
+	r.requireNotJudged(t, "the first pass", 1, "the required checks of #1")
 	bot := r.h.Evaluator.Bot
 	r.h.Evaluator.Bot = botWithNoFacts{bot}
 	r.later(10 * time.Minute)
 	r.requireNotJudged(t, "with the bot's facts unread", 1, "the merge bot's groups")
 	r.h.Evaluator.Bot = bot
 	r.later(time.Minute)
-	r.requireNotJudged(t, "with the bot's facts read again", 1, "the checks of #1")
+	r.requireNotJudged(t, "with the bot's facts read again", 1, "the required checks of #1")
 	r.requireNoRun(t, "with the bot's facts read again", head)
 	r.later(bound - 11*time.Minute)
-	r.requireRun(t, "at the bound", head, "action_required", "Not judged: #1 waits for its checks")
+	r.requireRun(t, "at the bound", head, "action_required", "Not judged: #1 waits for its required checks")
 }
 
 // A pass that cannot read the merge bot's facts names other facts than those where a pull request
@@ -775,10 +747,10 @@ func TestAPassWithoutTheBotsFactsWaitsForTheOtherFactsItNames(t *testing.T) {
 	}
 	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
 	r.later(time.Second)
-	r.requireNotJudged(t, "with five peers and the bot's facts unread", 9, "the checks of #1")
+	r.requireNotJudged(t, "with five peers and the bot's facts unread", 9, "the required checks of #1")
 	r.requireRun(t, "with five peers and the bot's facts unread", head, "success", freeTitle(9))
-	r.later(15 * time.Minute)
-	r.requireRun(t, "at the bound", head, "action_required", "Not judged: #9 waits for the checks of #1")
+	r.later(mergewindow.GitHubReadBound)
+	r.requireRun(t, "at the bound", head, "action_required", "Not judged: #9 waits for the required checks of #1")
 }
 
 // A hold the worker confirmed is posted at once and named, also while another conflict question of
@@ -820,7 +792,7 @@ func TestAKnownHoldIsPostedWhileAnotherQuestionHasNoAnswer(t *testing.T) {
 // and another at its head can free the head.
 func TestOnlyAHoldNoUnreadFactCanLiftIsNamed(t *testing.T) {
 	t.Parallel()
-	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }
+	codeOwnersUnread := unreadChecks
 	unreadPeers := func(peers int, with ...func(*mergewindow.PullRequest)) []mergewindow.PullRequest {
 		prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 5)), pull(3, issueAt("ACME", 90), with...)}
 		for n := 10; n < 10+peers; n++ {
@@ -919,13 +891,13 @@ func TestAPassThatCannotReadTheTimesRunsAgainInAMinute(t *testing.T) {
 	r.h.OpenLinked(1, "ACME-1", head, "b1", "main")
 	r.h.Approve(1, head)
 	r.h.Pass()
-	r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
+	r.requireNotJudged(t, "the first pass", 1, "the required checks of #1")
 	r.h.Exec(`alter table merge_window_passes rename column missing_facts to missing_facts_away`)
 	r.later(15 * time.Minute)
 	r.requireNoRun(t, "without the times", head)
 	r.h.Exec(`alter table merge_window_passes rename column missing_facts_away to missing_facts`)
 	r.later(time.Minute)
-	r.requireRun(t, "with the times again", head, "action_required", "Not judged: #1 waits for its checks")
+	r.requireRun(t, "with the times again", head, "action_required", "Not judged: #1 waits for its required checks")
 }
 
 // A pass that cannot write the stored times has the repository judged again in a minute too, and a
@@ -943,13 +915,13 @@ func TestAPassThatCannotWriteTheTimesRunsAgainInAMinute(t *testing.T) {
 	r.h.Exec(`create function refuse_missing_facts() returns trigger language plpgsql as $$ begin raise exception 'the column takes no write'; end $$`)
 	r.h.Exec(`create trigger refuse_missing_facts before update of missing_facts on merge_window_passes for each row execute function refuse_missing_facts()`)
 	r.h.Pass()
-	r.requireNotJudged(t, "the pass that cannot write", 1, "the checks of #1")
+	r.requireNotJudged(t, "the pass that cannot write", 1, "the required checks of #1")
 	r.requireNoRun(t, "the pass that cannot write", head)
 	r.h.Exec(`drop trigger refuse_missing_facts on merge_window_passes`)
 	r.later(time.Minute)
 	r.requireNoRun(t, "a minute later", head)
-	r.later(15 * time.Minute)
-	r.requireRun(t, "a bound after that", head, "action_required", "Not judged: #1 waits for its checks")
+	r.later(mergewindow.GitHubReadBound)
+	r.requireRun(t, "a bound after that", head, "action_required", "Not judged: #1 waits for its required checks")
 }
 
 func workerWithoutAnswersOn(t *testing.T, worker *conflicts.Client, protected string) *conflicts.Client {
@@ -975,23 +947,109 @@ func workerWithoutAnswersOn(t *testing.T, worker *conflicts.Client, protected st
 	return conflicts.NewClient(server.URL, server.Client())
 }
 
-// Where a ruleset requires the window's check, a missing fact is posted at once: a success left
-// standing there would let GitHub merge.
-func TestARequiredCheckDoesNotWaitForAFact(t *testing.T) {
+// Where a ruleset requires the window's check, a missing fact waits for GitHubReadBound as it does
+// where no rule requires the check: #1 is free and its check passed, then the merge bot's facts are
+// not read, and the posted check stays as it is until that fact has been missing for the bound;
+// then the check says Not judged and names the fact. The merge bot takes nothing on a check kept so
+// (TestMergeWindowMissingFact's bot_takes_nothing_on_kept_check).
+//
+// Fails where a required check posts Not judged before the bound.
+func TestARequiredCheckWaitsForAFact(t *testing.T) {
 	t.Parallel()
 	r := factWaitRig(t)
 	r.h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	r.issue("ACME-1", "ACME", 1, "0010")
 	head := r.open(1, "ACME-1", true, "s.txt")
 	r.pass(true)
-	r.requireRun(t, "the first pass", head, "success", freeTitle(1))
+	before := r.requireRun(t, "the first pass", head, "success", freeTitle(1))
+	keeps := func(step string) {
+		t.Helper()
+		if after := r.requireRun(t, step, head, before.Conclusion, before.Title); after != before {
+			t.Fatalf("%s: the check run changed from %+v to %+v", step, before, after)
+		}
+	}
 	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
 	r.later(time.Second)
-	r.requireRun(t, "with the bot's facts unread", head, "action_required", "Not judged: #1 waits for the merge bot's groups")
+	r.requireNotJudged(t, "with the bot's facts unread", 1, "the merge bot's groups")
+	keeps("with the bot's facts unread")
+	r.later(mergewindow.GitHubReadBound - time.Second)
+	keeps("a second before the bound")
+	r.later(time.Second)
+	r.requireRun(t, "at the bound", head, "action_required", "Not judged: #1 waits for the merge bot's groups")
+}
+
+// In the cutover setup, the merge bot is on and main's rulesets require ci-ok, merge-bot from the
+// bot's App and merge-window from Dispatch's own App. GitHub's rollup shows the window's own runs:
+// #1's success and #2's failure, "Held by #1". #1 holds #2 and #2 has the merge-window:held label.
+// #1 is then pushed with its GitHub facts unread. Until that fact has been missing for
+// GitHubReadBound, #2's check run and its label stay as they are; at the bound the check says Not
+// judged and the label goes. R1 of INFRA-7964's spec makes merge-bot and merge-window no condition
+// of readiness, so #2's own failed merge-window check does not make it unready.
+//
+// Fails where readiness counts a pull request's own merge-window run: #2 is then not ready, it gets
+// no wait for its peer's read, and its label goes at once.
+func TestTheCutoverKeepsTheHeldLabelWhileAPeersFactIsMissing(t *testing.T) {
+	t.Parallel()
+	r, labels := missingFactRig(t)
+	r.h.PinChecks(mergewindow.MergeBotApp, checknames.MergeBotCheck)
+	r.h.PinChecks(mergewindowtest.DispatchApp, checknames.MergeWindowCheck)
+	r.h.RequireChecks("ci-ok", checknames.MergeBotCheck, checknames.MergeWindowCheck)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.issue("ACME-2", "ACME", 2, "M")
+	holder := r.open(1, "ACME-1", true, "s.txt")
+	lower := r.open(2, "ACME-2", true, "s.txt")
+	r.h.CI.Add(holder, cievidence.CheckRun{ID: 9001, Name: checknames.MergeWindowCheck, AppID: mergewindowtest.DispatchApp, CheckSuiteID: 3,
+		Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess})
+	r.h.SettleAsRecorded(1, holder)
+	r.h.CI.Add(lower, cievidence.CheckRun{ID: 9002, Name: checknames.MergeWindowCheck, AppID: mergewindowtest.DispatchApp, CheckSuiteID: 3,
+		Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionFailure})
+	r.h.SettleAsRecorded(2, lower)
+	r.pass(true)
+	r.requireHeld(t, "the first pass", 2, 1)
+	requireWrites(t, "the first pass", labels, "add "+mergewindowtest.Repo+" #2")
+	before := r.requireRun(t, "the first pass", lower, "failure", "Held by #1")
+	keeps := func(step string) {
+		t.Helper()
+		if after := r.requireRun(t, step, lower, before.Conclusion, before.Title); after != before {
+			t.Fatalf("%s: the check run changed from %+v to %+v", step, before, after)
+		}
+		requireWrites(t, step, labels)
+	}
+	r.h.PushUnread(1, r.h.Commit(holder, "#1 edits s.txt again", map[string]string{"s.txt": "#1 again\n"}))
+	r.h.Pass()
+	r.requireNotJudged(t, "the push of #1", 2, "the GitHub facts of #1 at its current head and base")
+	keeps("the push of #1")
+	r.later(mergewindow.GitHubReadBound - time.Second)
+	keeps("a second before the bound")
+	r.later(time.Second)
+	r.requireRun(t, "at the bound", lower, "action_required",
+		"Not judged: #2 waits for whether #1 holds it; the GitHub facts of #1 at its current head and base")
+	requireWrites(t, "at the bound", labels, "remove "+mergewindowtest.Repo+" #2")
 }
 
 type botWithNoFacts struct{ mergewindow.BotView }
 
 func (botWithNoFacts) Facts(context.Context, mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
 	return nil, errors.New("canceling statement due to statement timeout")
+}
+
+// A read the window has owed one pull request for longer than GitHubReadBound posts Not judged at
+// the first pass that sees it, naming since when: the fact was missing from the time the read was
+// owed, so it waits no second bound. A read owed for less than the bound changes nothing.
+//
+// Fails where the wait counts from the first pass that sees the fact: that pass posts nothing.
+func TestAReadOwedPastTheBoundPostsNotJudgedAtOnce(t *testing.T) {
+	t.Parallel()
+	r := factWaitRig(t)
+	r.issue("ACME-1", "ACME", 1, "0010")
+	head := r.open(1, "ACME-1", true, "s.txt")
+	r.pass(true)
+	r.requireRun(t, "the first pass", head, "success", freeTitle(1))
+	owed := r.h.Clock.Now()
+	r.h.Exec(`insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, 1, 'marker', $2, true)`, mergewindowtest.Repo, owed)
+	r.later(mergewindow.GitHubReadBound - time.Second)
+	r.requireRun(t, "a second before the bound", head, "success", freeTitle(1))
+	r.later(2 * time.Second)
+	r.requireRun(t, "past the bound", head, "action_required",
+		"Not judged: #1 waits for its GitHub facts, not read since "+owed.UTC().Format(time.RFC3339))
 }

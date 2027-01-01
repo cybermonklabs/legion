@@ -76,25 +76,34 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 		r.logPass(moved, 0, nil)
 		return errors.Join(moveErr, err)
 	}
-	due, err := listDueParentPullRequests(ctx, r.pool, now.Add(-r.parentReadPeriod()), ParentPullRequestBatch)
+	period := r.parentReadPeriod()
+	due, err := listDueParentPullRequests(ctx, r.pool, now, period, ParentPullRequestBatch)
 	if err != nil {
 		r.logPass(moved, 0, nil)
 		return errors.Join(moveErr, err)
 	}
 	var counts parentReadCounts
 	fanErr := boundedFanOut(ctx, reconcilePartialConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
-		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
-		if err == nil && read.answered && !read.applied {
-			err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
+		var read headRefresh
+		var err error
+		if row.taskBaseDue {
+			read, err = r.readTaskPullBase(ctx, row, now, period, true)
+		} else {
+			read, err = r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
+			if err == nil && read.refused {
+				err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
+			}
 		}
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
 			}
 			counts.failed.Add(1)
-			if stampErr := execDiscoveryWrite(ctx, r.pool, stampPullRequestHeadChecked+`
-				and read_via is not null and checked_at is not distinct from $6`, row.Repo, row.Number, now, nil, marks, row.CheckedAt); stampErr != nil {
-				err = errors.Join(err, fmt.Errorf("stamp the failed read: %w", stampErr))
+			if !row.taskBaseDue {
+				if stampErr := execDiscoveryWrite(ctx, r.pool, stampPullRequestHeadChecked+`
+					and read_via is not null and checked_at is not distinct from $6`, row.Repo, row.Number, now, nil, marks, row.CheckedAt); stampErr != nil {
+					err = errors.Join(err, fmt.Errorf("stamp the failed read: %w", stampErr))
+				}
 			}
 			r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.Repo, "number", row.Number, "error", err)
 			githubreads.NoteFailuref(ctx, "read the parent's pull request %s#%d: %w", row.Repo, row.Number, err)
@@ -105,8 +114,10 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 			counts.unreadable.Add(1)
 			return nil
 		}
-		if !read.applied {
+		if read.refused {
 			counts.refused.Add(1)
+		}
+		if !read.applied {
 			return nil
 		}
 		fresh := read.head
@@ -142,23 +153,31 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 }
 
 var dueParentPullRequestsQuery = `
-	with recursive ` + issuesAwaitingRepositoryID + `
-	select repo, number, head_sha, state, checked_at from pull_request_heads
-	where read_via is not null
-	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
-	    or (state = 'merged' and (checked_at is null
-	        or (checked_at <= $1 and attribution_rule < $3 and not ` + headAwaitsRepositoryID + `))))
-	order by checked_at nulls first, repo, number
+	with recursive ` + issuesAwaitingRepositoryID + `, due as (
+		select repo, number, head_sha, state, checked_at, false as task_base_due, checked_at as due_at
+		from pull_request_heads where read_via is not null
+		   and ((state = 'open' and (checked_at is null or checked_at <= $1))
+		     or (state = 'merged' and (checked_at is null
+		         or (checked_at <= $1 and attribution_rule < $3 and not ` + headAwaitsRepositoryID + `))))
+		union all
+		select repo, number, head_sha, state, checked_at, true, coalesce(task_base_refresh_after, checked_at)
+		from pull_request_heads where read_via is not null and attribution_rule >= $3
+		  and (task_base_refresh_after is null or task_base_refresh_after <= $4)
+		  and (read_inputs_digest is distinct from '' or checked_at <= $1)
+		  and ` + taskPullBaseOwed + `
+	)
+	select repo, number, head_sha, state, checked_at, task_base_due from due
+	order by task_base_due, due_at nulls first, repo, number
 	limit $2`
 
-func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore time.Time, limit int) ([]PullRequestHead, error) {
-	rows, err := pool.Query(ctx, dueParentPullRequestsQuery, readBefore, limit, AttributionRuleVersion)
+func listDueParentPullRequests(ctx context.Context, pool *store.Pool, now time.Time, period time.Duration, limit int) ([]PullRequestHead, error) {
+	rows, err := pool.Query(ctx, dueParentPullRequestsQuery, now.Add(-period), limit, AttributionRuleVersion, now)
 	if err != nil {
 		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
 		var head PullRequestHead
-		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State, &head.CheckedAt)
+		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State, &head.CheckedAt, &head.taskBaseDue)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
@@ -357,15 +376,15 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
 		return false, failed(err)
 	}
-	var survivor string
-	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2`,
-		row.urlRepo, row.number).Scan(&survivor)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	survivor, err := storedHeadSpelling(ctx, tx, row.urlRepo, row.number)
+	if err != nil {
 		return false, failed(err)
 	}
 	var moves []model.Event
 	if survivor == "" {
-		if _, err := tx.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
+		if _, err := tx.Exec(ctx, `
+			update pull_request_heads set repo = $3, read_via = $1, task_base_refresh_after = null
+			where repo = $1 and number = $2`,
 			row.repo, row.number, row.urlRepo); err != nil {
 			return false, failed(err)
 		}
@@ -377,7 +396,8 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `
-			update pull_request_heads set read_via = $3 where repo = $1 and number = $2 and read_via is null
+			update pull_request_heads set read_via = $3, task_base_refresh_after = null
+			where repo = $1 and number = $2 and read_via is null
 		`, survivor, row.number, row.repo); err != nil {
 			return false, failed(err)
 		}

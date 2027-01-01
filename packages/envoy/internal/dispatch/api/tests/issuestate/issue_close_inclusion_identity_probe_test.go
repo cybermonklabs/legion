@@ -9,12 +9,12 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -31,6 +31,7 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 		{name: "reused name after a comparison was cached", change: "reuse", cached: true, knownAtTake: true},
 		{name: "same repository renamed before the first comparison", change: "rename", knownAtTake: true},
 		{name: "same repository renamed after a comparison was cached", change: "rename", cached: true, knownAtTake: true},
+		{name: "same repository renamed and replaced by an unrelated open pull", change: "rename with replacement", knownAtTake: true},
 		{name: "current identity known but the original binding was unknown"},
 		{name: "a different pull shares the same Git objects", change: "other", knownAtTake: true},
 	} {
@@ -82,10 +83,16 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 						`update pull_request_heads set issue_key = null where repo = $1 and number = $2`, apitest.InclusionRepo, inclusionPull)
 					apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, inclusionPull, apitest.NearHeadCommit, rig.Issue, "main", apitest.MergeCommit)
 					rig.setRepositoryID(t, apitest.CloseRepo, reusedID)
+				} else if tc.change == "rename with replacement" {
+					apitest.WriteHeadOnBase(t, rig.Database, apitest.CloseRepo, inclusionPull, apitest.NearHeadCommit, "open", "", "main")
+					rig.setRepositoryID(t, apitest.CloseRepo, reusedID)
+					apitest.SeedExec(t, rig.Database, "the replacement open pull credits no issue", `
+						update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`,
+						apitest.CloseRepo, inclusionPull)
 				}
 			}
 			response := rig.requestClose(t)
-			if tc.change == "rename" {
+			if tc.change == "rename" || tc.change == "rename with replacement" {
 				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 				rig.requireDelivered(t, attempt, true)
 				rig.requireCompares(t, 1)
@@ -156,6 +163,10 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 				apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.InclusionRepo, inclusionPull, tc.head, rig.Issue, "main", apitest.MergeCommit)
 				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.InclusionRepo, inclusionPull)
 				rig.setRepositoryID(t, apitest.InclusionRepo, apitest.InclusionRepoID)
+				testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask)
+				rig.requireDelivered(t, attempt, false)
+				rig.requireCompares(t, 0)
+				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.InclusionRepo, inclusionPull)
 				testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 				rig.requireDelivered(t, attempt, true)
 			default:
@@ -211,7 +222,9 @@ func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	apitest.SeedExec(t, rig.Database, "restore the schema that predates identity columns", string(down))
+	if err := storetest.RunScript(t.Context(), rig.Database.Pool, string(down)); err != nil {
+		t.Fatalf("restore the schema that predates identity columns: %v", err)
+	}
 	apitest.SeedExec(t, rig.Database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(version))
 	var receipt string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from workflow_run_reports

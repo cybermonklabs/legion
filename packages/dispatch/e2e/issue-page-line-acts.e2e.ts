@@ -19,6 +19,7 @@ import {
   getArtifact,
   patchIssue,
 } from "./api";
+import { itemOf, waitingOf } from "./dashboard-support";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import {
@@ -61,9 +62,11 @@ import {
   threadsList,
 } from "./issue-page-threads";
 import { runClockUntil } from "./keyed-writes";
+import { readPresses } from "./press-areas";
+import { expectRoomOfLateLine } from "./sends";
 import { expect, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
-import { asUser } from "./users";
+import { asUser, withAlice } from "./users";
 
 interface Talk {
   readonly key: string;
@@ -119,20 +122,18 @@ async function expectSharedSquare(
     "data-palette",
     "page"
   );
-  expect(await pressFaults(target, neighbours), what).toEqual([]);
+  expect.soft(await pressFaults(target, neighbours), what).toEqual([]);
 }
 
-async function touchPage(browser: Browser, check: (page: Page) => Promise<void>): Promise<void> {
-  const alice = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 900, width: 1280 },
-  });
-  try {
-    await withIssuePage(alice, "alice");
-    await check(await alice.newPage());
-  } finally {
-    await alice.close();
-  }
+function touchPage(browser: Browser, check: (page: Page) => Promise<void>): Promise<void> {
+  return withAlice(
+    browser,
+    async (page) => {
+      await withIssuePage(page.context(), "alice");
+      await check(page);
+    },
+    { hasTouch: true, viewport: { height: 900, width: 1280 } }
+  );
 }
 
 function cutOutline(option: Locator): Promise<string[]> {
@@ -220,7 +221,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     const outline = "[data-node-row], a, button";
-    const expectRowSquares = async (at: string, face: number) => {
+    const expectRowSquares = async (at: string) => {
       const row = await focusRow(page, thread);
       await expectSharedSquare(rowAct(row, "reply"), `a row's Reply ${at}`, outline);
       await expectSharedSquare(row.locator("[data-row-copy]"), `Copy reference ${at}`, outline);
@@ -241,7 +242,9 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
           outline
         );
       }
-      const picked = options.first();
+    };
+    const expectPickTint = async (at: string, face: number) => {
+      const picked = (await focusRow(page, open.id)).locator("[data-pick-option]").first();
       if ((await picked.getAttribute("aria-pressed")) !== "true") await picked.tap();
       await expect(picked, `a press on an option ${at} picks nothing`).toHaveAttribute(
         "aria-pressed",
@@ -265,7 +268,8 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       await expectOpeningLanded(page);
 
       const face = phone ? 36 : 28;
-      await expectRowSquares(at, face);
+      await expectRowSquares(at);
+      await expectPickTint(at, face);
 
       if (phone) await outlineControl(page).tap();
       const branch = focusBranchControl(phone ? outlineSheet(page) : contentsPane(page));
@@ -284,10 +288,13 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
         ).toEqual([]);
         await assertPageFits(page);
         await page.keyboard.press("Escape");
-        await expectRowSquares(large, 72);
+        await expectRowSquares(large);
+        await expectPickTint(large, 72);
       }
       await setDefaultFont(page, 20);
-      await expectRowSquares(`${at} in a browser font of 20 px`, (face * 20) / 16);
+      const middling = `${at} in a browser font of 20 px`;
+      await expectRowSquares(middling);
+      await expectPickTint(middling, (face * 20) / 16);
       await setDefaultFont(page, 16);
 
       await focusRow(page, thread);
@@ -704,6 +711,64 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
   });
 });
 
+// SLOW(>=2s): a sign-in on a touch screen and a load of the page with Details open.
+test("on a touch screen Unfollow and Unpin of a question in Details press apart", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  const kim = listedSession("planner-session", "Kim");
+  await setLiveSessions([kim]);
+  const ask = await createAsk(
+    key,
+    { question: "Which release?" },
+    { actor: { id: kim.session_id, kind: "session" }, as: "agent" }
+  );
+  await touchPage(browser, async (page) => {
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await openDetails(page);
+    const facts = await focusedRowFacts(page, ask.id);
+    await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.pin }).click();
+    for (const name of ["Unfollow", CONTROL_LABELS.unpin]) {
+      const control = facts.getByRole("button", { exact: true, name });
+      await expect(control).toBeVisible();
+      const [read] = await readPresses(control);
+      expect.soft(read?.press.height, `the press of ${name}`).toBeGreaterThanOrEqual(44);
+      expect.soft(read?.press.width, `the press of ${name}`).toBeGreaterThanOrEqual(44);
+      expect.soft(read?.faults, `what the press of ${name} lies over`).toEqual([]);
+    }
+  });
+});
+
+// SLOW(>=2s): an answer is refused on the page's clock until Dashboard offers to stop it.
+test("on a touch screen the line of a late answer in Dashboard takes room only where Stop trying is lower than its press", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  const ask = await createAsk(
+    key,
+    { question: "Which release?" },
+    { actor: { id: "planner-session", kind: "session" }, as: "agent" }
+  );
+  await touchPage(browser, async (page) => {
+    await page.route(`**/api/v1/asks/${ask.id}/answer`, (route) => route.abort());
+    await page.clock.install();
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    const card = itemOf(waitingOf(page.locator("main")), { id: ask.id, kind: "question" });
+    await card.locator("[data-ask-answer]").fill("The next one");
+    await card.locator("[data-ask-answer]").press("ControlOrMeta+Enter");
+    const stop = card.getByRole("button", { exact: true, name: "Stop trying" });
+    await runClockUntil(page, expect(stop).toBeVisible({ timeout: 60_000 }));
+    for (const [width, room] of [
+      [1280, 12],
+      [1000, 0],
+    ] as const) {
+      await page.setViewportSize({ height: 900, width });
+      await expectRoomOfLateLine(stop, room, `Stop trying under an answer at ${width} px`);
+    }
+  });
+});
+
 // SLOW(>=2s): a comment is refused on the page's clock until the page offers to stop it.
 test("on a touch screen a late comment's Stop trying covers no control of the box, and its held words keep the page's colour", async ({
   browser,
@@ -738,6 +803,7 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
         `Stop trying at ${width} px`,
         "[data-issue-composer] :is(button, textarea)"
       );
+      await expectRoomOfLateLine(stop, 12, `Stop trying under a comment at ${width} px`);
     }
 
     holds = true;

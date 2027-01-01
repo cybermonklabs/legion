@@ -1,0 +1,180 @@
+package searchkit
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error {
+	if item.kind == meaningPassItem {
+		return q.recordPass(item, answer)
+	}
+	var objects []json.RawMessage
+	if err := json.Unmarshal([]byte(answer.rows), &objects); err != nil {
+		return fmt.Errorf("read the rows of a meaning %s item: %w", meaningItemMarker[item.kind], err)
+	}
+	rows := q.rows[item.arm]
+	if rows == nil {
+		rows = &meaningArmRows{walks: map[string][]meaningRow{}}
+		q.rows[item.arm] = rows
+	}
+	if item.kind == meaningCandidatesItem {
+		rows.answer = answer.rows
+		return nil
+	}
+	read := make([]meaningRow, len(objects))
+	for index, object := range objects {
+		if err := json.Unmarshal(object, &read[index]); err != nil {
+			return fmt.Errorf("read a row of a meaning %s item: %w", meaningItemMarker[item.kind], err)
+		}
+		read[index].raw, read[index].project = object, item.project
+		if read[index].Project != nil {
+			read[index].project = *read[index].Project
+		}
+	}
+	switch item.kind {
+	case meaningWalkItem:
+		if !answer.flag || !answer.held {
+			if !item.arm.exactWhenUnwalkable {
+				q.causes = append(q.causes, SearchCauseGraphHeld)
+				return nil
+			}
+			q.queue(&meaningItem{kind: meaningExactItem, arm: item.arm, project: item.project, copies: item.copies})
+			return nil
+		}
+		rows.walks[item.project] = read
+		if item.filtered != nil && q.markFiltered(item, read) {
+			q.causes = append(q.causes, SearchCauseFilterBudget)
+			rows.marked = append(rows.marked, item.project)
+		}
+		if item.arm.exactWhenShort && len(read) < q.walkDepth(item.arm) {
+			q.queue(&meaningItem{kind: meaningShortItem, arm: item.arm, project: item.project, copies: item.copies, walked: len(read)})
+		}
+	case meaningShortItem:
+		if answer.flag {
+			delete(rows.walks, item.project)
+			rows.exact = append(rows.exact, read...)
+			rows.exactProjects = append(rows.exactProjects, item.project)
+		}
+	case meaningExactItem:
+		rows.exact = append(rows.exact, read...)
+		rows.exactProjects = append(rows.exactProjects, item.reads()...)
+	case meaningCodeItem:
+		rows.walks[item.project] = read
+	case meaningKeptItem:
+		outcome := meaningKeptOutcome(answer)
+		if outcome == core.MeaningFilteredComplete {
+			rows.exact = append(rows.exact, read...)
+			rows.exactProjects = append(rows.exactProjects, item.project)
+		}
+		q.endKept(item, outcome, answer.elapsed)
+	}
+	return nil
+}
+
+func meaningRowOrder(a, b meaningRow) int {
+	return cmp.Or(cmp.Compare(a.Distance, b.Distance), cmp.Compare(a.project, b.project), cmp.Compare(a.ID, b.ID))
+}
+
+func (q *meaningQueue) merge() {
+	q.merged = true
+	q.mergedAt = q.clock.Now()
+	for _, arm := range q.arms {
+		rows := q.rows[arm]
+		if rows == nil {
+			continue
+		}
+		exact := slices.Clone(rows.exact)
+		slices.SortFunc(exact, meaningRowOrder)
+		exact = meaningRowsOnce(exact, nil)
+		exact = exact[:min(len(exact), searchWindowCandidates)]
+		var walk []meaningRow
+		for _, walked := range rows.walks {
+			walk = append(walk, walked...)
+		}
+		slices.SortFunc(walk, meaningRowOrder)
+		walk = meaningRowsOnce(walk, rows.exact)
+		walk = walk[:min(len(walk), q.mergeDepth(arm))]
+		if len(walk)+len(exact) == 0 {
+			continue
+		}
+		q.queue(&meaningItem{kind: meaningCandidatesItem, arm: arm, own: q.candidateArguments(walk, exact)})
+	}
+}
+
+func meaningRowsOnce(rows, taken []meaningRow) []meaningRow {
+	seen := map[string]bool{}
+	for _, row := range taken {
+		seen[row.ID] = true
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row meaningRow) bool {
+		duplicate := seen[row.ID]
+		seen[row.ID] = true
+		return duplicate
+	})
+}
+
+func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
+	if q.cutItems != nil {
+		return []any{meaningRawRows(walk), meaningRawRows(exact)}
+	}
+	walkProjects, walkIDs, walkOwners := make([]string, len(walk)), make([]string, len(walk)), make([]string, len(walk))
+	for index, row := range walk {
+		walkProjects[index], walkIDs[index], walkOwners[index] = row.project, row.ID, row.Owner
+	}
+	projects := slices.Compact(slices.Sorted(slices.Values(walkProjects)))
+	exactProjects, exactIDs, exactOwners := make([]string, len(exact)), make([]string, len(exact)), make([]string, len(exact))
+	distances := make([]float64, len(exact))
+	for index, row := range exact {
+		exactProjects[index], exactIDs[index], exactOwners[index], distances[index] = row.project, row.ID, row.Owner, row.Distance
+	}
+	return []any{walkProjects, walkIDs, walkOwners, append([]string{}, projects...), exactProjects, exactIDs, exactOwners, distances}
+}
+
+func meaningRawRows(rows []meaningRow) string {
+	raw := make([]json.RawMessage, len(rows))
+	for index, row := range rows {
+		raw[index] = row.raw
+	}
+	encoded, _ := json.Marshal(raw)
+	return string(encoded)
+}
+
+func (q *meaningQueue) answers(arms []*meaningVectorArmKind) []any {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	answers := make([]any, len(arms))
+	for index, arm := range arms {
+		answers[index] = "[]"
+		if rows := q.rows[arm]; rows != nil && rows.answer != "" {
+			answers[index] = rows.answer
+		}
+	}
+	return answers
+}
+
+func (q *meaningQueue) reach() meaningVectorReach {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	reach := meaningVectorReach{walked: map[int][]string{}, exact: map[int][]string{}}
+	for arm, rows := range q.rows {
+		for _, project := range slices.Sorted(maps.Keys(rows.walks)) {
+			if !slices.Contains(rows.marked, project) {
+				reach.walked[arm.search] = append(reach.walked[arm.search], project)
+			}
+		}
+		reach.exact[arm.search] = slices.Compact(slices.Sorted(slices.Values(rows.exactProjects)))
+	}
+	return reach
+}
+
+func (q *meaningQueue) degraded() []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Clone(q.causes)
+}

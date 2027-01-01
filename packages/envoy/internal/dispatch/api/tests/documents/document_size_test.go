@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -99,7 +100,7 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	apitest.RequireSize(t, issueRead, only(issueRead, find(issueRead, detail.Artifacts, document.ID)), len(nearCap))
 
 	byID := "/api/v2/artifacts/" + document.ID
-	if row := apitest.DecodeBody[core.ArtifactV2ForTest](t, read(byID)); row.VersionCount != 1 || row.LatestVersionSize == nil || *row.LatestVersionSize != len(nearCap) {
+	if row := apitest.DecodeBody[documentkit.ArtifactV2ForTest](t, read(byID)); row.VersionCount != 1 || row.LatestVersionSize == nil || *row.LatestVersionSize != len(nearCap) {
 		t.Fatalf("GET %s: version_count=%d latest_version_size=%s, want 1 version of %d bytes", byID, row.VersionCount, apitest.AsJSON(t, row.LatestVersionSize), len(nearCap))
 	}
 	bySlug := "/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug

@@ -23,7 +23,7 @@ import {
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
@@ -68,6 +68,7 @@ import { accessSensitiveReads } from "../../api/event-refresh";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import type {
   Actor,
   Agent,
@@ -80,22 +81,28 @@ import type {
   Handoff,
   IssueAskRow,
   IssueAskThreadRow,
+  IssueReferenceSummary,
   Message,
   MessageDelivery,
   MessageRead,
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+import { useDocumentQuoteReply } from "../doc/document-quote";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { answerBoxReads } from "../issue-page/composer-fixture";
+import { IssueComposer } from "../issue-page/IssueComposer";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { OutlineWriterProvider } from "../issue-page/outline-writer";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
-import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, PHONE_WIDTH, specArtifact, stubViewport } from "../margin/margin-fixture";
 import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
@@ -528,6 +535,182 @@ test("Conversation holds Reply while its composer sends", async () => {
     ]);
   } finally {
     view.unmount();
+    createComment.mockRestore();
+    stub.restore();
+  }
+});
+
+function QuoteFromSpec(): ReactNode {
+  const source = useRef<HTMLParagraphElement>(null);
+  const quote = useDocumentQuoteReply(specArtifact, true, undefined, () => {});
+  return (
+    <>
+      <p ref={source}>Change the audit order</p>
+      <button
+        onClick={() => {
+          const dom = source.current;
+          if (dom === null) throw new Error("The Spec is missing");
+          const selection = dom.ownerDocument.createRange();
+          selection.selectNodeContents(dom);
+          quote({ dom } as unknown as Parameters<typeof quote>[0], selection);
+        }}
+        type="button"
+      >
+        Quote from Spec
+      </button>
+    </>
+  );
+}
+
+function quoteViewerClient() {
+  const client = newQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData<IssueReferenceSummary>(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Audit order",
+  });
+  return client;
+}
+
+test.each([
+  { pending: false, situation: "with an unsent agent reply" },
+  { pending: true, situation: "while sending an agent reply" },
+])("a document quote posts an issue comment $situation", async ({ pending }) => {
+  const user = userEvent.setup();
+  const stub = stubLists({ messages: [thread(message("message-1", { body: "Agent message" }))] });
+  const client = quoteViewerClient();
+  const oldDraft = "Draft intended for the agent";
+  const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
+  const quotedDraft = pending ? quote + quote : quote;
+  const oldSend = Promise.withResolvers<Message>();
+  const createMessage = spyOn(api, "createMessage").mockReturnValue(oldSend.promise);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(comment("quoted"));
+  const createAsk = spyOn(api, "createAsk");
+  const view = render(
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <KeymapProvider>
+        <QueryClientProvider client={client}>
+          <QuoteFromSpec />
+          <ConversationTab
+            issueArtifacts={NO_ARTIFACTS}
+            isClosed={false}
+            issueKey="CORE-1"
+            state={{ "CORE-1": issueState() }}
+            visible
+          />
+        </QueryClientProvider>
+      </KeymapProvider>
+    </MemoryRouter>
+  );
+  try {
+    const reply = await screen.findByRole("button", { name: /^Reply$/ });
+    const composer = () => within(screen.getByRole("form", { name: "Comment composer" }));
+    const field = () => composer().getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(reply);
+    expect(composer().getByRole("button", { name: "Cancel reply" })).toBeInTheDocument();
+    await user.clear(field());
+    await user.paste(oldDraft);
+    if (pending) {
+      await user.click(composer().getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
+    }
+    await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
+    if (pending) {
+      await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
+      const whileSending = field().value;
+      await act(async () => oldSend.resolve(message("sent", { in_reply_to: "message-1" })));
+      await waitFor(() => expect(field()).toHaveValue(quotedDraft), { timeout: 1_000 });
+      expect(whileSending).toBe(oldDraft);
+      expect(createMessage.mock.calls).toEqual([
+        ["CORE-1", { body: oldDraft, in_reply_to: "message-1" }, keyedAttempt],
+      ]);
+    } else {
+      await waitFor(() => expect(field()).toHaveValue(quote), { timeout: 1_000 });
+      expect(createMessage).not.toHaveBeenCalled();
+    }
+    expect(composer().queryByRole("button", { name: "Cancel reply" })).not.toBeInTheDocument();
+    expect(field()).toHaveFocus();
+    await user.keyboard("What prompted this?");
+    await user.click(composer().getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createComment.mock.calls).toEqual([
+        ["CORE-1", { body: `${quotedDraft}What prompted this?` }, keyedAttempt],
+      ])
+    );
+    expect(createAsk).not.toHaveBeenCalled();
+    if (!pending) {
+      await user.click(reply);
+      expect(composer().getByRole("button", { name: "Cancel reply" })).toBeInTheDocument();
+      expect(field()).toHaveValue(oldDraft);
+    }
+  } finally {
+    await act(async () => oldSend.resolve(message("sent")));
+    view.unmount();
+    createAsk.mockRestore();
+    createComment.mockRestore();
+    createMessage.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a document quote posts an issue comment without replacing an outline question", async () => {
+  const user = userEvent.setup();
+  const stub = answerBoxReads({ asks: [], comments: [] });
+  const createComment = spyOn(api, "createComment").mockResolvedValue(comment("quoted"));
+  const createAsk = spyOn(api, "createAsk");
+  const client = quoteViewerClient();
+  const view = render(
+    <MemoryRouter
+      future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
+      initialEntries={["/issues/CORE-1/spec?issue_page=new"]}
+    >
+      <KeymapProvider>
+        <QueryClientProvider client={client}>
+          <NoTooltips>
+            <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+              <QuoteFromSpec />
+              <IssueComposer
+                documentOpen={false}
+                isClosed={false}
+                issueKey="CORE-1"
+                tree={undefined}
+                viewOn={false}
+              />
+            </OutlineWriterProvider>
+          </NoTooltips>
+        </QueryClientProvider>
+      </KeymapProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.composer_question }));
+    const question = screen.getByRole("textbox", { name: CONTROL_LABELS.composer_question });
+    await user.type(question, "Which order should we use?");
+    await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
+    const field = await screen.findByRole(
+      "textbox",
+      { name: CONTROL_LABELS.composer_comment },
+      { timeout: 1_000 }
+    );
+    const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
+    await waitFor(() => expect(field).toHaveValue(quote), { timeout: 1_000 });
+    expect(field).toHaveFocus();
+    await user.keyboard("What prompted this?");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send }));
+    await waitFor(() =>
+      expect(createComment.mock.calls).toEqual([
+        ["CORE-1", { body: `${quote}What prompted this?` }, keyedAttempt],
+      ])
+    );
+    expect(createAsk).not.toHaveBeenCalled();
+    const restored = await screen.findByRole("textbox", { name: CONTROL_LABELS.composer_question });
+    expect(restored).toHaveValue("Which order should we use?");
+  } finally {
+    view.unmount();
+    createAsk.mockRestore();
     createComment.mockRestore();
     stub.restore();
   }
@@ -1586,6 +1769,29 @@ test("each handoff version is a card naming its phase, version and author, and e
   }
 });
 
+test("a handoff card opened after the connection was lost shows the fields read again, not the ones read before", async () => {
+  const user = userEvent.setup();
+  const record = handoffRecord("handoff-1", 1, '{"summary":"Read before"}', "2026-09-10T09:00:00Z");
+  const stub = stubLists({ handoffs: [record] });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Read before");
+
+    stub.lists.handoffs = [{ ...record, body: '{"summary":"Read again"}' }];
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("Read before")).not.toBeInTheDocument());
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    expect(await screen.findByText("Read again")).toBeInTheDocument();
+    expect(screen.queryByText("Read before")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
 test("a handoff body that is not a JSON object is drawn whole by the renderer", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2484,6 +2690,42 @@ test.each(CONVERSATION_READS)(
     }
   }
 );
+
+test("a page of comments that a background refresh adds is read in the background", async () => {
+  const stub = stubLists();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const reads: [string | undefined, string][] = [];
+  let before: string | null = null;
+  list.mockImplementation(async (_issue, asked) => {
+    reads.push([asked?.before, readContext().purpose]);
+    return asked?.before === undefined
+      ? { ...commentThreadPage([comment("kept")]), before, remaining: before === null ? 0 : 1 }
+      : commentThreadPage([comment("late")]);
+  });
+  const client = newQueryClient();
+  const { queryKey } = conversationCommentsQuery("CORE-1");
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await screen.findByText(BODY_WORDS.kept);
+    reads.splice(0);
+    before = "older";
+
+    act(
+      () =>
+        void readingAs(backgroundRead(), () => client.invalidateQueries({ exact: true, queryKey }))
+    );
+
+    await screen.findByText(BODY_WORDS.late);
+    expect(reads).toEqual([
+      [undefined, "background"],
+      ["older", "background"],
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
 
 test("a refresh of the comments that failed is still told once a later page of them is read, until all of them are read again", async () => {
   const user = userEvent.setup();
@@ -3996,6 +4238,40 @@ test("a comment-delivery retry disables when the target no longer advertises the
     await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a comment-delivery retry stays offered when the target is known by its record alone and lists no capabilities", async () => {
+  const stub = stubLists({
+    agents: [{ ...agent("worker-session", "Worker"), from_record: true, state: "unresponsive" }],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+  });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueriesData({ queryKey: ["agent-states"] }).map(([, rows]) => rows)
+      ).toContainEqual([
+        expect.objectContaining({ from_record: true, session_id: "worker-session" }),
+      ])
+    );
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/no longer supports Send/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     stub.restore();

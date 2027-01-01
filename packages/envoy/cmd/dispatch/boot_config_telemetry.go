@@ -19,7 +19,7 @@ func collectBootTelemetryFeatures(env settingValues, boot bootConfig, problems *
 
 func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *settingProblems) telemetry.Config {
 	const exactHoursSetting = "DISPATCH_EXPERIMENT_EXACT_HOURS"
-	exactHours, exactHoursErr := strictOnOffSetting(env, exactHoursSetting)
+	exactHours, exactHoursErr := settingOn(env, exactHoursSetting)
 	problems.invalid(exactHoursSetting, exactHoursErr)
 	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
 	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))

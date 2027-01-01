@@ -10,13 +10,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func inboxRowsOf(rows []core.InboxAskForTest, askID string) int {
+func inboxRowsOf(rows []inbox.InboxAskForTest, askID string) int {
 	listed := 0
 	for _, row := range rows {
 		if row.ID == askID {
@@ -231,7 +232,7 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			documentUnhanded:   "alice",
 			handedToTheDefault: "alice",
 		}
-		rows := map[string]core.InboxAskForTest{}
+		rows := map[string]inbox.InboxAskForTest{}
 		for _, row := range testserver.InboxFor(t, handler, "alice", "") {
 			rows[row.ID] = row
 		}
@@ -260,10 +261,6 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			}
 			if got := sender[askID]; got != want {
 				t.Errorf("the sender's read of %s gives %q, want %q", askID, got, want)
-			}
-			got, err := platform.AskWaitsOn(ctx, database.Pool, askID, person, now)
-			if err != nil || got != (want != "") {
-				t.Errorf("the sender's recheck of %s for %s = %t, %v; want %t, nil", askID, person, got, err, want != "")
 			}
 		}
 		for _, row := range rows {

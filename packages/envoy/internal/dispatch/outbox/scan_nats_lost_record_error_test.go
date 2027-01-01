@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,15 +40,17 @@ func (p *silentConnection) Probe(time.Duration) error {
 	return fmt.Errorf("bus: %w: the flush probe failed: %w", envoybustest.ErrUnavailable, natsgo.ErrTimeout)
 }
 
-const batchRecord = "update events e set"
+const batchRecord = "event_delivery_record("
 
 type recordPastItsTimeout struct {
 	statementTracer
+	spared int
 }
 
-func (r *recordPastItsTimeout) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = r.statementTracer.TraceQueryStart(ctx, conn, data)
-	if !strings.Contains(data.SQL, batchRecord) {
+func (r *recordPastItsTimeout) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	ctx = r.statementTracer.TraceBatchStart(ctx, conn, data)
+	if !slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) ||
+		len(r.matching(batchRecord)) <= r.spared {
 		return ctx
 	}
 	ended, cancel := context.WithDeadline(ctx, time.Time{})
@@ -93,7 +96,7 @@ func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testi
 		t.Fatalf("the batch's record ran %d times, want once", records)
 	}
 	var recorded bool
-	if err := database.Pool.QueryRow(ctx, `select owed_seq is not null from events where id = $1`, event.ID).Scan(&recorded); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select owed_seq is not null from event_delivery where id = $1`, event.ID).Scan(&recorded); err != nil {
 		t.Fatalf("read event %d's owed_seq: %v", event.ID, err)
 	}
 	if recorded {

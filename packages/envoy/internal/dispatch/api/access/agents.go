@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -63,7 +62,7 @@ const agentLastActivityQuery = `
 		cross join lateral (
 			select created_at
 			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
+			where actor->>'kind' = 'session' and actor->>'id' = s.id and type <> 'check_in.reminded'
 			order by created_at desc
 			limit 1
 		) e
@@ -112,7 +111,7 @@ func (s *Server) seenAgents(w http.ResponseWriter, r *http.Request, order core.Q
 		return roster, nil, ok
 	}
 	sessionIDs := roster.SessionIDsIn(order)
-	visibility, err := s.AgentRosterVisibility(r.Context(), sessionIDs, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, sessionIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return roster, nil, false
@@ -153,17 +152,6 @@ func (s *Server) agentRows(ctx context.Context, roster core.RouteRoster, session
 	return rows, nil
 }
 
-func projectsNamedByRole(claim string) []string {
-	project, role := contracts.ParseRoleClaimKey(claim)
-	named := []string{project, contracts.RoleProject(role)}
-	if _, issue, _, ok := legionclaim.CutClaimToken(role); ok {
-		if project, ok := contracts.IssueProject(issue); ok {
-			named = append(named, project)
-		}
-	}
-	return slices.DeleteFunc(named, func(project string) bool { return project == contracts.NoProject })
-}
-
 func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil || viewer.All || !viewer.AnyPrivate {
@@ -172,7 +160,7 @@ func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 	var projects []string
 	for _, session := range sessions {
 		for _, role := range session.Roles {
-			for _, project := range projectsNamedByRole(role) {
+			for _, project := range legionclaim.RoleProjects(role) {
 				if !slices.Contains(projects, project) {
 					projects = append(projects, project)
 				}
@@ -198,7 +186,7 @@ func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 	shown := slices.Clone(sessions)
 	for index := range shown {
 		shown[index].Roles = slices.DeleteFunc(slices.Clone(shown[index].Roles), func(role string) bool {
-			return slices.ContainsFunc(projectsNamedByRole(role), func(project string) bool { return slices.Contains(hidden, project) })
+			return slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool { return slices.Contains(hidden, project) })
 		})
 	}
 	return shown, nil
@@ -214,6 +202,7 @@ type agentStateRow struct {
 	Roles        []string `json:"roles"`
 	Capabilities []string `json:"capabilities"`
 	State        string   `json:"state" enum:"live,unresponsive"`
+	FromRecord   bool     `json:"from_record,omitempty"`
 	LastSeen     *int64   `json:"last_seen"`
 }
 
@@ -256,7 +245,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	for index, session := range matched {
 		matchedIDs[index] = session.SessionID
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), matchedIDs, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -268,7 +257,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		row := agentStateRow{
 			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
 			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: session.Roles,
-			Capabilities: session.Capabilities, State: session.State,
+			Capabilities: session.Capabilities, State: session.State, FromRecord: session.FromRecord,
 		}
 		if session.State != envoy.StateLive {
 			row.LastSeen = &session.LastSeen

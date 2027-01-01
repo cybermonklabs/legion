@@ -85,6 +85,8 @@ describe("the store of a scored run", () => {
             [
               "fail",
               "label_dir",
+              "key_directory",
+              "restore_key_cache",
               "load_label",
               "owner_only",
               "base_env",

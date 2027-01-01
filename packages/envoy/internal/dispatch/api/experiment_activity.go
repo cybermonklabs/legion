@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -634,7 +635,7 @@ func earliestExperimentObservation(current, next time.Time) time.Time {
 }
 
 func (read experimentReading) pageSummary() experimentPagesRead {
-	return experimentPagesRead{Read: read.pagesRead, SessionIDs: core.NonNilStrings(read.pageStarts)}
+	return experimentPagesRead{Read: read.pagesRead, SessionIDs: checkkit.NonNilStrings(read.pageStarts)}
 }
 
 func (read experimentReading) projectRevoked() bool {
@@ -1871,7 +1872,7 @@ func (sums *experimentSums) hosts() ([]string, *string) {
 	case len(hosts) == 0:
 		unknown = new("the experiment has no tied session in the window, so it has no known host")
 	}
-	return core.NonNilStrings(slices.Sorted(maps.Keys(hosts))), unknown
+	return checkkit.NonNilStrings(slices.Sorted(maps.Keys(hosts))), unknown
 }
 
 func experimentPublication(at time.Time) *string {
@@ -2131,7 +2132,7 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 		case status == window.status && !othersCurrent && window.otherScope != nil:
 			window.skipOthers, window.otherScope = true, nil
 		case status == window.status:
-			answer.Issues = experimentIssuesRead{Count: len(keys), Keys: core.NonNilStrings(keys)}
+			answer.Issues = experimentIssuesRead{Count: len(keys), Keys: checkkit.NonNilStrings(keys)}
 			window.writeCacheHeaders(w)
 			core.WriteJSON(w, http.StatusOK, answer)
 			return

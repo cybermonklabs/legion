@@ -4,18 +4,24 @@ import type { SessionNews } from "./types";
 const OTHERS = "";
 
 /** @internal The projects of which mail can be missing: those that no list under rights with them has made good yet, the same as the
- * host has saved them, and those that have been made good and that the host has not heard of. */
+ * host has saved them, those that have been made good and that the host has not heard of, and those that the host has heard to be lost. */
 export interface Lacking {
   readonly open: ReadonlySet<string>;
   readonly saved: ReadonlySet<string>;
   readonly due: readonly string[];
+  readonly lost: ReadonlySet<string>;
 }
 
-export const NOTHING_LACKING: Lacking = { open: new Set(), saved: new Set(), due: [] };
+export const NOTHING_LACKING: Lacking = {
+  open: new Set(),
+  saved: new Set(),
+  due: [],
+  lost: new Set(),
+};
 
 /** @internal `good` are the projects of the own rights, where the list of this answer stands under those. */
 export function lacksHeard(
-  { open, saved, due }: Lacking,
+  { open, saved, due, lost }: Lacking,
   lacks: SessionListLacks | undefined,
   good: readonly string[] | undefined
 ): Lacking {
@@ -24,19 +30,26 @@ export function lacksHeard(
     good === undefined ? [] : [...all].filter((one) => one === OTHERS || good.includes(one));
   return {
     saved,
+    lost,
     open: new Set([...all].filter((one) => !back.includes(one))),
     due: [...due, ...back],
   };
 }
 
+/** @internal A change of the rights takes a project and gives it back. The host hears of that in lines of its own: one that the project
+ * is lost, then one that it is back, or one without times where it has given no record of projects. */
 export function lacksSaved(
-  { open, saved, due }: Lacking,
+  { open, saved, due, lost: before }: Lacking,
   { notices = [], projectRecord }: SessionNews
 ): { readonly lacking: Lacking; readonly faults: readonly string[] } {
   const faults: string[] = [];
   const left = [...due];
-  for (const { kind, project = OTHERS, since = 0, until = Infinity } of notices) {
+  const lost = new Set(before);
+  for (const { kind, project = OTHERS, since, until = Infinity } of notices) {
     const at = left.indexOf(project);
+    if (kind === "project-lost") lost.add(project);
+    if (kind === "project-lost" || since === undefined || (at === -1 && lost.delete(project)))
+      continue;
     if (at === -1 || (kind === "project-back") !== (project !== OTHERS))
       faults.push("projects: the host hears that mail can be missing, and no answer has said so");
     else left.splice(at, 1);
@@ -46,7 +59,7 @@ export function lacksSaved(
   if (notices.length > 0 && projectRecord === undefined)
     faults.push("projects: the host hears of a project, and its record is not in the same write");
   return {
-    lacking: { open, due: left, saved: projectRecord === undefined ? saved : open },
+    lacking: { open, lost, due: left, saved: projectRecord === undefined ? saved : open },
     faults,
   };
 }

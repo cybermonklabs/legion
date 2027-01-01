@@ -27,29 +27,17 @@
     "claim": null,
     "route": null,
     "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet l",
-    "labels": [
-      "lorem ip"
-    ],
+    "labels": ["lorem ip"],
     "number": 2120,
     "parent": "ACME-2",
     "status": "triage",
-    "changed": [
-      "title",
-      "status",
-      "rank",
-      "assignee",
-      "parent",
-      "labels"
-    ],
+    "changed": ["title", "status", "rank", "assignee", "parent", "labels"],
     "project": "ACME",
     "advances": [],
     "assignee": "alice@example.com",
     "last_seq": 1,
     "priority": null,
-    "ancestors": [
-      "ACME-2",
-      "ACME-3"
-    ],
+    "ancestors": ["ACME-2", "ACME-3"],
     "closed_at": null,
     "blocked_by": [],
     "components": {

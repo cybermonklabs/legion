@@ -10,9 +10,9 @@ import {
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
-import { questionsQuery } from "../features/refs/reference-target";
+import { questionsQuery } from "../features/refs/reference-queries";
 import type { TextSource } from "../features/refs/text-references";
-import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
+import { useQueriesOnScreen } from "../hooks/useQueriesOnScreen";
 import { ApiError, type ReferenceSourceKind } from "./client";
 import { questionMapTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
@@ -184,7 +184,7 @@ test("an older-page fetch does not lose a new comment announced during the first
   }
 });
 
-test("a refresh during a search timeout does not repeat the meaning statement", async () => {
+test("a refresh during a search timeout does not repeat the search", async () => {
   const starts: Record<string, readonly number[]> = {};
   const refused = (code: string) => () =>
     Promise.reject(new ApiError(503, { code, error: "the search was refused" }));
@@ -192,6 +192,9 @@ test("a refresh during a search timeout does not repeat the meaning statement", 
     ["SEARCH_TIMEOUT", refused("SEARCH_TIMEOUT")],
     ["DATABASE_BUSY", refused("DATABASE_BUSY")],
     ["meaning_timeout", () => ({ degraded: "meaning_timeout", items: [{ id: "ACME-1" }] })],
+    ["count_timeout", () => ({ reachable: 101, total: 101, total_capped: true })],
+    ["count_past_its_cap", () => ({ reachable: 101, total: 1_001, total_capped: true })],
+    ["count_that_ended", () => ({ reachable: 101, total: 101 })],
   ] as const;
   for (const [name, respond] of cases) {
     const queryClient = newClient();
@@ -208,6 +211,9 @@ test("a refresh during a search timeout does not repeat the meaning statement", 
   expect(starts).toEqual({
     DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS],
     SEARCH_TIMEOUT: [0],
+    count_past_its_cap: [0, MIN_REFETCH_INTERVAL_MS],
+    count_that_ended: [0, MIN_REFETCH_INTERVAL_MS],
+    count_timeout: [0],
     meaning_timeout: [0],
   });
 });
@@ -343,15 +349,15 @@ test("a read nothing renders is only marked stale", async () => {
 
 test("a live-owned read is never touched, by a target or by the whole-cache refresh", async () => {
   const queryClient = newClient();
-  const live = servedQuery(queryClient, ["delivery", "timeline"], 50, undefined, { live: true });
+  const live = servedQuery(queryClient, ["legion-issue", "CORE-1"], 50, undefined, { live: true });
   try {
     await advance(2_000);
-    refreshQueries(queryClient, [{ queryKey: ["delivery"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["legion-issue"] }]);
     refreshQueries(queryClient);
     await advance(3_000);
 
     expect(live.starts).toEqual([0]);
-    expect(queryClient.getQueryState(["delivery", "timeline"])?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(["legion-issue", "CORE-1"])?.isInvalidated).toBe(false);
   } finally {
     live.stop();
   }

@@ -3,16 +3,21 @@
 package search_test
 
 import (
+	"context"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 )
 
 // RE9 (dispatch://INFRA-5540/spec#b-re9-placement): a search ranks each issue directly above the
@@ -238,6 +243,27 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("identity reranking preserves actual issue and document pages", func(t *testing.T) {
+		for _, offset := range []string{"0", "1", "2"} {
+			query := url.Values{"q": {tieWord}, "limit": {"2"}, "offset": {offset}}.Encode()
+			base := apitest.SearchResponse(t, handler, query)
+			if len(base.Results) != 2 || base.Degraded != "" {
+				t.Fatalf("control at offset %s must find a full page in meaning search: %+v", offset, base)
+			}
+			calls := 0
+			api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Second, Client: rerankForTest(func(ctx context.Context, q string, input []rerank.Input) ([]int, error) {
+				calls++
+				return rerank.KeptOrder{}.Rerank(ctx, q, input)
+			})}
+			got := apitest.SearchResponse(t, handler, query)
+			api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{}
+			if calls != 1 || got.RerankFallback != "" || !reflect.DeepEqual(got.Results, base.Results) {
+				t.Errorf("offset %s: identity reranker calls=%d fallback=%q\ngot:\n%s\nwant:\n%s",
+					offset, calls, got.RerankFallback, dumpPlacement(got.Results), dumpPlacement(base.Results))
+			}
+		}
+	})
 
 	api.ServerDepsForTest(served).SearchAddedIssues = false
 	addedStatus := apitest.ReadIssue(t, handler, issueAdded.Key, "alice").Status

@@ -2,7 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| A merge-only hold from the train, the merge window’s check (`Legion merge order` or `merge-window`), `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue testing and review. A hold alone starts no retry or return. |
+| A merge-only hold from the train, the merge window’s check (`Legion merge order` or `merge-window`), `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue your assigned checks. A hold alone starts no retry or return. |
 | A required CI job fails, a merge group fails, or the train reports a failed check | Follow “Diagnosis” in the merger prompt and the route’s instructions below. |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
@@ -13,11 +13,12 @@
   If the rules read fails, tell the architect what the read showed and end the turn.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
-- **A base merge into an approved pull request, on every route below.**
-  After you push a merge of `main` or of a stack's lower layer, read `reviewDecision` at that head.
-  If it is `APPROVED` and the earlier approval still covers the pull request's own changes, ask no one for a new approval.
-  If you resolved a conflict by hand, give the architect the pull request and the exact head. Wait for a passing review of that resolution before you enqueue or submit the head. If the reviewer finds a defect, fix it and get the resolution checked at the next head.
-  If GitHub requires a new approval, or the pull request holds changes that the earlier review did not cover, follow the ordinary review procedure.
+- **A base merge into an accepted pull request, on every route below.**
+  Use the merger prompt's conflict worker classification to decide whether the planned attestations and acceptance stand.
+  Check any approval GitHub requires at the new head separately.
+  On the train route and the merge bot's route, wait for no review of a join by hand.
+  If it changes program code in a way you are not sure of, send the architect its head for a comment-only review beside the landing (`COMMENT`, never `REQUEST_CHANGES`), so that nothing of that review holds the head.
+  Repair what that review finds, after the landing if it landed first.
 
 - **Choose the route from those rules before handling an open pull request, including one from a fork.**
   If `main` requires `merge-bot`, alone or beside the merge window’s check (`Legion merge order` or `merge-window`), Dispatch’s merge bot merges: select it without looking up or contacting the train.
@@ -37,22 +38,27 @@
   After recording or finding that note, declare a timed wait naming the pull request, head and missing route.
   End the turn without sending to the train, enqueuing or merging.
 
-- **If you selected the train, send it accepted heads.**
-  Submit the accepted head to the train in place of merging or enqueuing it yourself.
-  For the current head, or the last head before your merges of main, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
-  If the acceptance is missing, ask the architect once to record it and wait as below.
-  Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
-  Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
-  If the handoff or send fails, tell the architect with the failure and end the turn.
-  Call `declare_wait` once with a `waiting_on` that names the train and head, then end the turn.
-  The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
-  A train base merge whose first parent is the submitted head and whose message starts `Merge main into` needs no new acceptance or submission.
-  After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
-  For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
-  For a named failed check, follow “Diagnosis” in the merger prompt.
-  If you move the head, submit it with the acceptance above.
-  Rerun none of the train's jobs.
-  If the change did not cause the failure, tell the architect once with the train's evidence, then declare the wait above.
+- **If you selected the train, it lands an ordinary pull request without your message.**
+  It squash-merges a pull request into `main` that is approved, not a draft, conflict-free and not held, once `ci` and its compile check pass at the head.
+  On each wake, read the issue’s comments for a reason to wait and a recorded hold.
+  Leaving it to the train is its submission, also while your hold stands: record the ordinary handoff where “Route” asks for one, call `declare_wait` once with a `waiting_on` naming the train and head, and end the turn.
+  If the pull request repairs a fault in production or on `main` and no hold stands, send the holder one message with `envoy_send` before that wait: its first line is `READY #<number> <full head> REPAIR OF PRODUCTION` or `READY #<number> <full head> REPAIR OF MAIN`, and its second line names the fault.
+  The train lands a repair before other pull requests, a repair of `main` first.
+  Send that message again for each new head, and record its first line in the issue’s comments as below.
+  When the wait ends, read the pull request; declare a new wait until it merges.
+  Move the head only to resolve a conflict yourself, or for a failed check: follow “Diagnosis”, read the train’s comment on the pull request for its compile check, and rerun none of its checks.
+  If the change did not cause the failure, tell the architect once with the evidence and wait as above.
+
+- **On the train route, hold your issue’s pull request when its change must wait.**
+  If it deletes or rewrites production data, or must land after another change, send the train’s holder `hold #<number> until <condition>` alone with `envoy_send`, before its approval, or at once if already approved.
+  The train answers a hold with one line, `hold #<number> recorded`.
+  Send the hold again only if no answer comes within 10 minutes.
+  Record each line you send, exactly and in backticks, and each answer in the issue’s comments.
+  End the hold with `READY #<number> <full head>` once its condition is met at the current head.
+  The train takes a `READY` for that head alone: after each later push, send a new one for the new head.
+  The issue’s architect, merger or implementer may send the hold or the `READY`, and the train follows the latest line from the issue: your `READY` also ends a hold that the architect sent.
+  No label, title or Dispatch acceptance is a hold.
+  Nobody holds another owner’s pull request, and nobody holds a family of pull requests by branch prefix without the word of each owner.
 
 - **If you selected Dispatch’s merge bot, it tests groups of ready heads and merges the members of each passing group.**
   Leave every pull request on this route with the bot. Take no queue step and make no merge.

@@ -4,9 +4,8 @@ package legion
 
 import (
 	"context"
-	"errors"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -72,11 +71,7 @@ func (h RaiseHooks) afterGate() {
 }
 
 func (h RaiseHooks) afterSetupFailed(err error) {
-	if err == nil || h.SetupFailed == nil {
-		return
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if err == nil || h.SetupFailed == nil || store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return
 	}
 	h.SetupFailed(err)

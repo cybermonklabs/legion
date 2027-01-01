@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -421,7 +422,7 @@ func readPagedRecord(t *testing.T, nextTokens []string) pagedRecordRead {
 	var read pagedRecordRead
 	var mu sync.Mutex
 	var pages int
-	settings.HTTP = &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+	settings.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		origin := r.URL.Scheme + "://" + r.URL.Host
 		switch origin {
 		case rig.settings.IAMCredentialsURL:
@@ -660,7 +661,7 @@ func testMLflowRecordMetadataCancellation(t *testing.T) {
 		MLflowAccount:        recordAccount,
 		MLflowExperimentName: recordMLflowName,
 		IAMCredentialsURL:    "https://iam.invalid",
-		HTTP: &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		HTTP: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			if r.Body != nil {
 				_ = r.Body.Close()
 			}

@@ -58,7 +58,7 @@ type LiveSocket struct {
 	RelayClock   clock.Clock         `json:"-" dispatch:"private"`
 	RelayLatency *metrics.Histogram  `json:"-" dispatch:"private"`
 	Subs         map[string]*LiveSub `json:"-" dispatch:"private"`
-	Ending       sync.WaitGroup      `json:"-" dispatch:"private"`
+	Ending       duty.Work           `json:"-" dispatch:"private"`
 	Hooks        LiveSocketHooks     `json:"-" dispatch:"private"`
 }
 
@@ -184,6 +184,16 @@ func (socket *LiveSocket) close(code int, reason string) {
 	socket.EndReads(LiveSocketCloseWait)
 }
 
+// CloseAfter closes the socket's connection LiveSocketCloseWait after ctx, the context of its caller's credential, ends.
+// Write sends the close frame itself once it picks the ended ctx, but a page that stopped reading can hold it inside one
+// write until liveSocketWriteWait, and only the close of the connection frees that write. The caller ends the watch with
+// stop, before ctx ends with its request.
+func (socket *LiveSocket) CloseAfter(ctx context.Context) (stop func() bool) {
+	return context.AfterFunc(ctx, func() {
+		socket.Clock.AfterFunc(LiveSocketCloseWait, func() { _ = socket.Conn.Close() })
+	})
+}
+
 func (socket *LiveSocket) CloseUnserved(code int, reason string) {
 	defer socket.Cancel()
 	defer socket.Conn.Close()
@@ -225,11 +235,8 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 			return
 		case <-socket.Full:
 			continue
-		case <-socket.Shut.asked():
-			socket.Shut.afterAsked(socket)
-			return
 		case <-aged:
-			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
+			socket.close(socket.Shut.AroundAge(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason))
 			return
 		case <-lifetime:
 			socket.close(gws.CloseServiceRestart, "")
@@ -335,12 +342,13 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 type LiveSocketSet struct {
-	serving duty.Work
-	hooks   openSocketsTestHooks
+	Serving duty.Work `json:"-" dispatch:"private"`
+
+	hooks openSocketsTestHooks
 }
 
 func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
-	if !set.serving.Begin(1) {
+	if !set.Serving.Begin(1) {
 		return false
 	}
 	set.hooks.afterOpen(socket)
@@ -349,9 +357,5 @@ func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
 
 func (set *LiveSocketSet) Remove(socket *LiveSocket) {
 	set.hooks.afterClose(socket)
-	set.serving.Done()
-}
-
-func (set *LiveSocketSet) Wait() {
-	set.serving.Close()
+	set.Serving.Done()
 }

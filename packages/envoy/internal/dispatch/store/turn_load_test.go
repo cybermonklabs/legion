@@ -291,12 +291,12 @@ func TestALoadCountsTowardNoLimitOfAWait(t *testing.T) {
 	}
 }
 
-func claimDocument(owner Owner, document string) func(context.Context, pgx.Tx) error {
+func claimDocuments(owner Owner, documents ...string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if err := LockOwner(ctx, tx, owner); err != nil {
 			return err
 		}
-		return ClaimDocument(tx, owner, document)
+		return ClaimDocument(tx, owner, documents...)
 	}
 }
 
@@ -305,11 +305,11 @@ func TestAWriteThatChecksItsDocumentHoldsUpOnlyThatDocumentsWriters(t *testing.T
 	database, issues := openTestStore(t), turnIssues(1)
 	process := newTurnProcess(t, database, "turn-check", defaultTurnLimits)
 	const document = "one-document"
-	checking := process.granted(process.start(turnRequestContext(t), "the first write", claimDocument(issues[0], document)), "the first write")
+	checking := process.granted(process.start(turnRequestContext(t), "the first write", claimDocuments(issues[0], document)), "the first write")
 	release := HoldTurn(checking)
 	alsoHeld := HoldTurn(checking)
 	requireTurnCommit(t, checking)
-	accept := process.start(turnRequestContext(t), "the accept", claimDocument(issues[0], document))
+	accept := process.start(turnRequestContext(t), "the accept", claimDocuments(issues[0], document))
 	process.awaitCounts("the accept behind the first write", turnCounts{inMemory: 1, working: 1})
 	load := newParkedLoad(issues[0], false)
 	edit := process.startLoading(turnRequestContext(t), "the edit", load.TurnLoad, lockEach(issues[0]))
@@ -330,7 +330,7 @@ func TestAWriteThatChecksItsDocumentHoldsUpOnlyThatDocumentsWriters(t *testing.T
 	LeaveOwners(checking)
 	requireTurnCommit(t, process.granted(comment, "the comment, once the first write only checks its document"))
 	requireTurnCommit(t, process.granted(
-		process.start(turnRequestContext(t), "the edit of another document", claimDocument(issues[0], "another-document")), "the edit of another document"))
+		process.start(turnRequestContext(t), "the edit of another document", claimDocuments(issues[0], "another-document")), "the edit of another document"))
 	process.awaitCounts("the writes of the checked document", turnCounts{inMemory: 2, working: 1})
 	if got := process.connections(); got != 0 {
 		t.Errorf("%d connections are in use while two writes wait for a check, want none", got)
@@ -338,5 +338,33 @@ func TestAWriteThatChecksItsDocumentHoldsUpOnlyThatDocumentsWriters(t *testing.T
 	release()
 	requireTurnCommit(t, process.granted(accept, "the accept, which came first"))
 	requireTurnCommit(t, process.granted(edit, "the edit"))
+	process.requireNobodyLeft()
+}
+
+func TestAWriteOfSeveralDocumentsHasItsPlaceAtEachFromItsFirstTry(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-documents", defaultTurnLimits)
+	documents := []string{"first", "second", "third"}
+	checks := make([]func(), len(documents))
+	for index, document := range documents {
+		write := process.granted(process.start(turnRequestContext(t), "the write of the "+document, claimDocuments(issues[0], document)), "the write of the "+document)
+		checks[index] = HoldTurn(write)
+		requireTurnCommit(t, write)
+		LeaveOwners(write)
+	}
+	all := process.start(turnRequestContext(t), "the write of all", claimDocuments(issues[0], documents...))
+	process.awaitCounts("the write of all behind three checks", turnCounts{inMemory: 1, working: 3})
+	edits := make([]<-chan turnWriteResult, len(documents))
+	for index, document := range slices.Backward(documents) {
+		edits[index] = process.start(turnRequestContext(t), "the later edit of the "+document, claimDocuments(issues[0], document))
+		process.awaitCounts("the later edit of the "+document, turnCounts{inMemory: 1 + len(documents) - index, working: 1 + index})
+		requireTurnCommit(t, process.granted(process.start(turnRequestContext(t), "a write of no document", claimDocuments(issues[0])), "a write of no document"))
+		checks[index]()
+	}
+	requireTurnCommit(t, process.granted(all, "the write of all, once no document is checked"))
+	for index, edit := range slices.Backward(edits) {
+		requireTurnCommit(t, process.granted(edit, "the later edit of the "+documents[index]))
+	}
 	process.requireNobodyLeft()
 }

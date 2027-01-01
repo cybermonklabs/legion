@@ -116,7 +116,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("%s=%q yields ExactExperimentHours=%t, want %t", name, value, boot.ClickHouse.ExactExperimentHours, want)
 			}
 		}
-		refusedWith(t, withClickHouse(map[string]string{name: "true"}), "expected on, off or unset")
+		refusedWith(t, withClickHouse(map[string]string{name: "true"}), "expected on or off")
 	},
 })
 

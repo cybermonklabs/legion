@@ -18,6 +18,27 @@ function wordsWidth(element: Element, words: string): number | undefined {
   return context === null ? undefined : wordsRuler(element, context)(words);
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function longestFit(
+  title: string,
+  stops: readonly number[],
+  fits: (words: string) => boolean
+): string | undefined {
+  let low = 0;
+  let high = stops.length - 1;
+  let fit: string | undefined;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const candidate = `${title.slice(0, stops[middle])}…`;
+    if (fits(candidate)) {
+      fit = candidate;
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  return fit;
+}
+
 export function useFittedTitle(
   title: string,
   withoutRoom: "empty" | "keep"
@@ -28,7 +49,17 @@ export function useFittedTitle(
     const element = ref.current;
     const context = document.createElement("canvas").getContext("2d");
     if (element === null || context === null) return;
-    const ends = Array.from(title.matchAll(/\S+(?=\s|$)/gu), (word) => word.index + word[0].length);
+    const words = Array.from(title.matchAll(/\S+(?=\s|$)/gu));
+    const ends = words.map((word) => word.index + word[0].length);
+    const [first] = words;
+    const firstEnd = ends[0] ?? 0;
+    const inFirstWord =
+      first === undefined
+        ? []
+        : Array.from(
+            graphemes.segment(title.slice(0, firstEnd)),
+            (part) => part.index + part.segment.length
+          ).filter((end) => end > first.index && end < firstEnd);
     const measure = () => {
       const room = element.getBoundingClientRect().width + SUBPIXEL_ROOM;
       if (room <= SUBPIXEL_ROOM) {
@@ -40,18 +71,12 @@ export function useFittedTitle(
         setShown(title);
         return;
       }
-      let low = 0;
-      let high = ends.length - 1;
-      let fit = width("…") <= room ? "…" : "";
-      while (low <= high) {
-        const middle = Math.floor((low + high) / 2);
-        const candidate = `${title.slice(0, ends[middle])}…`;
-        if (width(candidate) <= room) {
-          fit = candidate;
-          low = middle + 1;
-        } else high = middle - 1;
-      }
-      setShown(fit);
+      const fits = (text: string) => width(text) <= room;
+      setShown(
+        longestFit(title, ends, fits) ??
+          longestFit(title, inFirstWord, fits) ??
+          (fits("…") ? "…" : "")
+      );
     };
     measure();
     const observer =

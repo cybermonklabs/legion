@@ -62,6 +62,11 @@ func (p *refusingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
+func (p *refusingPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
+	item.Topic = subject
+	return answered(p.Publish(item))
+}
+
 func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
@@ -100,7 +105,7 @@ func readRefusedRow(t *testing.T, database *store.Store, eventID int64) refusedR
 	if err := database.Pool.QueryRow(context.Background(), `
 		select e.published_destinations, to_jsonb(e) -> 'refused_destinations', e.attempt_count,
 		       e.next_attempt_at, e.published_at, e.publish_error
-		from events e where e.id = $1
+		from event_delivery e where e.id = $1
 	`, eventID).Scan(&row.destinations, &refused, &row.attempts, &row.nextAttempt, &row.publishedAt, &row.failure); err != nil {
 		t.Fatalf("read event %d: %v", eventID, err)
 	}

@@ -98,7 +98,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 					name, value, options.Experiments.ResultCachePublicOnly, want)
 			}
 		}
-		refusedWith(t, map[string]string{name: "true"}, "expected on, off or unset")
+		refusedWith(t, map[string]string{name: "true"}, "expected on or off")
 	},
 })
 

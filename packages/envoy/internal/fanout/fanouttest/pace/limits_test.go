@@ -24,12 +24,13 @@ func writeFiles(t *testing.T, files map[string]string) string {
 
 func TestReadCgroupReadsTheBoundAndTheCPUAndMemoryCounters(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"cpu.max":         "200000 100000\n",
-		"memory.max":      "8589934592\n",
-		"memory.swap.max": "0\n",
-		"memory.peak":     "1048576\n",
-		"cpu.stat":        "usage_usec 4000000\nuser_usec 3000000\nsystem_usec 1000000\nnr_throttled 7\n",
-		"memory.events":   "low 0\nhigh 0\nmax 2\noom 0\noom_kill 0\n",
+		"cpu.max":          "200000 100000\n",
+		"memory.max":       "8589934592\n",
+		"memory.swap.max":  "0\n",
+		"memory.swap.peak": "4096\n",
+		"memory.peak":      "1048576\n",
+		"cpu.stat":         "usage_usec 4000000\nuser_usec 3000000\nsystem_usec 1000000\nnr_throttled 7\n",
+		"memory.events":    "low 0\nhigh 0\nmax 2\noom 0\noom_kill 0\n",
 	})
 	got, err := ReadCgroup(dir)
 	if err != nil {
@@ -37,6 +38,9 @@ func TestReadCgroupReadsTheBoundAndTheCPUAndMemoryCounters(t *testing.T) {
 	}
 	if got.CPUMax != "200000 100000" || got.MemoryMax != "8589934592" || got.MemorySwapMax != "0" || got.MemoryPeak != 1<<20 {
 		t.Fatalf("ReadCgroup read %+v, want cpu.max 200000 100000, memory.max 8589934592, memory.swap.max 0 and memory.peak 1048576", got)
+	}
+	if got.MemorySwapPeak == nil || *got.MemorySwapPeak != 4096 {
+		t.Fatalf("ReadCgroup read memory.swap.peak %v, want 4096", got.MemorySwapPeak)
 	}
 	if got.CPUStat["usage_usec"] != 4_000_000 || got.CPUStat["nr_throttled"] != 7 || got.MemoryEvents["max"] != 2 {
 		t.Fatalf("ReadCgroup read cpu.stat %v and memory.events %v, want usage_usec 4000000, nr_throttled 7 and max 2", got.CPUStat, got.MemoryEvents)
@@ -88,7 +92,7 @@ func TestReadSwapTotalReadsTheHostsSwapInBytes(t *testing.T) {
 }
 
 func TestJudgeLimitsFailsSwapTheHostCanGiveTheReplica(t *testing.T) {
-	swap := int64(4 << 30)
+	swap, none, some := int64(4<<30), int64(0), int64(4096)
 	for _, tc := range []struct {
 		name, want string
 		change     func(*Limits)
@@ -102,6 +106,15 @@ func TestJudgeLimitsFailsSwapTheHostCanGiveTheReplica(t *testing.T) {
 		{"no swap limit after the run on a host with swap", "memory.swap.max", func(l *Limits) {
 			l.SwapTotal = &swap
 			l.Before.MemorySwapMax = "0"
+		}},
+		{"no swap limit on a host with swap, and none used", "", func(l *Limits) {
+			l.SwapTotal, l.Before.MemorySwapPeak, l.After.MemorySwapPeak = &swap, &none, &none
+		}},
+		{"no swap limit on a host with swap, and some used", "memory.swap.peak is 4096 bytes", func(l *Limits) {
+			l.SwapTotal, l.Before.MemorySwapPeak, l.After.MemorySwapPeak = &swap, &none, &some
+		}},
+		{"no swap limit on a host with swap, and no reading after the run", "memory.swap.max", func(l *Limits) {
+			l.SwapTotal, l.Before.MemorySwapPeak, l.After = &swap, &none, nil
 		}},
 		{"no swap limit and the host's swap unread", "SwapTotal", func(l *Limits) { l.SwapTotal = nil }},
 		{"a swap limit of 0 and the host's swap unread", "", func(l *Limits) {
@@ -120,6 +133,19 @@ func TestJudgeLimitsFailsSwapTheHostCanGiveTheReplica(t *testing.T) {
 				t.Fatalf("JudgeLimits: %q, want one failure naming %s", failures, tc.want)
 			}
 		})
+	}
+}
+
+func TestJudgeStartTakesSwapThatTheKernelCounts(t *testing.T) {
+	swap, none := int64(4<<30), int64(0)
+	l := boundLimits()
+	l.SwapTotal, l.After = &swap, nil
+	if failures := JudgeStart(l, runProcesses); len(failures) != 1 || !strings.Contains(failures[0], "memory.swap.max") {
+		t.Fatalf("JudgeStart where nothing counts the replica's swap: %q, want one failure naming memory.swap.max", failures)
+	}
+	l.Before.MemorySwapPeak = &none
+	if failures := JudgeStart(l, runProcesses); len(failures) != 0 {
+		t.Fatalf("JudgeStart where the kernel counts the replica's swap: %q, want none", failures)
 	}
 }
 

@@ -173,7 +173,7 @@ func TestARunOrderedWithAnAgentProgramIsHeldBeforeItStarts(t *testing.T) {
 	if run, held := registry.AgentRun(token); !held || run.Generation != 7 || run.PodUID != "pod-1" {
 		t.Fatalf("the registry holds %+v (%v), want run 7 in pod-1", run, held)
 	}
-	runs.Forgot(token)
+	runs.Forgot(token, false)
 	if _, held := registry.AgentRun(token); held {
 		t.Fatal("the registry holds the run of a claim that left this way")
 	}
@@ -249,8 +249,8 @@ func TestOnlyARunTheDaemonOrderedThisWayWorksTheClaimsMachine(t *testing.T) {
 			runs.serve(taskway.NewAgents(), registry, told.post, recordsRuns{}, time.Now, quietLogger())
 			runs.AgentStateTold(token, "pod-1", 3, agentChild(7, "turn-1"))
 			switch events := told.of(token); {
-			case tc.told && len(events) != 2:
-				t.Fatalf("the machine was told %v, want the hello of the launcher and the start of its turn", events)
+			case tc.told && len(events) != 4:
+				t.Fatalf("the machine was told %v, want the hello of the launcher, its session, its ready and the start of its turn", events)
 			case !tc.told && len(events) != 0:
 				t.Fatalf("the machine was told %v of a run the daemon did not order this way", events)
 			}
@@ -275,11 +275,36 @@ func TestAStateToldBeforeTheMachinesAreThereIsToldAgainWhenThePumpStarts(t *test
 	runs.serve(agents, registry, told.post, recordsRuns{}, time.Now, quietLogger())
 	runs.pumping()
 	events := told.of(token)
-	if len(events) != 2 {
-		t.Fatalf("the machine was told %v when the pump started, want the hello of the launcher and the start of its turn", events)
+	if len(events) != 4 {
+		t.Fatalf("the machine was told %v when the pump started, want the hello of the launcher, its session, its ready and the start of its turn", events)
 	}
 	if _, ok := events[0].(supervise.StreamHello); !ok {
 		t.Fatalf("the first event is %T, want the hello of the launcher", events[0])
+	}
+}
+
+// A daemon that restarted after a turn ended knows of that turn's end only from what the launcher says.
+func TestARestartedDaemonLearnsFromTheLaunchersStateThatAnEndIsNotSent(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	registry := taskway.NewRegistry()
+	registry.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-1"})
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), registry, newToldEvents(true).post, recordsRuns{}, time.Now, quietLogger())
+	child := agentChild(7, "")
+	runs.AgentStateTold(token, "pod-1", 3, child)
+	if runs.owesTurnEnd(token, 7) {
+		t.Fatal("a run whose launcher holds no end owes one")
+	}
+	child.Agent.EndsUnsent = true
+	runs.AgentStateTold(token, "pod-1", 3, child)
+	if !runs.owesTurnEnd(token, 7) {
+		t.Fatal("a run whose launcher says it holds an end not sent owes nothing; its pod could go with the report")
+	}
+	child.Agent.EndsUnsent = false
+	runs.AgentStateTold(token, "pod-1", 3, child)
+	if runs.owesTurnEnd(token, 7) {
+		t.Fatal("a run whose launcher sent its end still owes one")
 	}
 }
 

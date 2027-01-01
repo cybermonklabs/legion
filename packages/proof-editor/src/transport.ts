@@ -95,6 +95,7 @@ export interface ConnectionCallbacks {
 
 export interface DocumentConnectionOptions {
   artifactId: string;
+  parameters?: Readonly<Record<string, string>>;
   url: string;
   reconnectDelayMs: (attempt: number) => number;
   callbacks: ConnectionCallbacks;
@@ -133,13 +134,39 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
 }
 
 const SILENCE_TIMEOUT_MS = 30_000;
+const HIDDEN_SILENCE_TIMEOUT_MS = 180_000;
 const LONGEST_ANSWER_TIMEOUT_MS = 300_000;
 const HANDSHAKE_MS = 10_000;
 const LONGEST_HANDSHAKE_MS = 80_000;
 const FIRST_MESSAGE_MS = 5_000;
 const AWARENESS_ANSWER_MS = 2_000;
 
+const pageHidden = () => globalThis.document?.visibilityState === "hidden";
+
 class DocumentWebsocket extends HocuspocusProviderWebsocket {
+  private shownAt = 0;
+
+  constructor(
+    private readonly awaitsAnswer: () => boolean,
+    configuration: ConstructorParameters<typeof HocuspocusProviderWebsocket>[0]
+  ) {
+    super(configuration);
+  }
+
+  shown(): void {
+    this.shownAt = Date.now();
+  }
+
+  override checkConnection(): void {
+    const now = Date.now();
+    const judges = pageHidden()
+      ? this.awaitsAnswer() || now - this.lastMessageReceived > HIDDEN_SILENCE_TIMEOUT_MS
+      : now - this.shownAt > SILENCE_TIMEOUT_MS;
+    if (judges) {
+      super.checkConnection();
+    }
+  }
+
   redial(): void {
     const unanswered = this.connectionAttempt !== null;
     this.setConfiguration({ initialDelay: 0 });
@@ -152,6 +179,7 @@ class DocumentWebsocket extends HocuspocusProviderWebsocket {
 
 export function createDocumentConnection({
   artifactId,
+  parameters,
   url,
   reconnectDelayMs,
   callbacks,
@@ -173,9 +201,14 @@ export function createDocumentConnection({
   };
   const replaceAfter = (socket: WebSocket, ms: number) => {
     clearFocusTimer();
+    const unsent = socket.bufferedAmount;
     const replace = () => {
       focusTimer = undefined;
       if (destroyed || !websocket.shouldConnect || websocket.webSocket !== socket) {
+        return;
+      }
+      if (socket.bufferedAmount < unsent) {
+        replaceAfter(socket, ms);
         return;
       }
       if (silent?.opened === false) {
@@ -242,11 +275,12 @@ export function createDocumentConnection({
       sync?.frameWritten(outgoing);
     }
   };
-  const websocket = new DocumentWebsocket({
+  const websocket = new DocumentWebsocket(() => sync?.awaitsAnswer() ?? false, {
     WebSocketPolyfill,
     connect: false,
     messageReconnectTimeout: SILENCE_TIMEOUT_MS,
     parameters: {
+      ...parameters,
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
@@ -374,13 +408,21 @@ export function createDocumentConnection({
     store: openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount, callbacks.writer),
   });
   void websocket.connect();
-  return {
+  const testOnceShown = () => {
+    if (!pageHidden()) {
+      websocket.shown();
+      connection.reconnect();
+    }
+  };
+  globalThis.document?.addEventListener("visibilitychange", testOnceShown);
+  const connection: DocumentConnection = {
     awareness,
     destroy() {
       if (destroyed) {
         return;
       }
       destroyed = true;
+      globalThis.document?.removeEventListener("visibilitychange", testOnceShown);
       clearFocusTimer();
       sync?.destroy();
       provider.destroy();
@@ -446,4 +488,5 @@ export function createDocumentConnection({
       }));
     },
   };
+  return connection;
 }

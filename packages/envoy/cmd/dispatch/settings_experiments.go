@@ -43,7 +43,7 @@ var _ = declareSettingGroup(settingGroup{
 var mlflowSettings = []string{mlflowURLSetting, mlflowAudienceSetting, mlflowAccountSetting}
 
 func experimentSettings(env settingValues, problems *settingProblems) api.ExperimentSettings {
-	cachePublic, cacheErr := strictOnOffSetting(env, experimentCachePublicSetting)
+	cachePublic, cacheErr := settingOn(env, experimentCachePublicSetting)
 	problems.invalid(experimentCachePublicSetting, cacheErr)
 	experiments := api.ExperimentSettings{ResultCachePublicOnly: cachePublic}
 	values := make([]string, len(mlflowSettings))
