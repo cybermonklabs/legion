@@ -358,7 +358,7 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 func TestTheRerankerReordersASearchOnEitherKeywordList(t *testing.T) {
 	t.Parallel()
 	const word = "Sanderling"
-	for name, lists := range map[string]core.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
+	for name, lists := range map[string]searchkit.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
