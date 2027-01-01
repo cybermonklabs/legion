@@ -4812,7 +4812,7 @@ function installRoleRecord(
       const { holder } = claim
       if (holder === sessionID) return "pending"
       if (holder !== persisted.session_id) await loseRole(persisted.role, holder, previousFile)
-      else if (leftRoleHandoff !== undefined && vars.native?.stands() !== true) {
+      else if (leftRoleHandoff === null && vars.native?.stands() !== true) {
         return waitForRole(persisted.role, previousSessionID)
       }
       return "settled"
