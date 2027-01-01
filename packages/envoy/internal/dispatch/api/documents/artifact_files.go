@@ -66,7 +66,14 @@ func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer
 		if artifact.Kind != kind {
 			return documentkit.ArtifactKindMismatch(name, artifact, kind)
 		}
-		return standingFileRefusal(ctx, q, kind, artifact.ID, input)
+		if input.Precondition == nil {
+			return nil
+		}
+		standing, err := newestFileVersion(ctx, q, kind, artifact.ID)
+		if err != nil {
+			return err
+		}
+		return FileBaseRefusal(kind, name, input.Precondition, standing)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
