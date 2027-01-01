@@ -462,6 +462,40 @@ describe("the end", () => {
     }
   });
 
+  test("E3: the host wants the role again, and on a new connection the repeated release waits for the receipt that goes before it", async () => {
+    const plays = [
+      { receipts: [{ request: { lateBy: 1_000 } }], goesAfter: 1 },
+      { receipts: [{ request: { lateBy: 4_000 } }], goesAfter: 4 },
+      { receipts: [{ request: "lost" }, { request: "lost" }], goesAfter: 5 },
+    ] as const;
+    for (const mode of ["release", "hand_back"] as const) {
+      for (const { receipts, goesAfter } of plays) {
+        const bench = await heldWithOpen("m1");
+        const before = epochOf(bench);
+        bench.service.isSilentTo = () => true;
+        bench.answer("m1", "handled");
+        void bench.program.mail.release(REVIEWER, mode);
+        await bench.run(11);
+        expect(bench.asked("release")).toHaveLength(1);
+        bench.program.break();
+        bench.program.mail.want(REVIEWER);
+        bench.service.isSilentTo = () => false;
+        bench.service.plan("receipt", ...receipts);
+        bench.forgetAsked().program.comeBack();
+        await bench.run(9);
+        const [releasedAt = 0] = bench.askedAt("release");
+        const [receiptAt = 0] = bench.askedAt("receipt");
+        expect([mode, Math.round(releasedAt - receiptAt)]).toEqual([mode, goesAfter]);
+        expect(bench.asked("claim")).toHaveLength(1);
+        expect(isKept(bench)).toBe(true);
+        expect(epochOf(bench)).toBeGreaterThan(before);
+        await bench.run(MINUTE);
+        expect(bench.service.waiting()).toBe(0);
+        expect(bench.hears()).toEqual(["reviewer held"]);
+      }
+    }
+  });
+
   test("E3: a release is told to wait, the host claims again, and a later release waits for the open message", async () => {
     const bench = await held();
     bench.service.plan("release", { answer: { raw: UNAVAILABLE } });
