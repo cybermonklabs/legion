@@ -3332,7 +3332,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if stop != 0 {
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
-			if payload.News && found && machine.TakesTasksByCommand() {
+			if payload.News && found && machine.TakesTasksByCommand() && !startTextFault("fence-drops-news") {
 				return r.queueStartWords(row, payload, token)
 			}
 			return r.owedRowDropped(ctx, issue.Key, payload)
@@ -3512,13 +3512,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		byCommand, typed := machine.TakesTasksByCommand(), task
 		if byCommand {
 			typed = nil
-		} else if news.left {
+		} else if news.left && !startTextFault("typed-empty") && !(news.task != "" && startTextFault("typed-without-news")) {
 			return wait.Errorf("the start of claim %s runs again, because the agent no longer gets its tasks by command", token)
 		}
 		if r.beforeStartRecord != nil {
 			r.beforeStartRecord(ctx, row)
 		}
-		if payload.News && byCommand && machine.Claim().StopHolds() {
+		if payload.News && byCommand && machine.Claim().StopHolds() && !startTextFault("start-lifts-stop") {
 			return r.queueStartWords(row, payload, token)
 		}
 		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
@@ -3612,7 +3612,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
-			if payload.News && byCommand {
+			if payload.News && byCommand && !startTextFault("cut-start-drops-news") {
 				return r.queueStartWords(row, payload, token)
 			}
 			return nil
@@ -4780,13 +4780,13 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	roleRun record.Run, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
 	byCommand := found && machine.TakesTasksByCommand() ||
-		!found && r.claimByCommand(supervise.Claim{Token: token, Role: payload.Role})
+		!found && !startTextFault("first-start-composes") && r.claimByCommand(supervise.Claim{Token: token, Role: payload.Role})
 	if payload.News {
 		entry, _, err := r.startEntry(ctx, issue, payload.Role, token)
 		if err != nil {
 			return startNews{}, false, err
 		}
-		if byCommand && found && record.ClaimEnded(machine.Claim().State) && machine.Claim().GivenEntryOf(payload.Role) == entry {
+		if byCommand && (found || startTextFault("asks-no-claim")) && record.ClaimEnded(machine.Claim().State) && machine.Claim().GivenEntryOf(payload.Role) == entry {
 			return startNews{}, false, r.queueStartWords(row, payload, token)
 		}
 		if why := newsOnlyRefusal(machine, found, payload.Role, entry); why != "" {
