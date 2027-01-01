@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -155,7 +157,8 @@ func TestAConvertedMergersPassHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
 // A new plan keeps the work and cancels the converted merger. A plan write does not stop a
 // worker, so the cancelled merger holds the work until the daemon records the end of launch 1.
 // When the end was recorded first, the cancel ends the hold. Either way the held failure then
-// starts its one fix.
+// starts its one fix. Each cancel stores its events, announces and counts each once and names each
+// in its answer: when the cancel ends the hold, the workflow.task.changed of the work's fix too.
 func TestACancelledConvertedMergerHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
 	t.Parallel()
 	const cancelFirst = "cancelled, then its end is recorded"
@@ -166,28 +169,48 @@ func TestACancelledConvertedMergerHoldsTheWorkUntilItsWorkerStops(t *testing.T) 
 			at := time.Now().UTC().Truncate(time.Microsecond)
 			m.publish("no", "fail", "failure")
 			m.requireHeldFailure(t)
-			cancel := func() {
+			cancel := func(changed int64) {
 				t.Helper()
-				apitest.WantStatus(t, "a new plan keeps the work and cancels the converted merger", m.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), m.Daemon,
-					map[string]any{"source": "default", "generation": 1,
+				plan := "/plans/" + uuid.NewString()
+				requireEveryEventAnnounced(t, m, changed, func() *httptest.ResponseRecorder {
+					return m.Call(t, http.MethodPut, plan, m.Daemon, map[string]any{"source": "default", "generation": 1,
 						"tasks":         []map[string]any{{"id": "work", "role": "implementer", "merges": true}},
 						"cancellations": []map[string]string{{"task": task, "reason": "The plan no longer merges through this merger."}},
-					}), http.StatusOK)
+					})
+				})
 				if slot := apitest.TaskSlotIn(t, m.Workflow(t), task); !slot.Cancelled {
 					t.Fatalf("UNKNOWN: the plan did not cancel the converted merger: %+v", slot)
 				}
 			}
 			if order == cancelFirst {
-				cancel()
+				cancel(0)
 				m.requireHeldFailure(t)
 				m.recordMergerEnd(t, at)
 			} else {
 				m.recordMergerEnd(t, at)
 				m.requireHeldFailure(t)
-				cancel()
+				cancel(1)
 			}
 			m.requireOneFixStarted(t)
 		})
+	}
+}
+
+// requireEveryEventAnnounced sends a write and holds that m's process announces and counts each
+// event that the write stores, once (apitest.TallyEvents), that the answer names each of them, and
+// that the write stores changed workflow.task.changed events.
+func requireEveryEventAnnounced(t *testing.T, m boundMergerFixture, changed int64, send func() *httptest.ResponseRecorder) {
+	t.Helper()
+	tally, end := apitest.TallyEvents(t, api.ServerDepsForTest(m.Served).Events, m.Database)
+	defer end()
+	answer := apitest.WantStatus(t, "the write", send(), http.StatusOK)
+	_, stored := tally.AwaitCounted(t, "after the write")
+	ids := tally.Require(t, "after the write", stored)
+	if stored[report.TaskChangedEvent] != changed {
+		t.Errorf("the write stored %v, want %d of %s", stored, changed, report.TaskChangedEvent)
+	}
+	if named := slices.Sorted(slices.Values(apitest.NamedEventIDs(t, answer))); !slices.Equal(named, ids) {
+		t.Errorf("the answer names the events %v, want the stored %v", named, ids)
 	}
 }
 
