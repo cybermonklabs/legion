@@ -264,7 +264,7 @@ _CONTROLS = [
     ("second-set-unchecked", _SERVICE, "hubcheck_live_test", "TestARefusedBuildServesNothing/the_servers_of_the_mailboxes", "fan-out serves on a build that is not permitted:"),
     ("serve-without-end", _SERVICE, "hubcheck_live_test", "TestALoginWithoutAKnownEndNeverServes/no_answer", "a slice runs on a login without a known end"),
     ("stop-without-reason", _SERVICE, "stop_report_live_test", "TestASliceThatStandsStillForARefusedBuildSaysSinceWhen", "holds the stop <nil>, want"),
-    ("storing-refused-calls-succeed", "//packages/envoy/natsgrant", "logins_live_test", "TestEachLoginIsRefusedWhatIsNotItsOwn/answers_a_question", "the login fanout may publish on"),
+    ("storing-refused-calls-succeed", "//packages/envoy/natsgrant", "logins_live_test", "TestEachLoginIsRefusedWhatIsNotItsOwn/deletes_a_copy", "the login fanout may publish on"),
 ]
 
 # keep

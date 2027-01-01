@@ -5,7 +5,7 @@
  		publish = append(publish, jsAPI+"CONSUMER.RESET."+consumer, jsAPI+"CONSUMER.MSG.NEXT."+consumer)
  	}
 -	publish = append(publish, LoginSubject)
-+	publish = append(publish, LoginSubject, FanoutDispatchAnswers+".>")
++	publish = append(publish, LoginSubject, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream)
  	return built(Permissions{Publish: publish, Subscribe: []string{FanoutInbox + ".>"}})
  }
  
