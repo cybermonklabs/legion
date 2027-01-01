@@ -1,77 +1,105 @@
 package daemon
 
 import (
+	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 
+	"context"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
+
+type zzGapBoard struct {
+	*historyBoard
+	lacks int64
+}
+
+func (b zzGapBoard) without(events []json.RawMessage) []json.RawMessage {
+	return slices.DeleteFunc(slices.Clone(events), func(raw json.RawMessage) bool {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		return json.Unmarshal(raw, &event) == nil && event.Seq == b.lacks
+	})
+}
+
+func (b zzGapBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	page, err := b.historyBoard.EventsPage(ctx, key, after)
+	if key == xpRoot {
+		page.Events = b.without(page.Events)
+	}
+	return page, err
+}
+
+func (b zzGapBoard) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	events, err := b.historyBoard.EventsAfter(ctx, key, after)
+	if key == xpRoot {
+		events = b.without(events)
+	}
+	return events, err
+}
 
 func TestZZUnreadLink(t *testing.T) {
 	t.Parallel()
 	side := os.Getenv("ZZ_SIDE")
-	type kind struct {
-		edit   rootEdit
-		middle bool
+	kinds := []rootEdit{
+		{name: "free", field: "title"},
+		{name: "linked behind the gap", field: "parent", after: liveParent},
+		{name: "linked from the start", field: "title", before: liveParent, after: liveParent},
+		{name: "moved behind the gap", field: "parent", before: idleParent, after: liveParent},
 	}
-	kinds := []kind{
-		{edit: rootEdit{name: "free", field: "title"}},
-		{edit: rootEdit{name: "linked before the close", field: "title", before: liveParent, after: liveParent}},
-		{edit: rootEdit{name: "linked after the close", field: "parent", after: liveParent}, middle: true},
-		{edit: rootEdit{name: "moved after the close", field: "parent", before: idleParent, after: liveParent}, middle: true},
-		{edit: rootEdit{name: "unlinked after the close", field: "parent", before: liveParent}, middle: true},
-		{edit: rootEdit{name: "bound before the close", field: "title", before: liveParent, after: liveParent, bound: true}},
-		{edit: rootEdit{name: "bound after the close", field: "parent", after: liveParent, binds: true}, middle: true},
-	}
-	closes := map[string]rootStep{"proven close": provenClose, "close without proof": otherClose}
-	todos := map[string]rootStep{"person": todoRoot, "asked": askedTodo, "session": sessionTodo}
-	ways := map[string]func(*historyRig, []rootStep){
-		"in order": func(h *historyRig, steps []rootStep) {
-			for _, step := range steps {
-				h.deliver(h.store(step))
-				h.admit()
-			}
-		},
-		"close read, rest by listings": func(h *historyRig, steps []rootStep) {
-			h.deliver(h.store(steps[0]))
-			h.admit()
-			h.storeAll(steps[1:])
-		},
-		"only by listings": func(h *historyRig, steps []rootStep) { h.storeAll(steps) },
-		"a listing after each step": func(h *historyRig, steps []rootStep) {
-			for _, step := range steps {
-				h.store(step)
-				h.list(false)
-				h.admit()
-			}
-		},
-		"late": func(h *historyRig, steps []rootStep) { h.deliver(h.storeAll(steps)...); h.admit() },
-		"a reload": func(h *historyRig, steps []rootStep) {
-			h.storeAll(steps)
-			h.deliver(intake.IssueHint{Issue: xpRoot, Reload: true})
-			h.admit()
-		},
-		"a restart": func(h *historyRig, steps []rootStep) {
-			h.storeAll(steps)
-			h.restart()
-			h.admit()
-		},
-	}
-	for _, field := range []string{"both", "lifecycle", "none"} {
-		for _, k := range kinds {
-			for closed, closing := range closes {
-				for who, todo := range todos {
-					for way, read := range ways {
-						t.Run(field+" "+k.edit.name+" "+closed+" "+who+" "+way, func(t *testing.T) {
+	stops := map[string]rootStep{"park": parkRoot, "stop from above": stopFromAbove, "close": otherClose}
+	for _, edit := range kinds {
+		for _, began := range []string{"park and todo", "runs", "stands at todo"} {
+			for _, link := range []string{"link delivered", "link by a listing", "link delivered and listed"} {
+				for what, stop := range stops {
+					for _, way := range []string{"delivered", "by a listing"} {
+						t.Run(edit.name+" "+began+" "+link+" "+what+" "+way, func(t *testing.T) {
 							t.Parallel()
-							h := newHistoryRig(t, k.edit)
-							h.served.omitLifecycle = field == "none"
-							h.served.omitReadmission = field != "both"
-							steps := []rootStep{closing, todo}
-							if k.middle {
-								steps = []rootStep{closing, editRoot, todo}
+							h := newHistoryRig(t, edit)
+							h.served.omitLifecycle = false
+							if began != "runs" {
+								h.deliver(h.store(parkRoot))
+								h.admit()
+								h.deliver(h.store(todoRoot))
+								h.admit()
 							}
-							read(h, steps)
+							if began != "stands at todo" {
+								h.deliver(h.store(begunBySome))
+								h.admit()
+							}
+							lost := h.store(rootStep{})
+							linked := h.store(editRoot)
+							board := zzGapBoard{h.served, lost.Revision}
+							h.w.dispatch, h.queue.client = board, board
+							if link != "link by a listing" {
+								h.deliver(linked)
+							}
+							if link != "link delivered" {
+								h.list(false)
+							}
+							h.admit()
+							parent := intake.ParentKey(h.issue().Parent)
+							hint := h.store(stop)
+							if way == "delivered" {
+								h.deliver(hint)
+							} else {
+								h.list(false)
+							}
+							h.admit()
+							for range 2 {
+								h.list(false)
+								h.admit()
+							}
+							stopped := h.issue().StoppedBy
+							if stopped == "" && h.issue().Status == "done" {
+								stopped = "closed"
+							}
+							h.deliver(h.store(todoRoot))
+							h.admit()
 							for range 2 {
 								h.list(false)
 								h.admit()
@@ -80,12 +108,11 @@ func TestZZUnreadLink(t *testing.T) {
 							got := h.issue()
 							end := h.end()
 							fail := end.Failing
-							if len(fail) > 200 {
-								fail = fail[:200]
+							if len(fail) > 170 {
+								fail = fail[:170]
 							}
-							t.Logf("ZZF %s|%s|%s|%s, %s todo|%s|%s gen=%d readmitted=%d stopped=%q at %d cursor=%d parent=%q proof=%t slot=%t start=%q readmission %d of %d|failing=%s", side, k.edit.name, field, closed, who, way, end.Ends,
-								got.Generation, got.ReadmittedSeq, got.StoppedBy, got.StopSeq, got.LastDispatchSeq, intake.ParentKey(got.Parent), got.ClosedOnChecksAt != nil, h.slotted(), end.Start,
-								h.served.filled.Load(), h.served.asked.Load(), fail)
+							t.Logf("ZZF %s|%s|%s, %s|%s|%s|%q then %s gen=%d stopped=%q at %d cursor=%d parent before=%q after=%q slot=%t|failing=%s", side, edit.name, began, link, what, way, stopped, end.Ends,
+								got.Generation, got.StoppedBy, got.StopSeq, got.LastDispatchSeq, parent, intake.ParentKey(got.Parent), h.slotted(), fail)
 						})
 					}
 				}
