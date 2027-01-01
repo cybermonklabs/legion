@@ -614,9 +614,8 @@ func checkHistoryRootAdmissionRead(t *testing.T) {
 	liveKey := liveBlocked.issue.Key
 	awaitLiveIssueEvent := func(event scratchEvent) {
 		t.Helper()
-		unscoped, _ := historyAdmissionNotification(t, stream, dispatchSubject(liveKey, event.Type), event, 0)
-		scoped, _ := historyAdmissionNotification(t, stream, dispatchSubject(r.cfg.Project+"."+liveKey, event.Type), event, 0)
-		dispatchHandled(t, js, r.cfg.Project, max(unscoped, scoped))
+		sequence, _ := historyAdmissionNotification(t, stream, dispatchSubject(r.cfg.Project+"."+liveKey, event.Type), event, 0)
+		dispatchHandled(t, js, r.cfg.Project, sequence)
 	}
 	awaitLiveIssueEvent(liveBlocked.approval)
 	awaitLiveIssueEvent(livePark)
@@ -965,13 +964,12 @@ func firstArchitectOfAReadmittedBlockedTodo(t *testing.T, missed bool) {
 
 	ctx := testwait.Context(t)
 	for _, event := range []scratchEvent{changed, root.approved} {
-		subject := dispatchSubject(key, event.Type)
-		seq, _ := historyAdmissionNotification(t, observer.stream, subject, event, 0)
+		seq := observer.handled(key, event)
 		message, err := observer.stream.GetMsg(ctx, seq)
 		if err != nil {
 			t.Fatalf("read the original %s for replay: %v", event.factID(), err)
 		}
-		ack, err := observer.js.Publish(ctx, subject, message.Data)
+		ack, err := observer.js.Publish(ctx, message.Subject, message.Data)
 		if err != nil {
 			t.Fatalf("replay %s: %v", event.factID(), err)
 		}
@@ -1231,12 +1229,12 @@ func (o historyReadmissionObserver) awaitParked(root historyReadmissionRoot) {
 	requireNoHistoryRootAdmission(r.t, r, root.issue.Key, "backlog")
 }
 
-func (o historyReadmissionObserver) handled(key string, event scratchEvent) {
+func (o historyReadmissionObserver) handled(key string, event scratchEvent) uint64 {
 	t, project := o.r.t, o.r.cfg.Project
 	t.Helper()
-	unscoped, _ := historyAdmissionNotification(t, o.stream, dispatchSubject(key, event.Type), event, 0)
-	scoped, _ := historyAdmissionNotification(t, o.stream, dispatchSubject(project+"."+key, event.Type), event, 0)
-	dispatchHandled(t, o.js, project, max(unscoped, scoped))
+	sequence, _ := historyAdmissionNotification(t, o.stream, dispatchSubject(project+"."+key, event.Type), event, 0)
+	dispatchHandled(t, o.js, project, sequence)
+	return sequence
 }
 
 func (o historyReadmissionObserver) statusFrom(key string, event scratchEvent, open bool) {

@@ -63,17 +63,19 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 		name                                string
 		events                              []event
 		last, held, holdSeq, resumed, proof int64
+		clears                              int64
 		unattributed                        int64
 		by, cause, holder                   string
 		sourceSeq                           int64
 		hidden, explicit, unowned           bool
 		bound                               bool
+		resumeInView                        bool
 		tree                                string
 		close, todo                         int64
 	}{
 		{name: "no stop", events: []event{personTodo}},
 		{name: "standing stop", events: []event{stop}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
-		{name: "person resumes a root", events: []event{stop, personTodo}, last: 1, resumed: 2, by: issue, sourceSeq: 1, cause: "backlog"},
+		{name: "person resumes a root", events: []event{stop, personTodo}, last: 1, resumed: 2, clears: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "controller Todo leaves a root stopped", events: []event{stop, controllerTodo}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "the daemon's Todo leaves a reference without clearing the root's hold", events: []event{stop, daemonTodo}, last: 1, held: 1, holdSeq: 1, unattributed: 2, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "the daemon's Todo of a plain-linked issue leaves the ancestor hold", events: []event{ancestor, linkedDaemonTodo},
@@ -84,36 +86,36 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 			events: []event{stop, daemonTodo, move(session, "", "in_progress", ""), controllerTodo},
 			last:   1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "later stop discards the unattributed Todo", events: []event{stop, daemonTodo, stop}, last: 3, held: 1, holdSeq: 3, by: issue, sourceSeq: 3, cause: "backlog"},
-		{name: "person's Todo clears the unattributed Todo and the hold", events: []event{stop, daemonTodo, personTodo}, last: 1, resumed: 3, by: issue, sourceSeq: 1, cause: "backlog"},
+		{name: "person's Todo clears the unattributed Todo and the hold", events: []event{stop, daemonTodo, personTodo}, last: 1, resumed: 3, clears: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "another session's Todo leaves no reference", events: []event{stop, move(session, "", "todo", "")}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
-		{name: "controller resumes a child", events: []event{ancestor, childTodo}, tree: parent, bound: true, last: 1, resumed: 2, by: parent, sourceSeq: 14, cause: "backlog"},
+		{name: "controller resumes a child", events: []event{ancestor, childTodo}, tree: parent, bound: true, last: 1, resumed: 2, clears: 1, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "controller cannot resume a root with a same-project parent", events: []event{stop, childTodo}, tree: issue,
 			last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "controller cannot resume a root with a foreign-project parent", events: []event{stop, foreignTodo}, tree: issue,
 			last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "person hold survives a later parent stop", events: []event{stop, ancestor}, last: 2, held: 1, holdSeq: 2, holder: person.ID, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "person hold survives a later session stop", events: []event{stop, sessionStop}, last: 2, held: 1, holdSeq: 2, holder: person.ID, by: issue, sourceSeq: 2, cause: "backlog"},
-		{name: "person resumes beneath hidden parent", events: []event{ancestor, personTodo}, last: 1, resumed: 2, cause: "backlog", hidden: true},
+		{name: "person resumes beneath hidden parent", events: []event{ancestor, personTodo}, last: 1, resumed: 2, clears: 1, cause: "backlog", hidden: true},
 		{name: "label added leaves its removal standing", events: []event{remove, add}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "label_removed"},
-		{name: "person Todo after relabel", events: []event{remove, add, personTodo}, last: 1, resumed: 3, by: issue, sourceSeq: 1, cause: "label_removed"},
+		{name: "person Todo after relabel", events: []event{remove, add, personTodo}, last: 1, resumed: 3, clears: 1, by: issue, sourceSeq: 1, cause: "label_removed"},
 		{name: "an unlabelled Backlog and Todo leave the original label stop standing",
 			events: []event{remove, unlabelledBacklog, unlabelledTodo, add},
 			last:   1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "label_removed"},
 		{name: "a fresh stamped Todo clears the original stop after relabel",
 			events: []event{remove, unlabelledBacklog, unlabelledTodo, add, stamp(person, 1, false)},
-			last:   1, resumed: 5, proof: 1, by: issue, sourceSeq: 1, cause: "label_removed"},
+			last:   1, resumed: 5, proof: 1, clears: 1, by: issue, sourceSeq: 1, cause: "label_removed"},
 		{name: "a fresh stamped Todo clears the Backlog stop that restores the label",
 			events: []event{removeAtTodo, relabelAtBacklog, controllerTodo, stamp(person, 2, false)},
-			last:   2, resumed: 4, proof: 2, by: issue, sourceSeq: 2, cause: "backlog"},
-		{name: "two stops with a Todo between them", events: []event{stop, personTodo, stop}, last: 3, held: 3, holdSeq: 3, resumed: 2, by: issue, sourceSeq: 3, cause: "backlog"},
+			last:   2, resumed: 4, proof: 2, clears: 2, resumeInView: true, by: issue, sourceSeq: 2, cause: "backlog"},
+		{name: "two stops with a Todo between them", events: []event{stop, personTodo, stop}, last: 3, held: 3, holdSeq: 3, resumed: 2, clears: 1, by: issue, sourceSeq: 3, cause: "backlog"},
 		{name: "same-status Todo without stamp", events: []event{stop, controllerTodo, {"issue.updated", person, map[string]any{"status": "todo"}}}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
-		{name: "person stamp for standing stop", events: []event{stop, controllerTodo, stamp(person, 1, false)}, last: 1, resumed: 3, proof: 1, by: issue, sourceSeq: 1, cause: "backlog"},
-		{name: "person stamp for older stop", events: []event{stop, personTodo, stop, controllerTodo, stamp(person, 1, false)}, last: 3, held: 3, holdSeq: 3, resumed: 2, by: issue, sourceSeq: 3, cause: "backlog"},
+		{name: "person stamp for standing stop", events: []event{stop, controllerTodo, stamp(person, 1, false)}, last: 1, resumed: 3, proof: 1, clears: 1, by: issue, sourceSeq: 1, cause: "backlog"},
+		{name: "person stamp for older stop", events: []event{stop, personTodo, stop, controllerTodo, stamp(person, 1, false)}, last: 3, held: 3, holdSeq: 3, resumed: 2, clears: 1, by: issue, sourceSeq: 3, cause: "backlog"},
 		{name: "a later notice raises the stamp requirement", events: []event{stop, ancestor, stamp(person, 1, false)}, last: 2, held: 1, holdSeq: 2, holder: person.ID, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "stamp and label removal", events: []event{stop, controllerTodo, stamp(person, 1, true)}, last: 3, held: 1, holdSeq: 3, holder: person.ID, by: issue, sourceSeq: 3, cause: "label_removed"},
 		{name: "session stamp", events: []event{stop, controllerTodo, stamp(session, 1, false)}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "cancelled close", events: []event{cancel}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "cancelled"},
-		{name: "ancestor stop after a Todo", events: []event{stop, personTodo, ancestor}, last: 3, held: 3, holdSeq: 3, resumed: 2, by: parent, sourceSeq: 14, cause: "backlog"},
+		{name: "ancestor stop after a Todo", events: []event{stop, personTodo, ancestor}, last: 3, held: 3, holdSeq: 3, resumed: 2, clears: 1, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "person takes over a session's hold", events: []event{sessionStop, remove, ancestor}, last: 3, held: 2, holdSeq: 3, holder: person.ID, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "ancestor ends the session's ability to resume", events: []event{sessionStop, ancestor, sessionStop, sessionTodo}, bound: true, last: 3, held: 1, holdSeq: 3, by: issue, sourceSeq: 3, unowned: true, cause: "backlog"},
 		{name: "managing parent parks a child without a hold", events: []event{managerPark}, bound: true, last: 1, by: issue, sourceSeq: 1, cause: "backlog"},
@@ -166,9 +168,17 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 				}
 			}
 			if got.HoldSeq != tc.holdSeq || got.Last != nil && (got.Last.By != tc.by || got.Last.BySeq != tc.sourceSeq || got.Last.Cause != tc.cause) ||
-				got.Resumed != nil && (got.Resumed.StopProof != tc.proof || got.Resumed.ClearsSeq != 1) ||
+				got.Resumed != nil && (got.Resumed.StopProof != tc.proof || got.Resumed.ClearsSeq != tc.clears) ||
 				tc.hidden && (got.Last.Actor.ID != "" || got.Resumed.Actor.ID != person.ID || got.Resumed.By != "") {
 				t.Fatalf("last = %+v, holding sequence = %d, resumed = %+v", got.Last, got.HoldSeq, got.Resumed)
+			}
+			if tc.resumeInView {
+				var resumes bool
+				err := tx.QueryRow(ctx, `select not stops_work from workflow_task_issue_lifecycle
+					where issue_key = $1 and id = $2`, issue, ids[tc.resumed]).Scan(&resumes)
+				if err != nil || !resumes {
+					t.Fatalf("the launch view must also resume on event %d: resumes=%t, %v", ids[tc.resumed], resumes, err)
+				}
 			}
 			if got.Resumed != nil && tc.events[tc.resumed-1].payload["labels"] != nil && !got.Resumed.Labeled {
 				t.Fatalf("the resumed issue lost its Legion label: %+v", got.Resumed)

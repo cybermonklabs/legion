@@ -122,19 +122,17 @@ func testAPersonsTodoResumesTheRootAfterASessionsTodo(t *testing.T, combinedWrit
 			todo.factID(), move, fact, err)
 	}
 	requireLifecycle(todo.Seq, false)
-	observer.handled(root.Key, todo)
+	original := observer.handled(root.Key, todo)
 	observer.firstStartOfGeneration(t, root.Key, 2)
 	testwait.Eventually(t, "the readmitted architect to start in the runtime", func() bool {
 		return len(launchesSince(r.rt, architect, previousCalls)) > 0
 	})
-	subject := dispatchSubject(root.Key, todo.Type)
-	original, _ := historyAdmissionNotification(t, observer.stream, subject, todo, 0)
 	ctx := testwait.Context(t)
 	event, err := observer.stream.GetMsg(ctx, original)
 	if err != nil {
 		t.Fatalf("read the person's original Todo for replay: %v", err)
 	}
-	ack, err := observer.js.Publish(ctx, subject, event.Data)
+	ack, err := observer.js.Publish(ctx, event.Subject, event.Data)
 	if err != nil || ack.Duplicate || ack.Sequence <= original {
 		t.Fatalf("replay must deliver a fresh envelope for the same person event: %+v (%v)", ack, err)
 	}
