@@ -1,6 +1,7 @@
 package beside
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -54,10 +55,19 @@ func TestAResumedAgentDoesNotTakeItsRoleBackFromAnotherHolder(t *testing.T) {
 		}
 	}
 	p.send(t, 1)
-	testwait.Eventually(t, "the agent's next turn to tell it that session-other holds its role", func() bool {
-		saved, waiting := p.texts()
-		return slices.ContainsFunc(append(saved, waiting...), func(text string) bool { return strings.Contains(text, want) })
-	})
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		p.mu.Lock()
+		turn, taken, texts := p.turn, append(slices.Clone(p.conversation), p.waiting...), maps.Clone(p.hub.texts)
+		p.mu.Unlock()
+		// The news has no sender's header, so it is read whole, as the other tests of role news read it.
+		if slices.ContainsFunc(taken, func(id string) bool { return strings.Contains(texts[id], want) }) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a minute after a message came the agent's turn %q has not told it that session-other holds %s: the turn took %q, and the program sent %q",
+				turn, legionsRole, taken, texts)
+		}
+	}
 	p.passes(t)
 	require.Equal(t, "session-other", p.holder(t, legionsRole).Holder, "the other session's claim was taken over")
 	require.Empty(t, p.described(t).Role)
