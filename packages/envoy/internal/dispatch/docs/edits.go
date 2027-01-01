@@ -851,7 +851,7 @@ func (g *guardCoverage) collect(current *batchTree, op model.EditOp) error {
 	return nil
 }
 
-func (g *guardCoverage) unguarded(start *batchTree, before string) ([]model.EditBlockPrecondition, error) {
+func (g *guardCoverage) unguarded(start *batchTree) ([]model.EditBlockPrecondition, error) {
 	if g == nil {
 		return nil, nil
 	}
@@ -865,16 +865,12 @@ func (g *guardCoverage) unguarded(start *batchTree, before string) ([]model.Edit
 	if len(unremoved) == 0 && len(unrewritten) == 0 {
 		return nil, nil
 	}
-	valid, err := start.validated("EncodeTokenJSON")
+	tokens, err := start.tokensAsRead()
 	if err != nil {
 		return nil, err
 	}
-	tokens := documentTokens(valid)
-	if tokens.blocksErr != nil {
-		return nil, tokens.blocksErr
-	}
 	if refused := readBlockTokens(unremoved, tokens.blocks); len(refused) > 0 {
-		return nil, &ErrPreconditionFailed{CurrentDocument: before, Mismatches: []model.EditPreconditionMismatch{}, Unguarded: refused}
+		return nil, &ErrPreconditionFailed{CurrentDocument: tokens.document, Mismatches: []model.EditPreconditionMismatch{}, Unguarded: refused}
 	}
 	return readBlockTokens(unrewritten, tokens.blocks), nil
 }
@@ -887,7 +883,7 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 	if _, err := runBatch(tree, ops, coverage.collect, before, nil, working); err != nil {
 		return nil, err
 	}
-	return coverage.unguarded(tree, before)
+	return coverage.unguarded(tree)
 }
 
 func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, checkTables operationValidator, before string, working stillWorking) (editBatch, []model.EditBlockPrecondition, error) {
@@ -904,7 +900,7 @@ func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.
 	if err != nil {
 		return editBatch{}, nil, err
 	}
-	unguarded, err := coverage.unguarded(start, before)
+	unguarded, err := coverage.unguarded(start)
 	return batch, unguarded, err
 }
 
@@ -1595,6 +1591,7 @@ type batchTree struct {
 	footnotes        []string
 	deferredReadBack string
 	wrote            map[string]struct{}
+	asRead           *pmdoc.Node
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -1704,6 +1701,19 @@ func (t *batchTree) validated(operation string) (pmdoc.ValidDocument, error) {
 		t.valid, t.err = t.prior.Edited(t.node, operation)
 	}
 	return t.valid, t.err
+}
+
+func (t *batchTree) tokensAsRead() (treeTokens, error) {
+	if t.asRead != nil {
+		document, blocks, err := encodedTokens(t.asRead)
+		return treeTokens{document: document, blocks: blocks}, err
+	}
+	valid, err := t.validated("EncodeTokenJSON")
+	if err != nil {
+		return treeTokens{}, err
+	}
+	tokens := documentTokens(valid)
+	return tokens, tokens.blocksErr
 }
 
 func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
