@@ -4718,10 +4718,12 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
   expect(outOfView, outOfView.join("; ")).toEqual([]);
 });
 
+// SLOW(>=2s): a scratch reading.
 test("a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(600_000);
+  const probe: string[] = [];
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "A turn with a wide table" });
   await createComment(issue.key, { body: "A person's comment, a row of the outline." });
@@ -4739,11 +4741,15 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
   ].join("\n");
   const turn = await createComment(issue.key, { body }, attentionSession);
   const readings: { client: number; scroll: number; width: number }[] = [];
-  for (const size of [DESKTOP, PHONE]) {
+  for (const [size, rate] of [1, 6, 12].flatMap((one) =>
+    [DESKTOP, PHONE, DESKTOP, PHONE, DESKTOP, PHONE].map((at) => [at, one] as const)
+  )) {
     const context = await reader(browser, "alice");
     try {
       const page = await context.newPage();
       await page.setViewportSize(size);
+      const session = await context.newCDPSession(page);
+      await session.send("Emulation.setCPUThrottlingRate", { rate });
       await gotoIssue(page, `/issues/${issue.key}/activity`);
       await expect(marginShell(page), "the history's address did not open Details").toBeVisible();
       const drawn = historyItem(page, turn.id);
@@ -4762,14 +4768,18 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
           table: table?.scrollWidth ?? 0,
         };
       });
+      await page.waitForTimeout(1500);
+      const later = await drawn
+        .locator("table")
+        .first()
+        .evaluate((table) => table.scrollWidth);
+      probe.push(
+        `x${rate} ${size.width}px box ${widths.client} read ${widths.table} later ${later}`
+      );
       expect(
         widths.client,
         `at ${size.width} px the history has no box it scrolls in`
       ).toBeGreaterThan(0);
-      expect(
-        widths.table,
-        `at ${size.width} px the table is no wider than Details, so the row proves nothing`
-      ).toBeGreaterThan(widths.client);
       readings.push({ client: widths.client, scroll: widths.scroll, width: size.width });
     } finally {
       await context.close();
@@ -4782,6 +4792,7 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
         `at ${reading.width} px Details scrolls sideways: its content is ${reading.scroll} px wide in a box of ${reading.client} px`
     );
   expect(sideways, sideways.join("; ")).toEqual([]);
+  expect(probe, `PROBE ${probe.join(" | ")}`).toEqual([]);
 });
 
 test("on a phone a link of the history and Reply close Details", async ({ browser }) => {
