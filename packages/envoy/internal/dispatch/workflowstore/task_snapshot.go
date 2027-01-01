@@ -76,6 +76,7 @@ type taskCheckState struct {
 	pullChecks         *PublishedPullChecks
 	scopePending       bool
 	scopeStampMismatch bool
+	basisOwed          bool
 }
 
 // PublishedPullChecks records which published states belong to each pull.
@@ -1126,6 +1127,7 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		select s.repo, s.head_sha, coalesce(v.serial, 0), s.pull_requests, s.pull_checks, s.event_seq, coalesce(s.check_artifact_id::text, ''),
 		       exists (select from check_state_pull_scope_owed o where o.issue_key = s.issue_key),
 		       coalesce(s.verification_serial <= v.verification_serial and v.basis_owed is null and v.parent_verification_owed is null, false),
+		       v.basis_owed is not null or v.parent_verification_owed is not null,
 		       ids.id, coalesce(c.state, 'unknown'), coalesce(c.reason, ''), coalesce(c.ci_case, ''), coalesce(c.event_seq, 0),
 		       c.ci_result_id, c.ci_log_url, c.ci_job_name
 		from check_state_sets s left join check_state_serials v using (issue_key)
@@ -1134,14 +1136,14 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		where s.issue_key = $1 order by s.repo, s.head_sha, ids.id`, func(row pgx.Rows) error {
 		var repo, head, artifact string
 		var serial int64
-		var current, scopePending bool
+		var current, scopePending, basisOwed bool
 		var pullRequests []int
 		var scope *PublishedPullChecks
 		var scopeSeq int64
 		var id *string
 		var check TaskCheck
 		var ci taskCIObservation
-		if err := row.Scan(&repo, &head, &serial, &pullRequests, &scope, &scopeSeq, &artifact, &scopePending, &current, &id, &check.State, &check.Reason,
+		if err := row.Scan(&repo, &head, &serial, &pullRequests, &scope, &scopeSeq, &artifact, &scopePending, &current, &basisOwed, &id, &check.State, &check.Reason,
 			&check.CI, &check.Cursor, &ci.resultID, &ci.logURL, &ci.jobName); err != nil {
 			return err
 		}
@@ -1152,7 +1154,7 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 				w.checkState = make(map[taskCheckHead]taskCheckState)
 			}
 			w.checkState[taskCheckHead{repo, head}] = taskCheckState{pullRequests: pullRequests, checkArtifact: artifact, pullChecks: scope,
-				scopePending: scopePending, scopeStampMismatch: scope != nil && (scopeSeq == 0 || scope.EventSeq != scopeSeq)}
+				scopePending: scopePending, basisOwed: basisOwed, scopeStampMismatch: scope != nil && (scopeSeq == 0 || scope.EventSeq != scopeSeq)}
 		}
 		if id != nil {
 			check.ID = *id

@@ -336,6 +336,22 @@ func TestThePassOfAProtectedDeliveryOutlivesAStoppedSettle(t *testing.T) {
 		stands bool
 	}{
 		{"nothing changes before the merge", func(*testing.T, *taskPartsRig) {}, true},
+		{"another head changes before the merge", func(t *testing.T, rig *taskPartsRig) {
+			rig.results(t, partsLastHead, "pass", 1, 5)
+			rig.settle(t, nil)
+		}, true},
+		{"a check that passes is added, and another head changes", func(t *testing.T, rig *taskPartsRig) {
+			rig.upload(t, partsChecks+1)
+			rig.results(t, apitest.TaskWorkflowHead, "pass", partsChecks+1, partsChecks+1)
+			rig.settle(t, nil)
+			rig.results(t, partsLastHead, "pass", 1, 5)
+			rig.settle(t, nil)
+		}, true},
+		{"the pull scope changes, and the settle stops before the tested head", func(t *testing.T, rig *taskPartsRig) {
+			rig.changeScope(t)
+			rig.passAt(t, partsFirstHead, apitest.TaskWorkflowHead)
+			rig.stopAfter(t, 1)
+		}, true},
 		{"its own head fails before the merge", func(t *testing.T, rig *taskPartsRig) {
 			rig.results(t, apitest.TaskWorkflowHead, "fail", 1, partsChecks)
 			rig.settle(t, nil)
