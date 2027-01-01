@@ -385,7 +385,6 @@ func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[stri
 
 var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/artifacts/{id}/changes":                         {"from": "source version", "to": "destination version"},
-	"/api/v1/search-records":                                 {"from": "window start", "to": "window end", "real_callers": "caller form"},
 	"/api/v1/delivery/measures":                              {"from": "window start", "to": "window end"},
 	"/api/v1/delivery/timeline":                              {"from": "window start", "to": "window end"},
 	"/api/v1/delivery/pipeline":                              {"at": "window end"},

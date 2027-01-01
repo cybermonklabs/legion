@@ -30,7 +30,7 @@ func init() {
 		"/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets",
-		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue",
+		"/repositories/{owner}/{repo}/snippet", "/settings/delivery", "/settings/new-issue",
 	} {
 		copyRead(path, path, "")
 	}
@@ -70,7 +70,6 @@ func init() {
 	copyRead("/messages/{id}/corrections", "/messages/{id}/history", "/messages/$correctedMessage/corrections")
 	copyRead("/nodes", "/people/{login}/nodes", "/nodes?person=$person")
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
-	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
 	copyRead("/issues/{key}/reference-summary", "/issues/{key}/references", "/issues/$issue/reference-summary")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
@@ -131,6 +130,14 @@ func init() {
 	read("/users", "/users", `\bselect\s+email,\s*name\s+from\s+people\s+order\s+by\s+email\b`)
 	read("/projects/{key}/legion/observations", "/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		`\bfrom\s+legion_observations\s+where\s+project\b`)
+	read("/search-records", "/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z", `\bfrom\s+search_records\s+r\s+where\b`)
+	read("/search-coverage", "/search-coverage", `\bwith\s+deltas\s+as\b`)
+	coverage := ReadRowDrives["GET /api/v2/search-coverage"]
+	coverage.Volatile = []apitest.VolatileMember{
+		{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
+		{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},
+	}
+	ReadRowDrives["GET /api/v2/search-coverage"] = coverage
 	read("/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/projects/{key}/near-copy-checks", "/projects/$project/near-copy-checks", `\bfrom\s+near_copy_checks\b`)

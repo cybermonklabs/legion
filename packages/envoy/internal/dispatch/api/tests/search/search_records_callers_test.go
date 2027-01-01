@@ -119,7 +119,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 		if realCallers {
 			query.Set("real_callers", "true")
 		}
-		answer := readSearchRecords(t, handler, "/api/v1/search-records?"+query.Encode(), "bob")
+		answer := readSearchRecords(t, handler, "/api/v2/search-records?"+query.Encode(), "bob")
 		items := map[string]searchRecordAnswer{}
 		for _, item := range answer.Items {
 			items[item.ID] = item

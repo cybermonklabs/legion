@@ -210,13 +210,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Volatile: []apitest.VolatileMember{{Path: "took_ms", Reason: apitest.SearchTook}, {Path: "search_id", Reason: apitest.SearchRecorded}}},
 	"GET /api/v1/search/results": {Target: "/api/v1/search/results?q=drive", Statement: searchEngineReadingStatement,
 		Volatile: []apitest.VolatileMember{{Path: "took_ms", Reason: apitest.SearchTook}, {Path: "search_id", Reason: apitest.SearchRecorded}}},
-	"GET /api/v1/search-records": {Target: "/api/v1/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
-		Statement: apitest.StatementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
-	"GET /api/v1/search/coverage": {Target: "/api/v1/search/coverage", Statement: apitest.StatementOf(`\bwith\s+deltas\s+as\b`),
-		Volatile: []apitest.VolatileMember{
-			{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
-			{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},
-		}},
 	"GET /api/v1/related-checks":               {Target: "/api/v1/related-checks", Statement: apitest.StatementOf(`\bfrom\s+related_checks\b`)},
 	"GET /api/v1/going/capability":             {Target: "/api/v1/going/capability", FromMemory: "it answers whether the deployment configured a model"},
 	"GET /api/v1/agents":                       {Target: "/api/v1/agents", Statement: apitest.StatementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},

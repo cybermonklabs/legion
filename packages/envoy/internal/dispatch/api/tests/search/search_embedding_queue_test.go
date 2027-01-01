@@ -292,20 +292,19 @@ func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	})
 	for _, embedder := range []embed.Embedder{embed.NewDev(), nil} {
 		api, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: db, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-		for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-			response := apitest.DispatchRequest(t, api, http.MethodGet, path, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
-			}
-			counts := apitest.DecodeBody[searchmodel.SearchCoverage](t, response).Kinds.DocumentBlock
-			var age int64
-			if err := db.Pool.QueryRow(ctx, `select floor(extract(epoch from now() - $1::timestamptz))::bigint`, written).Scan(&age); err != nil {
-				t.Fatal(err)
-			}
-			if counts.Items != 1 || counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 ||
-				counts.OldestLackingSeconds == nil || *counts.OldestLackingSeconds < age-1 || *counts.OldestLackingSeconds > age {
-				t.Fatalf("%s answered %+v, want one window lacking since %v (age %d s)", path, counts, written, age)
-			}
+		const path = "/api/v2/search-coverage"
+		response := apitest.DispatchRequest(t, api, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
+		}
+		counts := apitest.DecodeBody[searchmodel.SearchCoverage](t, response).Kinds.DocumentBlock
+		var age int64
+		if err := db.Pool.QueryRow(ctx, `select floor(extract(epoch from now() - $1::timestamptz))::bigint`, written).Scan(&age); err != nil {
+			t.Fatal(err)
+		}
+		if counts.Items != 1 || counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 ||
+			counts.OldestLackingSeconds == nil || *counts.OldestLackingSeconds < age-1 || *counts.OldestLackingSeconds > age {
+			t.Fatalf("%s answered %+v, want one window lacking since %v (age %d s)", path, counts, written, age)
 		}
 	}
 }

@@ -83,12 +83,10 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 						where source = any($1) and source = 'window' and kind = 'document_block'`, upkeep.OwnSources); got != want {
 						t.Fatalf("before the worker ran the marks counted %d windows; want %d", got, want)
 					}
-					for _, path := range coveragePaths {
-						var report model.SearchCoverage
-						must(t, json.Unmarshal(f.request(t, http.MethodGet, path, nil, http.StatusOK), &report))
-						if n := report.Kinds.DocumentBlock.Items; n != int64(want) {
-							t.Errorf("%s counted %d windows before the worker ran; want %d", path, n, want)
-						}
+					var report model.SearchCoverage
+					must(t, json.Unmarshal(f.request(t, http.MethodGet, coveragePath, nil, http.StatusOK), &report))
+					if n := report.Kinds.DocumentBlock.Items; n != int64(want) {
+						t.Errorf("%s counted %d windows before the worker ran; want %d", coveragePath, n, want)
 					}
 					drain(t, w, f)
 					if got := number(t, f, `select coalesce(sum(items), 0)::bigint from search_upkeep_counts where kind = 'document_block'`); got != want {
