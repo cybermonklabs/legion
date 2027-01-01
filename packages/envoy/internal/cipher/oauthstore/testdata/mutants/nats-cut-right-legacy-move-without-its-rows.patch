@@ -5,9 +5,9 @@
 # must fail: TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName
 --- a/packages/envoy/internal/cipher/oauthstore/session_bindings.go
 +++ b/packages/envoy/internal/cipher/oauthstore/session_bindings.go
-@@ -297,9 +297,7 @@
+@@ -322,9 +322,7 @@
  		refresh as materialized (select signature from oauth_refresh_tokens
- 			where active and ` + movedTokenWhere + ` order by signature for no key update),
+ 			where active and ` + legacyHolderTokenWhere + ` order by signature for no key update),
  		ended_refresh as (update oauth_refresh_tokens t set active = false from refresh where t.signature = refresh.signature)
 -	insert into ended_rights (kind, record, cause)
 -		select 'token', request_id, 'session_moved' from (select request_id from ended_access union select request_id from ended_narrowed) ended

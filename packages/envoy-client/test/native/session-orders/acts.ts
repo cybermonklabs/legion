@@ -16,6 +16,7 @@ import { sendCall } from "./world-wire";
 export function carriesOut(world: World, act: SessionAct): (() => SessionEvent) | undefined {
   switch (act.kind) {
     case "call":
+      if (act.request.verb === "read") throw new Error("no order brings a CI event");
       if (openCalls(world.state).has(act.call)) sendCall(world, act.call, act.request);
       return undefined;
     case "give": {
@@ -59,7 +60,7 @@ export function carriesOut(world: World, act: SessionAct): (() => SessionEvent) 
   }
 }
 
-const reachesOf = (state: Session): number => status(state).reads.reach ?? 0;
+const reachesOf = (state: Session): number => status(state).reads["reach"] ?? 0;
 
 /** @internal The library counts why each read goes. One that names no number goes for the connection, for a copy that was dropped or for
  * a mailbox that is in doubt, and never for a higher number. */
