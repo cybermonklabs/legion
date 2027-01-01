@@ -19,6 +19,7 @@ go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" \
   --ref-prefix "$STAGING_REF_PREFIX" --since "$window_start" --until "$window_end"
 go run ./cmd/merge-bot-check build-shadow --repo OWNER/REPO --group "$group_commit" --planted "$planted_commit" \
+  --group-staging "$group_staging" --planted-staging "$planted_staging" \
   --train-run "$train_part_1" --train-run "$train_part_2" --objects "$OBJECTS" --query-dir queries \
   --cluster "$CLUSTER" --project "$PROJECT" --namespace "$NAMESPACE" --principal "$PRINCIPAL"
 ```

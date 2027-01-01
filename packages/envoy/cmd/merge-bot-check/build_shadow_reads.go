@@ -52,7 +52,8 @@ func (c *apiClient) shadowStagings(ctx context.Context, r *buildShadowRecord) []
 		}
 	}
 	for _, s := range listed {
-		if s.SHA == r.Group || s.SHA == r.Planted {
+		// A staging named by its id is kept wherever it is, so that the check can tell its commit.
+		if s.SHA == r.Group || s.SHA == r.Planted || s.ID != "" && (s.ID == r.GroupStaging || s.ID == r.PlantedStaging) {
 			s.MainRuns = nil
 			r.Stagings = append(r.Stagings, s)
 		}

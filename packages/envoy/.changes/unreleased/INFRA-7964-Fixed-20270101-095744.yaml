@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `merge-bot-check build-shadow` reads a part the bot gave no target (an empty share in its part.json, exit 4 and a bep.json of 0 bytes) as a part that tested nothing, so a second run with fewer tests than native parts can pass; `build-run` reads it the same way. It fails a planted staging of fewer than two pull requests. `--group-staging` and `--planted-staging` take the Dispatch journal id of each staging, since one commit can have more than one staging: the check takes that staging, fails when it is at another commit, leaves out the target reports of another staging at the same commit, and a record holds both ids, so a replay that names other ids is UNKNOWN.
+time: 2027-01-01T09:57:44Z
+custom:
+  Issue: INFRA-7964

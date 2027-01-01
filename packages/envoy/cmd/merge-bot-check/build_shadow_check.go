@@ -24,32 +24,52 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 		out.unread("the record names no repository, two staging commits or a time of the read")
 		return out
 	}
+	for _, id := range []struct{ key, value string }{{"group_staging", r.GroupStaging}, {"planted_staging", r.PlantedStaging}} {
+		if id.value != "" && !stagingID(id.value) {
+			out.unread("the record's %s %q is no journal id of a staging", id.key, id.value)
+			return out
+		}
+	}
+	if r.GroupStaging != "" && r.GroupStaging == r.PlantedStaging {
+		out.unread("the record names staging %s for both --group-staging and --planted-staging", r.GroupStaging)
+		return out
+	}
 	if r.Stagings == nil {
 		out.unread("the record holds no read of the bot's stagings")
 		return out
 	}
 	daysUnread := checkShadowDays(&out, r)
-	for _, c := range []struct{ flag, commit string }{{"--group", r.Group}, {"--planted", r.Planted}} {
-		at := r.stagingsAt(c.commit)
+	selections := r.selections()
+	for _, sel := range selections {
+		at := r.candidates(sel)
 		switch {
+		case len(at) == 1 && at[0].SHA == sel.commit:
 		case len(at) == 1:
+			out.fail("staging %s (%s) is at commit %s, not at the %s commit %s", at[0].ID, sel.idFlag, at[0].SHA, sel.flag, sel.commit)
+		case len(at) > 1 && sel.id != "":
+			out.unread("the record holds staging %s (%s) %d times", sel.id, sel.idFlag, len(at))
 		case len(at) > 1:
 			ids := make([]string, len(at))
 			for i, s := range at {
 				ids[i] = s.ID
 			}
 			slices.Sort(ids)
-			out.unread("Dispatch lists %d stagings at the %s commit %s (%s), not one", len(at), c.flag, c.commit, strings.Join(ids, ", "))
+			out.unread("Dispatch lists %d stagings at the %s commit %s (%s), not one; %s names one", len(at), sel.flag, sel.commit, strings.Join(ids, ", "), sel.idFlag)
 		case !daysUnread:
 			from, through := "", ""
 			if n := len(r.StagingDays); n > 0 {
 				from, through = r.StagingDays[n-1], r.StagingDays[0]
 			}
-			out.unread("Dispatch lists no staging at the %s commit %s on any day from %s through %s", c.flag, c.commit, from, through)
+			if sel.id != "" {
+				out.unread("Dispatch lists no staging %s (%s) on any day from %s through %s", sel.id, sel.idFlag, from, through)
+			} else {
+				out.unread("Dispatch lists no staging at the %s commit %s on any day from %s through %s", sel.flag, sel.commit, from, through)
+			}
 		}
 	}
 	judged := r.judgedStagings()
-	groupJudged, plantedJudged := len(r.stagingsAt(r.Group)) == 1, len(r.stagingsAt(r.Planted)) == 1
+	_, groupJudged := r.selected(selections[0])
+	_, plantedJudged := r.selected(selections[1])
 	journalRead := r.Journal != nil
 	if !journalRead {
 		out.unread("the bot's merge journal was not read")
@@ -431,7 +451,16 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 		sub.unread("Dispatch's target reports at %s were not read: %s", s.SHA, g.BatchesError)
 		return
 	}
-	batches := slices.DeleteFunc(slices.Clone(g.Batches), func(b targetReportBatch) bool { return b.Run != run && strings.HasPrefix(b.Run, s.ID+"/") })
+	// The reports of the staging's other runs, and of another staging Dispatch lists at the same
+	// commit, are not this run's: one commit can have more than one staging.
+	stagings := map[string]bool{s.ID: true}
+	for _, other := range r.stagingsAt(s.SHA) {
+		stagings[other.ID] = true
+	}
+	batches := slices.DeleteFunc(slices.Clone(g.Batches), func(b targetReportBatch) bool {
+		staging, _, found := strings.Cut(b.Run, "/")
+		return b.Run != run && found && stagings[staging]
+	})
 	checkTargetBatches(&sub, run, &s.buildStaging, tests, g.Evidence.Parts, batches)
 	checkReportsHaveResults(&sub, run, tests, batches)
 }

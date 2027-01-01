@@ -46,6 +46,7 @@ type options struct {
 	recordIssue, recordArtifact                                          string
 	queryDir                                                             string
 	shadowGroup, shadowPlanted, shadowIssue                              string
+	shadowGroupStaging, shadowPlantedStaging                             string
 	trainRuns                                                            []string
 	live                                                                 bool
 	command                                                              commandRunner
