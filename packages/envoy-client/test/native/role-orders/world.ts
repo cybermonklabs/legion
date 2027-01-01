@@ -623,7 +623,7 @@ export class OrderWorld {
         isHeldOpen: false,
         wasGranted: false,
         goesOn: false,
-        mayGoOnce: false,
+        isByForce: false,
         isForced: false,
         mustLook: false,
         claims: 0,
