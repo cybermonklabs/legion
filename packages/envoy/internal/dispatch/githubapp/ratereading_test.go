@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type rateGitHub struct {
@@ -312,7 +313,7 @@ func TestSharedTransportStopsCanceledPermitBeforeAttempt(t *testing.T) {
 			attempts := 0
 			client, err := NewRepositoryReader("https://fixture.invalid", func(context.Context, string, string) (string, int64, time.Time, error) {
 				return "fixture-token", 7, time.Now().Add(time.Hour), nil
-			}, WithHTTPClient(&http.Client{Transport: restTransport(func(request *http.Request) (*http.Response, error) {
+			}, WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				attempts++
 				if request.Method != method || request.URL.Path != path {
 					t.Errorf("request %s %s, want %s %s", request.Method, request.URL.Path, method, path)
