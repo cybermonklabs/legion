@@ -2603,6 +2603,7 @@ test("Details closed after a write removed the parent link while the palette was
       const parentTitle = (await getIssue(seeded.parentKey)).title;
       const parent = issueHeader(page).getByRole("link", {
         exact: true,
+        includeHidden: true,
         name: `${seeded.parentKey} ${parentTitle}`,
       });
       await parent.focus();
