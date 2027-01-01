@@ -5,14 +5,14 @@ import { ANSWER_NOT_STORED_ROW_BUDGET_MS, storesWhatWaited } from "./answer-not-
 import { createStackHarness, LEGION_TEST_OMP, running, stackEnabled } from "./stack-harness";
 
 const harness = createStackHarness("answer-not-stored-omp");
-describe.skipIf(!stackEnabled)("an answer the older build did not store, on a local stack", () => {
+describe.skipIf(!stackEnabled)("an answer Dispatch did not store at once, on a local stack", () => {
   const { row } = harness;
 
   beforeAll(() => harness.start());
   afterAll(() => harness.stop(), 5_000);
 
   row(
-    "c-answer-not-stored: Oh My Pi keeps its answers to a btw and to a typed command while release 1 is away, and its plugin stores each once when release 1 serves again; an answer refused for good is told once, and the notice's command stores it",
+    "c-answer-not-stored: Oh My Pi keeps its answers to a btw and to a typed command while Dispatch is away or has no route for them, and its plugin stores each once when the route serves; an answer refused for good is told once, and the notice's command stores it",
     () =>
       storesWhatWaited(harness, "N1", "/model standin/standin-model", async (stack, cleanup) => {
         const session = await startOmpSession(

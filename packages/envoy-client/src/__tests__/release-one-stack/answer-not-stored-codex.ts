@@ -8,12 +8,12 @@ import {
 } from "./answer-not-stored";
 import { createStackHarness, LEGION_TEST_CODEX, running, stackEnabled } from "./stack-harness";
 
-const { TEST_SRCDIR, BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN: CODEX_PLUGIN } = process.env;
+const { TEST_SRCDIR, BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_CODEX_PLUGIN: CODEX_PLUGIN } = process.env;
 
 export function codexKeepsItsAnswer(post: AnsweredPost, title: string): void {
   const harness = createStackHarness(`answer-not-stored-codex-${post}`);
   describe.skipIf(!stackEnabled)(
-    "an answer the older build did not store, on a local stack",
+    "an answer Dispatch did not store at once, on a local stack",
     () => {
       const { row } = harness;
 
@@ -32,7 +32,7 @@ export function codexKeepsItsAnswer(post: AnsweredPost, title: string): void {
                 running(LEGION_TEST_CODEX, "LEGION_TEST_CODEX"),
                 path.join(
                   running(TEST_SRCDIR, "TEST_SRCDIR"),
-                  running(CODEX_PLUGIN, "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN"),
+                  running(CODEX_PLUGIN, "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_CODEX_PLUGIN"),
                   "package"
                 ),
                 "N3",
