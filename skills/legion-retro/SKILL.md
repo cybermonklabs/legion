@@ -69,8 +69,8 @@ Outside the retro, a worker can save its own work on a new recovery branch from 
 8. **Update required path lines.** Read the pull request template, contributing guide, agent guide and workflow that reads the body. If the repository requires lines based on changed paths, follow `skill://legion-retro/references/update-body.md`. Write only when the pull request's current head is the assigned `<head>`. Otherwise leave the body unchanged.
 9. **Complete the retro.** Confirm that each defect is recorded or sent, and that the comment is posted. Without a comment, say why in the summary. Follow `skill://legion-retro/references/before-you-complete.md`. Give a two-sentence `summary` for the architect, and rate how well the plan's tasks and roles fit the work:
    - `plan_rating`: 1 (the plan hindered the work) to 5 (the plan fit the work).
-   - `plan_reason`: one nonblank sentence of at most 2,000 characters. Cite the tasks or reports behind the rating.
-   If your task's text ends with “Report your result”, run its command: it has `rating` and `rating_reason`. Otherwise call `handoff_complete`, and copy a `Task report identity:` line's JSON unchanged into `task_report`.
+   - `plan_reason`: one sentence of at most 2,000 characters. Cite the tasks or reports behind the rating.
+   If your task's text ends with "Report your result", run its command: it has `rating` and `rating_reason`. Otherwise call `handoff_complete`, and copy a `Task report identity:` line's JSON unchanged into `task_report`.
    Send no `verdict`, `report` or `failed_tasks`. Omit the rating only if the tool takes neither field. Correct a refused rating.
 
 ## When the retro stops
