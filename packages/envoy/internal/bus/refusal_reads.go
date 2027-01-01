@@ -125,12 +125,38 @@ func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*na
 	})
 }
 
+// createStream sends cfg's create on r's connection, open to refusals of its subject (refusedVia). A
+// stream create is not sent twice (sendsSafelyTwice). Where a refusal of the subject left the create
+// uncertain, a probe on a connection of its own gives the grant's answer (createRefusedDefinitely), and
+// a probe that the grant refuses makes the create's refusal definite.
 func (r refusalReads) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
-	return refusalCall(r, context.Background(), func(r refusalReads) (streamCreateOutcome, error) {
-		return refusedVia(r, context.Background(), []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (streamCreateOutcome, error) {
+	subject := jsAPI("STREAM.CREATE", cfg.Name)
+	outcome, err := refusalCall(r, context.Background(), func(r refusalReads) (streamCreateOutcome, error) {
+		return refusedVia(r, context.Background(), []string{subject}, func() (streamCreateOutcome, error) {
 			return createStream(r.servedJetStream, cfg)
 		}, nil)
 	})
+	if denial := createRefusedDefinitely(context.Background(), definiteOwner(r.owner, r.conn), subject, err); denial != nil {
+		return streamCreateUnconfirmed, denial
+	}
+	return outcome, err
+}
+
+// createRefusedDefinitely is the definite refusal of subject, a stream create's subject, where err, the
+// create's outcome, is uncertain (ErrPublishUncertain). It sends a create with no body to subject as the
+// one publish of a connection of its own (definiteRequest). The server answers a create with no body
+// with a name mismatch and creates nothing, so the probe changes nothing whatever the grant. A probe the
+// grant refuses is ErrPublishDenied, and the create's refusal was its own, on the assumption that the
+// grant did not change between the two sends. It is nil where err is not uncertain, where the grant
+// takes the probe, and where the probe gives no verdict: the create's uncertain outcome then stands.
+func createRefusedDefinitely(ctx context.Context, owner *Client, subject string, err error) error {
+	if owner == nil || !errors.Is(err, ErrPublishUncertain) {
+		return nil
+	}
+	if _, probed := owner.definiteRequest(ctx, &nats.Msg{Subject: subject}, nil); errors.Is(probed, ErrPublishDenied) {
+		return probed
+	}
+	return nil
 }
 
 func (r refusalReads) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

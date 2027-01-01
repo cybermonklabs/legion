@@ -115,6 +115,10 @@ configuration reloader reloads `auth.conf`, which the apply that made it cannot 
 right after that apply can be refused for a while; a refused request changes nothing. The run
 says so once, on standard error, at the first refusal of each request, and its connection logs
 no line for each refused send.
+The run takes a refusal as its own only from a connection that carries that one request: a refused
+read is sent again on a connection of its own, and a refused create is followed there by a create
+with no body, which the hub answers with a name mismatch and which creates nothing. A refusal that
+such a connection does not confirm fails the run at once with exit 1.
 
 An interrupt or SIGTERM stops `create` where it is, its wait included: it exits 1 with
 `envoy-infra buckets create: stopped: <the signal>; it starts no create after this, but one it had
