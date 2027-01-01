@@ -95,6 +95,7 @@ function counted(state: Follows, call: ListCall): Follows {
   return {
     ...rest,
     answeredCall: state.calls,
+    changedCall: state.calls,
     trying: new Set(),
     wordsOut: countTries(state.wordsOut, call, -1),
   };
@@ -113,11 +114,11 @@ function partsOf({ changes, notices }: ListCall): readonly (readonly string[])[]
 function takeTooLarge(state: Follows, call: ListCall): Follows {
   const [word] = call.changes;
   const parts = partsOf(call);
+  const next = { ...counted(state, call), changedCall: state.changedCall };
   if (parts.length === 0 && call.notices.size > 1)
-    return { ...counted(state, call), mostNotices: Math.ceil(call.notices.size / 2) };
+    return { ...next, mostNotices: Math.ceil(call.notices.size / 2) };
   const isAlone = parts.length === 1 && call.notices.size === 0;
   if (call.whole || word === undefined || (isAlone && word.kind === "unfollow")) return state;
-  const next = counted(state, call);
   if (!isAlone) {
     const isApart = call.notices.size > 0;
     return { ...next, split: [...parts.map((ids) => ({ ids, isApart })), ...state.split] };
@@ -312,6 +313,7 @@ function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
   return {
     ...rest,
     wordsOut: new Map(),
+    askedLogs: new Set([...state.askedLogs].filter((log) => log !== log_id)),
     refusals: withoutTopics(state.refusals, list.topics),
     base,
     ...(isFirst ? { firstList: base } : firstList === undefined ? {} : { firstList }),

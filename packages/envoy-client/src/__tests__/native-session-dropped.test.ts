@@ -24,7 +24,7 @@ const btw = (seq: number) =>
     }),
   });
 
-test("NF6: a copy that was given once and is refused when it is read again holds up no later mail", () => {
+test("NF6: a copy that was given once and is refused by the host when it is read again holds up no later mail", () => {
   const rig = new Rig().start();
   rig.event({ kind: "capabilities", capabilities: ["btw"] });
   rig.answer("mail", page([btw(1)]));
@@ -32,8 +32,8 @@ test("NF6: a copy that was given once and is refused when it is read again holds
   reconnect(rig);
   rig.event({ kind: "capabilities", capabilities: [] });
   rig.answer("mail", page([btw(1), copy(2)], 2n));
-  rig.advance(5_000);
-  expect(messages(rig)).toEqual(["m1", "m2"]);
+  rig.advance(5_000).word("m1", "never");
+  expect(messages(rig)).toEqual(["m1", "m1", "m2"]);
   rig.answer("refuse", { status: "refused" });
   ack(rig);
   rig.word("m2", "handled");
@@ -158,7 +158,10 @@ test("rule 3: a copy that the host has open holds back the place, also when the 
 });
 
 test("rule 13: a refusal that ended with its mailbox holds back no place when that mailbox comes back", () => {
-  const rig = new Rig().start().answer("mail", page([btw(1)]));
+  const rig = new Rig()
+    .start()
+    .answer("mail", page([btw(1)]))
+    .word("m1", "never");
   expect(rig.calls("refuse")).toHaveLength(1);
   wayOverAnotherMailbox(rig).answer("mail", page([copy(2)], 2n));
   rig.word("m2", "handled");

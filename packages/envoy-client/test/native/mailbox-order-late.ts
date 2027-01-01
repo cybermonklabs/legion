@@ -67,6 +67,23 @@ class Waiter extends MailboxLibrary {
   }
 }
 
+class GapPasser extends MailboxLibrary {
+  override live(...args: Method<"live">): string {
+    const [{ copy, mailbox_id: store }] = args;
+    if (copy.kind !== "gap") return super.live(...args);
+    this.heard(store, copy.seq);
+    return "read";
+  }
+}
+
+class LatePasser extends MailboxLibrary {
+  override page(...args: Method<"page">): Page {
+    const [demand, { gaps, ...page }, ...rest] = args;
+    const nameless = gaps.map(({ last_lost: _last, ...gap }) => gap);
+    return super.page(demand, { ...page, gaps: nameless }, ...rest);
+  }
+}
+
 const TRIES: readonly Event[] = [
   "the read is asked",
   "the read is judged",
@@ -147,6 +164,28 @@ const REFUSED_AGAIN: readonly Event[] = [
   "the read is answered",
 ];
 
+const GAP: readonly Event[] = [
+  "fan-out stores a gap",
+  "the read is asked",
+  "the read is judged",
+  "a live copy arrives",
+  "the read is answered",
+  "the host handles the first",
+];
+
+const LATE_GAP: readonly Event[] = [
+  ...READ,
+  "a message is lost on its way",
+  "a heartbeat is answered",
+  "the read is asked",
+  "the read is judged",
+  "the list is lost",
+  "the read is answered",
+  "the list is stored",
+  "a message is stored",
+  "a live copy arrives",
+];
+
 export const OVER: Control = {
   library: stands((_copies, end) => end),
   order: [...LATE, "the receipt is asked"],
@@ -169,6 +208,18 @@ export const LATE_CONTROLS: readonly NamedControl[] = [
     statement: "over",
     library: () => new Believer(),
     order: [...EARLIER_READ, "the receipt is asked"],
+  },
+  {
+    name: "a live gap entry that holds no place",
+    statement: "over",
+    library: () => new GapPasser(),
+    order: [...GAP, "the receipt is asked"],
+  },
+  {
+    name: "a gap of a dropped page that holds no place",
+    statement: "over",
+    library: () => new LatePasser(),
+    order: [...LATE_GAP, "the host handles the first", "the receipt is asked"],
   },
   {
     name: "a read for a message that a late page has shown that does not say its number",
@@ -267,6 +318,24 @@ export const LATE_RUNS: readonly Run[] = [
   {
     name: "rule 4: the page of a read from before the word does not answer it",
     order: [...EARLIER_READ, ...READ, ...RECEIPT],
+  },
+  {
+    name: "rule 4: a live gap entry holds the place until the page of a later read has gone over it",
+    order: [...GAP, ...READ, ...RECEIPT],
+  },
+  {
+    name: "rule 4: a live gap entry that came before its read holds nothing once the page has come",
+    order: [
+      "fan-out stores a gap",
+      "a live copy arrives",
+      ...READ,
+      "the host handles the first",
+      ...RECEIPT,
+    ],
+  },
+  {
+    name: "rule 4: a gap that a dropped page names holds the place until the page of a later read",
+    order: [...LATE_GAP, ...READ, ...BOTH_HANDLED, ...RECEIPT],
   },
   {
     name: "rule 4: the lower number of an open message goes with the message once it is handled",

@@ -23,6 +23,8 @@ export const UNTOUCHED = { isPutOff: false, isPast: false, isBefore: false };
 interface Shown extends NumberedCopy {
   readonly id: string;
   readonly isLoose?: boolean;
+  /** @internal A live copy has gone over a number under which another message is known that is not finished. */
+  readonly isOfTwo?: boolean;
 }
 
 /** @internal The id of a message of which a damaged live copy has shown only the mailbox and the number. */
@@ -120,10 +122,13 @@ export const holding = ({
  * a word without a name, the library can take the two for one message, and need not hold it. */
 export const holdingSurely = (facts: Facts): readonly Dropped[] =>
   holding(facts).filter(
-    ({ id, isFinished, isLoose, seq, store }) =>
+    ({ id, isFinished, isLoose, isOfTwo, seq, store }) =>
       !isFinished &&
       !isLoose &&
-      !(id === UNNAMED && facts.copies.some((one) => one.store === store && one.copy.seq === seq))
+      (isOfTwo ||
+        !(
+          id === UNNAMED && facts.copies.some((one) => one.store === store && one.copy.seq === seq)
+        ))
   );
 
 const missed = (facts: Facts, { open, refused }: Host): readonly Dropped[] =>
@@ -164,7 +169,8 @@ export function isNumberAhead(facts: Facts): boolean {
   );
 }
 
-/** @internal The same read once more, where nothing has come since the last one but its page, and that page said all it had. */
+/** @internal The same read once more, where nothing has come since the last one but its page, and that page said all it had. A copy
+ * of another mailbox than the present one asks for a read of its own, whatever its number. */
 export function isReadAgain(
   facts: Facts,
   { reach }: Pick<SessionMailRequest, "reach">,
@@ -173,9 +179,13 @@ export function isReadAgain(
   const { causes, open, page, progress, sent } = facts;
   const last = sent.get("mail");
   const reading = readingOf(facts);
+  const isAskedFromAway = [...facts.dropped.values()].some(
+    ({ at, isAway }) => isAway && page !== undefined && at >= page.call
+  );
   return (
     page !== undefined &&
     reading !== undefined &&
+    !isAskedFromAway &&
     !page.page.more &&
     page.page.retry_after_ms === undefined &&
     reach === undefined &&
