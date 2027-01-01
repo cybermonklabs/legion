@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -9,7 +10,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -27,7 +27,7 @@ type intakeTuning struct {
 	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
-	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
+	createDurable           func(ctx context.Context, client *bus.Client, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error)
 	fallbackRetry           time.Duration
 	callWait                atomic.Int64
 	drainWait               atomic.Int64
@@ -54,10 +54,13 @@ func newIntakeTuning() *intakeTuning {
 	return tuning
 }
 
-func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
-	info, err := js.AddConsumer(bus.Stream, config, opts...)
-	eventline.APIError("addDurable", "CONSUMER.CREATE", err)
-	return info, err
+// addDurable creates config's durable on the stream as the one create of a consumer the take-over
+// has read as missing or deleted: bus.Client.CreateConsumer sends it under the action "create", which
+// never updates a consumer, so the bus settles a refusal that another send could have drawn with a
+// second send of the create on a connection of its own, and a grant that refuses the create is
+// bus.ErrPublishDenied.
+func addDurable(ctx context.Context, client *bus.Client, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
+	return client.CreateConsumer(ctx, bus.Stream, *config)
 }
 
 // IntakeOption sets a part of an intake's tuning a caller outside this package may set:

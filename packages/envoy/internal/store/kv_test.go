@@ -2759,17 +2759,21 @@ func TestARewatchWhoseInterestWatcherCannotMoveMovesNothing(t *testing.T) {
 	}
 }
 
+// The interest watch's consumer create is the library's, with no action, which the bus does not send
+// twice, so its refusal is another send's as much as its own and Rewatch answers it uncertain.
 func TestARowReadWhileTheInterestWatchIsRefusedStaysOutOfTheCache(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.CREATE.KV_"+bus.InterestBucket+".>")
+	creates := "$JS.API.CONSUMER.CREATE.KV_" + bus.InterestBucket + "."
+	uri := testnats.StartNkeyDenied(t, public, creates+">")
 	first := bustest.HeldClient(t, uri)
 	reg := openRegistry(t, bustest.Fixture(first.Connection()))
 	bustest.Close(t, first)
 
 	refused := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()
-	if err := reg.InterestCache().Rewatch(testwait.Context(t), refused); !errors.Is(err, bus.ErrPublishDenied) {
-		t.Fatalf("Rewatch onto a connection whose grant refuses the interest watch = %v, want bus.ErrPublishDenied", err)
+	err := reg.InterestCache().Rewatch(testwait.Context(t), refused)
+	if !errors.Is(err, bus.ErrPublishUncertain) || !strings.Contains(fmt.Sprint(err), `Permissions Violation for Publish to "`+creates) {
+		t.Fatalf("Rewatch onto a connection whose grant refuses the interest watch = %v, want bus.ErrPublishUncertain naming the refusal of %s", err, creates)
 	}
 	kv := rawInterests(t, refused)
 	putInterest(t, kv, Interest{SessionID: "ses_refused", MachineID: "m1", Topics: []string{"notifications.refused"}}, reg.now)

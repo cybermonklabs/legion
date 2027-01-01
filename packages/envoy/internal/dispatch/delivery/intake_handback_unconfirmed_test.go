@@ -43,12 +43,12 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 			var creates atomic.Int32
 			tuning := tuningFor(t)
 			create := tuning.createDurable
-			tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+			tuning.createDurable = func(ctx context.Context, client *envoybustest.Client, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 				creates.Add(1)
 				if tc.refuse {
 					return nil, fmt.Errorf("the test's grant refuses the create: %w", envoybustest.ErrPublishDenied)
 				}
-				return create(js, config, opts...)
+				return create(ctx, client, config)
 			}
 			publisher := intakeTestClient(t)
 			tries := newHoldTries()

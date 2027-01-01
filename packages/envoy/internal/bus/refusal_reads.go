@@ -409,16 +409,10 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
 	}
-	if err := c.connForRequest(ctx); err != nil {
+	subject, err := c.consumerSubject(ctx, stream, &config)
+	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
-	conn := c.Connection()
-	beforeHeldStateRead(conn)
-	version, answered := readHeldWithin(ctx, c.lockHeld(ctx), conn, conn.ConnectedServerVersion)
-	if !answered {
-		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, c.unreadBeforeSend(ctx, conn))
-	}
-	subject := consumerCreateSubject(version, stream, &config)
 	reply, err := c.requestConfirmed(ctx, subject, data)
 	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
@@ -429,4 +423,94 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
 	return info, nil
+}
+
+// CreateConsumer sends config to stream as the create of the consumer config names, and returns
+// the consumer as the server answers it. The request is {"stream_name": stream, "config": config,
+// "action": "create"}, sent on the consumer's create subject as UpdateExistingConsumer sends its
+// update. On a server that reads the action, the create never updates a consumer: the server
+// answers the consumer the stream holds where it has config already, and refuses the create
+// ("consumer already exists") where it has another. A second copy of the create thus changes
+// nothing (sendsSafelyTwice), so where a refusal of its subject while it is open leaves it
+// uncertain, the bus sends it once more as the one publish of a connection of its own for the
+// definite answer (requestedDefinitely): a refusal there is ErrPublishDenied. Its errors, a config
+// that names no consumer and a ctx with no deadline are as UpdateExistingConsumer's.
+func (c *Client) CreateConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
+	name := cmp.Or(config.Name, config.Durable)
+	if name == "" {
+		return nil, nats.ErrConsumerNameRequired
+	}
+	data, err := consumerActionBody(stream, &config, "create")
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
+		defer cancel()
+	}
+	subject, err := c.consumerSubject(ctx, stream, &config)
+	if err != nil {
+		return nil, fmt.Errorf("bus: create consumer %s of %s: %w", name, stream, err)
+	}
+	reply, err := c.requestConfirmed(ctx, subject, data)
+	if err != nil {
+		return nil, fmt.Errorf("bus: create consumer %s of %s: %w", name, stream, err)
+	}
+	info, err := consumerActionAnswer(reply.Data)
+	eventline.APIError("Client.CreateConsumer", "CONSUMER.CREATE", err)
+	if err != nil {
+		return nil, fmt.Errorf("bus: create consumer %s of %s: %w", name, stream, err)
+	}
+	return info, nil
+}
+
+// ConsumerWriteRefusal asks the server whether the client's grant refuses the subject on which
+// config's consumer of stream is created and updated, the subject that UpdateExistingConsumer and
+// nats.go's UpdateConsumer send to. It sends an empty request there as the one publish of a
+// connection of its own (definiteRequest). The server refuses a publish by its subject alone, so its
+// refusal there is the grant's answer for every create and update of the consumer. An empty request
+// names no stream, so the JetStream API answers it with an error (the stream in the subject does not
+// match the request's) and changes no consumer; that answer is written as UpdateExistingConsumer
+// writes one. The bus does not send an update twice, since a second copy could overwrite a newer
+// configuration, so an update whose refusal another send could have drawn stays uncertain
+// (ErrPublishUncertain); its caller asks this for the definite answer. As with a definite answer of
+// a send the bus repeats, that answer holds for the update while the subject's grant does not change
+// between the update and the ask. A refusal is ErrPublishDenied, an answer is nil, and any other
+// error is the ask's own failure, which gives no answer. A ctx with no deadline waits
+// c.confirmedWait().
+func (c *Client) ConsumerWriteRefusal(ctx context.Context, stream string, config nats.ConsumerConfig) error {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
+		defer cancel()
+	}
+	subject, err := c.consumerSubject(ctx, stream, &config)
+	if err != nil {
+		return fmt.Errorf("bus: ask whether the grant refuses the create subject of consumer %s of %s: %w", cmp.Or(config.Name, config.Durable), stream, err)
+	}
+	reply, err := c.definiteRequest(ctx, &nats.Msg{Subject: subject}, nil)
+	if err != nil {
+		return err
+	}
+	_, answer := consumerActionAnswer(reply.Data)
+	eventline.APIError("Client.ConsumerWriteRefusal", "CONSUMER.CREATE", answer)
+	return nil
+}
+
+// consumerSubject is the create subject of config's consumer of stream as the version of the
+// client's server picks it (consumerCreateSubject). The version is read once the client has a
+// connection that can take the request (connForRequest): a connection nats.go is reconnecting
+// reports none, which reads as a server older than 2.9.0, whose create subject a grant can refuse.
+func (c *Client) consumerSubject(ctx context.Context, stream string, config *nats.ConsumerConfig) (string, error) {
+	if err := c.connForRequest(ctx); err != nil {
+		return "", err
+	}
+	conn := c.Connection()
+	beforeHeldStateRead(conn)
+	version, answered := readHeldWithin(ctx, c.lockHeld(ctx), conn, conn.ConnectedServerVersion)
+	if !answered {
+		return "", c.unreadBeforeSend(ctx, conn)
+	}
+	return consumerCreateSubject(version, stream, config), nil
 }

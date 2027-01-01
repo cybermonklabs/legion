@@ -185,11 +185,19 @@ func TestASharedRecordFollowsThePodToTheConnectionItMovedTo(t *testing.T) {
 	awaitSharedFailure(t, a, "moved-role", sharedHolder)
 }
 
+// The bus knows a refused read of the shared record as the read's own from the read's second send on a
+// connection of its own, so the server refuses each read that reaches it twice: once on the pod's
+// connection and once on that connection.
 func TestAPodWhoseGrantRefusesTheSharedRecordAnswersFromItsOwn(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	keys := "$KV." + bus.ListenerStateBucket + ".renewal.>"
-	uri := testnats.StartNkeyDenied(t, public, "$JS.API.DIRECT.GET.KV_"+bus.ListenerStateBucket+"."+keys, keys)
+	reads := "$JS.API.DIRECT.GET.KV_" + bus.ListenerStateBucket + "."
+	uri := testnats.StartNkeyDenied(t, public, reads+keys, keys)
+	server := testnats.ServerAt(uri)
+	if server == nil {
+		t.Fatalf("control: testnats knows no server at %s, so the test cannot read its refusals", uri)
+	}
 	admin := bustest.HeldClient(t, uri)
 	t.Cleanup(func() { bustest.Close(t, admin) })
 	createListenerState(t, bustest.Fixture(admin.Connection()))
@@ -201,30 +209,39 @@ func TestAPodWhoseGrantRefusesTheSharedRecordAnswersFromItsOwn(t *testing.T) {
 	clock := clocktest.New(registryClockStart)
 	aLogs, bLogs := &logtest.Buffer{}, &logtest.Buffer{}
 	a := openPodOn(t, denied(), clock, "m1", aLogs, WithRequestWait(sharedRequestWait))
-	b := openPodOn(t, denied(), clock, "m1", bLogs, WithRequestWait(sharedRequestWait))
+	bConn := denied()
+	b := openPodOn(t, bConn, clock, "m1", bLogs, WithRequestWait(sharedRequestWait))
 
 	recorded := clock.Now()
 	a.RecordRenewalFailures(sharedHolder, errSharedRenewalCause, []string{sharedRole}, nil)
 	if failure, failed := sharedFailure(t, a, sharedRole, sharedHolder); !failed || !failure.At.Equal(recorded) {
 		t.Fatalf("pod A answers %+v (%v), want its own record at %s", failure, failed, recorded)
 	}
-	timedRead := func(why string) time.Duration {
+	refusedReads := func(why string) int {
 		t.Helper()
-		start := time.Now()
 		if failure, failed := sharedFailure(t, b, sharedRole, sharedHolder); failed {
 			t.Fatalf("pod B, refused the shared record, answers %+v %s, want its own record, which holds none", failure, why)
 		}
-		return time.Since(start)
+		if err := bConn.FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatalf("a round trip on pod B's connection after its read %s: %v", why, err)
+		}
+		refused := 0
+		for line := range strings.SplitSeq(server.Log(), "\n") {
+			if strings.Contains(line, "Publish Violation") && strings.Contains(line, reads) {
+				refused++
+			}
+		}
+		return refused
 	}
-	if took := timedRead("at its first read"); took < sharedRequestWait/2 {
-		t.Fatalf("pod B's first refused read took %s; a refusal is known only once the %s request wait ends, so the read reached no server", took, sharedRequestWait)
+	if got := refusedReads("at its first read"); got != 2 {
+		t.Fatalf("the server refused pod B's first read of the shared record %d times, want twice: on pod B's connection and on the connection of its own that gives the definite answer", got)
 	}
-	if took := timedRead("inside the hold"); took >= sharedRequestWait/2 {
-		t.Fatalf("pod B's read right after a refused one took %s, want an answer from its own record without a read", took)
+	if got := refusedReads("inside the hold"); got != 2 {
+		t.Fatalf("the server has refused reads of the shared record %d times after pod B's read right after a refused one, want still 2: that read answers from its own record without a read", got)
 	}
 	clock.Advance(sharedRenewalDeniedHold)
-	if took := timedRead("once the hold ended"); took < sharedRequestWait/2 {
-		t.Fatalf("pod B's read %s after a refused one took %s; want a read of the server again", sharedRenewalDeniedHold, took)
+	if got := refusedReads("once the hold ended"); got != 4 {
+		t.Fatalf("the server has refused reads of the shared record %d times after pod B's read %s after a refused one, want 4: that read reaches the server again", got, sharedRenewalDeniedHold)
 	}
 	const notGranted = "listener renewal failure records are not granted"
 	if got := strings.Count(bLogs.String(), notGranted); got != 1 {
