@@ -431,7 +431,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err := latest.stored.Admit(); err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{markdown: latest.stored.Text}, *newest, eventSink(ctx))
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version, renderedTree{markdown: latest.stored.Text}, *newest, eventSink(ctx))
 }
 
 func readIssueAskStateWrites(

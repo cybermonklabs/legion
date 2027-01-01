@@ -23,7 +23,7 @@ type issueWriteScope interface {
 	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller core.ProjectTie) error
 	prepareReopenAbove(ctx context.Context, tx pgx.Tx, above *reopenAbove) error
 	lockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite, moves bool, actor model.Actor) ([]string, error)
-	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error)
+	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error)
 	lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error
 	refuseUnlockedStop(key string, recipients []string) error
 	explain(payload *model.IssueEventPayload)
@@ -103,8 +103,8 @@ func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, write
 	return projects, nil
 }
 
-func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error) {
-	return events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor)
+func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error) {
+	return events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor.After(writer))
 }
 
 func (lone *loneIssueWrite) lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error {
@@ -178,7 +178,7 @@ func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx,
 	return nil, nil
 }
 
-func (joined *IssueWriteTransaction) eligibilityNotices(_ context.Context, _ pgx.Tx, blockers []string) ([]model.Event, error) {
+func (joined *IssueWriteTransaction) eligibilityNotices(_ context.Context, _ pgx.Tx, blockers []string, _ model.Actor) ([]model.Event, error) {
 	joined.Unblocked = append(joined.Unblocked, blockers...)
 	return nil, nil
 }

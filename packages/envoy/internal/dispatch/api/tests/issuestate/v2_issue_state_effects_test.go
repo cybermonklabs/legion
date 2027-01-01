@@ -103,6 +103,18 @@ func TestIssueStateTellsTheIssuesThatABlockerHolds(t *testing.T) {
 	stand = require("the close of the tree", stand, 1)
 	put("reopen the blocker", blocker, map[string]any{"state": "todo"})
 	require("the reopen of the blocker and of its parent", stand, 1)
+	apitest.RequireTaken(t, "close the blocker", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+blocker,
+		map[string]any{"status": "done"}, "alice"), http.StatusOK)
+
+	var causes string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select coalesce(string_agg(distinct coalesce(caused_by::text, 'nobody'), ' '), 'no notice') from events where type = $1
+	`, model.IssueEligibilityChangedEventType).Scan(&causes); err != nil {
+		t.Fatalf("read who caused the eligibility notices: %v", err)
+	}
+	if causes != "{alice}" {
+		t.Errorf("the eligibility notices name %s as their cause, want alice", causes)
+	}
 }
 
 func TestAPatchedCloseLocksTheIssuesThatWaitForItBeforeTheProject(t *testing.T) {

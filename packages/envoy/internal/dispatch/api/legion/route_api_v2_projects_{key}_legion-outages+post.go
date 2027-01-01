@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, ProjectScopedCallers: true,
 		NoCommand: "The Legion daemon writes this operation from its durable outbox.",
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals([]apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, issues.GraphMovedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, issues.GraphMovedRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.OutageNotYet, Code: apicode.OutageNotReady},
 			core.ProjectNotCoveredRefusal,

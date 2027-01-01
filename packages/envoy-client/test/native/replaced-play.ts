@@ -12,7 +12,6 @@ const BOXES = { A, B, C } as const;
 const ALL = rightsTo("ACME", "SIDE");
 const BEHIND = 30;
 const ENDS_BY_MS = 20 * 60_000;
-/** A heartbeat later, and the pause after it. */
 const SETTLED_MS = 130_000;
 const MOST_REFUSALS = 12;
 

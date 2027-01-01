@@ -68,6 +68,33 @@ func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
 	return owners
 }
 
+// LockRankProjects locks the projects of the issues that the write can give another place, and returns
+// those of them whose order it can move, as LockRankOrders does. It belongs in an opening
+// (store.BeginInTurn): it gives no lock back before the transaction ends, also that of a project that
+// a link took out meanwhile.
+func (s *Server) LockRankProjects(ctx context.Context, tx pgx.Tx, write RankWrite) ([]string, error) {
+	projects, err := rankProjectsOf(ctx, tx, write)
+	if err != nil || len(projects.all) == 0 {
+		return nil, err
+	}
+	for range ParentLockAttempts {
+		owners := make([]store.Owner, len(projects.all))
+		for index, project := range projects.all {
+			owners[index] = store.ProjectOwner(project)
+		}
+		if err := store.LockOwners(ctx, tx, owners...); err != nil {
+			return nil, err
+		}
+		held, err := rankProjectsOf(ctx, tx, write)
+		if err != nil || slices.Equal(projects.all, held.all) {
+			return held.moved, err
+		}
+		projects = held
+	}
+	return nil, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
+		"projects", projects.all, "attempts", ParentLockAttempts)
+}
+
 // LockRankOrders locks the projects of the issues that the write can give another place, with the
 // projects of also in the same sorted call: its seeds, each issue that blocks one of them through any
 // number of links, and each issue that waits for a seed. It returns those of the projects whose order

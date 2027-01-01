@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -293,18 +292,22 @@ func permutations(n int) [][]int {
 	return all
 }
 
-func (w *writing) settles(t *testing.T, database *store.Store) {
+func startSettled(t *testing.T, rig *dependencyRig, request *http.Request) *writing {
 	t.Helper()
+	pool := rig.Database.Pool
+	inMemory := pool.WritersInMemoryForTest()
+	w := start(t, rig.Handler, request, nil)
 	testwait.Eventually(t, "the write to wait for another write, or to answer", func() bool {
-		if len(w.answer) != 0 {
+		if len(w.answer) != 0 || pool.WritersInMemoryForTest() > inMemory {
 			return true
 		}
 		var waits bool
-		if err := database.Pool.QueryRow(context.Background(), `select cardinality(pg_blocking_pids($1::int)) > 0`, w.backend.Load()).Scan(&waits); err != nil {
+		if err := pool.QueryRow(context.Background(), `select cardinality(pg_blocking_pids($1::int)) > 0`, w.backend.Load()).Scan(&waits); err != nil {
 			t.Fatal(err)
 		}
 		return waits
 	})
+	return w
 }
 
 func raceTogether(t *testing.T, rig *dependencyRig, requests []*http.Request) []*httptest.ResponseRecorder {
@@ -318,9 +321,7 @@ func raceBeside(t *testing.T, rig *dependencyRig, first *writing, others []*http
 	t.Helper()
 	writes := []*writing{first}
 	for _, request := range others {
-		write := start(t, rig.Handler, request, nil)
-		write.settles(t, rig.Database)
-		writes = append(writes, write)
+		writes = append(writes, startSettled(t, rig, request))
 	}
 	answers := make([]*httptest.ResponseRecorder, len(writes))
 	for i, write := range writes {
