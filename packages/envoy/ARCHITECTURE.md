@@ -334,6 +334,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Where several marked texts hold the quote and the named block does not decide between them, the text does not show which one is the copy, so all keep the mark.
   Other marked text stands beside the place and keeps the mark, and where marked text holds the quote, the row then keeps its quote and its block.
   It also keeps its quote where the new one would be that of a text beside the place, which the next settlement would take for a copy.
+  Where the words of a comment are torn apart and only some of them stay in the block that the row names, those become its quote, and the row records beside its anchor that the quote is one part of its words (`quote_is_part`).
+  Marked text that stands directly beside that part then belongs to the place, so the comment stands on all its words again once they are together, also where they changed meanwhile.
+  The row has to record it because the text does not show it: marked text beside a place can be another part of the comment or a changed copy.
+  The record goes only in the write that brings the parts together in the quote, so a write that leaves the quote alone, or a deletion that an undo takes back, does not lose it.
+  No answer of the API and no event shows it.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell and holds nothing of the front matter.
   A stretch over several paragraphs begins and ends in one that holds marked words of the comment.

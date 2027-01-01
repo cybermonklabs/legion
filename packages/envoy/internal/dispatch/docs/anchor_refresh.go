@@ -363,6 +363,7 @@ func anchorMarkIDs(tree *pmdoc.Node) []string {
 type anchorPlace struct {
 	marked, found          bool
 	blockStays, quoteStays bool
+	quoteIsPart            bool
 	quote                  string
 	at                     pmdoc.RangeBlock
 }
@@ -391,6 +392,7 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 		if found {
 			places[index].found, places[index].quote = true, anchorQuote(place.Quote)
 			places[index].blockStays, places[index].quoteStays = len(place.Beside) > 0, place.Stays
+			places[index].quoteIsPart = place.IsPart
 			ranges, at = append(ranges, place.Range), append(at, index)
 		}
 	}
@@ -462,8 +464,11 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		if !mark.closed && !refreshing.decidedAlone {
 			refreshed.Orphaned = doubtful || !place.marked
-			if place.found && !place.quoteStays && !refreshing.quoteStays {
-				refreshed.Quote = place.quote
+			if place.found && !refreshing.quoteStays {
+				refreshed.QuoteIsPart = place.quoteIsPart
+				if !place.quoteStays {
+					refreshed.Quote = place.quote
+				}
 			}
 		}
 		if mark.closed && (doubtful || place.found) {
@@ -516,12 +521,14 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 	}
 	var quotes []asks.RefreshedAnchor
 	var commentIDs, commentQuotes, storedCommentIDs []string
-	var commentOrphaned []bool
+	var commentOrphaned, commentPartial []bool
 	var commentBlocks, commentCleared []*string
 	for _, anchor := range written {
 		left := anchor.refresh.Anchor
 		if !anchor.comment {
-			quotes = append(quotes, asks.RefreshedAnchor{ID: anchor.mark.id, Quote: left.Quote, Orphaned: left.Orphaned, BlockID: left.BlockID})
+			quotes = append(quotes, asks.RefreshedAnchor{
+				ID: anchor.mark.id, Quote: left.Quote, Orphaned: left.Orphaned, BlockID: left.BlockID, QuoteIsPart: left.QuoteIsPart,
+			})
 			continue
 		}
 		var cleared *string
@@ -529,7 +536,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			cleared = &anchor.refresh.ClearedBlockID
 		}
 		commentIDs, commentQuotes = append(commentIDs, anchor.mark.id), append(commentQuotes, left.Quote)
-		commentOrphaned = append(commentOrphaned, left.Orphaned)
+		commentOrphaned, commentPartial = append(commentOrphaned, left.Orphaned), append(commentPartial, left.QuoteIsPart)
 		commentBlocks, commentCleared = append(commentBlocks, left.BlockID), append(commentCleared, cleared)
 		if anchor.writes == RefreshWritesRowAndEvent && anchor.build == nil {
 			storedCommentIDs = append(storedCommentIDs, anchor.mark.id)
@@ -562,16 +569,17 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 				set anchor = jsonb_set(
 					jsonb_set(
 						jsonb_set(
-							jsonb_set(target.anchor, '{quote}', to_jsonb(refreshed.quote)),
+							jsonb_set(target.anchor - 'quote_is_part', '{quote}', to_jsonb(refreshed.quote)),
 							'{orphaned}', to_jsonb(refreshed.orphaned)),
 						'{block_id}', coalesce(to_jsonb(refreshed.block_id), 'null'::jsonb)),
 					'{cleared_block_id}',
 					coalesce(to_jsonb(refreshed.cleared), target.anchor->'cleared_block_id', 'null'::jsonb),
 					refreshed.cleared is not null)
-				from unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[])
-					as refreshed(id, quote, orphaned, block_id, cleared)
+					|| case when refreshed.partial then '{"quote_is_part": true}'::jsonb else '{}'::jsonb end
+				from unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[], $6::boolean[])
+					as refreshed(id, quote, orphaned, block_id, cleared, partial)
 				where target.id = refreshed.id
-			`, commentIDs, commentQuotes, commentOrphaned, commentBlocks, commentCleared)
+			`, commentIDs, commentQuotes, commentOrphaned, commentBlocks, commentCleared, commentPartial)
 		}
 		var refreshed []model.Event
 		queue := func() error {

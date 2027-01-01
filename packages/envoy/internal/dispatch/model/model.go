@@ -353,6 +353,8 @@ type ActorOrigin struct {
 //carry:part identity_model.go
 
 // Anchor identifies a document mark at a particular named version.
+// QuoteIsPart says that Quote is one part of the marked words, because the others stood apart from it. It is stored as
+// quote_is_part, which DecodeAnchor reads, and no answer and no event carries it.
 type Anchor struct {
 	ArtifactID string  `json:"artifact_id"`
 	BlockID    *string `json:"block_id"`
@@ -360,6 +362,8 @@ type Anchor struct {
 	Version    int     `json:"version"`
 	Quote      string  `json:"quote"`
 	Orphaned   bool    `json:"orphaned"`
+
+	QuoteIsPart bool `json:"-"`
 }
 
 // NamesNoBlock says that the anchor is one of no block. A nil anchor is not.
@@ -402,19 +406,24 @@ func AnchorRefreshOf(before, after Anchor) (AnchorRefresh, bool) {
 // json.Unmarshal. Only the type error artifact_id itself raises takes the second decode, which
 // reads that one field as raw JSON; any other error is the decode's answer.
 func DecodeAnchor(data []byte, anchor *Anchor) error {
-	err := json.Unmarshal(data, anchor)
+	type anchorFields Anchor
+	stored := struct {
+		*anchorFields
+		QuoteIsPart *bool `json:"quote_is_part"`
+	}{anchorFields: (*anchorFields)(anchor), QuoteIsPart: &anchor.QuoteIsPart}
+	err := json.Unmarshal(data, &stored)
 	if err == nil {
 		return nil
 	}
 	var wrongType *json.UnmarshalTypeError
-	if !errors.As(err, &wrongType) || wrongType.Field != "artifact_id" {
+	if !errors.As(err, &wrongType) || !strings.HasSuffix(wrongType.Field, "artifact_id") {
 		return err
 	}
-	type anchorFields Anchor
 	decoded := struct {
 		*anchorFields
-		ArtifactID json.RawMessage `json:"artifact_id"`
-	}{anchorFields: (*anchorFields)(anchor)}
+		ArtifactID  json.RawMessage `json:"artifact_id"`
+		QuoteIsPart *bool           `json:"quote_is_part"`
+	}{anchorFields: (*anchorFields)(anchor), QuoteIsPart: &anchor.QuoteIsPart}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
