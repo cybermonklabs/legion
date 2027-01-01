@@ -493,8 +493,28 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string
     cross join lateral ` + step3ChangedVersion() + ` v` + issueOfChanged + `
     join projects p on p.key = a.project_key
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + filters
+     and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + filters + `
+  union all
+` + columns + `
+    from q cross join lateral (` + searchAsOfReadableVersionsWithoutWords + `
+      offset 0) w
+    cross join lateral (select w.created_at, document_version_words(` + versions.TextOf("w") + `) as search offset 0) v
+    join artifacts a on a.id = w.artifact_id` + issueOfChanged + `
+    join projects p on p.key = a.project_key
+   where v.search @@ q.tsq` + filters
 }
+
+var searchAsOfReadableVersionsWithoutWords = `
+      select n.artifact_id, n.number, n.created_at, n.markdown
+        from unnest(array(select x.id from artifact_versions x where x.search is null and x.mime is null)) as waiting (id)
+        join artifact_versions n on n.id = waiting.id
+        join artifacts a on a.id = n.artifact_id
+        join projects p on p.key = a.project_key
+       where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+         and n.number = (select l.number from artifact_versions l
+                          where l.artifact_id = n.artifact_id and ` + versions.IsDocument("l") + `
+                          order by l.number desc limit 1)
+         and ` + searchOneProject.ofReadable("p.key")
 
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
   -- ask's text from the asks shadow, as the present reads it, and every other kind's version in

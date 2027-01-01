@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,7 +52,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
-				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},
+				{Status: http.StatusServiceUnavailable, Body: apirefusal.ErrorBody{}},
 			},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
@@ -69,7 +70,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 		)...),
-		RefusalForm: routing.RefusalProblem,
 	}
 })
 

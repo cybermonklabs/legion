@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A caller that may not see every private project gets one answer for a hidden session and for one that does not
+  exist, also where the listener's copy of its known sessions begins or ends a refill under the request. A list
+  or a read at that moment could answer the two differently.
+
+  The NATS request `sessions_roles` of the listener beside Dispatch answers `unavailable` and names the bucket
+  where `envoy_known_sessions` is missing. It answered a list that left out each agent that runs without a
+  registration.
+time: 2027-01-01T13:40:00Z
+custom:
+  Issue: INFRA-9354

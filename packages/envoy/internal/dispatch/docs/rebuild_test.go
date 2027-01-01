@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
@@ -655,7 +656,7 @@ func TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads(t *testing.
 		giveUp func(ctx context.Context, service *Service, standing roomowner.Standing)
 	}{
 		{"to another process's question", func(ctx context.Context, service *Service, standing roomowner.Standing) {
-			service.Queried(ctx, roombus.Query{ID: "asked during the read", Room: standing.Room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: standing.Fence})
+			service.Queried(ctx, roombus.Query{ID: "asked during the read", Room: standing.Room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: standing.Fence}, func(roombus.Answer) {})
 		}},
 		{"at the end of a compaction", func(_ context.Context, service *Service, standing roomowner.Standing) {
 			service.persistence.pgVersioned().giveUpUnlessOpen(service.store.Pool, standing.Room)
@@ -999,6 +1000,47 @@ func TestARebuildWhoseCommitAnswerIsLostKeepsItsOwnership(t *testing.T) {
 		func(ctx context.Context, ledger *Ledger) error { return ledger.Commit(ctx) })
 	if !errors.Is(err, errCommitAnswerLost) {
 		t.Fatalf("the rebuild answered %v, want %v", err, errCommitAnswerLost)
+	}
+	requireOwnership(t, service, roomowner.Standing{Room: room, Owner: service.processID, Fence: 1}, true)
+}
+
+func TestARebuildThatConflictsAtItsCommitForgetsItsOwnershipBeforeItRunsAgain(t *testing.T) {
+	t.Parallel()
+	service, room := unloadableDocument(t, false)
+	for _, statement := range []string{
+		`create sequence rebuild_commits`,
+		`create function conflict_at_two_commits() returns trigger language plpgsql as $$
+			begin
+				if nextval('rebuild_commits') <= 2 then
+					raise exception 'planted conflict' using errcode = '40001';
+				end if;
+				return new;
+			end $$`,
+		`create constraint trigger conflict_at_two_commits after insert or update of owner on doc_room_state
+			deferrable initially deferred for each row when (new.owner is not null) execute function conflict_at_two_commits()`,
+	} {
+		if _, err := service.store.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("plant the conflicts: %v", err)
+		}
+	}
+	run := func() error {
+		return endRebuild(t, service, room, func(tx pgx.Tx) pgx.Tx { return tx }, func(ctx context.Context, ledger *Ledger) error {
+			if !service.roomOwners.Owns(room) {
+				t.Error("the rebuild took no ownership, so its end proves nothing")
+			}
+			return ledger.Commit(ctx)
+		})
+	}
+	for number := 1; number <= 2; number++ {
+		if err := run(); !store.ReadSQLState(err).Is(pgerrcode.SerializationFailure) {
+			t.Fatalf("run %d of the rebuild answered %v, want the conflict at its COMMIT", number, err)
+		}
+		if service.roomOwners.Owns(room) {
+			t.Errorf("after run %d of the rebuild stored nothing, this process still counts the document as its own", number)
+		}
+	}
+	if err := run(); err != nil {
+		t.Fatalf("the third run of the rebuild: %v", err)
 	}
 	requireOwnership(t, service, roomowner.Standing{Room: room, Owner: service.processID, Fence: 1}, true)
 }

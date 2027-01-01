@@ -560,7 +560,7 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	writer := dispatchWriter(t, conn, WithWriterClock(standingFake()), WithWriterBucketWrap(func(bus.KeyValue) bus.KeyValue {
 		return s.kv()
 	}))
-	writer.store.queueHook = s.queueHook
+	writer.store.testHooks.queueHook = s.testHooks.queueHook
 
 	h := head{"example-org", "example-repo", "42", "dddddddddddddddddddddddddddddddddddddddd"}
 	held := contracts.CIObservation{

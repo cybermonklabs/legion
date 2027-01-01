@@ -37,7 +37,7 @@ function importedAttempt(attempt: string): (readonly [fields: string, reason: st
     [under(attempt, "launches.[].agent_key model role type"), "agent, model and role selectors"],
     [under(attempt, "launches.[].session report.session"), "attribution or recipients"],
     [under(`${attempt}.report.write_recipients.items.[]`, RECIPIENT_MEMBERS), "write recipients"],
-    [under(attempt, "started_at"), "timestamps and cursors"],
+    [under(attempt, "report.received_at started_at"), "timestamps and cursors"],
   ];
 }
 
@@ -416,10 +416,7 @@ const SCOPED_BODY = [
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/lenses"],
-      ["POST", "/api/v2/issues/{key}/lenses"],
-    ]),
+    match: routes([["POST", "/api/v2/issues/{key}/lenses"]]),
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {
@@ -444,7 +441,10 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/markdown/round-trip"],
       ["POST", "/api/v2/markdown-round-trips"],
     ]),
-    fields: exclusions(["markdown", "read-only markdown preview"]),
+    fields: exclusions(
+      ["markdown", "read-only markdown preview"],
+      ["file", "read-only markdown file preview"]
+    ),
   },
   {
     match: routes([
@@ -551,6 +551,20 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/writes/_test/conflicts"],
+      ["POST", "/api/v2/_test/writes/conflicts"],
+    ]),
+    fields: exclusions(["method path place sqlstate statement", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/_test/recovery-holds"],
+      ["POST", "/api/v2/_test/artifacts/recovery-holds"],
+    ]),
+    fields: exclusions(["artifact_id", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/github/_test/age"],
       ["POST", "/api/v2/_test/github/age"],
     ]),
@@ -607,10 +621,17 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([["PUT", "/api/v2/issues/{key}/check-in"]]),
+    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
     fields: exclusions(
-      ["session_id", "attribution or recipients (the agent session that the check-in reminds)"],
-      ["thread_id", "references to other records (a comment of the thread the check-in takes)"]
+      [
+        "check_in.session_id",
+        "attribution or recipients (the agent session that the check-in reminds)",
+      ],
+      [
+        "check_in.thread_id",
+        "references to other records (a comment of the thread the check-in takes)",
+      ],
+      ["check_in.state", "state or routing tags (active or paused)"]
     ),
   },
   {
@@ -652,6 +673,10 @@ const SCOPED_BODY = [
         "current-page context hint, only presence affects answer validation, not stored or displayed prose",
       ]
     ),
+  },
+  {
+    match: routes([["PATCH", "/api/v2/agents/{session_id}"]]),
+    fields: exclusions(["held_messages.reason", "state or routing tags (record_unsaved)"]),
   },
   {
     match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),

@@ -119,6 +119,7 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 ### Claude Code pod schedules
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `replacement-fence`, `queue-operation-only`.
+  These hold or refuse a step of the plugin or read its proof events, so they need an image whose plugin carries the proof hook; on another image they are refused with exit 2.
 
 - `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `nats-restore`, `answer-behind-a-proxy`.
   The first four run for a session message and for a person's message, and resume on a new pod and disk.

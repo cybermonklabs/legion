@@ -39,6 +39,9 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 }
 
 func logNoWord(ctx context.Context, session, reason string) {
+	if reason == "" {
+		return
+	}
 	slog.InfoContext(ctx, "broker: a token request asked for the word member and gets none, so its session counts as limited",
 		"session", session, "reason", reason)
 }
