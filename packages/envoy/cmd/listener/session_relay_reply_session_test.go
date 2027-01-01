@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const relayRefusedReplyLine = "session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged"
@@ -51,6 +52,8 @@ func (s *sessionUser) entry() string {
 	}
 	return fmt.Sprintf("{ nkey: %q, permissions: %s }", s.public, grantPermissions(grant))
 }
+
+var storeWords = natslayout.StoreAccountWords()
 
 func grantPermissions(grant natsgrant.Permissions) string {
 	quote := func(subjects []string) string {
@@ -297,11 +300,11 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		if err := publisher.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, s2.id), natsgo.Context(ctx)); err != nil {
 			t.Fatalf("delete the consumer of %s: %v", s2.id, err)
 		}
-		pausedLine := []string{`"msg":"session relay paused: the session has no consumer; its next registration creates one"`, `"session_id":"` + s2.id + `"`}
-		testwait.Until(t, "the relay to pause "+s2.id+" for its deleted consumer", func() (string, bool) {
+		missingLine := []string{`"msg":"` + relayFoundNoConsumer + `"`, `"session_id":"` + s2.id + `"`}
+		testwait.Until(t, "the relay to find the consumer of "+s2.id+" deleted", func() (string, bool) {
 			output := listener.Output.String()[before:]
 			for line := range strings.SplitSeq(output, "\n") {
-				if !slices.ContainsFunc(pausedLine, func(field string) bool { return !strings.Contains(line, field) }) {
+				if !slices.ContainsFunc(missingLine, func(field string) bool { return !strings.Contains(line, field) }) {
 					return line, true
 				}
 			}

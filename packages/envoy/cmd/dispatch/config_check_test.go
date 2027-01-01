@@ -154,7 +154,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_PORT":                              {"invalid-secret", nil},
 	"DISPATCH_LISTEN_FD":                         {"invalid-secret", nil},
 	"DISPATCH_PPROF_PORT":                        {"invalid-secret", nil},
-	"DISPATCH_MAX_LIVE_ROOMS":                    {"invalid-secret", nil},
 	"DISPATCH_MAX_DOC_CONNECTIONS":               {"invalid-secret", nil},
 	"DISPATCH_OUTBOX_LANE_WINDOW":                {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_BUDGET":                 {"invalid-secret", nil},
@@ -229,6 +228,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
+	"DISPATCH_SEARCH_KEYWORD_LIST":               {"invalid-secret", nil},
+	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
 	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
 	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
@@ -1574,7 +1575,7 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "never-print-this-path")
 	out, errOut := requireConfigCheck(t, map[string]string{
 		"DISPATCH_FOO": "secretvalue", "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "maybe",
-		"DISPATCH_MAX_LIVE_ROOMS": "fiftysecretrooms", "DISPATCH_AZURE_EMBED_KEY_FILE": path,
+		"DISPATCH_MAX_DOC_CONNECTIONS": "fiftysecretrooms", "DISPATCH_AZURE_EMBED_KEY_FILE": path,
 		"NATS_NKEY_SEED_FILE": path, "NATS_NKEY_SEED": "", "NATS_URLS": "not-a-nats-url://hidden",
 		"ENVOY_MESSAGE_ID_KEY_FILE": path,
 		"DISPATCH_SERVER_URL":       "https://example.com/secret-path", "DATABASE_URL": "",
@@ -1583,7 +1584,7 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 		"ENVOY_SESSION_LIVE_WINDOW":              "hidden-warning-duration", "DISPATCH_REVIEWER_APP_ID": "hidden-warning-id",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "hidden-window-cap", "DISPATCH_MERGE_GROUP_CANCELS": "hidden-cancel-list",
 		"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "hidden-cancel-id", "DISPATCH_CANCEL_APP_PEM_B64": "hidden-cancel-key",
-	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "DISPATCH_MAX_LIVE_ROOMS: invalid",
+	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "DISPATCH_MAX_DOC_CONNECTIONS: invalid",
 		"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_NKEY_SEED: empty", "NATS_URLS:", "DISPATCH_SERVER_URL:", "DATABASE_URL: required",
 		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "ENVOY_MESSAGE_ID_KEY_FILE: invalid",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid", "DISPATCH_MERGE_GROUP_CANCELS: invalid", "DISPATCH_CANCEL_APP_ID: invalid")

@@ -24,6 +24,9 @@ type BeforeWrite func(ctx context.Context) (committed func(), err error)
 // neither. A write can wait for a lock after check has run, and only step sees what ended during
 // that wait. One call installs both, so a later one replaces both. A request's change is stored in
 // a transaction of the pool, since nothing checks a statement that the pool commits by itself.
+// A write that takes its turn (Pool.BeginInTurn) runs check once, before it waits: check can ask
+// another service, and a write whose turn is up holds up each later write of its owner. What ends
+// during that wait is for step to find too.
 func WithBeforeWrite(ctx context.Context, check BeforeWrite, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeWriteKey{}, writeCheck{begin: check, commit: step})
 }
@@ -32,6 +35,15 @@ func WithBeforeWrite(ctx context.Context, check BeforeWrite, step BeforeCommit) 
 // request.
 func WithoutBeforeWrite(ctx context.Context) context.Context {
 	return WithBeforeWrite(ctx, nil, nil)
+}
+
+func withWriteChecked(ctx context.Context, committed func()) context.Context {
+	check := writeCheckOf(ctx)
+	if check.begin == nil {
+		return ctx
+	}
+	check.begin = func(context.Context) (func(), error) { return committed, nil }
+	return context.WithValue(ctx, beforeWriteKey{}, check)
 }
 
 func beforeWrite(ctx context.Context) (func(), error) {

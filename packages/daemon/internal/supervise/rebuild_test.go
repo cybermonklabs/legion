@@ -370,6 +370,8 @@ var rebuildFields = map[string]string{
 	"prompts":               built,
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
+	"podRoundWakeOwed":      "kept: the next write that lands sends the wake owed for a write that had not landed before the rebuild",
+	"podRoundWakeIssue":     "kept: unlock sends the wake owed for a write that landed before the rebuild",
 	"refreshCredit":         "kept: settled by unlock against the rebuilt claim",
 	"parkedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":              "kept: a process this daemon let go still runs in this runtime, but for the row's own",

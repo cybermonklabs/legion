@@ -18,7 +18,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -80,7 +79,7 @@ func TestTheIntakesLagHasNoValueWhileTheServerCounts(t *testing.T) {
 	t.Parallel()
 	const lag, counted = "envoy_dispatch_ci_intake_lag_messages", "answers.counted"
 	url := testnats.URL(t)
-	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+ciRigDurable)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+ciRigStream+"."+ciRigDurable)
 	r := newCIRigOn(t, relay.URL(), recordingRegistry(&recordingCI{}), ciRigOptions{})
 	testnats.CountOn(t, testnats.Connect(t, url), counted, relay.Subject())
 	r.start()
@@ -388,7 +387,8 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+	const seesTimersWithin = 2 * time.Second
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: seesTimersWithin})
 	const label = "test"
 	pprof.Do(t.Context(), pprof.Labels(label, t.Name()), func(context.Context) { r.start() })
 	r.awaitBound()

@@ -73,7 +73,7 @@ func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions
 		}
 		return withFamilyDenies(ListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindDispatch:
-		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantListener), true
+		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantDispatch), true
 	case KindDaemon:
 		return DaemonPermissions(), true
 	case KindClickHouse:

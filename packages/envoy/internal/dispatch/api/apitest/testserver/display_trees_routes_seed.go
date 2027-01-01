@@ -365,6 +365,14 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		"/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The **spec** at dispatch://" + issue + "/spec names the cut."}, http.StatusCreated)
 
+	serving := apitest.DecodeBody[model.Issue](t, write("a child whose documents serve the issue's spec", http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.DriveProject, "title": "Its documents serve its parent's spec", "parent": issue}, http.StatusCreated)).Key
+	serves := apitest.CheckServing("k1", refs.BlockRef("dispatch://"+issue+"/spec", w.Values["block"]))
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "serves.md", serves)
+	named := apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "serves-and-named.md", serves).Artifact
+	write("a comment of the issue naming a document that serves its spec", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "The **checks** at dispatch://" + serving + "/artifact/" + named.Slug + " serve the spec."}, http.StatusCreated)
+
 	sent := apitest.DecodeBody[conversations.BroadcastReadForTest](t, write("the broadcast read, for the message it sent", http.MethodGet,
 		"/api/v1/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
 	if len(sent.Recipients) == 0 {
