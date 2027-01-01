@@ -193,6 +193,24 @@ test("a press on a comment opens the source of the diagram that holds its words 
   const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await alice.newPage();
+    page.on("console", (m) => m.text().startsWith("ZZ") && console.log(m.text()));
+    await page.addInitScript(() => {
+      const say = (what: string, el: Element | null, more = "") => {
+        const at = new Error().stack?.split("\n").slice(3, 8).map((l) => l.trim().replace(/https?:\/\/[^/]+\/assets\//, "")).join(" < ");
+        const d = document.querySelector("details");
+        console.log(`ZZ ${Math.round(performance.now())} ${what} ${el?.tagName}.${(el?.className ?? "").toString().slice(0, 40)} ${more} open=${d?.open} | ${at}`);
+      };
+      const into = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (o) { say("scrollIntoView", this, JSON.stringify({ o, top: this.getBoundingClientRect().top, h: this.getBoundingClientRect().height })); into.call(this, o); say("after", this, String(this.getBoundingClientRect().top)); };
+      for (const name of ["scrollTo", "scrollBy", "scroll"] as const) {
+        const was = Element.prototype[name] as (...a: unknown[]) => void;
+        (Element.prototype as unknown as Record<string, unknown>)[name] = function (this: Element, ...a: unknown[]) { say(name, this, JSON.stringify(a)); was.apply(this, a); };
+      }
+      const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      if (top?.set && top.get) Object.defineProperty(Element.prototype, "scrollTop", { ...top, set(v) { say("scrollTop=", this, `${this.scrollTop} -> ${v}`); top.set?.call(this, v); } });
+      document.addEventListener("scroll", (e) => { const t = e.target as Element | Document; const el = t instanceof Document ? t.scrollingElement : t; console.log(`ZZ ${Math.round(performance.now())} scrolled ${el?.tagName}.${(el?.className ?? "").toString().slice(0, 40)} top=${el?.scrollTop} of ${el?.scrollHeight}/${el?.clientHeight}`); }, true);
+      document.addEventListener("toggle", () => console.log(`ZZ ${Math.round(performance.now())} toggle open=${document.querySelector("details")?.open}`), true);
+    });
     await page.goto(`/issues/${issue.key}/spec`);
     const editor = documentEditor(page);
     await expect(
@@ -204,6 +222,8 @@ test("a press on a comment opens the source of the diagram that holds its words 
     await expect(words).toBeHidden();
     await marginCard(page, id).getByText("Who reads it?", { exact: true }).click();
     await expect(words).toBeVisible();
+    await page.waitForTimeout(1500);
+    console.log("ZZ rest", JSON.stringify(await words.evaluate((w) => { const r = (e: Element | null) => { const b = e?.getBoundingClientRect(); return b && [b.left, b.top, b.width, b.height].map(Math.round); }; const up = []; for (let e: Element | null = w; e; e = e.parentElement) up.push([e.tagName, (e.className || "").toString().slice(0, 30), r(e), getComputedStyle(e).overflow, e.scrollLeft, e.scrollTop]); return up; })));
     await expect(words).toBeInViewport();
   } finally {
     await alice.close();
