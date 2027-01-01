@@ -795,29 +795,32 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
-	dispatchSlots.reserve(t, 1)
+	sets, problems := floorRoleSets(store.PoolTable())
+	for _, problem := range problems {
+		t.Error(problem)
+	}
+	t.Run("control: a pool open for no role set fails the test", func(t *testing.T) {
+		closed := store.PoolRow{Name: "control", Configurable: true, Setting: "DISPATCH_POOL_SIZE_CONTROL", Floor: 1}
+		if _, problems := floorRoleSets(append(store.PoolTable(), closed)); len(problems) != 1 {
+			t.Errorf("a configurable pool open for no role set gave %q, want one problem", problems)
+		}
+	})
+	dispatchSlots.reserve(t, len(sets))
 	database := storetest.Open(t)
 	_, natsURL := multiprocessNATS(t)
 	listener := startFakeListener(t, resumeSession)
 	env := listener.quickSweepEnv()
-	for _, pool := range store.PoolTable() {
-		if pool.Configurable {
-			env[pool.Setting] = strconv.Itoa(pool.FloorFor(roles.All))
-		}
-	}
+	floors := poolFloors(roles.All)
+	maps.Copy(env, floors)
 	p := startTaggedRole(t, database, "role-all-floors", "all", dispatchOptions{
 		NATSURL: natsURL, Env: env, SettleDelay: 300 * time.Millisecond,
 	})
 	p.waitHealthy(t)
 	id := roleProcessID(t, p)
 	roleRegistryInstance(t, database, p)
-	fields := roleLogFields(t, p, roleBootLog)
-	var sizes store.PoolSizes
-	for _, setting := range sizes.Settings() {
-		want := env[setting.Setting]
-		if want == "" || fields[setting.LogKey] != want {
-			t.Fatalf("process %s logged %s=%q, want floor %s=%q", id, setting.LogKey, fields[setting.LogKey], setting.Setting, want)
-		}
+	requireFloorsLogged(t, id, roleLogFields(t, p, roleBootLog), floors)
+	for _, set := range sets[1:] {
+		requireAProcessAtItsFloors(t, database, set)
 	}
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	watchDone := make(chan struct{})
@@ -932,6 +935,88 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	if receipts := owed.receipts(t, database); receipts != 1 {
 		t.Errorf("the owed delivery has %d receipts, want one", receipts)
 	}
+}
+
+// floorRoleSets is roles.All, then each role set that opens a configurable pool roles.All leaves
+// closed, so that a process of each holds every configurable pool of rows at its floor. problems
+// names each configurable pool that no role set opens, which no process can hold.
+func floorRoleSets(rows []store.PoolRow) (sets []roles.Set, problems []string) {
+	sets = []roles.Set{roles.All}
+	for _, row := range rows {
+		switch {
+		case !row.Configurable || row.Roles&roles.All != 0:
+		case row.Roles == 0:
+			problems = append(problems, fmt.Sprintf("pool %s (%s) is open for no role set, so no process holds it at its floor", row.Name, row.Setting))
+		case !slices.Contains(sets, row.Roles):
+			sets = append(sets, row.Roles)
+		}
+	}
+	return sets, problems
+}
+
+// poolFloors is the floor, in a process of the roles set, of each configurable pool the set opens.
+func poolFloors(set roles.Set) map[string]string {
+	floors := make(map[string]string)
+	for _, row := range store.PoolTable() {
+		if row.Configurable && row.Roles&set != 0 {
+			floors[row.Setting] = strconv.Itoa(row.FloorFor(set))
+		}
+	}
+	return floors
+}
+
+// requireFloorsLogged requires the boot log of process id to give each pool size setting in floors
+// its floor there, and no size for a pool that the process's roles leave closed.
+func requireFloorsLogged(t *testing.T, id string, fields, floors map[string]string) {
+	t.Helper()
+	var sizes store.PoolSizes
+	for _, setting := range sizes.Settings() {
+		got, logged := fields[setting.LogKey]
+		want, open := floors[setting.Setting]
+		switch {
+		case open && got != want:
+			t.Fatalf("process %s logged %s=%q, want floor %s=%q", id, setting.LogKey, got, setting.Setting, want)
+		case !open && logged:
+			t.Fatalf("process %s logged %s=%q, and its roles do not open the pool of %s", id, setting.LogKey, got, setting.Setting)
+		}
+	}
+}
+
+// requireAProcessAtItsFloors starts a process of the roles set with each configurable pool the set
+// opens at its floor, and requires it to log those sizes, serve and run its leased pass. Only the
+// CodeGraph bases scheduler opens a pool that roles all leaves closed; a pool of other roles fails
+// here until this test gives their process its settings and its work.
+func requireAProcessAtItsFloors(t *testing.T, database *store.Store, set roles.Set) {
+	t.Helper()
+	if set != codegraphRole {
+		t.Fatalf("a configurable pool is open only for roles %s, and this test cannot start a process of those roles at its floors", set)
+	}
+	floors := poolFloors(set)
+	env := codegraphFloorEnv(t)
+	maps.Copy(env, floors)
+	tag := "role-" + set.String() + "-floors"
+	p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{Env: env})
+	p.waitHealthy(t)
+	requireFloorsLogged(t, tag, roleLogFields(t, p, roleBootLog), floors)
+	p.awaitLoggedLine(t, logLine("dispatch duty: leased pass ran", "lease", codegraphLease))
+	t.Logf("process %s held %v at their floors, served and ran its leased pass", tag, floors)
+}
+
+// codegraphFloorEnv runs the CodeGraph bases scheduler in its discovery-only mode, which needs no
+// builder settings. Its Google credential is a fixture and its HTTPS requests go to a closed proxy,
+// so each pass fails its build manager discovery without leaving the machine, and still runs.
+func codegraphFloorEnv(t *testing.T) map[string]string {
+	t.Helper()
+	env := stagingBootSettings()
+	delete(env, "DATABASE_URL")
+	delete(env, "DISPATCH_ROLES")
+	credentials := filepath.Join(t.TempDir(), "application_default_credentials.json")
+	if err := os.WriteFile(credentials, []byte(`{"type":"authorized_user","client_id":"fixture-client","client_secret":"fixture-secret","refresh_token":"fixture-refresh"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env["GOOGLE_APPLICATION_CREDENTIALS"] = credentials
+	env["HTTPS_PROXY"] = "http://127.0.0.1:9"
+	return env
 }
 
 const outboxPublisherHold = "dispatch-outbox"
