@@ -52,6 +52,7 @@ _PROGRAMS = [
     "cmd/outbox-oldest-sampler",
     "cmd/spec-check",
     "internal/dispatch/evals/independent/cmd",
+    "internal/dispatch/pmdoc/gen/renderblocks",
     "internal/dispatch/store/cmd/sqlfunctions",
 ]
 

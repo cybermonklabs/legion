@@ -17,14 +17,15 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// BackgroundStepNames are the steps that run with Pool.InBackground, as the counts name them.
+// BackgroundStepNames are the steps that run with Pool.InBackground or tell of a long hold with
+// Pool.NoteHold, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
 	"block-index", "check-states", "deleted-room", "delivery-sweep", "deploy-fan-out", "deployed-event",
 	"edit-notices", "event-cursor", "graph-repair", "issue-ask-repair", "item-blocks", "item-windows",
 	"meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell", "parent-pull-request-move", "parent-statuses",
 	"project-order", "pull-request-close", "pull-request-heads", "reference-excerpts", "references", "repository-branch",
-	"role-copies", "search-windows", "stale-excerpts",
+	"role-copies", "search-windows", "settlement", "stale-excerpts",
 	"stored-attribution", "tester-wait-notices",
 }
 
@@ -473,6 +474,14 @@ func (q *turnQueue) noteHoldEnded(step BackgroundStep, held time.Duration) {
 	q.metrics.holdEnded(step.Name, ends.inARow, now)
 	slog.Warn("dispatch: a step kept its locks for as long as it may and was stopped",
 		"step", step.Name, "subject", step.Subject, "held", held, "limit", step.Hold, "in_a_row", ends.inARow)
+}
+
+// NoteHold logs and counts step, work of the server that does not run with InBackground, if it kept
+// its locks for longer than TurnLimits.Hold.
+func (p *Pool) NoteHold(step BackgroundStep, held time.Duration) {
+	if usual := p.TurnLimits().Hold; held > usual {
+		p.turns.noteHoldPassed(step, held, usual)
+	}
 }
 
 func (q *turnQueue) noteHoldPassed(step BackgroundStep, held, usual time.Duration) {

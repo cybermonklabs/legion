@@ -988,7 +988,7 @@ func commitAgentEdit(service *Service, document string, op model.EditOp, stores 
 		return in, fmt.Errorf("begin the edit: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	in.backend = store.BackendPID(tx)
+	in.backend = storetest.ConnOf(tx).PgConn().PID()
 	if err := tx.QueryRow(ctx, `select transaction_timestamp()`).Scan(&in.began); err != nil {
 		return in, fmt.Errorf("read when the edit began: %w", err)
 	}

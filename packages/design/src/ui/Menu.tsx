@@ -20,7 +20,7 @@ import {
 } from "./layers";
 import { CHECK_PATH, LIST_MARK, MENU_POPUP, MENU_ROW } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
-import { useAnchorWatch } from "./popup-rules";
+import { useAnchorWatch, useFocusShown } from "./popup-rules";
 
 const NO_MENU = { close: () => {}, held: false };
 const MenuContext = createContext<{
@@ -165,6 +165,7 @@ export function MenuPopup({
   const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
   const button = useAnchorWatch(positioner, open === true && staysInWindow, anchor, close);
   useHighlightAtFocus(positioner);
+  useFocusShown(positioner);
   const palette = usePaletteMark();
   if (staysInWindow && open !== undefined && button.waits) return null;
   return (
