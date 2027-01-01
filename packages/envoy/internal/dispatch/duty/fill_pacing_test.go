@@ -1,4 +1,4 @@
-package search_test
+package duty_test
 
 import (
 	"math"
@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-func TestMeaningVectorFillPacing(t *testing.T) {
+func TestFillPacingWaitsForItsShareOfTimeAndItsLogRate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string

@@ -625,17 +625,52 @@ func TestAnInsertOfTheReleaseBeforeGivesWayToAWriterBeforeTheServerLooksForADead
 	t.Parallel()
 	database := storetest.Open(t)
 	noteLockWaits(t, database)
-	for seq := range 2 {
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('SAVE', 'Saves', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('SAVE-1', 'SAVE', 1, 'Saves', '{"kind":"user","id":"alice"}', 'a')`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%.80s: %v", statement, err)
+		}
+	}
+	var comment string
+	if err := database.Pool.QueryRow(t.Context(), `insert into comments (issue_key, author, body) values ('SAVE-1', '{"kind":"user","id":"alice"}', 'text') returning id::text`).
+		Scan(&comment); err != nil {
+		t.Fatal(err)
+	}
+	const shorterThanItsOwnLockWait = "3s"
+	insert := func(seq int) error {
 		tx, _ := textversionstest.BeginTransaction(t, database)
-		if _, err := tx.Exec(t.Context(), batchBoundsQuery, statementTimeout(0)); err != nil {
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(t.Context(), batchBoundsQuery, shorterThanItsOwnLockWait); err != nil {
 			t.Fatal(err)
 		}
-		if err := insertVersion(t.Context(), tx, "comment", "edited once", seq+1, seq); err != nil {
+		if err := insertVersion(t.Context(), tx, "comment", comment, seq, seq); err != nil {
+			return err
+		}
+		return tx.Commit(t.Context())
+	}
+	for seq := range 2 {
+		if err := insert(seq + 1); err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+	}
+	save, _ := textversionstest.BeginTransaction(t, database)
+	defer func() { _ = save.Rollback(context.Background()) }()
+	if _, err := save.Exec(t.Context(), `select from comments where id = $1::uuid for update`, comment); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert(3); !lockNotAvailable(err) {
+		t.Errorf("an insert beside a save that holds its comment ends with %v, want it to give way", err)
+	}
+	if _, err := save.Exec(t.Context(), `select from search_text_versions where kind = 'comment' and id = $1 for update nowait`, comment); err != nil {
+		t.Errorf("the save cannot take the comment's versions after the insert gave way: %v", err)
+	}
+	if err := save.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert(3); err != nil {
+		t.Errorf("the insert after the save ended: %v", err)
 	}
 	requireShortLockWaits(t, database)
 	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {

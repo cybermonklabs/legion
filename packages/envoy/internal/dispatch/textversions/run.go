@@ -283,11 +283,11 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 // starts the failure's doubling again from its base, and one that leaves the horizon held below
 // nothing the re-read's.
 // After each pass that caught up runs the pass of the versions' ends (ends), until every version
-// has its end, and then the spec vector pass (specVectors), on a state of this
-// hold's own, whose first sweep's first batch forgets the keys the fill kept before it, an earlier
-// hold's among them (runner.specVectors). Each of the two yields to a fill pass once such a signal
-// comes or the read of the horizon again is due, and a batch of it that fails is tried again after
-// the next pass. Everything runs on a context the hold's loss ends, so a batch in flight as the hold
+// has its end. The spec vector pass (specVectors) follows it, also where a batch of the ends failed,
+// on a state of this hold's own, whose first sweep's first batch forgets the keys the fill kept
+// before it, an earlier hold's among them (runner.specVectors). Each of the two yields to a fill
+// pass once such a signal comes or the read of the horizon again is due, and a batch of it that
+// fails is tried again after the next pass. Everything runs on a context the hold's loss ends, so a batch in flight as the hold
 // is lost rolls back, and a pause or a rest ends there.
 func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	held, stop := context.WithCancel(ctx)

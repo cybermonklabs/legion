@@ -319,11 +319,14 @@ A row of `search_text_versions` stores when its version stopped holding (`ended_
 Write that table only in a transaction that holds the row of `search_text_versions_fill` for update: the trigger that writes the ends does not see a version that another transaction has not committed, and would leave two versions of one text open.
 The fill writes the ends of the rows stored before the column in batches, and then sets `ends_written`; until then a search looks for the newer version.
 That fill rests after each batch until the cluster's write-ahead log is back at `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND`, because a row that leaves its page writes each of its words to the word index again.
+After a batch that gave way or ran out of its time, the rest does not count the log that the batch wrote.
 A new event ends the rest, so the fill still writes new versions at once.
 A batch of new events inserts its newest version first: the trigger then finds the next version of a text already there, and writes each row once.
 A batch that writes ends, for stored rows or for new events, waits for a row's lock for a quarter of `deadlock_timeout` and then starts again: the key fill, and a save of an item whose row-security key is still empty, lock the same rows in another order, and the server must not cancel the save for a deadlock with a background job.
-When 20 batches of new events in a row have given way, which takes as long as a batch waits for its cursor row, that pass of the fill fails, and the fill starts another one after its usual wait.
+A batch of new events that gives way runs again, up to 20 times in a row, and rests before each time for as long as it ran.
+Then that pass of the fill fails, and the fill starts another one after its usual wait.
 The keyword spec vector pass, which drops the copy of a spec's words that each replaced version of an issue stores, starts when every version has its end, which can take hours after the upgrade.
+It also starts after a batch of those ends has failed.
 A search answers the same before and after that pass.
 
 Coverage fold and recount take one transaction-scoped lock, so a fold cannot add deltas to a base that the recount is replacing, and two processes take turns without a lease.
