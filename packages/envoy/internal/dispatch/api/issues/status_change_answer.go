@@ -63,7 +63,12 @@ func (s *Server) projectStatusChange(ctx context.Context, named string, issue *m
 	})
 }
 
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
+const statusChangeConflict = "another write was in the way of this one; the changes that this answer lists stand. " +
+	"Send the request again to go on after them. " +
+	"If it has an expected_sequence and no Idempotency-Key, read the issue first and send its new last_seq"
+
+// WriteStatusChangeRefusal answers a status change that err ended, and lists the changes that stand. The
+// handler and the request's key (RefuseStatusChangeKey) refuse through it.
 func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {
 	changed = s.projectStatusChange(r.Context(), r.PathValue("key"), nil, changed)
 	if changed == nil {
@@ -80,6 +85,9 @@ func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
+	if core.AnswersConflict(r, err) {
+		err = core.ConflictRefusal(err, statusChangeConflict)
+	}
 	refused := &core.ErrorAnswer{Outer: w, HeaderForAPI: http.Header{}, Status: http.StatusOK}
 	s.WriteHandlerError(refused, r, err)
 	var body core.ErrorBody
@@ -88,7 +96,7 @@ func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if refused.Code == apicode.WriteConflict {
-		body.Error = "another write of the dependency graph was in the way of this one; the changes that this answer lists stand. Send the request again to go on after them. If it has an expected_sequence and no Idempotency-Key, read the issue first and send its new last_seq"
+		body.Error = statusChangeConflict
 	}
 	maps.Copy(w.Header(), refused.HeaderForAPI)
 	core.WriteBody(w, r, refused.Code, refused.CallStatus, func(name string) any {
@@ -96,14 +104,10 @@ func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
-func (s *Server) RefuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point core.StatusChangeRecovery
-	if recovery != nil {
-		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
-			s.WriteStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
-			return
-		}
+func (s *Server) RefuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, point *core.StatusChangeRecovery) {
+	var changed []core.StatusChangeEntry
+	if point != nil {
+		changed = point.Changed
 	}
-	s.WriteStatusChangeRefusal(w, r, err, point.Changed)
+	s.WriteStatusChangeRefusal(w, r, err, changed)
 }

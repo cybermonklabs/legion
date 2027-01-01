@@ -1,7 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event gives a pressed button the focus, and Safari does not; fireEvent sends the click alone
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -171,7 +170,9 @@ test("a document's page of an old version reviews nothing and says how to review
     expect(button).toHaveFocus();
     await user.keyboard("{Enter}");
     act(() => button.blur());
-    fireEvent.click(button, { detail: 1 });
+    act(() => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    });
     expect(button, `${name}: a press in Safari, which gives a button no focus`).toHaveFocus();
   }
   expect(screen.getByText(reason)).toBeVisible();
