@@ -746,8 +746,8 @@ func TestARunsLifeHoldsTheWaitForTheReadOfSearchItems(t *testing.T) {
 	first, control := campaignPlannedRun{Shape: shape.Name, Kind: shapeKindFirst}, campaignPlannedRun{Shape: shape.Name, Kind: shapeKindControl}
 	free, freeControl := c.checkLife(shape, first), c.checkLife(shape, control)
 	c.st.Config.ReplayArgs = append(c.st.Config.ReplayArgs, "--expect-search-read", "dispatch: read the pages")
-	if took := free - c.checkLife(shape, first); took != 20*time.Minute {
-		t.Errorf("the wait takes %s of a run's life, want its limit, 20m", took)
+	if took := free - c.checkLife(shape, first); took != 2*time.Hour {
+		t.Errorf("the wait takes %s of a run's life, want its limit, 2h", took)
 	}
 	if took := freeControl - c.checkLife(shape, control); took != 0 {
 		t.Errorf("the base's control, which waits for no such line, loses %s of its life", took)

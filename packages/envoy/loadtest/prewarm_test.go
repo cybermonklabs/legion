@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -77,24 +78,47 @@ func TestPrewarmReportTimesTheReadOfSearchItemsFromTheDatabasesStart(t *testing.
 	for _, c := range []struct {
 		at   []time.Duration
 		want *float64
-	}{{[]time.Duration{-time.Minute, 312 * time.Second}, new(312.0)}, {[]time.Duration{-time.Minute}, nil}} {
-		step := prewarmStep(t, slices.Repeat([]int64{100}, 12), 0, 0)
+		by   string
+	}{{[]time.Duration{-time.Minute, 312 * time.Second}, new(312.0), `{"limit_s":15,"until_read":{"count":86,"over_limit":40},"after_read":{"count":154,"over_limit":20}}`},
+		{[]time.Duration{-time.Minute}, nil, `{"limit_s":15,"until_read":{"count":240,"over_limit":60}}`}} {
+		step := prewarmStep(t, []int64{16000, 16000, 100, 100, 100, 100, 16000, 100, 100, 100, 100, 100}, 0, 0)
+		before := filepath.Join(step, "search-read.json")
+		if err := os.WriteFile(before, []byte(`{"expected":true,"relations":[{"name":"table","bytes":8192}],"effective_cache_size_bytes":8192}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		var log strings.Builder
 		for _, at := range c.at {
-			fmt.Fprintf(&log, "time=%s level=INFO msg=%q pages=12\n", started.Add(at).Format(time.RFC3339Nano), line)
+			fmt.Fprintf(&log, "time=%s level=INFO msg=%q bytes=8192\n", started.Add(at).Format(time.RFC3339Nano), line)
 		}
 		if err := os.WriteFile(filepath.Join(step, "final-metrics-dispatch-worker-1.log"), []byte(log.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := prewarmReportCommand(t.Context(), []string{"-step", step, "-name", "a", "-restart-at", prewarmRestartAt.Format(time.RFC3339),
 			"-accepting-at", prewarmReadyAt.Format(time.RFC3339), "-ready-at", prewarmReadyAt.Format(time.RFC3339),
-			"-walkable", walkableFile(t, started, &prewarmReadyAt), "-search-read-line", line}, cloudsqlTestTokens, loggingPacing{}); err != nil {
+			"-walkable", walkableFile(t, started, &prewarmReadyAt), "-search-read-line", line, "-search-read-before", before}, cloudsqlTestTokens, loggingPacing{}); err != nil {
 			t.Fatal(err)
 		}
 		r := readPrewarmReport(t, filepath.Join(step, "prewarm-a.json")).SearchRead
 		if r == nil || !r.Expected || r.DatabaseStartedAt == nil || !r.DatabaseStartedAt.Equal(started) || (r.ReadAt == nil) != (c.want == nil) ||
-			(c.want != nil && (*r.SinceDatabaseStartS != *c.want || r.Pod != "dispatch-worker-1" || !strings.HasSuffix(r.Said, " pages=12"))) {
+			(c.want != nil && (*r.SinceDatabaseStartS != *c.want || r.Pod != "dispatch-worker-1" || !strings.HasSuffix(r.Said, " bytes=8192"))) {
 			t.Errorf("with the line %v from the database's start, the restart's report holds %+v, want %v s", c.at, r, orNull(c.want))
+		}
+		counts, _, err := readStepFile[struct {
+			ByRead  json.RawMessage `json:"searches_by_read"`
+			Checked struct {
+				ExpectedBytes int64  `json:"expected_bytes"`
+				Refused       string `json:"refused"`
+			} `json:"search_read"`
+		}](filepath.Join(step, "prewarm-a.json"), "prewarm step", "a prewarm-report output", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got bytes.Buffer
+		if err := json.Compact(&got, counts.ByRead); err != nil || got.String() != c.by {
+			t.Errorf("with the line %v from the database's start, the searches by the read are %s (%v), want %s", c.at, got.String(), err, c.by)
+		}
+		if c.want != nil && (counts.Checked.ExpectedBytes != 8192 || counts.Checked.Refused != "") {
+			t.Errorf("the restart's read of every byte is judged %+v", counts.Checked)
 		}
 	}
 }

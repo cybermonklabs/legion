@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -337,15 +339,94 @@ func TestARunsRecordHoldsTheReadOfSearchItemsBeforeTheLoadAndAfterEachRestart(t 
 		t.Fatal(err)
 	}
 	for name, read := range map[string]*time.Time{"restart": new(startTablesAt.Add(288 * time.Second)), "restart-2": nil} {
-		if err := writeIndentedJSON(filepath.Join(r.dir, "prewarm-"+name+".json"), prewarmReport{SearchRead: &searchRead{Expected: true, DatabaseStartedAt: &startTablesAt, ReadAt: read}}); err != nil {
+		if err := writeIndentedJSON(filepath.Join(r.dir, "prewarm-"+name+".json"), map[string]any{
+			"search_read":      searchRead{Expected: true, DatabaseStartedAt: &startTablesAt, ReadAt: read},
+			"searches_by_read": json.RawMessage(`{"limit_s":15,"until_read":{"count":340,"over_limit":12},"after_read":{"count":2900,"over_limit":3}}`),
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	lines := startTablesText(r.dir)
-	for _, want := range [][2]string{{"before the load ", "312 s after the database's start"}, {"before the load ", "bytes=7340032 relations=2 seconds=288.4"}, {"before the load ", "left something out: unread=search_items_bm25"}, {"after the restart of prewarm-restart ", "288 s after the database's start"}, {"after the restart of prewarm-restart-2 ", "no server"}} {
+	for _, want := range [][2]string{{"before the load ", "312 s after the database's start"}, {"before the load ", "bytes=7340032 relations=2 seconds=288.4 unread=search_items_bm25"}, {"after the restart of prewarm-restart ", "12 of the 340 searches that ended until then took over 15 s, and 3 of the 2900 after it"}, {"after the restart of prewarm-restart ", "288 s after the database's start"}, {"after the restart of prewarm-restart-2 ", "no server"}} {
 		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, want[0]) && strings.Contains(l, want[1]) }) {
 			t.Errorf("no line begins %q and holds %q:\n%s", want[0], want[1], strings.Join(lines, "\n"))
 		}
+	}
+}
+
+type checkedSearchRead struct {
+	Bytes         int64    `json:"bytes"`
+	ExpectedBytes int64    `json:"expected_bytes"`
+	LeftOut       []string `json:"left_out"`
+	Refused       string   `json:"refused"`
+}
+
+func newSearchReadRig(t *testing.T) (r *startTablesRig, whole, longTexts int64) {
+	t.Helper()
+	r = newStartTablesRig(t, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`,
+		`insert into projects (key, name, default_assignee) values ('LNG', 'Long texts', 'alice')`,
+		`insert into search_items (kind, id, project_key, author, written_at, node_kind, node_id, name, text, search)
+			select 'message', 'LONG-' || n, 'LNG', '{}', now(), 'message', 'LONG-' || n, '', (select string_agg(md5(n::text || i), '') from generate_series(1, 2000) i), ''
+			from generate_series(1, 20) n`)
+	if err := r.pool.QueryRow(t.Context(), `select pg_relation_size(c.oid) + pg_relation_size('search_items_search') + pg_relation_size(c.reltoastrelid)
+		+ (select pg_relation_size(indexrelid) from pg_index where indrelid = c.reltoastrelid), pg_relation_size(c.reltoastrelid)
+		from pg_class c where c.oid = 'search_items'::regclass`).Scan(&whole, &longTexts); err != nil {
+		t.Fatal(err)
+	}
+	return r, whole, longTexts
+}
+
+func (r *startTablesRig) checkSearchRead(file, fields string) checkedSearchRead {
+	r.t.Helper()
+	said := startTablesAt.Add(time.Minute)
+	if err := writeIndentedJSON(file, searchRead{Expected: true, DatabaseStartedAt: &startTablesAt, ReadAt: &said, Pod: "dispatch-worker-1",
+		Said: `time=2027-01-06T12:01:00Z level=INFO msg="dispatch: read the pages" ` + fields}); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := startTablesCommand([]string{"-dsn-file", r.dsn, "-search-read-check", file, "-out", file}, r.clk); err != nil {
+		r.t.Fatal(err)
+	}
+	checked, _, err := readStepFile[checkedSearchRead](file, "read of search_items", "its check's output", false)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return checked
+}
+
+func TestAReadOfSearchItemsWithTooFewBytesDoesNotCount(t *testing.T) {
+	r, whole, longTexts := newSearchReadRig(t)
+	file := filepath.Join(r.dir, "read.json")
+	short := fmt.Sprintf("bytes=%d", whole-longTexts)
+	got := r.checkSearchRead(file, short)
+	if !strings.Contains(got.Refused, strconv.FormatInt(whole-longTexts, 10)) || !strings.Contains(got.Refused, strconv.FormatInt(whole, 10)) || got.Bytes != whole-longTexts || got.ExpectedBytes != whole {
+		t.Errorf("a read without the long texts, %d of %d bytes, on a machine with room for them gives %+v", whole-longTexts, whole, got)
+	}
+	if got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d", whole)); got.Refused != "" || got.LeftOut != nil {
+		t.Errorf("a read of all %d bytes gives %+v", whole, got)
+	}
+	if got := r.checkSearchRead(file, short+" complete=true"); got.Refused != "" {
+		t.Errorf("a read that the server calls complete is judged by its bytes: %+v", got)
+	}
+	if got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d complete=false", whole)); got.Refused == "" {
+		t.Errorf("a read that the server calls incomplete counts on a machine with room for it: %+v", got)
+	}
+}
+
+func TestAReadOfSearchItemsMayLeaveOutWhatTheMachineHasNoRoomFor(t *testing.T) {
+	r, whole, longTexts := newSearchReadRig(t)
+	r.exec(fmt.Sprintf(`do $$ begin execute format('alter database %%I set effective_cache_size = %%L', current_database(), '%dkB'); end $$`, (whole-longTexts)/1024))
+	file := filepath.Join(r.dir, "read.json")
+	for _, fields := range []string{"", " complete=false"} {
+		got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d%s", whole-longTexts, fields))
+		if got.Refused != "" || got.ExpectedBytes != whole-longTexts || !slices.Equal(got.LeftOut, []string{"long texts"}) {
+			t.Errorf("with room for all but the long texts, a read without them (%q) gives %+v", fields, got)
+		}
+	}
+	if err := r.run(r.clk, "-limit", "30m", "-search-read", file); err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Join(startTablesText(r.dir), "\n"); !strings.Contains(lines, "not read whole: long texts") {
+		t.Errorf("the report does not say what the read left out:\n%s", lines)
 	}
 }
 
