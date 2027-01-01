@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -696,6 +697,48 @@ def cli_step_reads(test):
 
 
 
+# Stand-ins for go and bun in the build-input run: each does what the build asks of it with the files the
+# real tool would open (go build: the package's Go files; go -C <module> build: its go.mod and go.sum), logs
+# its call, and refuses any call it does not know.
+STAND_IN_GO = """
+import os, pathlib, sys
+arguments = sys.argv[1:]
+with open(os.environ["RELEASE_PATHS_CALLS"], "a") as log:
+    print("go", *arguments, file=log)
+if arguments == ["env", "GOROOT"]:
+    print(os.environ["RELEASE_PATHS_GOROOT"])
+elif arguments == ["env", "GOVERSION", "GOHOSTOS", "GOHOSTARCH"]:
+    print("go1.0", "linux", "amd64", sep="\\n")
+elif arguments[:1] == ["-C"] and arguments[2:4] == ["build", "-o"] and arguments[5:] == ["github.com/google/go-licenses/v2"]:
+    for name in ("go.mod", "go.sum"):
+        if not (pathlib.Path(arguments[1]) / name).is_file():
+            sys.exit(f"stand-in go: {arguments[1]} holds no {name}")
+    pathlib.Path(arguments[4]).write_text("#!/bin/sh\\nexit 0\\n")
+    pathlib.Path(arguments[4]).chmod(0o755)
+elif arguments[:3] == ["build", "-trimpath", "-buildvcs=false"] and len(arguments) >= 6 and arguments[-3] == "-o":
+    if not list(pathlib.Path(arguments[-1]).glob("*.go")):
+        sys.exit(f"stand-in go: no Go file in {arguments[-1]}")
+    pathlib.Path(arguments[-2]).write_text("stand-in binary\\n")
+elif arguments[:2] not in (["list", "-m"], ["list", "-deps"]):
+    sys.exit(f"stand-in go: unexpected arguments {arguments}")
+"""
+STAND_IN_BUN = """
+import json, os, pathlib, sys, tarfile
+arguments = sys.argv[1:]
+with open(os.environ["RELEASE_PATHS_CALLS"], "a") as log:
+    print("bun", *arguments, file=log)
+if arguments == ["--version"]:
+    print(os.environ["RELEASE_PATHS_BUN_VERSION"])
+elif arguments[:5] == ["pm", "pack", "--ignore-scripts", "--quiet", "--destination"] and len(arguments) == 6:
+    manifest = json.loads(pathlib.Path("package.json").read_text())
+    name = manifest["name"].lstrip("@").replace("/", "-") + "-" + manifest["version"] + ".tgz"
+    with tarfile.open(pathlib.Path(arguments[5]) / name, "w:gz") as archive:
+        archive.add("package.json", "package/package.json")
+else:
+    sys.exit(f"stand-in bun: unexpected arguments {arguments}")
+"""
+
+
 class ReleasePathsTest(unittest.TestCase):
     def test_covered_reads_paths_as_git_does(self):
         # release-bump.sh hands a family's paths to `git log --`, so covered() must answer as git does:
@@ -816,6 +859,62 @@ class ReleasePathsTest(unittest.TestCase):
         keys = ("paths", "patch_paths")
         for key, missed in zip(keys, missed_by_git_each(inputs, [FAMILIES["legion_cli"][key] for key in keys])):
             self.assertEqual([(file, where[file]) for file in missed], [], f"files the build reads outside legion_cli {key}")
+
+    def test_cli_release_build_opens_no_file_outside_its_lists(self):
+        # The real legion-cli-release build, as the build job runs it, in a tree that holds only the tracked
+        # files that the legion_cli list covers and the pull request trigger matches (and NOT_RELEASE_INPUTS):
+        # a file that the tool, or a program it runs, opens outside them fails the run. A file's bytes are the
+        # checkout's where this test has the file and empty elsewhere. The programs it builds are one stand-in
+        # (the listed programs' sources are held by the go_sources tests), with stand-ins for go and bun; the
+        # release's real notices script runs. One target: each target's build opens the same files.
+        producer = runfile("LEGION_CLI_RELEASE_TEST_BINARY", "legion-cli-release")
+        patterns = pull_request_paths(self)
+        for key in ("paths", "patch_paths"):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as name:
+                scratch = Path(name)
+                tree, tools, goroot = scratch / "tree", scratch / "bin", scratch / "goroot"
+                made = set()
+                for path in sorted(tracked_paths()):
+                    if path in NOT_RELEASE_INPUTS or trigger_matches(patterns, path) and covered(path, FAMILIES["legion_cli"][key]):
+                        if (tree / path).parent not in made:
+                            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+                            made.add((tree / path).parent)
+                        try:
+                            os.link(ROOT / path, tree / path)
+                        except FileNotFoundError:
+                            (tree / path).touch()
+                        except OSError:
+                            shutil.copy2(ROOT / path, tree / path)
+                listed = tree / ".github/legion-cli.json"
+                target = None
+                if listed.is_file():
+                    config = json.loads(listed.read_text())
+                    target = min(config["targets"])
+                    listed.unlink()
+                    config["binaries"] = {"fixture": {"package": "release-paths-fixture/cmd/fixture", "stamp": "main.version",
+                                                      "plugins": [], "image": False, "floating": False}}
+                    listed.write_text(json.dumps(config))
+                (tree / "release-paths-fixture/cmd/fixture").mkdir(parents=True)
+                (tree / "release-paths-fixture/go.mod").write_text("module example.com/fixture\n\ngo 1.22\n")
+                (tree / "release-paths-fixture/cmd/fixture/main.go").write_text("package main\n\nfunc main() {}\n")
+                for directory, program, text in ((tools, "go", STAND_IN_GO), (goroot / "bin", "go", STAND_IN_GO), (tools, "bun", STAND_IN_BUN)):
+                    directory.mkdir(parents=True, exist_ok=True)
+                    (directory / program).write_text(f"#!{sys.executable}\n{text}")
+                    (directory / program).chmod(0o755)
+                calls = scratch / "calls"
+                env = {key: value for key, value in os.environ.items() if not key.startswith(("GO", "GITHUB_"))}
+                env.update(PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", HOME=str(scratch), XDG_CACHE_HOME=str(scratch / "cache"),
+                           RELEASE_PATHS_CALLS=str(calls), RELEASE_PATHS_GOROOT=str(goroot),
+                           RELEASE_PATHS_BUN_VERSION=(ROOT / ".bun-version").read_text().strip())
+                arguments = ["build", "--version", "1.2.3", "--out", str(scratch / "out")] + (["--target", target] if target else [])
+                run = subprocess.run([producer, *arguments], cwd=tree, env=env, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, f"the build in the tree of legion_cli {key}: {run.stderr}")
+                # The run did each step whose files it is asked about: Bun's version check and pack, the notices
+                # script's build of go-licenses from its pinned module, and the notices themselves.
+                log = calls.read_text().splitlines()
+                for call in ("bun --version", "bun pm pack", "go -C", "go list -deps"):
+                    self.assertTrue(any(line.startswith(call) for line in log), f"no {call} in {log}")
+                self.assertTrue((scratch / "out/assets/SHA256SUMS").is_file())
 
     def test_no_exclude_cancels_a_path_its_list_names(self):
         # release-bump.sh hands each list to `git log --`, so git answers, over a scratch index, whether a
