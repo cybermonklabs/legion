@@ -6028,7 +6028,7 @@ test("a gap shows before a streamed turn that borrowed its identically spelled s
 });
 
 async function replayAfterDrop(
-  frames: AgentStreamFrame[],
+  frames: readonly AgentStreamFrame[],
   earlier?: string,
   conversation?: string
 ): Promise<void> {
