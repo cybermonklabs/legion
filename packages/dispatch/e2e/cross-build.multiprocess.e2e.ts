@@ -524,6 +524,7 @@ for (const pageProcess of dispatchProcesses) {
         newScripts.length,
         "Settings loaded JavaScript the original page had not loaded"
       ).toBeGreaterThan(0);
+      await Promise.all([...pendingAssets].map((request) => request.response()));
       for (const path of newScripts) {
         expect(assets.get(path), path).toBe(200);
       }

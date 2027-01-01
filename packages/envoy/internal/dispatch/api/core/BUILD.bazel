@@ -531,9 +531,10 @@ go_test(
     ],
     embed = [":core"],
     deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",

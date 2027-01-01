@@ -11,7 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -316,7 +317,7 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 	core.CallerExclusionRosterReaderForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		credential, reader := call.Credential(), callerExclusionRosterReaders[call.path["key"]]
 		listed := reader != "" && call.actor.Owner == nil && call.actor.Service != nil && *call.actor.Service == reader &&
-			credential.ReadOnly && !credential.ServiceAccount && credential.ProjectScope == ciphertoken.ProjectScopeNone &&
+			credential.ReadOnly && !credential.ServiceAccount && credential.ProjectScope == cipheroauth.ProjectScopeNone &&
 			credential.Session == reader
 		return callerExpect(listed, true)
 	},
