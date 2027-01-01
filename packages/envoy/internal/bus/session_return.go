@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -120,22 +119,6 @@ func (s *SessionConsumers) dropOfAnotherStay(ctx context.Context, sessionID stri
 
 func notOfThisStay(sessionID string) error {
 	return fmt.Errorf("%w: what stands for %s is from before its return", ErrSessionConsumerNotFound, sessionID)
-}
-
-func (s *SessionConsumers) beginFreshStay(ctx context.Context, sessionID string) error {
-	back := s.beginStay(sessionID)
-	if back.Stay == 0 {
-		return nil
-	}
-	ctx, _ = withConsumerSteps(ctx)
-	sel, err := s.freshCurrent(ctx, sessionID)
-	switch {
-	case errors.Is(err, ErrSessionConsumerNotFound) && !errors.Is(err, ErrSessionConsumerUnsettled):
-		return nil
-	case err != nil || back.IsOf(ConsumerStay(sel.Info)):
-		return err
-	}
-	return s.dropOfAnotherStay(ctx, sessionID)
 }
 
 func (r SessionReturn) placeWithout(asked, other Unplaced) Unplaced {

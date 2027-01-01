@@ -225,9 +225,7 @@ func (s *SessionConsumers) forgetRestartRecord(name string) {
 // it fails rather than create a consumer that could skip every message stored since the floor:
 // both creates that read the record, one at start 0 and one at a caller's start, fail when the read
 // fails (SessionConsumers.create), and so does a registration's create that a pending start is held
-// against the record for (latestPendingStart). So does a fresh mode's create that meets an old end
-// this listener remembers: it reads the record only to learn whether another listener's consumer,
-// made since, already settled that end (forgetFormerEnd). A registration is then refused
+// against the record for (latestPendingStart). A registration is then refused
 // 503 (cmd/listener sessionDelivery.refused): consumer_error, no_grant where the server refused
 // the read for want of a grant, or the bus-unavailable 503 where the read failed as
 // ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
@@ -240,11 +238,7 @@ func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID 
 // RecordedStart is the start that sessionID's resume record gives a consumer that is made now in the
 // stream named streamID: the sequence after the record's floor, and 0 where no record counts. The place
 // at which the session came back (SetReturns) is no record here: its consumer can have gone on since.
-// In the fresh naming mode it is always 0, since the session's selection record holds its place there.
 func (s *SessionConsumers) RecordedStart(ctx context.Context, sessionID, streamID string) (uint64, error) {
-	if s.fresh != nil {
-		return 0, nil
-	}
 	record, recorded, err := s.resumeRecordBy(ctx, sessionID, streamID, s.client.LastStoredMessage)
 	if err != nil || !recorded || record.ofReturn {
 		return 0, err

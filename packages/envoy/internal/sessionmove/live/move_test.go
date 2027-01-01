@@ -42,76 +42,66 @@ type moveCase struct {
 
 func TestAMoveTakesThePlaceAndTheTopics(t *testing.T) {
 	t.Parallel()
-	for _, names := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		t.Run(string(names)+" names", func(t *testing.T) {
-			t.Parallel()
-			s := newStand(t, names, nil)
-			stays := s.mover(t, "stays")
-			stays.isServed(t, listenertest.Done, stays.Follows)
-			stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "before the others move"))
-			before := stays.consumer(t)
-			t.Run("each", func(t *testing.T) {
-				for _, tc := range moveCases() {
-					t.Run(tc.name, func(t *testing.T) {
-						t.Parallel()
-						m := s.mover(t, tc.name)
-						m.requireMoved(t, tc)
-					})
-				}
+	s := newStand(t, nil)
+	stays := s.mover(t, "stays")
+	stays.isServed(t, listenertest.Done, stays.Follows)
+	stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "before the others move"))
+	before := stays.consumer(t)
+	t.Run("each", func(t *testing.T) {
+		for _, tc := range moveCases() {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := s.mover(t, tc.name)
+				m.requireMoved(t, tc)
 			})
-			if after := stays.consumer(t); after == nil || after.Name != before.Name || !after.Created.Equal(before.Created) || !slices.Equal(after.Config.FilterSubjects, before.Config.FilterSubjects) {
-				t.Errorf("the consumer of a session that stayed was %+v and is %+v", before, after)
-			}
-			stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "after the others moved"))
-		})
+		}
+	})
+	if after := stays.consumer(t); after == nil || after.Name != before.Name || !after.Created.Equal(before.Created) || !slices.Equal(after.Config.FilterSubjects, before.Config.FilterSubjects) {
+		t.Errorf("the consumer of a session that stayed was %+v and is %+v", before, after)
 	}
+	stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "after the others moved"))
 }
 
 func TestNothingIsServedWhileAMoveIsOpen(t *testing.T) {
 	t.Parallel()
-	for _, names := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		t.Run(string(names), func(t *testing.T) {
-			t.Parallel()
-			s := newStand(t, names, nil)
-			stays, m := s.mover(t, "stays"), s.mover(t, "is open for long")
-			stays.isServed(t, listenertest.Done, stays.Follows)
-			m.isServed(t, listenertest.Done, m.Follows)
-			first := m.mail(t, m.Follows, "first")
-			m.awaitConfirmed(t, first)
-			m.service.OldLogins = 12 * time.Minute
-			run := m.start(t)
-			testwait.Until(t, "the record to wait for the old logins", func() (int, bool) {
-				writes := m.writes()
-				return len(writes), len(writes) > 0 && writes[len(writes)-1].Step == native.TransferStepLogins
-			})
-			m.hasTheListenerAsk(t)
-			heard := m.client.Frames()
-			during := m.mail(t, m.Follows, "while the move is open")
-			for range 3 {
-				m.isRefused(t, "while the move is open")
-				stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "while the other one moves"))
-			}
-			if now := m.client.Frames(); now != heard {
-				t.Errorf("the old side delivered %d messages while the move was open", now-heard)
-			}
-			m.service.Lock()
-			m.service.OldLogins = 0
-			m.service.Unlock()
-			if result, code := run.end(t); code != sessionmove.ExitDone {
-				t.Fatalf("the move ended with %d and\n%s", code, result)
-			}
-			m.requireStart(t, started{source: native.StartSourceServer, from: first, below: during, topics: []string{m.Follows}})
-			if now := m.client.Frames(); now != heard {
-				t.Errorf("the old side delivered %d messages in all", now-heard)
-			}
-		})
+	s := newStand(t, nil)
+	stays, m := s.mover(t, "stays"), s.mover(t, "is open for long")
+	stays.isServed(t, listenertest.Done, stays.Follows)
+	m.isServed(t, listenertest.Done, m.Follows)
+	first := m.mail(t, m.Follows, "first")
+	m.awaitConfirmed(t, first)
+	m.service.OldLogins = 12 * time.Minute
+	run := m.start(t)
+	testwait.Until(t, "the record to wait for the old logins", func() (int, bool) {
+		writes := m.writes()
+		return len(writes), len(writes) > 0 && writes[len(writes)-1].Step == native.TransferStepLogins
+	})
+	m.hasTheListenerAsk(t)
+	heard := m.client.Frames()
+	during := m.mail(t, m.Follows, "while the move is open")
+	for range 3 {
+		m.isRefused(t, "while the move is open")
+		stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "while the other one moves"))
+	}
+	if now := m.client.Frames(); now != heard {
+		t.Errorf("the old side delivered %d messages while the move was open", now-heard)
+	}
+	m.service.Lock()
+	m.service.OldLogins = 0
+	m.service.Unlock()
+	if result, code := run.end(t); code != sessionmove.ExitDone {
+		t.Fatalf("the move ended with %d and\n%s", code, result)
+	}
+	m.requireStart(t, started{source: native.StartSourceServer, from: first, below: during, topics: []string{m.Follows}})
+	if now := m.client.Frames(); now != heard {
+		t.Errorf("the old side delivered %d messages in all", now-heard)
 	}
 }
 
 func TestAMoveEndsThoughTheAnswerToTheDeleteIsLost(t *testing.T) {
 	t.Parallel()
 	var proxy *testnats.Proxy
-	s := newStand(t, consumernames.ModeFixed, func(url string) string {
+	s := newStand(t, func(url string) string {
 		proxy = testnats.StartProxy(t, url)
 		return proxy.URL()
 	})
@@ -141,30 +131,15 @@ func TestAMoveEndsThoughTheAnswerToTheDeleteIsLost(t *testing.T) {
 
 func TestARestartThatHangsDuringAMoveMakesNoConsumer(t *testing.T) {
 	t.Parallel()
-	t.Run("fixed names", func(t *testing.T) {
-		t.Parallel()
-		restartHangs(t, consumernames.ModeFixed, func(proxy *testnats.Proxy, _ *mover, stood string) *testnats.Withheld {
-			return proxy.Withhold("$JS.API.CONSUMER.DELETE."+bus.Stream+"."+stood, "")
-		})
-	})
-	t.Run("fresh names", func(t *testing.T) {
-		t.Parallel()
-		restartHangs(t, consumernames.ModeFresh, func(proxy *testnats.Proxy, m *mover, _ string) *testnats.Withheld {
-			return proxy.Withhold("$KV."+consumernames.SessionBucket+"."+m.ID, `"replace"`)
-		})
-	})
-}
-
-func restartHangs(t *testing.T, names consumernames.Mode, hold func(proxy *testnats.Proxy, m *mover, stood string) *testnats.Withheld) {
 	var proxy *testnats.Proxy
-	s := newStand(t, names, func(url string) string {
+	s := newStand(t, func(url string) string {
 		proxy = testnats.StartProxy(t, url)
 		return proxy.URL()
 	})
 	m := s.mover(t, "restarts during its move")
 	want := m.owesOneToItsClient(t)
 	stood := m.consumer(t)
-	makesAgain := hold(proxy, m, stood.Name)
+	makesAgain := proxy.Withhold("$JS.API.CONSUMER.DELETE."+bus.Stream+"."+stood.Name, "")
 	proxy.ForgetClients()
 	testwait.Receive(t, "the first request of the restart to make the consumer again", makesAgain.Held())
 	at := time.Now()
@@ -203,28 +178,21 @@ func restartHangs(t *testing.T, names consumernames.Mode, hold func(proxy *testn
 
 func standOnThreeServers(t *testing.T) (*testnats.Cluster, *stand) {
 	t.Helper()
-	return standOnThreeServersWith(t, consumernames.ModeFixed)
-}
-
-func standOnThreeServersWith(t *testing.T, names consumernames.Mode) (*testnats.Cluster, *stand) {
-	t.Helper()
 	cluster := testnats.StartClusterConfig(t, 3, livetest.Config(t, ""))
-	return cluster, newStandAt(t, cluster.URL(), names, nil, bus.ReplicasEnvVar+"=3")
+	return cluster, newStandAt(t, cluster.URL(), nil, bus.ReplicasEnvVar+"=3")
 }
 
 func TestAMoveAfterThreeDaysWithoutMail(t *testing.T) {
 	t.Parallel()
-	for _, names := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		t.Run(string(names)+" names on one server", func(t *testing.T) {
-			t.Parallel()
-			movesAfterThreeDaysWithoutMail(t, newStand(t, names, nil))
-		})
-		t.Run(string(names)+" names on three servers", func(t *testing.T) {
-			t.Parallel()
-			_, s := standOnThreeServersWith(t, names)
-			movesAfterThreeDaysWithoutMail(t, s)
-		})
-	}
+	t.Run("one server", func(t *testing.T) {
+		t.Parallel()
+		movesAfterThreeDaysWithoutMail(t, newStand(t, nil))
+	})
+	t.Run("three servers", func(t *testing.T) {
+		t.Parallel()
+		_, s := standOnThreeServers(t)
+		movesAfterThreeDaysWithoutMail(t, s)
+	})
 }
 
 func movesAfterThreeDaysWithoutMail(t *testing.T, s *stand) {
@@ -622,12 +590,7 @@ func owesOne(t *testing.T, m *mover) started {
 
 func (m *mover) made(t *testing.T, delivered, confirmed int) {
 	t.Helper()
-	name := m.FixedName(t)
-	if m.names == consumernames.ModeFresh {
-		name = consumernames.SessionPrefix + "~" + id.New()
-		m.Put(t, consumernames.SessionBucket, consumernames.Record{Key: m.ID, Current: name})
-	}
-	m.Consumer(t, name, delivered, confirmed)
+	m.Consumer(t, m.FixedName(t), delivered, confirmed)
 }
 
 func topicsOf(m *mover, count, length int) []string {

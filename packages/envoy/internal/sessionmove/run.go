@@ -148,8 +148,6 @@ func (r *run) begin(ctx context.Context, path Path, entry Entry) Result {
 	switch err := cmp.Or(err, old.ListErr, old.PlaceErr); {
 	case errors.Is(err, ErrDenied):
 		against = append(against, recordFault(err))
-	case errors.Is(err, ErrChanging):
-		against = append(against, Reason{"consumer_changes", "the listener is changing its consumer at this moment. Run the command again"})
 	case err != nil:
 		against = append(against, Reason{"old_side_unread", err.Error()})
 	default:
@@ -312,8 +310,6 @@ func (r *run) readOldSide(ctx context.Context) *Result {
 	switch {
 	case err != nil:
 		r.unread = "the log could not be read"
-	case errors.Is(old.PlaceErr, ErrChanging):
-		r.unread, err = "the listener had not finished a change of its consumer", old.PlaceErr
 	case old.PlaceErr != nil:
 		r.unread, err = "the old consumer's place could not be read", old.PlaceErr
 	case old.ListErr != nil:
@@ -479,8 +475,6 @@ func (r *run) standsOnOldSide(ctx context.Context) (stands, ok bool) {
 	for looks := 0; ; looks++ {
 		old, err := r.OldSide.Look(ctx, r.Session)
 		switch err := cmp.Or(err, old.PlaceErr); {
-		case errors.Is(err, ErrChanging):
-			return old.Log == r.record.Log, true
 		case old.PlaceErr != nil && timeIsOver(r.record, r.now()):
 			return false, true
 		case err != nil:
@@ -512,7 +506,7 @@ func (r *run) rewrite(ctx context.Context, path Path, entry Entry) Result {
 		return r.refuse(ctx, why)
 	}
 	old, err := r.OldSide.Look(ctx, r.Session)
-	stands := errors.Is(old.PlaceErr, ErrChanging) || errors.Is(old.PlaceErr, ErrOldEnd)
+	stands := errors.Is(old.PlaceErr, ErrOldEnd)
 	if stands {
 		old.PlaceErr = nil
 	}

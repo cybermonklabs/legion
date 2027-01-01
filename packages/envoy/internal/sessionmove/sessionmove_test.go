@@ -210,8 +210,6 @@ func stories() []story {
 				})
 			},
 			person: func(w *world) { w.Move(strings.Repeat("d", 32), legacy) }},
-		{name: "a listener died while it changed the consumer", side: legacy, says: []string{"went back: legacy serves ses_moved, change 2\n  reason: the listener had not finished a change of its consumer for 15 minutes\n"},
-			set: func(w *world) { w.on(w.step(native.TransferStepRead), func() { w.changing = true }) }},
 		{name: "the place cannot be read", side: legacy, says: []string{"went back: legacy serves ses_moved, change 2\n  reason: the old consumer's place could not be read for 15 minutes\n"},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepRead), w.turnsBack)
@@ -219,11 +217,6 @@ func stories() []story {
 			}},
 		{name: "the place can never be read again", side: legacy, unread: true, noKept: true, says: []string{"went back: legacy serves ses_moved, change 2\n", "  place: unknown"},
 			set: func(w *world) { w.on(w.step(native.TransferStepRead), w.turnsBack) }},
-		{name: "a listener died while it changed the consumer, and the log is restored without it", side: legacy, noKept: true, says: []string{"went back: ", "  place: unknown"},
-			set: func(w *world) {
-				w.on(w.step(native.TransferStepRead), func() { w.changing = true })
-				w.on(w.asks(legacy), func() { w.log, w.consumer = "log-two", false })
-			}},
 		{name: "a topic that only the old path serves comes in", side: legacy, says: []string{"went back: ", "only_old_path: the new path does not bring notifications.github.example.app.ci.> yet"},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.github.example.app.ci.>") })

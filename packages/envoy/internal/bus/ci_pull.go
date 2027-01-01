@@ -211,9 +211,6 @@ func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.Co
 	if conn == nil {
 		return nil, ErrRequestLostWithConnection
 	}
-	if err := c.markerUnreadWithin(ctx, conn); err != nil {
-		return nil, err
-	}
 	watch, answered := readWithin(ctx, func() connWatch { return c.watchConnectionOn(changed, conn) })
 	if !answered {
 		return nil, context.Cause(ctx)

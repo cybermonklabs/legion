@@ -340,9 +340,9 @@ func (c *Client) sessionReadFloor(ctx context.Context, sessionID string, last la
 	return SessionFloor{Floor: record.Floor, Known: known || err == nil && back.Stay != 0}, err
 }
 
-// ReadSessionConsumersThrough makes c ask for a session's consumer over the connection of consumers, which refuses the
-// call until it has read the cutover marker. In a converted store the consumer's fixed name would answer that the
-// session has none. The resume record stays c's own read, inside its limit on reads by number.
+// ReadSessionConsumersThrough makes c ask for a session's consumer over the connection of consumers, and
+// take the returns that consumers takes (SetReturns). The resume record stays c's own read, inside its limit
+// on reads by number.
 func (c *Client) ReadSessionConsumersThrough(consumers *SessionConsumers) {
 	c.sessionConsumers.Store(consumers)
 	c.sessionReader().returned = consumers.returnOf

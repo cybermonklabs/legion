@@ -71,7 +71,6 @@ type world struct {
 	topics            []string
 	lanes             map[string]sessionmove.Lane
 	placeErr, listErr error
-	changing          bool
 	misses            int
 	permitted         time.Time
 	listenerTakes     time.Duration
@@ -296,8 +295,6 @@ func (o oldSide) Look(_ context.Context, _ string) (state sessionmove.OldState, 
 		state = sessionmove.OldState{Log: o.log, First: o.first, PlaceErr: o.placeErr, ListErr: o.listErr, Topics: slices.Clone(o.topics), Lanes: o.lanes}
 		switch {
 		case o.placeErr != nil:
-		case o.changing:
-			state.PlaceErr = sessionmove.ErrChanging
 		case o.consumer:
 			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceServer}
 		case o.noted:

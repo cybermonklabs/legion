@@ -145,7 +145,6 @@ func TestARefusalWritesNothing(t *testing.T) {
 			w.Changes = nil
 		}, rewrite, legacy + "  record_readable: the record is not damaged\n"},
 		{"there is no record to write anew", bare, rewrite, legacy + "  no_record: it has no record, so none is damaged\n"},
-		{"its consumer is being changed", func(w *world) { w.changing = true }, sessionmove.Command{}, legacy + "  consumer_changes: the listener is changing its consumer at this moment. Run the command again\n"},
 		{"its topics cannot be read", func(w *world) { w.listErr = errors.New("a piece is missing") }, sessionmove.Command{}, legacy + "  old_side_unread: a piece is missing\n"},
 		{"its place may not be read", func(w *world) { w.placeErr = sessionmove.ErrDenied }, sessionmove.Command{}, legacy + "  no_right: the hub refused the call\n"},
 		{"only the old path serves a topic", func(w *world) { w.topics = append(w.topics, ciOfAll) }, sessionmove.Command{}, legacy + "  only_old_path: the new path does not bring " + ciOfAll + " yet\n"},
@@ -250,17 +249,16 @@ func TestADryRunOfAMoveThatCouldStart(t *testing.T) {
 func TestADamagedRecordIsWrittenAnew(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		record                   string
-		consumer, changing, kept bool
-		place                    error
+		record         string
+		consumer, kept bool
+		place          error
 	}{
 		{record: "{", consumer: true, kept: true},
-		{record: "{", changing: true, kept: true},
 		{record: "{", place: sessionmove.ErrOldEnd, kept: true},
 		{record: `{"v": 1, "state": "closed"}`},
 	} {
 		w := newWorld(t)
-		w.Offered, w.consumer, w.changing, w.placeErr = false, tc.consumer, tc.changing, tc.place
+		w.Offered, w.consumer, w.placeErr = false, tc.consumer, tc.place
 		w.damage(tc.record)
 		out := w.run(context.Background(), sessionmove.Command{Rewrite: true, Check: true})
 		requireText(t, "the dry run", out.Text, "could write the record of ses_moved anew: legacy serves it. Nothing was written.\n")
@@ -272,7 +270,7 @@ func TestADamagedRecordIsWrittenAnew(t *testing.T) {
 		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.To != native.SideLegacy || record.Change != nil || record.Kept != tc.kept || w.Requests != 0 {
 			t.Errorf("%+v: the rewrite ended with %d after %d requests and the record %s", tc, out.Code, w.Requests, w.raw)
 		}
-		w.Offered, w.changing, w.placeErr = true, false, nil
+		w.Offered, w.placeErr = true, nil
 		if out = w.run(context.Background(), sessionmove.Command{}); out.Code != sessionmove.ExitDone {
 			t.Errorf("the move after it ended with\n%s", out.Text)
 		}

@@ -22,7 +22,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -77,7 +76,6 @@ type connectOpts struct {
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
-	consumerNames               consumernames.Mode
 	sourceCheck                 bool
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	refusedSubscriptions        bool
@@ -250,11 +248,6 @@ func WithName(name string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.name = name })
 }
 
-// WithConsumerNames selects how session consumers are named, including session-consumer reads on a service connection.
-func WithConsumerNames(mode consumernames.Mode) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
-}
-
 // WithSourceCheck keeps publisher-origin headers when the listener's source rule is enabled.
 func WithSourceCheck(enabled bool) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.sourceCheck = enabled })
@@ -409,14 +402,12 @@ type Client struct {
 	windowClock                 clock.Clock
 	flushClock                  clock.Clock
 	ciDeliveries                sync.Map
-	consumerNames               consumernames.Mode
 	sourceCheck                 bool
 	lastStreamID                atomic.Pointer[string]
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
 	sessionConsumers            atomic.Pointer[SessionConsumers]
-	deleteFinished              atomic.Pointer[func(sessionID string, owed uint64)]
 	closeSettleBound            time.Duration
 	keptSearch                  chan struct{}
 	mu                          sync.Mutex
@@ -490,7 +481,6 @@ type Client struct {
 	subjectsRereadClock     clock.Clock
 	streamReadOverlapClock  clock.Clock
 	slowConsumers           atomic.Uint64
-	marker                  atomic.Pointer[markerGate]
 	queueSubscriptions      []*QueueSubscriptions
 	streamMessageReads      bool
 	maxPayloadCap           int64
@@ -748,7 +738,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		windowClock:                 opts.windowClock,
 		flushClock:                  opts.flushClock,
 		clientTestHooks:             opts.testHooks.ofClient(),
-		consumerNames:               opts.consumerNames,
 		sourceCheck:                 opts.sourceCheck,
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,

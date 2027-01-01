@@ -26,12 +26,6 @@ const seenWithin = 69 * time.Hour
 const readsOfTheEnd = 3
 
 const (
-	namesStream       = "KV_" + consumernames.SessionBucket
-	namesSubject      = "$KV." + consumernames.SessionBucket + "."
-	nameOfTheConsumer = "the name of the session's consumer"
-)
-
-const (
 	endStays        = 2 * time.Minute
 	hubsClocksApart = 5 * time.Second
 )
@@ -64,7 +58,7 @@ func (o oldSide) Look(ctx context.Context, sessionID string) (sessionmove.OldSta
 		held, err := bus.CountOnSubject(ctx, o.hub.api(), bus.Stream, topic)
 		state.Lanes[topic] = sessionmove.Lane{Held: held, Err: err}
 	}
-	names, err := o.names(ctx, sessionID)
+	names, err := o.names(sessionID)
 	if err != nil {
 		state.PlaceErr = err
 		return state, nil
@@ -74,45 +68,22 @@ func (o oldSide) Look(ctx context.Context, sessionID string) (sessionmove.OldSta
 }
 
 func (o oldSide) Gone(ctx context.Context, sessionID string) (bool, error) {
-	record, fixed, err := o.recorded(ctx, sessionID)
+	names, err := o.names(sessionID)
 	if err != nil {
 		return false, err
 	}
-	gone := record.Op == nil && record.Restore == nil
-	names := []string{record.Current, fixed}
-	if op := record.Op; op != nil {
-		names = append(names, op.Candidate, op.Old)
+	stands, err := o.consumer(ctx, names)
+	if err != nil || stands == nil {
+		return err == nil, err
 	}
-	for _, name := range names {
-		if name == "" {
-			continue
-		}
-		stands, err := o.consumer(ctx, []string{name})
-		if err != nil {
-			return false, err
-		}
-		if stands == nil {
-			continue
-		}
-		if err := refused(sessionID, record, stands); err != nil {
-			return false, fmt.Errorf("the listener does not delete the session's consumer: %w", err)
-		}
-		gone = false
+	if err := refused(sessionID, stands); err != nil {
+		return false, fmt.Errorf("the listener does not delete the session's consumer: %w", err)
 	}
-	return gone, nil
+	return false, nil
 }
 
-func refused(sessionID string, record consumernames.Record, stands *consumer) error {
-	if err := consumernames.SessionNaming().Owns(sessionID, &stands.ConsumerInfo); err != nil {
-		return err
-	}
-	if record.Op == nil || record.Op.Candidate != stands.Name {
-		return nil
-	}
-	if err := record.Takes(&stands.ConsumerInfo); err != nil {
-		return err
-	}
-	return bus.SessionConsumerAdoptable(sessionID, stands.Name, stands.answer)
+func refused(sessionID string, stands *consumer) error {
+	return consumernames.SessionNaming().Owns(sessionID, &stands.ConsumerInfo)
 }
 
 func (o oldSide) topics(ctx context.Context, sessionID string) ([]string, error) {
@@ -141,7 +112,7 @@ func (b badRow) Unwrap() error { return b.error }
 func readFault(what string, err error) error {
 	var form *json.SyntaxError
 	var kind *json.UnmarshalTypeError
-	if errors.As(err, &form) || errors.As(err, &kind) || errors.Is(err, consumernames.ErrMalformedRecord) || errors.Is(err, store.ErrInterestUnbound) || errors.Is(err, kvchunk.ErrDamaged) {
+	if errors.As(err, &form) || errors.As(err, &kind) || errors.Is(err, store.ErrInterestUnbound) || errors.Is(err, kvchunk.ErrDamaged) {
 		return damaged{what, err}
 	}
 	return fmt.Errorf("read %s: %w", what, err)
@@ -156,40 +127,12 @@ func (d damaged) Error() string { return d.what + ": the stored value does not d
 
 func (d damaged) Unwrap() error { return d.error }
 
-func (o oldSide) names(ctx context.Context, sessionID string) ([]string, error) {
-	record, fixed, err := o.recorded(ctx, sessionID)
-	switch {
-	case err != nil:
-		return nil, err
-	case record.Op != nil || record.Restore != nil:
-		return nil, sessionmove.ErrChanging
-	case record.Current != "" && record.Current != fixed:
-		return []string{record.Current, fixed}, nil
-	}
-	return []string{fixed}, nil
-}
-
-func (o oldSide) recorded(ctx context.Context, sessionID string) (consumernames.Record, string, error) {
-	var none consumernames.Record
+func (o oldSide) names(sessionID string) ([]string, error) {
 	fixed, valid := bus.SessionConsumerName(sessionID)
 	if !valid {
-		return none, "", errors.New("the session's id names no consumer")
+		return nil, errors.New("the session's id names no consumer")
 	}
-	stored, err := bus.LastValue(ctx, o.hub.api(), namesStream, namesSubject+sessionID, writer)
-	switch {
-	case hasCode(err, jetstream.JSErrCodeStreamNotFound), err == nil && stored.Seq == 0:
-		return none, fixed, nil
-	case err == nil && stored.Marker:
-		err = errors.New("somebody deleted it")
-	}
-	if err != nil {
-		return none, "", fmt.Errorf("read %s: %w", nameOfTheConsumer, err)
-	}
-	record, _, _, err := consumernames.DecodeKVValue(sessionID, stored.Data)
-	if err != nil {
-		return none, "", damaged{nameOfTheConsumer, err}
-	}
-	return record, fixed, nil
+	return []string{fixed}, nil
 }
 
 type consumer struct {

@@ -36,8 +36,7 @@ const Stream = consumernames.NotificationStream
 // restore code), so it can change again at a later leader election. Every relay frame carries the
 // key's value in its Envoy-Stream-Id header (RelayFrameHeader), so a session can tell a cursor
 // of its own apart from one belonging to a stream that was restored. It is the library's
-// key (consumernames.StreamIdentityMetadataKey), so a last floor every family records is read
-// against the one identity.
+// key (consumernames.StreamIdentityMetadataKey).
 const StreamIDMetadataKey = consumernames.StreamIdentityMetadataKey
 
 // The JetStream KV buckets Envoy's stores keep, each named for what it holds.

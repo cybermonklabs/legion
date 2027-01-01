@@ -1141,7 +1141,7 @@ func (c *Client) requestRead(ctx context.Context, subject string, data []byte, t
 	if try.turn != nil {
 		return c.requestInTurn(ctx, msg, try.turn)
 	}
-	return c.request(ctx, msg, false, try.again)
+	return c.request(ctx, msg, try.again)
 }
 
 func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
@@ -1149,14 +1149,10 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 }
 
 func (c *Client) requestConfirmedMsg(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return c.request(ctx, msg, false, 0)
+	return c.request(ctx, msg, 0)
 }
 
-func (c *Client) requestGated(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return c.request(ctx, msg, true, 0)
-}
-
-func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
+func (c *Client) request(ctx context.Context, msg *nats.Msg, again time.Duration) (*nats.Msg, error) {
 	ctx, cancel := c.withinConfirmedWait(ctx)
 	defer cancel()
 	for {
@@ -1164,15 +1160,15 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 		if err != nil {
 			return nil, notSent{err}
 		}
-		if reply, unsent, err := c.requestOnce(ctx, watch, msg, gated, again); !unsent {
+		if reply, unsent, err := c.requestOnce(ctx, watch, msg, again); !unsent {
 			return reply, err
 		}
 	}
 }
 
-func (c *Client) requestOnce(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (reply *nats.Msg, unsent bool, err error) {
+func (c *Client) requestOnce(ctx context.Context, watch connWatch, msg *nats.Msg, again time.Duration) (reply *nats.Msg, unsent bool, err error) {
 	reply, err = refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
-		return c.requestConfirmedOn(sends, watch, msg, gated, again)
+		return c.requestConfirmedOn(sends, watch, msg, again)
 	})
 	if sentNothingWhileDown(ctx, err) {
 		return nil, true, err
@@ -1204,7 +1200,7 @@ func (c *Client) requestInTurn(ctx context.Context, msg *nats.Msg, turn chan str
 			defer func() { <-turn }()
 			asked, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.confirmedWait())
 			defer cancel()
-			reply, unsent, err := c.requestOnce(asked, watch, msg, false, 0)
+			reply, unsent, err := c.requestOnce(asked, watch, msg, 0)
 			answered <- answer{reply, err, unsent}
 			if errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err) {
 				select {
@@ -1288,12 +1284,18 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		if !read {
 			return nil, unowned.unreadBeforeSend(ctx, conn)
 		}
-		reply, err := unowned.requestConfirmedOn(ctx, watch, msg, false, 0)
+		reply, err := unowned.requestConfirmedOn(ctx, watch, msg, 0)
 		if sentNothingWhileDown(ctx, err) {
 			continue
 		}
 		return reply, namedHeldOn(ctx, held, conn, err)
 	}
+}
+
+type ConnRequester struct{ Conn *nats.Conn }
+
+func (r ConnRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return RequestConfirmedMsgOnConn(ctx, r.Conn, msg)
 }
 
 func watchUnowned(conn *nats.Conn) connWatch {
@@ -1303,7 +1305,7 @@ func watchUnowned(conn *nats.Conn) connWatch {
 	return watch
 }
 
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (reply *nats.Msg, err error) {
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, again time.Duration) (reply *nats.Msg, err error) {
 	conn, life := watch.conn, watch.life
 	published := false
 	defer func() {
@@ -1313,14 +1315,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}()
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
-	}
-	if gated {
-		if err := c.markerUnreadWithin(ctx, conn); err != nil {
-			return nil, err
-		}
-		if !lifeCurrent(life) {
-			return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
-		}
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
