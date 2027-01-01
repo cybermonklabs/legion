@@ -144,6 +144,22 @@ func TestAListenerWithoutTheRightToTheRecordsOfMovesServesAsToday(t *testing.T) 
 	}
 }
 
+func TestAListenerThatMayListNoRecordButNotReadOneShowsNoCompleteScan(t *testing.T) {
+	t.Parallel()
+	const machine = "moves-a"
+	admin, uri := listenerWithout(t, machine, "$JS.API.STREAM.MSG.GET.KV_"+native.TransfersBucket)
+	openMoveRecords(t, admin)
+	listener := startListenerProcessAsIs(t, listenertest.Binary(t, listenertest.Build{}), uri, machine)
+	listener.waitHealthy(t)
+	waitFor(t, "a scan of the records to fail", func() bool {
+		return len(linesIn(listener.Output.String(), "the records of sessions' moves cannot be read", nil)) > 0
+	})
+	_, series := callListener(t, listener.port, http.MethodGet, "/metrics", "")
+	if at, found := bodySeriesValue(series, "envoy_session_moves_last_complete_scan_timestamp_seconds"); !found || at != 0 {
+		t.Errorf("the last complete scan is %v, served %t, and the listener could read no record", at, found)
+	}
+}
+
 func TestAnAnswerThatTheListenerMayNotHearIsNotTheAnswerNoRecord(t *testing.T) {
 	t.Parallel()
 	const session, machine = "ses_live_unheard", "moves-a"

@@ -65,6 +65,47 @@ func TestAMoveTakesThePlaceAndTheTopics(t *testing.T) {
 	}
 }
 
+func TestNothingIsServedWhileAMoveIsOpen(t *testing.T) {
+	t.Parallel()
+	for _, names := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(string(names), func(t *testing.T) {
+			t.Parallel()
+			s := newStand(t, names, nil)
+			stays, m := s.mover(t, "stays"), s.mover(t, "is open for long")
+			stays.isServed(t, listenertest.Done, stays.Follows)
+			m.isServed(t, listenertest.Done, m.Follows)
+			first := m.mail(t, m.Follows, "first")
+			m.awaitConfirmed(t, first)
+			m.service.OldLogins = 12 * time.Minute
+			run := m.start(t)
+			testwait.Until(t, "the record to wait for the old logins", func() (int, bool) {
+				writes := m.writes()
+				return len(writes), len(writes) > 0 && writes[len(writes)-1].Step == native.TransferStepLogins
+			})
+			m.hasTheListenerAsk(t)
+			heard := m.client.Frames()
+			during := m.mail(t, m.Follows, "while the move is open")
+			for range 3 {
+				m.isRefused(t, "while the move is open")
+				stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "while the other one moves"))
+			}
+			if now := m.client.Frames(); now != heard {
+				t.Errorf("the old side delivered %d messages while the move was open", now-heard)
+			}
+			m.service.Lock()
+			m.service.OldLogins = 0
+			m.service.Unlock()
+			if result, code := run.end(t); code != sessionmove.ExitDone {
+				t.Fatalf("the move ended with %d and\n%s", code, result)
+			}
+			m.requireStart(t, started{source: native.StartSourceServer, from: first, below: during, topics: []string{m.Follows}})
+			if now := m.client.Frames(); now != heard {
+				t.Errorf("the old side delivered %d messages in all", now-heard)
+			}
+		})
+	}
+}
+
 func TestAMoveEndsThoughTheAnswerToTheDeleteIsLost(t *testing.T) {
 	t.Parallel()
 	var proxy *testnats.Proxy

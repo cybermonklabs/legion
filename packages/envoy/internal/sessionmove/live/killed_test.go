@@ -272,30 +272,61 @@ func TestAMoveGoesOnThoughTheFirstDeleteFails(t *testing.T) {
 func TestAMoveGoesBackThoughNobodyFinishesACreate(t *testing.T) {
 	t.Parallel()
 	s := newStand(t, consumernames.ModeFresh, nil)
-	m := s.mover(t, "has a create that nobody finishes")
-	m.stores(t, m.Follows)
-	m.mail(t, m.Follows, "before the place")
-	kept := m.mail(t, m.Follows, "kept")
-	m.killedAtWrite(t, func(n int, _ native.Transfer) bool { return n == 1 }, true)
-	m.Put(t, consumernames.SessionBucket, consumernames.Record{Key: m.ID, Start: kept, Op: &consumernames.Op{
-		Kind: consumernames.OpCreate, Owner: "a listener that died", Candidate: consumernames.FreshName(consumernames.SessionPrefix),
-		CreateWithin: 5 * time.Second, ReservedAt: time.Now().Add(-time.Hour),
-	}})
-	m.service.Offered = false
-	result, code := m.start(t).end(t)
-	if !strings.HasPrefix(result, "given up: legacy serves "+m.ID+". ") || strings.Contains(result, "place: unknown") || code != sessionmove.ExitRefused {
-		t.Errorf("the move ended with %d and\n%s", code, result)
+	for _, tc := range []struct {
+		name     string
+		replaced bool
+	}{
+		{"has a create that nobody finishes", false},
+		{"has such a create in a log that was replaced", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := s.mover(t, tc.name)
+			m.stores(t, m.Follows)
+			first := m.mail(t, m.Follows, "before the place")
+			kept := m.mail(t, m.Follows, "kept")
+			m.killedAtWrite(t, func(n int, _ native.Transfer) bool { return n == 1 }, true)
+			m.Put(t, consumernames.SessionBucket, consumernames.Record{Key: m.ID, Start: kept, Op: &consumernames.Op{
+				Kind: consumernames.OpCreate, Owner: "a listener that died", Candidate: consumernames.FreshName(consumernames.SessionPrefix),
+				CreateWithin: 5 * time.Second, ReservedAt: time.Now().Add(-time.Hour),
+			}})
+			if tc.replaced {
+				m.openedInAnotherLog(t)
+			}
+			m.service.Offered = false
+			result, code := m.start(t).end(t)
+			if !strings.HasPrefix(result, "given up: legacy serves "+m.ID+". ") || strings.Contains(result, "place: unknown") != tc.replaced || code != sessionmove.ExitRefused {
+				t.Errorf("the move ended with %d and\n%s", code, result)
+			}
+			if record, _ := m.record(t); record.State != native.TransferClosed || record.Kept == tc.replaced {
+				t.Errorf("the record is %+v", record)
+			}
+			m.client = listenertest.StartStandIn(t, m.Admin, m.ID, listenertest.Done)
+			answer := m.registers(t, m.Follows)
+			if answer.status != http.StatusOK || answer.Delivery == nil {
+				t.Fatalf("the registration answered %d %s", answer.status, answer.body)
+			}
+			gap := answer.Delivery.Gap != nil && *answer.Delivery.Gap
+			if gap != tc.replaced || answer.Delivery.ConsumerStart > kept || !gap && answer.Delivery.ConsumerStart != kept || gap && answer.Delivery.ConsumerStart > first {
+				t.Fatalf("the registration answered %s, want the gap %t; the place is %d, and the first message %d", answer.body, tc.replaced, kept, first)
+			}
+			m.hears(t, "kept")
+			m.awaitConfirmed(t, kept)
+		})
 	}
-	if record, _ := m.record(t); record.State != native.TransferClosed || !record.Kept {
-		t.Errorf("the record is %+v", record)
+}
+
+func (m *mover) openedInAnotherLog(t *testing.T) {
+	t.Helper()
+	record, _ := m.record(t)
+	record.Log = "a-log-that-was-replaced"
+	raw, err := native.EncodeTransfer(record)
+	if err != nil {
+		t.Fatal(err)
 	}
-	m.client = listenertest.StartStandIn(t, m.Admin, m.ID, listenertest.Done)
-	answer := m.registers(t, m.Follows)
-	if answer.status != http.StatusOK || answer.Delivery == nil || answer.Delivery.Gap != nil && *answer.Delivery.Gap || answer.Delivery.ConsumerStart != kept {
-		t.Fatalf("the registration answered %d %s, want no gap and the start %d", answer.status, answer.body, kept)
+	if _, err := m.JS.Publish("$KV."+native.TransfersBucket+"."+m.ID, raw); err != nil {
+		t.Fatal(err)
 	}
-	m.hears(t, "kept")
-	m.awaitConfirmed(t, kept)
 }
 
 func (s *stand) requireSilence(t *testing.T, stays *mover) {

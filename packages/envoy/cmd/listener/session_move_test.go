@@ -337,6 +337,9 @@ func TestThePathThatOneListenerHearsStopsTheOthers(t *testing.T) {
 			waits, _ := serves.storeEvent(t, contracts.LegacyAgentSubject(session))
 
 			starts := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			if err := starts.deps.sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
 			followMoves(t, starts.sessionConsumerRig)
 			if side := starts.deps.consumers.lastSide(session, nil).Side; side != sessionpath.NotOld {
 				t.Errorf("a listener that starts now takes the session's side as %d, want %d", side, sessionpath.NotOld)

@@ -56,7 +56,8 @@ func StartThree(t testing.TB) *Hub {
 	return serve(t, testnats.StartClusterConfig(t, 3, Config(t, "")).URL(), 3)
 }
 
-// StartOnDisk serves the same as Start from files, and the log's hold about 50,000 bytes each.
+// StartOnDisk serves the same as Start from files. The limit on the log's size has the server begin a new
+// block of it after about 50,000 bytes.
 func StartOnDisk(t testing.TB) (*Hub, *testnats.Server) {
 	t.Helper()
 	server, url := testnats.StartConfig(t, "jetstream {}\n"+Config(t, ""), []string{"-js"}, true)

@@ -259,6 +259,8 @@ _LONG_WAIT_TESTS = [
     "TestTheBrokerBinaryRelaysAnEdgeListenersRepositories",
 ]
 
+_SESSION_MOVE = "TestACommandMovesASessionWithTheRealSignIn"
+
 _MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGeneration"
 
 _TYPESCRIPT_HOST_TESTS = [
@@ -517,6 +519,7 @@ go_test(
         "session_lists_client_live_test.go",
         "session_lists_clock_live_test.go",
         "session_lists_live_test.go",
+        "session_move_live_test.go",
         "session_move_test.go",
         "session_paths_boot_test.go",
         "session_paths_callers_live_test.go",
@@ -552,6 +555,7 @@ go_test(
             _BROKER_OUTAGE,
             _HOLDER_BOUND,
             _PATHS_OUTAGE,
+            _SESSION_MOVE,
             _WEBSOCKET_BOUND,
         ] + _CONNECTION_CUT_LIVE_TESTS + _DEPENDENCY_OUTAGE_TESTS + _FROZEN_SERVER_LIVE_TESTS + _LIST_LOOK_LIVE_TESTS + _LOGIN_HEALTH_TESTS + _LOGIN_SILENCE_TESTS + _LONG_WAIT_TESTS + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
     ],  # keep
@@ -676,6 +680,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -694,6 +702,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -712,6 +724,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -730,6 +746,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -748,6 +768,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -766,6 +790,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -784,6 +812,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -802,6 +834,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -820,6 +856,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -838,6 +878,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -856,6 +900,10 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/store",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -1144,4 +1192,52 @@ go_test_part(
         ]),
     },
     tools = ["bun"],
+)
+
+_ENVOY_ADMIN = "//packages/envoy/cmd/envoy-admin"
+
+_LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
+
+# keep
+go_test_part(
+    name = "cipherd_session_move_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_SESSION_MOVE]),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = [
+        _ENVOY_ADMIN,
+        _LISTENER,
+        ":cipherd_test_native",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/testnats/cmd/hubprocess",
+    ],
+    deadline = 60,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [_CIPHERD_NATIVE_BINARY],
+                "command": "cipherd-test-native",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath %s)" % _ENVOY_ADMIN,
+                }],
+                "command": "envoy-admin",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath %s)" % _LISTENER,
+                }],
+                "command": "envoy-listener",
+            },
+            _HUBPROCESS_BINARIES,
+        ]),
+    },
 )
