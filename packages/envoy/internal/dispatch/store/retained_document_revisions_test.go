@@ -332,7 +332,7 @@ func TestTheRemovalOfADocumentBeforeTheReleaseIsRecorded(t *testing.T) {
 	contentExec(t, database, `delete from artifact_versions where artifact_id = $1`, document)
 	contentExec(t, database, `delete from artifacts where id = $1`, document)
 	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'KEYCASE-1', 100 + place, 'artifact.removed', '{"kind":"user","id":"carol"}', payload, false
+		select 'KEYCASE-1', 100 + place, 'artifact.updated', '{"kind":"user","id":"carol"}', payload, false
 		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
 			with ordinality removed(payload, place)`, document)
 
