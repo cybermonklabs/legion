@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +27,8 @@ func TestARegistrationsConfirmCutOffByAReplacedConnectionMakesNoPassBeforeItsSto
 	caches := listenerCaches(rig.harness.registry, rig.harness.sessions, nil, nil)
 	entered := make(chan struct{}, 1)
 	moveStores := make(chan struct{})
+	move := sync.OnceFunc(func() { close(moveStores) })
+	t.Cleanup(move)
 	moved := make(chan error, 1)
 	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
 		select {
@@ -53,15 +57,17 @@ func TestARegistrationsConfirmCutOffByAReplacedConnectionMakesNoPassBeforeItsSto
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
 	var passes atomic.Int32
-	reached, proceed := make(chan struct{}), make(chan struct{})
+	reached, proceed := make(chan uint64, 1), make(chan struct{})
+	goOn := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(goOn)
 	rig.deps.consumers.beforeRepairPlan = func() {
 		if passes.Add(1) == 1 {
-			close(reached)
+			reached <- goroutinetest.ID()
 			<-proceed
 		}
 	}
 	answered := postAsync(rig, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
-	testwait.Receive(t, "the registration's confirm to begin its first pass", reached)
+	registration := testwait.Receive(t, "the registration's confirm to begin its first pass", reached)
 	if err := js.DeleteConsumer(bus.Stream, name); err != nil {
 		t.Fatalf("delete the session's consumer under the confirm: %v", err)
 	}
@@ -71,27 +77,35 @@ func TestARegistrationsConfirmCutOffByAReplacedConnectionMakesNoPassBeforeItsSto
 	if client.Connection() == old {
 		t.Fatal("the hooks ran with the client still on the closed connection; the row needs the client on another")
 	}
-	close(proceed)
+	goOn()
 
 	const unread = "listener could not read the record of a session whose consumer it is repairing"
-	warned := func() int { return strings.Count(rig.harness.logs.String(), unread) }
-	testwait.Until(t, "the confirm to wait in the bus for the reconnect hook to move its stores, or to make a second pass", func() (string, bool) {
+	stands := testwait.Until(t, "the registration to wait in the bus for the reconnect hook to move its stores, to answer, or to make a second pass of its confirm", func() (string, bool) {
 		if made := passes.Load(); made > 1 {
 			return fmt.Sprintf("%d passes made", made), true
 		}
-		return waitingForHandleMove(".(*sessionDelivery).relockAfterReconnect(")
+		select {
+		case status := <-answered:
+			return fmt.Sprintf("it answered %d", status), true
+		default:
+		}
+		return goroutinetest.WaitsIn(registration, "select", ".(*Client).awaitHandleMoved")
 	})
 	if made := passes.Load(); made != 1 {
 		t.Fatalf("the confirm made %d passes while the reconnect hook had not moved its stores off the closed connection, want the one the close cut off", made)
 	}
-	if lines := warned(); lines != 1 {
-		t.Fatalf("the confirm logged %d lines of a record it could not read before the move, want the one of its first pass", lines)
+	if !strings.Contains(stands, ".(*sessionDelivery).confirmRegistered(") {
+		t.Fatalf("the confirm is over with %d passes made, and nobody saw it wait for its stores to move. What the listener logged of the session:\n%s\nThe registration now: %s",
+			passes.Load(), strings.Join(loggedWith(rig, sessionID), "\n"), stands)
+	}
+	if lines := loggedWith(rig, unread); len(lines) != 1 {
+		t.Fatalf("the confirm logged %d lines of a record it could not read before the move, want the one of its first pass", len(lines))
 	}
 	if users := lockUsers(&rig.deps.consumers.locks, sessionID); users != 0 {
 		t.Fatalf("%d callers hold or wait for %s's lock while the confirm waits for its stores to move, want none: the wait holds no lock", users, sessionID)
 	}
 
-	close(moveStores)
+	move()
 	if err := testwait.Receive(t, "the reconnect hook to move the stores to the client's new connection", moved); err != nil {
 		t.Fatalf("the reconnect hook's rewatch: %v", err)
 	}
@@ -101,18 +115,12 @@ func TestARegistrationsConfirmCutOffByAReplacedConnectionMakesNoPassBeforeItsSto
 	if made := passes.Load(); made != 2 {
 		t.Fatalf("the confirm made %d passes in all, want the one the close cut off and the one after the move", made)
 	}
-	if lines := warned(); lines != 1 {
-		t.Fatalf("the confirm logged %d lines of a record it could not read, want only its first pass's", lines)
+	if lines := loggedWith(rig, unread); len(lines) != 1 {
+		t.Fatalf("the confirm logged %d lines of a record it could not read, want only its first pass's", len(lines))
 	}
 	requireFilters(t, rig, sessionID)
 }
 
-func waitingForHandleMove(caller string) (string, bool) {
-	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, ".(*Client).awaitHandleMoved(") && strings.Contains(trace, caller) {
-			header, _, _ := strings.Cut(trace, "\n")
-			return trace, strings.Contains(header, "[select")
-		}
-	}
-	return "no goroutine waits in bus.(*Client).awaitHandleMoved under " + caller, false
+func loggedWith(rig *sessionConsumerRig, words string) []string {
+	return slices.DeleteFunc(strings.Split(rig.harness.logs.String(), "\n"), func(line string) bool { return !strings.Contains(line, words) })
 }
