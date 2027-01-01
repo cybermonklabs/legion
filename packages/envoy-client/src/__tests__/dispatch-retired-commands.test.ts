@@ -186,22 +186,44 @@ describe("a command that went", () => {
     "%s in a host that names no session says why its call is refused there too",
     async (name) => {
       const named = (await dispatch([name], AGENT)).output;
-      const hosts: { env: Record<string, string>; repair: Record<string, string> }[] = [
-        { env: { DISPATCH_HOST: "omp" }, repair: { DISPATCH_SESSION_ID: SESSION } },
+      const hosts: {
+        env: Record<string, string>;
+        wrong: string;
+        repair: Record<string, string>;
+      }[] = [
+        {
+          env: { DISPATCH_HOST: "omp" },
+          wrong: "DISPATCH_SESSION_ID",
+          repair: { DISPATCH_SESSION_ID: SESSION },
+        },
         {
           env: { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "  " },
+          wrong: '"  "',
           repair: { DISPATCH_SESSION_ID: SESSION },
         },
         {
           env: { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "bad/id" },
+          wrong: '"bad/id"',
           repair: { DISPATCH_SESSION_ID: SESSION },
         },
-        { env: { DISPATCH_HOST: "claude" }, repair: { CLAUDE_CODE_SESSION_ID: SESSION } },
-        { env: { DISPATCH_HOST: "claude" }, repair: { ENVOY_SESSION_ID: SESSION } },
-        { env: { DISPATCH_HOST: "codex" }, repair: { CODEX_THREAD_ID: SESSION } },
-        { env: { DISPATCH_HOST: "emacs" }, repair: AGENT },
+        {
+          env: { DISPATCH_HOST: "claude" },
+          wrong: "CLAUDE_CODE_SESSION_ID",
+          repair: { CLAUDE_CODE_SESSION_ID: SESSION },
+        },
+        {
+          env: { DISPATCH_HOST: "claude" },
+          wrong: "ENVOY_SESSION_ID",
+          repair: { ENVOY_SESSION_ID: SESSION },
+        },
+        {
+          env: { DISPATCH_HOST: "codex" },
+          wrong: "CODEX_THREAD_ID",
+          repair: { CODEX_THREAD_ID: SESSION },
+        },
+        { env: { DISPATCH_HOST: "emacs" }, wrong: '"emacs"', repair: AGENT },
       ];
-      for (const { env, repair } of hosts) {
+      for (const { env, wrong, repair } of hosts) {
         const { output } = await dispatch([name], env);
         const before = beforeCall(output);
         const [, problem, command] = REFUSED_TOO.exec(before) ?? [];
@@ -215,6 +237,8 @@ describe("a command that went", () => {
           code: 2,
           sent: [],
         });
+        expect(problem).toContain(wrong);
+        expect(problem).toMatch(/^(?!dispatch: ).*[^.]\.$/);
         expect(call.output).toContain(problem?.replace(/\.$/, "") ?? "no problem");
         expect(before).not.toMatch(TOKEN);
         expect((await dispatch([name], { ...env, ...repair })).output).toBe(named);

@@ -405,12 +405,7 @@ export async function runDispatchCli(
   }
   if (parsed.kind === "retired") {
     const session = callSession(ledgerHost() === undefined, ledgerHost(), env);
-    if ("problem" in session) {
-      return refuse(retiredCommandRefusal(parsed.command, undefined, session.problem), USAGE);
-    }
-    const id = session.sessionId;
-    const named = id === undefined || goTrimSpace(id) === "" ? undefined : id;
-    return refuse(retiredCommandRefusal(parsed.command, named), USAGE);
+    return refuse(retiredCommandRefusal(parsed.command, session), USAGE);
   }
   if (parsed.kind === "refused") {
     const problems = job ? parsed.problems.map(printable) : parsed.problems;
