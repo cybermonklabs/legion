@@ -3,6 +3,10 @@ package docs
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,6 +26,8 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 	return removed
 }
 
+var lockProbeSettled atomic.Bool
+
 func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx := st.service, st.room, st.state, st.tx
 	latest, err := latestVersion(ctx, tx, room)
@@ -29,7 +35,9 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 		return settleDone, st.stoppedShort(err)
 	}
 	st.latest = latest
+	slog.Warn("PROBE a settlement asks for the document", "room", room, "at", time.Now().UTC().Format("15:04:05.000000"))
 	if err := s.lockSettlementCursor(ctx, tx, room); err != nil {
+		slog.Warn("PROBE a settlement did not get the document", "room", room, "at", time.Now().UTC().Format("15:04:05.000000"), "error", err)
 		if s.shuttingDown(room) {
 			s.log().Warn("dispatch: skip shutdown document settlement while cursor lock is held", "room", room, "error", err)
 			return settleDone, settleOutcome{}
@@ -37,6 +45,35 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 		return settleDone, st.stoppedShort(fmt.Errorf("lock document cursor: %w", err))
 	}
 	s.settleSeams.afterLock(room)
+	slog.Warn("PROBE a settlement has the document", "room", room, "at", time.Now().UTC().Format("15:04:05.000000"), "edits_queued", s.ProbeQueuedEdits())
+	var bound int64
+	if err := tx.QueryRow(ctx, `select coalesce(max(classid::bigint), 0) from pg_locks where locktype = 'advisory' and classid in (7361, 7362) and objid::bigint = $1 and granted
+		and database = (select oid from pg_database where datname = current_database())`, os.Getpid()).Scan(&bound); err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
+	if bound != 0 && lockProbeSettled.CompareAndSwap(false, true) {
+		slog.Warn("PROBE a settlement holds the document", "room", room)
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(7360, $1::int)`, os.Getpid()); err != nil {
+			return settleDone, st.stoppedShort(err)
+		}
+		for range 400 {
+			var held bool
+			if err := tx.QueryRow(ctx, `select exists (select from pg_locks where relation = 'public.doc_updates'::regclass and mode = 'ShareLock' and granted)`).Scan(&held); err != nil {
+				return settleDone, st.stoppedShort(err)
+			}
+			if held {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		time.Sleep(300 * time.Millisecond)
+		if bound == 7362 {
+			if _, err := tx.Exec(ctx, `set local statement_timeout = '20s'`); err != nil {
+				return settleDone, st.stoppedShort(err)
+			}
+		}
+		slog.Warn("PROBE the settlement reads on", "room", room, "edits_queued", s.ProbeQueuedEdits())
+	}
 	if err := st.cursor.resolved(ctx); err != nil {
 		return settleDone, st.stoppedShort(err)
 	}

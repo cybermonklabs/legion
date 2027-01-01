@@ -168,6 +168,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		if err != nil {
 			return nil, fmt.Errorf("acquire document append connection: %w", err)
 		}
+		slog.Warn("PROBE an append takes its connection", "room", room, "at", time.Now().UTC().Format("15:04:05.000000"), "shared_in_use", p.store.Pool.Use().InUse)
 		return conn, nil
 	})
 	if err != nil {
@@ -180,7 +181,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			p.noted(room, stored)
 		}
 	}()
-	defer release()
+	defer func() {
+		release()
+		slog.Warn("PROBE an append gave its connection back", "room", room, "at", time.Now().UTC().Format("15:04:05.000000"), "shared_in_use", p.store.Pool.Use().InUse)
+	}()
 
 	tx := &countedTx{Tx: &roomTx{roomConn: conn.Conn()}}
 	open := false
@@ -340,6 +344,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
 	}
 	open, stored = false, int64(last)
+	slog.Warn("PROBE an append is committed", "room", room, "updates", len(run), "at", time.Now().UTC().Format("15:04:05.000000"), "shared_in_use", p.store.Pool.Use().InUse)
 	p.persistenceSeams.onAppendCommit(room, run)
 	if flush != nil && slices.Contains(taking[admitted:], flush.caller) {
 		flush.cursor.dropRefused()

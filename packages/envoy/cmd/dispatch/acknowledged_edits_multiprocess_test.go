@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -99,6 +100,7 @@ func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
 		}
 		if len(probes) == 0 || probed.After(probes[len(probes)-1]) {
 			probes = append(probes, probed)
+			t.Logf("STEP %s health probe %d, begun %s", lockProbeNow(), len(probes), probed.UTC().Format("15:04:05.000"))
 		}
 		return probes, len(probes) >= 3
 	})
@@ -1263,5 +1265,172 @@ func waitPastTheClose(t *testing.T, pair *dispatchPair, key string, past time.Du
 	}
 	if since < past.Seconds() {
 		t.Fatalf("the database's clock stands %.3fs past %s's close, want at least %v", since, key, past)
+	}
+}
+
+func lockProbeNow() string { return time.Now().UTC().Format("15:04:05.000") }
+
+func lockProbeWatch(t *testing.T, run *acknowledgedEditsRun) (report func() string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var mu sync.Mutex
+	var lines []string
+	stopped := make(chan struct{})
+	conn, err := pgx.ConnectConfig(ctx, run.pair.database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect the sampler: %v", err)
+	}
+	go func() {
+		defer close(stopped)
+		defer conn.Close(context.Background())
+		last := ""
+		for ctx.Err() == nil {
+			var shape, text string
+			err := conn.QueryRow(ctx, `
+				with waiter as materialized (
+					select a.*, pg_blocking_pids(a.pid) as blockers from pg_stat_activity a where a.datname = current_database()
+				)
+				select coalesce(string_agg(w.pid || '<' || w.blockers::text, ' ' order by w.pid), ''),
+					coalesce(string_agg(format(E'  %s %s waits %s for %s/%s: %s\n%s', w.pid, split_part(w.application_name, ' ', 1),
+						clock_timestamp() - w.query_start, w.wait_event_type, w.wait_event, left(regexp_replace(w.query, '\s+', ' ', 'g'), 90),
+						(select string_agg(format('    by %s %s %s, its transaction open for %s, its statement for %s, %s/%s: %s', b.pid, split_part(b.application_name, ' ', 1),
+							b.state, clock_timestamp() - b.xact_start, clock_timestamp() - b.query_start, b.wait_event_type, b.wait_event,
+							left(regexp_replace(b.query, '\s+', ' ', 'g'), 90)), E'\n') from pg_stat_activity b where b.pid = any(w.blockers))), E'\n' order by w.pid), '')
+				from waiter w where cardinality(w.blockers) > 0`).Scan(&shape, &text)
+			if err != nil {
+				shape, text = err.Error(), err.Error()
+			}
+			if shape != last {
+				last = shape
+				mu.Lock()
+				lines = append(lines, lockProbeNow()+"\n"+text)
+				mu.Unlock()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	return func() string {
+		cancel()
+		<-stopped
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Join(lines, "\n")
+	}
+}
+
+func lockProbeStuck(t *testing.T, run *acknowledgedEditsRun, what string) (ended func()) {
+	t.Helper()
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for _, after := range []time.Duration{5 * time.Second, 15 * time.Second, 60 * time.Second} {
+			select {
+			case <-done:
+				return
+			case <-time.After(after):
+			}
+			for _, process := range []*dispatchProcess{run.pair.a, run.pair.b} {
+				_ = process.Cmd.Process.Signal(syscall.SIGUSR1)
+			}
+			var locks string
+			if err := run.pair.database.Pool.QueryRow(context.Background(), `
+				select coalesce(string_agg(format('  %s %s %s granted=%s %s %s, its transaction open for %s, its statement for %s, blocked by %s: %s',
+					l.pid, concat_ws(' ', l.locktype, l.relation::regclass, 'key ' || l.classid || '/' || l.objid || '/' || l.objsubid, l.transactionid), l.mode, l.granted, split_part(a.application_name, ' ', 1), a.state, clock_timestamp() - a.xact_start,
+					clock_timestamp() - a.query_start, pg_blocking_pids(l.pid), left(regexp_replace(a.query, '\s+', ' ', 'g'), 160)), E'\n' order by l.granted desc, l.pid), 'none')
+				from pg_locks l left join pg_stat_activity a using (pid)
+				where (l.database = (select oid from pg_database where datname = current_database()) or l.locktype = 'transactionid')
+					and l.pid <> pg_backend_pid() and (l.locktype <> 'relation' or not l.granted or l.relation = 'public.doc_updates'::regclass or l.mode not in ('AccessShareLock', 'RowExclusiveLock'))`).Scan(&locks); err != nil {
+				locks = err.Error()
+			}
+			t.Logf("STUCK %s %s has not come; the database's locks, without the plain read and write locks on other tables:\n%s", lockProbeNow(), what, locks)
+		}
+	}()
+	return func() { close(done); <-stopped }
+}
+
+func lockProbe(t *testing.T, bound int) {
+	t.Helper()
+	step := func(what string) { t.Logf("STEP %s %s", lockProbeNow(), what) }
+	run := newAcknowledgedEditsRun(t, 2)
+	report := lockProbeWatch(t, run)
+	beforeA, beforeB := 0, 0
+	t.Cleanup(func() {
+		t.Logf("WAITS\n%s", report())
+		t.Logf("OUTPUT of A:\n%s", run.pair.a.Output.String()[beforeA:])
+		t.Logf("OUTPUT of B:\n%s", run.pair.b.Output.String()[beforeB:])
+	})
+	var bound string
+	if err := run.pair.database.Pool.QueryRow(context.Background(), `show statement_timeout`).Scan(&bound); err != nil {
+		t.Fatal(err)
+	}
+	step("the pair runs; the test's own statements end after " + bound)
+	run.sendWhileTheAgentWrites(t)
+	step("both writers' edits are answered")
+	arm, err := pgx.ConnectConfig(context.Background(), run.pair.database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = arm.Close(context.Background()) })
+	if _, err := arm.Exec(context.Background(), `select pg_advisory_lock($1::int, $2::int)`, bound, run.pair.a.Cmd.Process.Pid); err != nil {
+		t.Fatalf("arm the settlement's hold: %v", err)
+	}
+	testwait.Until(t, "a settlement of A to hold the document", func() (string, bool) {
+		var holds bool
+		if err := run.pair.database.Pool.QueryRow(context.Background(), `
+			select exists (select from pg_locks where locktype = 'advisory' and classid = 7360 and objid::bigint = $1 and granted
+				and database = (select oid from pg_database where datname = current_database()))`, run.pair.a.Cmd.Process.Pid).Scan(&holds); err != nil {
+			return err.Error(), false
+		}
+		return "no settlement of A holds it", holds
+	})
+	step("a settlement of A holds the document; the test asks for its lock")
+	asked := lockProbeStuck(t, run, "the test's lock table")
+	gate := holdDocUpdates(t, run.pair)
+	asked()
+	step("the test holds its lock")
+	begins := lockProbeStuck(t, run, "the burst's first append at the lock")
+	burst := run.sendUnansweredBurst(t)
+	step("the burst is sent and the barrier answered")
+	step(fmt.Sprint("appends at the lock: ", roomAppendsWaitingOnTheLock(t, run.pair)))
+	begins()
+	run.pair.a.Terminate(t)
+	step("A has its SIGTERM")
+	run.browser.awaitEnd(t)
+	step("the browser's socket ended")
+	run.awaitExitHeldByTheAppends(t)
+	step("A waits for the connections in use")
+	step(fmt.Sprint("appends at the lock: ", roomAppendsWaitingOnTheLock(t, run.pair)))
+	if err := gate.Rollback(testwait.Context(t)); err != nil {
+		t.Fatalf("release the appends: %v", err)
+	}
+	step("the test let its lock go")
+	run.pair.a.WaitExit(t, "SIGTERM")
+	step("A exited")
+	stored := countMarkers(storedText(t, run.pair, run.artifactID))
+	line, lost := "", false
+	for _, edit := range burst {
+		line += fmt.Sprintf(" %s=%d", edit.marker, stored[edit.marker])
+		lost = lost || stored[edit.marker] != 1
+	}
+	t.Logf("PROBE %s stored:%s", t.Name(), line)
+	if lost {
+		t.Errorf("PROBE %s: the stop lost an edit:%s", t.Name(), line)
+	}
+	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
+	step("the end")
+}
+
+func TestLockProbe(t *testing.T) {
+	t.Parallel()
+	for _, probe := range []struct {
+		name  string
+		bound int
+	}{
+		{"150s-1", 7361}, {"20s-1", 7362}, {"20s-2", 7362}, {"20s-3", 7362}, {"20s-4", 7362}, {"20s-5", 7362}, {"20s-6", 7362}, {"20s-7", 7362}, {"20s-8", 7362},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			t.Parallel()
+			lockProbe(t, probe.bound)
+		})
 	}
 }
