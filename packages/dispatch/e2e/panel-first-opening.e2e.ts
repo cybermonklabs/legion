@@ -12,6 +12,7 @@ import {
   createProject,
   createProjectDocument,
   patchIssue,
+  requestApproval,
   userHeaders,
 } from "./api";
 import { defineRule, selectWords } from "./ask-card";
@@ -1083,6 +1084,7 @@ interface PageDialog {
   readonly field: string;
   readonly first?: string;
   readonly name: string;
+  readonly newIssuePage?: boolean;
   readonly opener: (page: Page) => Promise<Locator>;
   readonly path: () => Promise<string>;
 }
@@ -1104,6 +1106,21 @@ const PAGE_DIALOGS: readonly PageDialog[] = [
     path: async () => {
       const { key } = await createIssue({ project: "CORE", spec: "## Plan", title: "A named one" });
       return `/issues/${key}/spec`;
+    },
+  },
+  {
+    field: "Reason",
+    name: "Request changes",
+    newIssuePage: true,
+    opener: async (page) => page.getByRole("button", { exact: true, name: "Request changes" }),
+    path: async () => {
+      const issue = await createIssue({
+        project: "CORE",
+        spec: "## Plan",
+        title: "A reviewed one",
+      });
+      await requestApproval(issue.primary_artifact_id, {}, { as: "agent" });
+      return `/issues/${issue.key}`;
     },
   },
   {
@@ -1134,7 +1151,7 @@ const lookOf = (dialog: Locator) =>
     });
   });
 
-for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
+for (const { field, first, name, newIssuePage, opener: openerOf, path } of PAGE_DIALOGS) {
   for (const end of ["comes", "is refused"] as const) {
     // SLOW(>=2s): a page is drawn with a held script, and its dialog opened, typed in and opened again.
     test(`${name} opened before the panels' script has come takes each letter in ${field}, and stays as it is when the script ${end} @webkit @firefox`, async ({
@@ -1142,6 +1159,7 @@ for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
     }) => {
       const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
       try {
+        if (newIssuePage === true) await withIssuePage(context, "alice");
         const page = await context.newPage();
         let loads = 0;
         page.on("request", (request) => {
@@ -1210,13 +1228,14 @@ for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
   }
 }
 
-for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
+for (const { field, first, name, newIssuePage, opener: openerOf, path } of PAGE_DIALOGS) {
   // SLOW(>=2s): two pages are drawn with a held script, and a dialog typed in is left with Back.
   test(`${name} opened before the panels' script has come is gone with Back, and the script opens nothing @webkit @firefox`, async ({
     browser,
   }) => {
     const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
     try {
+      if (newIssuePage === true) await withIssuePage(context, "alice");
       const page = await context.newPage();
       const panels = await holdPanels(page);
       await page.goto("/priorities", { waitUntil: "commit" });
