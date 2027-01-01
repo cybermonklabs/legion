@@ -2453,6 +2453,31 @@ func TestFollows_FO8_AJoinedSaveKeepsTheReasonOfATopicFromAMove(t *testing.T) {
 	}
 }
 
+func TestFollows_LO3_ALateCopyOfASecondOldLogHidesNoneOfTheFirst(t *testing.T) {
+	t.Parallel()
+	for _, returns := range []string{"l1", "l2"} {
+		t.Run("the page names "+returns, func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, topicC)
+			for _, logID := range []string{"l2", "l3"} {
+				r.beats(logID, 5)
+				r.brings("list start")
+				r.hears(storedList(logID, 6, topicC))
+				r.brings("save " + listText(logID, 6, topicC))
+				r.saves()
+			}
+			r.f.pageNames(returns)
+			r.brings()
+			r.f.otherLog("l1")
+			r.f.otherLog("l2")
+			r.f.pageNames("l3")
+			r.brings()
+			r.f.pageNames(returns)
+			r.brings("list start")
+		})
+	}
+}
+
 func TestFollows_LO3_ALiveCopyOfAnotherLogSignsInAlsoWhileTheHostIsAsked(t *testing.T) {
 	t.Parallel()
 	asked := func(t *testing.T) *followRun {
@@ -2715,4 +2740,30 @@ func TestFollows_LO9_AnOlderCallsListOfAnotherLogChangesNothing(t *testing.T) {
 	r.brings()
 	r.hearsOf(signIn, changedList("l2", 5, topicC))
 	r.brings("save l2:5 [c]", "list start, on l2:5")
+}
+
+func TestFollows_HB4_OnlyTheEndOfAHostsWishSettles(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	before := r.f.settled
+	r.f.answersChange(&followNews{}, &followChange{topic: topicB, number: madeHere | 1}, nil)
+	if r.f.settled != before {
+		t.Fatal("the end of a wish that the library made itself settles something")
+	}
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	r.hears(storedList("l1", 12, topicC, topicA))
+	if r.f.settled != before+1 {
+		t.Fatalf("%d answers have settled something, want one for the host's wish", r.f.settled-before)
+	}
+	r.brings("save l1:12 [c a], followed a #2")
+	r.saves()
+	r.beats("l1", 12, namesGone(topicC))
+	r.brings("save l1:12 [a], off c private_project")
+	r.saves()
+	r.brings("list saved c, on l1:12")
+	r.hears(storedList("l1", 13, topicA))
+	if r.f.removals[topicC] != nil || r.f.settled != before+1 {
+		t.Fatalf("the removal stands as %+v after its confirmation, which settles %d answers, want neither", r.f.removals[topicC], r.f.settled-before-1)
+	}
 }
