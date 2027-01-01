@@ -184,7 +184,6 @@ class ProcessLogs:
                     continue
                 if not isinstance(record, dict):
                     continue
-                self.events["logged"] = True
                 message = record.get("message")
                 if message == "broker listening":
                     self.events.setdefault("broker_address", record.get("addr"))
@@ -897,7 +896,7 @@ class CredentialProof:
 
     def check_first_runtime(self, start):
         self.until(
-            "Dispatch's first log record (" + start.name + ")", lambda: self.logs[start.container].event("logged"),
+            "Dispatch's listening line (" + start.name + ")", lambda: self.logs[start.container].event("dispatch_address"),
             containers=[start.container, self.issuer],
         )
         self.check_runtime(start)

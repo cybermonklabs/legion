@@ -8,7 +8,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/lens_schema?sslmode=disable \
          [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] lens-schema.sh
-       (DATABASE_URL names an empty database on this machine, which the server migrates)
+       (DATABASE_URL names an empty database on this machine, which this run migrates)
 USAGE
 }
 
@@ -78,7 +78,7 @@ readonly boot_version
 
 
 pass boot "the run's database held no table before the server started"
-want_value boot "the server ran its migrations at boot: the store holds the lens supertag" 1 \
+want_value boot "the migrations ran before the server: the store holds the lens supertag" 1 \
   "select count(*) from graph_nodes where kind = 'supertag' and id = 'lens' and state <> 'gone'"
 server_row boot "read the server's row of server_processes"
 readonly row_before="$server_row"
@@ -198,7 +198,7 @@ readonly migrations_sql="select coalesce(json_agg(json_build_object('version', v
 query S3 "read the rows of schema_migrations before the add" "$migrations_sql"
 printf '%s' "$answer" >"$work/migrations-before.json"
 jq -e 'length > 0' "$work/migrations-before.json" >/dev/null ||
-  fail S3 "schema_migrations holds the migrations the server ran at boot" "it holds $(<"$work/migrations-before.json")"
+  fail S3 "schema_migrations holds the migrations that ran before the server" "it holds $(<"$work/migrations-before.json")"
 DATABASE_URL="$database_url" "$server_bin" lens-kind-add --id "$added_kind" --words "the data-ink check" \
   --source "$kind_source" --reference "$kind_reference" >"$work/kind.out" 2>&1 ||
   fail S3 "lens-kind-add --id $added_kind adds the kind" "it exited $?: $(<"$work/kind.out")"

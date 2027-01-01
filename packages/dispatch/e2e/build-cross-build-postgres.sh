@@ -11,19 +11,21 @@ template_key() {
   printf '%s\n' 'shutdown=shut down'
   sha256sum < "$0"
   sha256sum < "$2"
+  sha256sum < "$3"
   (cd "$pgbin/.." && find -L . -type f -print0 | sort -z | xargs -0 sha256sum) | sha256sum
 }
 
 case "$2" in
-key) template_key "$3" "$4"; exit ;;
+key) template_key "$3" "$4" "$5"; exit ;;
 build) ;;
 *) echo "build-cross-build-postgres: expected key or build, got $2" >&2; exit 2 ;;
 esac
 release=$(realpath "$3")
 key=$4
 held_port=$5
-output=$6
-digest=$7
+serve_dispatch=$6
+output=$7
+digest=$8
 commit=$(<"$release/COMMIT")
 if [[ ! $commit =~ ^[0-9a-f]{40}$ ]]; then
   echo "build-cross-build-postgres: invalid earlier release commit $commit" >&2
@@ -67,7 +69,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-template_key "$commit" "$held_port" > "$scratch/expected.key"
+template_key "$commit" "$held_port" "$serve_dispatch" > "$scratch/expected.key"
 if ! cmp -s "$scratch/expected.key" "$key"; then
   echo "build-cross-build-postgres: key does not match Dispatch B ($commit) and PostgreSQL inputs" >&2
   exit 1
@@ -80,7 +82,6 @@ psql=("$pgbin/psql" -XAt -h "$scratch" -U postgres -v ON_ERROR_STOP=1)
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e'
 "${psql[@]}" -d dispatch_e2e -c 'create extension vector'
 
-# The release's ordinary boot migrates its own schema, including on pins without `migrate`.
 env -i HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_DATA_HOME="$scratch" \
   LC_ALL=C TZ=UTC DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
   DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
@@ -88,7 +89,7 @@ env -i HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_DATA_HOME="$scratch" \
   DISPATCH_WEB_DIST="$release/web" "$(command -v python3)" -IS "$held_port" exec \
   --port-file "$scratch/dispatch.port" --fd-env DISPATCH_LISTEN_FD \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
-  -- "$release/envoy-dispatch" >"$scratch/dispatch.log" 2>&1 &
+  -- "$serve_dispatch" "$release/envoy-dispatch" >"$scratch/dispatch.log" 2>&1 &
 pid=$!
 end=$((SECONDS + 120))
 until [[ -s $scratch/dispatch.port ]] && \

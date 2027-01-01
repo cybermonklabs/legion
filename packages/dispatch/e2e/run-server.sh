@@ -255,8 +255,6 @@ if [ -n "$server_bin" ]; then
   fi
 fi
 
-migrate_step="${DISPATCH_E2E_MIGRATE_STEP:-}"
-
 spec_roots="${DISPATCH_E2E_SPEC_ROOTS-STE-1}"
 
 settle_delay="${DISPATCH_TEST_SETTLE_DELAY:-250ms}"
@@ -420,12 +418,8 @@ if [ "$probed" = 1 ]; then
 fi
 
 migrate_env=()
-if [ "$migrate_step" = "1" ]; then
-  if ! env -i "$server_bin" migrate --help >/dev/null; then
-    echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
-    exit 1
-  fi
-  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
+if env -i "${iap_env[@]}" "$server_bin" migrate --help >/dev/null 2>&1; then
+  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}" "${iap_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
 

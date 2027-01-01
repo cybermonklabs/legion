@@ -27,7 +27,7 @@ Each item below names an input and its default, then what it means.
 - `DATABASE_URL` — required
 
   a scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
-  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server's `migrate` runs on it: every table, view, sequence, routine and type goes, and the extensions stay.
   In a Legion pod, the database `LEGION_E2E_PG_DSN` names serves.
   The run leaves what it wrote there for inspection.
   The driver reads it too, as `ANSWERS_CURSOR_E2E_DATABASE_URL`, with `psql`: how many person's events the outbox has yet to publish or the recipients' catch-up pass has yet to pass, and, in `retraction`, the one write that goes through no route (below)

@@ -54,6 +54,7 @@ _RUNTIME_READS = {
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
+    "//packages/envoy/scripts:serve-dispatch.sh": "test/dispatch-stack.ts",
     "//scripts/e2e/lib:dispatch-log-line.ts": "test/ci-results-stack.ts",
 }
 
@@ -771,6 +772,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
+        "//packages/envoy/scripts:serve-dispatch.sh",
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],
