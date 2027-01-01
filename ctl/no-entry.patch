@@ -1,0 +1,11 @@
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -12289,7 +12289,6 @@
+     later.admission.switched(context);
+     if (event.reason === "new") {
+       transcriptSources.began(context.sessionManager);
+-      noteReplaced(context);
+     }
+     cardWake.noteIfIdle(context);
+     return rebindDispatch(event.reason, context);

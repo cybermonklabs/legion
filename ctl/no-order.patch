@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/src/host/card-correlation.ts b/packages/envoy-client/src/host/card-correlation.ts
+--- a/packages/envoy-client/src/host/card-correlation.ts
++++ b/packages/envoy-client/src/host/card-correlation.ts
+@@ -18,7 +18,7 @@
+ export function marksOf(identity: HandledIdentity, secret: string): readonly string[] {
+   const names = namesOf(identity);
+   const isOfPath = ({ rule }: Name): boolean => rule === "publication";
+-  return [...names.filter((name) => !isOfPath(name)), ...names.filter(isOfPath)].map((name) =>
++  return [...names.filter((name) => isOfPath(name)), ...names.filter((name) => !isOfPath(name))].map((name) =>
+     mark(name, secret)
+   );
+ }

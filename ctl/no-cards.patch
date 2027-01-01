@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
+--- a/packages/claude-envoy/src/envoy-channel-server.ts
++++ b/packages/claude-envoy/src/envoy-channel-server.ts
+@@ -4359,7 +4359,7 @@
+     if (cleared !== undefined || (left === undefined && vars.cameFrom !== undefined)) {
+       const { recordDelivery } = vars
+       const moving = (
+-        cleared === undefined ? takeCardsOfLeft(active) : moveOwedCards(cleared.records, active)
++        cleared === undefined ? Promise.resolve() : moveOwedCards(cleared.records, active)
+       )
+         .catch((error: unknown) =>
+           sessionStderr(
