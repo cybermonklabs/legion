@@ -676,3 +676,67 @@ func TestAMergedParentPullRequestWhoseReadFailsIsJudgedOnALaterPass(t *testing.T
 		})
 	}
 }
+
+// Main's rule is 22 (AttributionGitHubReadRule). Main keeps the read of a row that rule judged,
+// complete and read, when an event of the same head and inputs arrives, and pages no commit list.
+// The head repository rule (23) changes no verdict of a pull request whose head is its own
+// repository's, so the event keeps that read too, with no GitHub request, and stamps the row under
+// this build's rule. That holds also for a row the settle does not stamp, as one with no pull
+// request ids (sameRepositoryRuleRaiseProof). The row holds no commit keys, as a row read before
+// the keys were stored, so only the kept read spares the page.
+//
+// Mutant mE: keptHeadRead matches this build's rule alone, as before Gemini r37 note 2. The event
+// then pages the commit list once for each row at rule 22.
+func TestASameHeadEventKeepsTheReadThatRule22JudgedOfAnOwnRepositoryRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		rule  int
+		noIDs bool
+	}{
+		{name: "control: a row at this build's rule", rule: AttributionRuleVersion},
+		{name: "a row at rule 22 that the settle stamps", rule: AttributionGitHubReadRule},
+		{name: "a row at rule 22 with no pull request ids, which the settle skips", rule: AttributionGitHubReadRule, noIDs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newArrivingPullRig(t, deliveryRepo, "the work", creditedIssue)
+			r.recordProjectID(creditedRepository)
+			r.arrive(creditedRepository)
+			r.refresh()
+			r.want("after the refresh", &creditedIssue, AttributionRuleVersion, false)
+			r.exec(`update pull_request_heads set commit_keys_head = null, commit_keys_base = null, commit_keys = null,
+				commit_trailer_keys = null, attribution_rule = $2,
+				pull_repository_id = case when $3::boolean then null else pull_repository_id end,
+				pull_request_id = case when $3::boolean then null else pull_request_id end
+				where number = $1`, creditedPull, tc.rule, tc.noIDs)
+			var digested bool
+			if err := r.pool.QueryRow(r.ctx, `select coalesce(read_inputs_digest, '') <> '' and checked_at is not null and attribution_complete
+				from pull_request_heads where number = $1`, creditedPull).Scan(&digested); err != nil || !digested {
+				t.Fatalf("the refreshed row holds a read-input digest, a read time and a complete verdict: %v, %v; want true", digested, err)
+			}
+
+			client, sent := recordedClient(t, r.fake)
+			payload := map[string]string{
+				"kind": "pr", "action": "edited", "merged": "false", "state": "open", "repo": r.repo, "number": strconv.Itoa(creditedPull),
+				"head_repo": r.repo, "base_ref": "main", "base_sha": arrivingBase, "updated_at": "2026-12-02T00:00:00Z",
+				"title": r.title, "head_ref": "topic", "head_sha": arrivingHead, "url": "https://github.com/" + r.repo + "/pull/772",
+				"pull_repository_id": strconv.Itoa(creditedRepository), "pull_request_id": "772772",
+			}
+			intake := newIntake(tuningFor(t), nil, r.pool, nil, client, r.broker, nil, r.attributor)
+			if _, err := intake.pullRequestWriter().recordPullRequestHead(r.ctx, payload, creditedPull); err != nil {
+				t.Fatal(err)
+			}
+			pages := 0
+			for _, request := range sent() {
+				if request == "GET /repos/"+r.repo+"/pulls/772/commits" {
+					pages++
+				}
+			}
+			if requests := sent(); pages != 0 || len(requests) != 0 {
+				t.Errorf("the same-head event paged the commit list %d times and sent %v; want no request, as main sends none", pages, requests)
+			}
+			r.want("after the same-head event", &creditedIssue, AttributionRuleVersion, false)
+		})
+	}
+}

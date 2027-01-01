@@ -145,12 +145,20 @@ type keptRead struct {
 	// the verdict of a read of the pull request main kept under its fork, where main's own read was
 	// refused and left that row as it was (headAttributionResult.keepStored).
 	stands bool
+	// ownRepository marks a write whose source names the pull request's own repository as its
+	// head (headIdentity: identitySame, no fork). The head repository rule (headRepositoryRule)
+	// changes no verdict of such a pull request, so a row that rule 22 (AttributionGitHubReadRule)
+	// judged at the same head and inputs keeps its read, as main keeps it, and the write stamps it
+	// under AttributionRuleVersion with no GitHub request. That holds also for a row the settle
+	// does not stamp (sameRepositoryRuleRaiseProof): the write's own source is the proof.
+	ownRepository bool
 }
 
 var keptHeadRead = `
 	select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and head_sha = $3 and base_ref = $4
-		and checked_at is not null and attribution_rule = $5 and attribution_complete
+		and checked_at is not null and attribution_complete
+		and (attribution_rule = $5 or ($9::boolean and attribution_rule = $10::integer))
 		and not ` + anotherPullRequest("pull_request_id", "$8::bigint") + `
 		and (read_inputs_digest = $6
 			or (read_inputs_digest is null and attribution_source = 'commit_message' and not $7::boolean))
@@ -200,7 +208,8 @@ func readKeptHead(ctx context.Context, tx pgx.Tx, repo string, number int, head,
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		found = true
 		return row.Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
-	}, keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named, kept.pullID); err != nil {
+	}, keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named, kept.pullID,
+		kept.ownRepository, AttributionGitHubReadRule); err != nil {
 		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head, err)
 	}
 	if !found {
@@ -3280,6 +3289,9 @@ type headCommitRead struct {
 	// branch or a link answer, the write keeps the row's attribution as it stands and stamps it
 	// (keepStored), not holdNone.
 	keepsStored bool
+	// ownRepository: the write's source names the pull request's own repository as its head, so
+	// a kept read may be one rule 22 judged (keptRead.ownRepository).
+	ownRepository bool
 }
 
 // heldNamed is the head repository a stored-only write names (holdNone): headRepo, or "" where the
@@ -3326,7 +3338,8 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		}
 	}
 	if read.kept != nil {
-		kept := keptRead{digest: attributed.inputsDigest, named: attributed.named, heldID: facts.ids.heldID(), pullID: facts.ids.pullID}
+		kept := keptRead{digest: attributed.inputsDigest, named: attributed.named, heldID: facts.ids.heldID(), pullID: facts.ids.pullID,
+			ownRepository: read.ownRepository}
 		holds, err := read.kept(kept)
 		if err != nil {
 			return headAttributionResult{source: string(sourceNone)}, err
@@ -4500,6 +4513,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 			},
 			bound:      w.boundCommitRead,
 			storedOnly: out.fork, headUnnamed: in.headName == "" && !deleted,
+			ownRepository: !out.fork && out.answer == identitySame,
 		}
 		if stated {
 			commits.kept = func(kept keptRead) (bool, error) {
