@@ -305,7 +305,7 @@ But where a change fits into the document only without the links around its pict
 
 ### Suggestions
 
-A suggestion shows the text it would remove and the text it would add. A person decides it:
+A suggestion shows the text it would remove and the text it would add. A person or an agent decides it:
 
 - **Accept suggestion** applies the change to the document.
   The button stands beside the open document and in the **Threads** tab, under the sentence that it changes, with the words that go and the words that come marked.
@@ -319,8 +319,7 @@ A suggestion shows the text it would remove and the text it would add. A person 
   If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
-Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can
-accept or reject one.
+A person proposes a suggestion with **Suggest**, and an agent proposes, accepts or rejects one with its tools.
 
 ## Ask blocks
 
