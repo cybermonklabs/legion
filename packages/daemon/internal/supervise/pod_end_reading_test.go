@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -135,6 +136,14 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThi
 
 			h.observePodEnd(runtime.Gone, "")
 
+			if got := h.claim(); got.Role == claim.RoleController {
+				// The project's controller never ends on a failure budget: at the third its launch is held instead.
+				if got.State != StateLaunching || got.Locator != nil || got.Failure != "" || got.Budgets.Deaths != limit {
+					t.Fatalf("the controller at the third eviction is %s over %+v with failure %q and %d deaths, want its launch held with no failure at the limit %d",
+						got.State, got.Locator, got.Failure, got.Budgets.Deaths, limit)
+				}
+				return
+			}
 			h.wantState(StateFailed)
 			if got := h.claim(); got.Budgets.Deaths != limit || got.FailureCause != CauseDied {
 				t.Fatalf("the failed claim carries %d deaths and cause %q, want the limit %d and %q",
