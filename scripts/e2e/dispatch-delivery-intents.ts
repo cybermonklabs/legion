@@ -214,7 +214,6 @@ const nats = await connect({
 }).catch((error: unknown) => setupFailed("the NATS connection", error));
 let unsequenced = 0;
 
-/** Starts the stand-in of `session`, and answers how to end it. */
 function standIn(session: string): () => void {
   const received = copies.get(session) ?? [];
   copies.set(session, received);
@@ -471,8 +470,6 @@ async function roleServiceFault(from: number): Promise<string | undefined> {
 
 // --- the Dispatch process -----------------------------------------------------------------------
 
-/** What Dispatch asks of the listener over HTTP at DISPATCH_SESSION_DELIVERY=envoy, other than who
- *  holds a role. */
 const askedOfTheListener: string[] = [];
 const rolesAlone = Bun.serve({
   fetch: (request) => {
@@ -489,7 +486,6 @@ const rolesAlone = Bun.serve({
   port: 0,
 });
 
-/** The ways Dispatch reaches Envoy's roles and sessions, each with its settings. */
 const ways = {
   listener: { DISPATCH_ROLE_DELIVERY: "listener" },
   native: {
@@ -1736,9 +1732,6 @@ await runCase("controller-feed", async () => {
   return (await onceEachFault([marker], 1, from)) ?? (await roleServiceFault(from));
 });
 
-/** Why Dispatch went around Envoy's public interfaces since stream message `from`, or undefined
- *  when it did not: it asked the listener nothing but who holds a role, and no message of its own
- *  lies on the subject that the listener's send route stores on. */
 async function aroundFault(from: number): Promise<string | undefined> {
   const around = (await storedSince(from)).filter(
     (message) =>
@@ -1756,9 +1749,6 @@ async function aroundFault(from: number): Promise<string | undefined> {
     : `Dispatch's own messages lie on ${around.map((message) => message.subject).join(", ")}`;
 }
 
-/** How many messages marked `marker` the plugin of `session` would show: an event lies in the stream
- *  once on each form of its issue's subject, both reach a session that follows the issue, and a
- *  plugin knows the second by its event id. */
 function shownOf(session: string, marker: string): number {
   return new Set(messagesOf(session, marker).map((frame) => envelopeOf(frame.text).event_id)).size;
 }
