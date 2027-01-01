@@ -338,8 +338,8 @@ Each driver states its commit, and the test refuses a missing driver and one of 
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 
 Repeat an idempotent data repair after boot on an appropriate write or background path because an older build serving during a roll can undo a boot-time repair.
-Keep `api.RunIssueAskRepair` off read paths because it can write documents; its leased passes repair older builds' close and reopen writes.
-During a roll, such a write can stay unrepaired for `api.IssueAskRepairInterval` and one pass or more; meanwhile the Inbox and the list of open asks across issues still list no open ask of a closed issue as an ask, though a reader's Reply thread on it stays, and the issue's own ask list shows them.
+Keep `usecases.RunIssueAskRepair` off read paths because it can write documents; its leased passes repair older builds' close and reopen writes.
+During a roll, such a write can stay unrepaired for `usecases.IssueAskRepairInterval` and one pass or more; meanwhile the Inbox and the list of open asks across issues still list no open ask of a closed issue as an ask, though a reader's Reply thread on it stays, and the issue's own ask list shows them.
 
 A migration that gives up a lock wait can name the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log; a deadlock (`40P01`) names none of them.
 A migration that goes on although something is wrong raises a `WARNING`: the runner logs its text at WARNING under the name of the file (`pgmigrate.LogWarning`), so the text holds no words of a row.
@@ -712,7 +712,7 @@ A failed migration that still meets a `bm25` build names that build and the othe
 Before checking keys or other builds, each pass records its missing indexes' first tries in `index_build_declarations`; the overdue check counts from that time across retries and restarts, and the row goes once its index is valid or neither the process's ranking nor the database's installed `pg_textsearch` needs it.
 The first try of a changed definition stands under `<name>_next`, since the index under `<name>` serves meanwhile, and goes in the transaction that swaps the names.
 
-Where the builds would wait (`store.ErrIndexBuildDeferred`), or another session holds `store.SearchIndexLockKey` (`store.ErrSearchIndexBuildHeld`), a step-off boot logs `dispatch: the search index builds would wait; building them in the background while this process serves` at INFO, with why, serves at once, and leaves them to the background task (`api.RunSearchIndexBuild`).
+Where the builds would wait (`store.ErrIndexBuildDeferred`), or another session holds `store.SearchIndexLockKey` (`store.ErrSearchIndexBuildHeld`), a step-off boot logs `dispatch: the search index builds would wait; building them in the background while this process serves` at INFO, with why, serves at once, and leaves them to the background task (`search.RunSearchIndexBuild`).
 A process whose roles do not include `worker` runs no such task: the line reads `a worker process builds` in place of `building`, and a worker process's task builds the indexes (`buildSearchIndexesAtBoot` in `cmd/dispatch/startup_search_indexes.go`).
 In the same case `envoy-dispatch migrate` logs `dispatch: the search index builds would wait; the worker processes build them in the background once they are ready` and leaves the indexes it has not built to the worker processes.
 A boot or `envoy-dispatch migrate` on a small table that finds the lock held does not wait for it: it logs the deferral line above, whose `why` names `store.SearchIndexLockKey`, serves at once or exits 0, and leaves the builds to the background task.
@@ -736,7 +736,7 @@ A write that finds an index's list of new entries full writes them out as a segm
 By its default, which these indexes keep, the write that spills makes that join itself.
 The write holds the search items lock meanwhile, so nothing else is written to `search_items` until the join ends, and the role's default `statement_timeout` ends a long join unfinished.
 
-The job `search index compaction` (`api.RunSearchIndexCompaction`), in the processes whose roles include `worker`, makes joins in transactions of their own (`store.CompactSearchIndex`).
+The job `search index compaction` (`search.RunSearchIndexCompaction`), in the processes whose roles include `worker`, makes joins in transactions of their own (`store.CompactSearchIndex`).
 A write that spills while a step of the job runs or waits on that index passes over its own join.
 So the job makes joins inside writes rarer, and does not end them: a write can still spill and join before a step is there.
 
@@ -1299,7 +1299,7 @@ Before it:
   After the run, revoke each membership granted for it.
 
 - No index on `search_items` is `INVALID`: from 1.5.2 pg_repack refuses such a table.
-  Let `api.RunSearchIndexBuild` finish its build; drop only a leftover that `store.SearchIndexes` does not list.
+  Let `search.RunSearchIndexBuild` finish its build; drop only a leftover that `store.SearchIndexes` does not list.
 
 - The client is the extension's version: pg_repack refuses a client and a library that differ.
   Drop and create again an extension that is older than the server's library.

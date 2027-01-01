@@ -295,7 +295,7 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 // merges nothing only at verified close. A blocker with no pull request at all closes to done
 // through Dispatch's own close, which runs no Verification check where there is no merged pull
 // request ("An issue with no merged pull request or no Verification document closes as before",
-// api/close_checks.go:29) and records that close ordinary, so nothing of it is verified and its
+// api/core/close_checks.go) and records that close ordinary, so nothing of it is verified and its
 // waiter must stay ineligible.
 func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
 	t.Parallel()

@@ -77,8 +77,8 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			{graphstore.KindAsk, graphstore.TupleResolution}:  {"ask_resolved"},
 		},
 	}, {
-		Name: "api/decisions.go#keepDecisionNode", Database: r.database,
-		Sites: []string{"api/decisions.go#keepDecisionNode"},
+		Name: "api/issues/issuekit/decisions.go#keepDecisionNode", Database: r.database,
+		Sites: []string{"api/issues/issuekit/decisions.go#keepDecisionNode"},
 		Ready: func(t *testing.T) {
 			choices = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -114,7 +114,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		},
 	}, {
 		Name: "refs/decision_nodes.go#Queue, above the deferral bound", Database: r.database,
-		Sites: []string{"refs/decision_nodes.go#Queue", "api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact"},
+		Sites: []string{"refs/decision_nodes.go#Queue", "api/documents/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "long.md", "actor": sessionActor("ses_long"),
@@ -222,7 +222,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		}),
 	}, {
 		Name: "refs/blocks.go#Queue, a person's removal of an answered ask", Database: r.database,
-		Sites: []string{"refs/blocks.go#Queue", "api/artifacts.go#commitArtifactVersionEvent"},
+		Sites: []string{"refs/blocks.go#Queue", "api/core/documentkit/artifacts.go#CommitArtifactVersionEvent"},
 		Ready: func(t *testing.T) {
 			removal = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -244,7 +244,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		},
 	}, {
 		Name: "docs/removed_by.go#queueRemovals", Database: r.database,
-		Sites: []string{"docs/removed_by.go#queueRemovals", "api/artifacts.go#storeArtifact"},
+		Sites: []string{"docs/removed_by.go#queueRemovals", "api/documents/artifacts.go#storeArtifact"},
 		Ready: func(t *testing.T) {
 			unchanged = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
