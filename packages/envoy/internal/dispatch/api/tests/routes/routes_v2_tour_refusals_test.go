@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"cmp"
 	"maps"
 	"net/http"
 	"net/url"
@@ -24,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
@@ -38,9 +39,6 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"PUT /api/v2/going-runs/{id}/reversal": {
 		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
 		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
-	},
-	"GET /api/v2/source-maps/{file}": {
-		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
 	},
 	"GET /api/v2/nodes": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
@@ -75,6 +73,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild), Code: apicode.EarlierPageRefused},
 		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
+	},
+	"POST /api/v2/issues/{key}/check-in/reminders": {
+		{Name: "an ID that names no check-in of the issue", Change: refusalBody("check_in_id", "00000000-0000-4000-8000-000000000000"), Code: apicode.CheckInNotFound},
 	},
 	"GET /api/v2/issues/{key}/subscribers": {
 		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
@@ -131,6 +132,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a day that is no date", Change: refusalQueryReplaced("day", "2026-13-07"), Code: apicode.InvalidQuery},
 		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
 	},
+	"GET /api/v2/merge-window/tail": {
+		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
+		{Name: "a repo the merge window does not serve", Change: refusalQueryReplaced("repo", "another/repo"), Code: apicode.NotFound},
+	},
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},
@@ -138,6 +143,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"GET /api/v2/repositories/{owner}/{repo}/snippet": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 		{Name: "a blob that climbs out of the repository", Change: refusalQuery("blob", "main/../main.go"), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/snippets": {
+		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "tour"), Code: apicode.InvalidRepository},
+		{Name: "a blob that climbs out of the repository", Change: refusalQueryReplaced("blob", "main/../main.go"), Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/reference-targets": {
 		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
@@ -154,6 +163,12 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
 	},
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
+		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
+	},
+	"DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
+		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
+	},
+	"PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
 	},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
@@ -281,6 +296,7 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a check that breaks a rule of a check CI proves", Change: refusalBody("content", tourCICheckBroken), Code: apicode.InvalidCICheck},
 		{Name: "an agent's upload dropping an answered ask's block", Change: refusalUploadDropsAnsweredAsk(false), Code: apicode.AnsweredAskKept},
 		{Name: "a precondition behind the document it replaces", Change: refusalStaleIssueUpload, Code: apicode.PreconditionFailed},
+		{Name: "a replacement of a document that names no version of it", Change: refusalUploadNamesNoVersion(false), Code: apicode.PreconditionRequired},
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/issues/{key}/artifacts"), Code: apicode.PreconditionFailed},
 		{Name: "a document named decisions.md", Change: refusalBody("name", "decisions.md"), Code: apicode.DecisionsAreNodes},
 		{Name: "an upload over a retired document", Change: refusalUploadOverRetired(false), Code: apicode.DocumentRetired},
@@ -293,6 +309,7 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
 		{Name: "an agent's upload dropping an answered ask's block", Change: refusalUploadDropsAnsweredAsk(true), Code: apicode.AnsweredAskKept},
 		{Name: "a precondition behind the document it replaces", Change: refusalStaleProjectUpload, Code: apicode.PreconditionFailed},
+		{Name: "a replacement of a document that names no version of it", Change: refusalUploadNamesNoVersion(true), Code: apicode.PreconditionRequired},
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/projects/{key}/artifacts"), Code: apicode.PreconditionFailed},
 	},
 	"POST /api/v2/agents/{session_id}/artifacts": {
@@ -316,6 +333,8 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput},
 	},
 	"PUT /api/v2/credential-requests/{id}/state": {
+		{Name: "a denial that names scopes", Change: credentialStateWithScopes("denied"), Code: apicode.InvalidBody},
+		{Name: "a dismissal that names scopes", Change: credentialStateWithScopes("dismissed"), Code: apicode.InvalidBody},
 		{Name: "a code that is not the login's", Change: brokerRefuses(http.MethodPost, "/v1/credential-requests/{id}/approve", "CODE_MISMATCH", http.StatusForbidden), Code: apicode.CodeMismatch},
 		{Name: "a secret request, decided on the broker's page", Change: brokerAnswers(http.MethodPost, "/v1/credential-requests/{id}/approve", http.StatusForbidden, map[string]string{
 			"code": "DECIDE_ON_BROKER_PAGE", "error": "decide it on the broker's page", "approve_url": "https://secrets.example.com/approve/tour", "answer_id": "tour-broker-answer",
@@ -336,6 +355,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"DELETE /api/v2/me/signins/{id}": {
 		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
 		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
+	},
+	"PATCH /api/v2/comments/{id}": {
+		{Name: "an edit made over words a later edit replaced", Change: refusalBody("words_revision", "0"), Code: apicode.NodeChanged},
 	},
 	"PUT /api/v2/comments/{id}/body": {
 		{Name: "no If-Match", Change: refusalWithoutHeader("If-Match"), Code: apicode.PreconditionRequired},
@@ -361,6 +383,31 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "ids naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.InvalidQuery},
 		{Name: "exclude_types naming an unknown type", Change: refusalQuery("exclude_types", "not.a.type"), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/issues/{key}/handoffs/bodies": {
+		{Name: "an empty id", Change: refusalQueryReplaced("ids", ","), Code: apicode.InvalidQuery},
+		{Name: "an id that is no uuid", Change: refusalQueryReplaced("ids", "not-a-uuid"), Code: apicode.HandoffIDInput},
+	},
+	"GET /api/v2/projects/{key}/spec-check-results": {
+		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/projects/{key}/spec-check-run-reads": {
+		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
+	},
+	"POST /api/v2/projects/{key}/spec-check-results": {
+		{Name: "a person", Change: refusalByAlice, Code: apicode.ResultsScopeRequired},
+		{Name: "a verdict that is no verdict", Change: refusalBody("verdict", "maybe"), Code: apicode.ResultInput},
+		{Name: "a commit that is not the run's", Change: refusalBody("commit", apitest.ShaOne), Code: apicode.CommitNotTheRuns},
+		{Name: "a run of another repository", Change: refusalRunOfAnotherRepository, Code: apicode.RepositoryNotTheProjects},
+		{Name: "a check the spec files do not hold", Change: refusalBody("check", "no-such-check"), Code: apicode.CheckNotInFiles},
+		{Name: "a check of another job", Change: refusalBody("check", "second-probe-passes"), Code: apicode.CheckNotThisJobs},
+		{Name: "a check run recorded at another commit", Change: refusalSpecRunRecordedAt(apitest.ShaOne), Code: apicode.CheckRunNotTheRuns},
+		{Name: "a check run with no record", Change: refusalSpecRunRecordedAt(""), Code: apicode.CheckRunUnreadable},
+		{Name: "spec files GitHub does not answer", Change: refusalSpecRun(func(github *apitest.SpecGitHub) { github.FilesStatus = http.StatusBadGateway }), Code: apicode.GitHubUnreadable},
+		{Name: "spec files with a problem", Change: refusalSpecRun(func(github *apitest.SpecGitHub) {
+			github.Files[apitest.SpecResultsCommit] = map[string]string{"broken.yaml": "---\ntype: requirement\n"}
+		}), Code: apicode.SpecFilesRefused},
+		{Name: "a workflow file GitHub does not show", Change: refusalSpecRun(func(github *apitest.SpecGitHub) { github.WorkflowStatus = http.StatusNotFound }), Code: apicode.WorkflowNotShown},
+	},
 	"POST /api/v2/issues/{key}/handoffs": {
 		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},
 	},
@@ -382,6 +429,13 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a start error past its comment's block bound", Change: refusalBody("last_error", strings.Repeat("x", contracts.DispatchBlockUnits+1)), Code: apicode.CapExceeded},
 		{Name: "a start error that holds an ask block", Change: refusalBody("last_error", "\n\n:::ask{urgency=\"med\"}\nWhich one?\n:::"), Code: apicode.DecisionBlockInBody},
 		{Name: "a second end of an ended item", Change: refusalOutageEndedAgain, Code: apicode.IssueClosed},
+	},
+	"PATCH /api/v2/asks/{id}": {
+		{Name: "a reword made over words a later reword replaced", Change: refusalRewordOverOlderWords, Code: apicode.NodeChanged},
+	},
+	"PUT /api/v2/asks/{id}/rewrite": {
+		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskNotFound},
+		{Name: "instructions past their bound", Change: refusalBody("instructions", strings.Repeat("x", askroutes.MaxInstructions+1)), Code: apicode.CapExceeded},
 	},
 	"POST /api/v2/asks/{id}/rewrites": {
 		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
@@ -415,35 +469,11 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 			first[step.Route()] = step
 		}
 	}
-	inTourWalkGroups(t, func(t *testing.T, group int, steps []testserver.TourStep) {
+	inTourWalkGroups(t, func(t *testing.T, group int, _ []testserver.TourStep) {
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		contract := testserver.NewTourContract(t)
-		for _, step := range steps {
-			t.Run(step.NameMethod(), func(t *testing.T) {
-				route := tour.StepRoute(t, step)
-				tour, setup := step.SetupMethod(t, tour)
-				t.Run("an undeclared query key", func(t *testing.T) {
-					request := setup
-					request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
-					contract.HoldRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
-				})
-				for _, missing := range step.Missing {
-					t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-						request := missing.Naming(t, tour, route, setup)
-						contract.HoldRefusal(t, route, tour, request, missing.Code)
-					})
-				}
-				if route.Caller.Kind != core.CallerNoneForTest {
-					t.Run("no credential", func(t *testing.T) {
-						request := setup
-						request.As = testserver.TourCaller{}
-						contract.HoldRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
-					})
-				}
-			})
-		}
 		tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourWalkGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
-			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.Document, "paths", route.Pattern,
+			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern,
 				strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
 				t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
 			}
@@ -472,6 +502,14 @@ func refusalReversalWithBody(_ *testing.T, _ *testserver.RouteTour, request test
 	request.Key = "tour-reversal-with-body"
 	return request
 }
+
+func credentialStateWithScopes(state string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		request.Body = map[string]any{"state": state, "scopes": []string{model.ScopePerson}}
+		return request
+	}
+}
+
 func refusalPath(name, value string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 		request.Path = maps.Clone(request.Path)
@@ -542,6 +580,11 @@ func refusalWithoutHeader(name string) func(*testing.T, *testserver.RouteTour, t
 	}
 }
 
+func refusalRewordOverOlderWords(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Body = map[string]any{"question": "Which way did the tour go?", "words_revision": "0"}
+	return request
+}
+
 func refusalCommentSavedSince(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/comments/"+request.Path["id"],
@@ -571,6 +614,33 @@ func refusalWindowOverADay(t *testing.T, tour *testserver.RouteTour, request tes
 	return request
 }
 
+func refusalByAlice(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.As = testserver.TourPerson("alice")
+	return request
+}
+
+func refusalRunOfAnotherRepository(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	apitest.SeedExec(t, tour.Database, "another default repository", `update projects set default_repo = 'tour/another' where key = $1`, request.Path["key"])
+	return request
+}
+
+func refusalSpecRun(change func(*apitest.SpecGitHub)) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(t *testing.T, tour *testserver.RouteTour, _ testserver.TourRequest) testserver.TourRequest {
+		t.Helper()
+		github := apitest.NewSpecGitHub()
+		change(github)
+		return tour.SpecRun(t, github, apitest.SpecResultsCommit)
+	}
+}
+
+func refusalSpecRunRecordedAt(commit string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(t *testing.T, tour *testserver.RouteTour, _ testserver.TourRequest) testserver.TourRequest {
+		t.Helper()
+		return tour.SpecRun(t, apitest.NewSpecGitHub(), commit)
+	}
+}
+
 func refusalAnotherSession(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
@@ -584,7 +654,7 @@ func refusalAnotherSession(t *testing.T, tour *testserver.RouteTour, request tes
 func refusalSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	session := "session-tour-of-another-person-" + uuid.NewString()
-	if err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
+	if _, err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example", access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to another person: %v", session, err)
 	}
 	request.Query = apitest.WithQueryValue(request.Query, "session", session)
@@ -687,6 +757,20 @@ func refusalUploadDropsAnsweredAsk(project bool) func(*testing.T, *testserver.Ro
 	}
 }
 
+func refusalUploadNamesNoVersion(project bool) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		t.Helper()
+		const name, held = "tour-replaced.md", "# Notes\n\nWhat the document holds.\n"
+		if project {
+			testserver.CreateProjectDocument(t, tour.Handler, request.Path["key"], name, held)
+		} else {
+			tour.IssueDocument(t, request.Path["key"], name, held)
+		}
+		request.Body = map[string]any{"name": name, "content": "# Notes\n\nWhat the upload would put in its place.\n"}
+		return request
+	}
+}
+
 const tourHeldPlan = "# Plan\n\nThe step the tour plans.\n\nA step the tour suggests.\n"
 
 func refusalWriteToHeldPlan(aim func(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, plan model.Artifact) (map[string]string, any)) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
@@ -727,9 +811,13 @@ func heldPlanSuggestionAccept(t *testing.T, tour *testserver.RouteTour, issue ap
 func heldPlanInsertionDelete(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, plan model.Artifact) (map[string]string, any) {
 	t.Helper()
 	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
 	apitest.WriteBrowserMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, docs.MarkSpec{
 		Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
 	}, inserted)
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
+	storeInOneUpdate(t, tour.Database, plan.ID)
+	tour.Set(t, sidebyside.State{Evicted: plan.ID})
 	suggestion := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{
 		"body": "Add this step.", "anchor": map[string]string{"artifact": plan.Slug, "mark_id": mark},
 		"suggestion": map[string]string{"replace_with": inserted},

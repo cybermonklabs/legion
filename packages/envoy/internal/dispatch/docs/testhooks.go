@@ -4,6 +4,7 @@ package docs
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
@@ -248,7 +250,15 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if parsed, err := pmdoc.ParseRendering(markdown); err == nil {
 		schemaVersion = pmdoc.DocumentSince(parsed)
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
+	ids, err := versions.StoredPlanTaskIDs(markdown)
+	if err != nil {
+		return model.Version{}, err
+	}
+	runs, err := prepareVersionTaskRuns(ctx, tx, artifactID, ids)
+	if err != nil {
+		return model.Version{}, err
+	}
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs, nil)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -352,11 +362,25 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
 
+// AfterCommitFailedForTest sets the hook a failed document commit runs after releasing its room state.
+func (s *Service) AfterCommitFailedForTest(hook func(room string)) {
+	s.afterCommitFailed = hook
+}
+
+// BeforeFailedEvictionForTest sets the hook a failed room runs before its eviction starts.
+func (s *Service) BeforeFailedEvictionForTest(hook func(room string)) {
+	s.beforeFailedEviction = hook
+}
+
+// LimitRoomItemsForTest makes limit the items a document may hold, so that a settlement that has
+// something to write into a room finds the document full. Set it while no settlement runs.
+func (s *Service) LimitRoomItemsForTest(limit int) { s.roomItemLimit = limit }
+
 // BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
 // the room's generation and before it takes any lock (beforeSettleStart). A test holds a
 // settlement there until the room's own append has landed, which that settlement's lock would
-// otherwise hold back (package api's, once the api piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement
-// reads it unlocked.
+// otherwise hold back. It is set before the service settles anything, since a settlement reads it
+// unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
 }
@@ -370,15 +394,6 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 	return s.resumeOwedSettlements(ctx, age)
 }
 
-// ReleaseRoomPersistenceForTest wakes appends held by HoldRoomPersistenceUntilFlush.
-func (s *Service) ReleaseRoomPersistenceForTest(artifactID string) error {
-	if s.hooks == nil {
-		return ErrTestHooksOff
-	}
-	s.hooks.releaseFlushHold(artifactID)
-	return nil
-}
-
 // IdleForTest waits until the service runs no document work a caller could measure a request
 // beside: no resident room's record counts an update its persistence has not taken or an append
 // that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
@@ -390,10 +405,10 @@ func (s *Service) ReleaseRoomPersistenceForTest(artifactID string) error {
 // not wait for a settlement: it answers an error naming the document one runs on
 // (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
 // its settlement has returned), and a caller that waits at a pace of its own asks again, as
-// package api's awaitQuietDatabase does. An armed timer counts only while it is due before ctx's
+// package api's AwaitQuietDatabase does. An armed timer counts only while it is due before ctx's
 // deadline (settlesBeforeForTest): one due past that deadline is no work a test meets. Under a
 // -timeout over an hour, one armed an hour out can be due before that deadline, so a test whose
-// settlement must stay out of the wait arms it a day out (package api's pastTheRun), past every
+// settlement must stay out of the wait arms it a day out (package api's PastTheRun), past every
 // -timeout this repository gives.
 // It answers ctx's error if ctx ends first.
 func (s *Service) IdleForTest(ctx context.Context) error {
@@ -809,6 +824,12 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
+// SetHistorySizeLimitForTest sets the time after which PostgreSQL ends the read of
+// StoredHistoryBytes. It is set before the first edit, since an edit uses it unlocked.
+func (s *Service) SetHistorySizeLimitForTest(limit time.Duration) {
+	s.historySizeLimit = limit
+}
+
 // OnRowsBehindReadForTest sets the hook that a read of an open document runs before it reads the
 // stored updates that the document lacks (beforeRowsBehindRead). It is set before the service reads
 // anything, since a read uses it unlocked.
@@ -988,11 +1009,10 @@ func countStoredWork(kind StoredWorkKind, bytes int) {
 	}
 }
 
-// RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
-// cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
-// DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
-func (s *Service) RoomCapsForTest() (rooms, connections int) {
-	return s.roomCap, s.connectionCap
+// ConnectionCapForTest is the service's connection cap (reserveConnection). cmd/dispatch's
+// settings test reads it to see DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
+func (s *Service) ConnectionCapForTest() int {
+	return s.connectionCap
 }
 
 type roomSettleDue struct{ time.Time }
@@ -1333,4 +1353,18 @@ func (p *PgVersioned) HoldFoldsForTest() (release func()) {
 // that the session's own idle bound covers.
 func (s *Service) SetWriterWaitForTest(wait, grace time.Duration) {
 	s.writerWait, s.writerGrace = wait, grace
+}
+
+// ForgetColdReads clears renderings whose document stamps can recur after a test restore (the
+// forget test hook, api/core.forgetDatabaseReads).
+func (s *Service) ForgetColdReads() {
+	r := s.reads
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = make(map[string]*list.Element)
+	r.order = list.New()
+	r.bytes = 0
 }

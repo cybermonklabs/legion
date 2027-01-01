@@ -20,6 +20,7 @@ import { expectStillOnBody, scrollOffsets } from "./frames";
 import { hidePhoneOptions, inboxSearchBox, openFilterFields } from "./inbox-filter";
 import {
   backToList,
+  expectMarkSquare,
   headControls,
   inboxPane,
   inboxRow,
@@ -112,20 +113,9 @@ async function expectOwnCheckBoxPresses(page: Page): Promise<void> {
   const { bottom } = await edges(page.locator("[data-inbox-phone-bar]"));
   const { top } = await edges(page.locator("[data-inbox-row]").first());
   expect(top, "the first row begins where the bar ends").toBe(bottom);
-  const checkBoxes = page.locator("[data-inbox-row-head] label");
-  await expect(checkBoxes).toHaveCount(2);
-  const heights = await checkBoxes.evaluateAll((labels) =>
-    labels.map((label) => {
-      const { left, width } = label.getBoundingClientRect();
-      return Array.from({ length: window.innerHeight }, (_, y) =>
-        label.contains(document.elementFromPoint(left + width / 2, y + 0.5))
-      ).filter(Boolean).length;
-    })
-  );
-  expect(
-    Math.min(...heights),
-    `the least height that takes a tap for a row's check box, of ${heights.join(" and ")} px`
-  ).toBeGreaterThanOrEqual(44);
+  const rows = await drawnIds(page);
+  expect(rows).toHaveLength(2);
+  for (const [at, id] of rows.entries()) await expectMarkSquare(page, id, `of row ${at + 1}`);
 }
 
 // If this test fails because it is brittle, delete it.
@@ -160,8 +150,9 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
 
     const options = bar.getByRole("button", { exact: true, name: "Inbox options" });
     await options.click();
-    for (const name of ["Filter", "View"]) {
-      await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
+    const sheet = page.getByRole("dialog", { name: "Inbox options" });
+    for (const name of ["Filter", "List"]) {
+      await expect(sheet.getByRole("group", { exact: true, name })).toBeVisible();
     }
     await expect(
       page
@@ -169,7 +160,7 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
         .getByRole("button", { exact: true, name: "Done" })
     ).toHaveAttribute("aria-pressed", "false");
     await options.click();
-    await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
+    await expect(sheet).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -361,7 +352,7 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only", async ({
+test("on a phone a narrowed Inbox counts its filters on Inbox options and names and clears each in the Filter group @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -381,22 +372,24 @@ test("on a phone a narrowed Inbox counts its filters on Inbox options and lists 
     const clear = page.getByRole("button", { exact: true, name: "Clear filters" });
     await expect(clear).toHaveCount(0);
     const panel = await openFilterFields(page);
-    const chips = panel.getByRole("button", { name: /^Remove .* filter$/ });
-    await expect(chips).toHaveCount(3);
-    await expect(clear).toHaveCount(0);
+    const type = panel.getByRole("button", { exact: true, name: "Filter by type" });
+    const assignee = panel.getByRole("button", { exact: true, name: "Filter by assignee" });
+    await expect(type).toHaveText("TypeQuestion");
+    await expect(assignee).toHaveText("AssigneeEveryone");
 
-    for (const name of [
-      "Remove Type: Question filter",
-      "Remove Assignee: everyone filter",
-      /^Remove Asks from .* filter$/,
-    ]) {
-      const chip = panel.getByRole("button", { exact: true, name });
-      await expect(chip).toBeVisible();
-      await chip.click();
-      await expect(chip).toHaveCount(0);
-    }
-    await page.keyboard.press("Escape");
-    await expect(panel).toHaveCount(0);
+    await type.click();
+    await page
+      .getByRole("listbox", { name: "Type options" })
+      .getByRole("option", { name: /^Question\b/ })
+      .click();
+    await expect(type).toHaveText("TypeAny");
+    await expect(options).toHaveAccessibleDescription("2 active filters");
+    const agent = panel.getByRole("button", { name: /^Remove Asks from .* filter$/ });
+    await agent.click();
+    await expect(agent).toHaveCount(0);
+    await expect(options).toHaveAccessibleDescription("1 active filter");
+    await panel.getByRole("button", { exact: true, name: "Clear filters" }).click();
+    await expect(assignee).toHaveText("AssigneeYou");
     await hidePhoneOptions(page);
     await expect(options).toHaveAccessibleDescription("");
     await expect(control(page, CONTROL.chip)).toHaveCount(0);

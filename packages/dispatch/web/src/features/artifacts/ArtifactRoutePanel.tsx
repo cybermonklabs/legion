@@ -24,6 +24,7 @@ export function ArtifactRoutePanel({
   documentHasWords,
   isClosed,
   isPrimaryArtifactRoute,
+  listSearch,
   mounted,
   onShowDiffChange,
   route,
@@ -41,12 +42,14 @@ export function ArtifactRoutePanel({
   documentHasWords?: boolean;
   isClosed: boolean;
   isPrimaryArtifactRoute: boolean;
+  listSearch: string;
   mounted: boolean;
   onShowDiffChange(next: boolean): void;
   route: DispatchRoute;
   showDiff: boolean;
   toolbar: DocumentToolbar | undefined;
 }): ReactNode {
+  const listOf = (key: string) => `${buildIssuePath({ key, kind: "artifacts" })}${listSearch}`;
   return (
     <KeptPanel aria-labelledby="issue-artifacts-tab" id="issue-artifacts-panel" shown={active}>
       {mounted ? (
@@ -74,7 +77,7 @@ export function ArtifactRoutePanel({
                 </p>
                 <Link
                   className={`font-medium underline ${linkText} ${linkHoverText}`}
-                  to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
+                  to={listOf(artifactRoute.key)}
                 >
                   View artifacts
                 </Link>
@@ -85,6 +88,7 @@ export function ArtifactRoutePanel({
             <div className="space-y-4">
               <ArtifactHeader
                 artifact={artifact}
+                artifactsList={listOf(artifactRoute.key)}
                 highlight
                 isClosed={isClosed}
                 nameTiming={

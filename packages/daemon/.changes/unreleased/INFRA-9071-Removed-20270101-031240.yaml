@@ -1,0 +1,23 @@
+kind: Removed
+body: |-
+  The push guard is gone: no leak check and no trusted-list step runs in a `git push` or a `jj git
+  push`, in a pane or in a pod; `legion jj`'s author step still runs. The worker image installs no
+  pre-push hook, its git wrapper no longer sets `core.hooksPath`, and `legion leak-check pre-push`
+  no longer exists; `legion leak-check text`, `legion leak-check credentials` and the shared public
+  leak check of `legion gh` stay. The git wrapper still hands a commit to `legion git`, and a push
+  to `legion git` when the container supplies git includes (`LEGION_POD_GIT_INCLUDES`), so the push
+  goes to its real destination. The jj wrapper's refusal of a push that would not run through the
+  git wrapper now starts `legion jj wrapper: refusing the push:`. The worker image no longer takes
+  the build argument `LEAK_CHECK_READ_TARGET`, so the airlock read grant for a push's leak check
+  goes too. Since no push runs a leak check, what this release's other entries say about a push's
+  check no longer applies: the role-private `TMPDIR` of a push's run, the reads of a push's
+  destination by `leak-check-v54` and `leak-check-v55`, how `leak-check-v72` reads a push with a
+  merge of three or more parents, the bound on a push's reads from a stalled promisor remote, and
+  the warning for a push from a SHA-256 clone.
+  `prepush_repositories` is retired: a `legion.yaml` that still sets it loads with one warning, and
+  the daemon reads nothing from it. No pod gets `prepush-repositories.txt` any more; every role
+  Secret keeps an empty `prepush-repositories` key, because a pod made by an earlier release
+  projects it and its gh volume would fail to refresh without it.
+time: 2027-01-01T03:12:40Z
+custom:
+  Issue: INFRA-9071

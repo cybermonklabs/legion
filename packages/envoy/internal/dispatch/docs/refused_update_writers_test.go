@@ -29,7 +29,6 @@ type heldRefusal struct {
 
 type heldRefusalOptions struct {
 	beforeRefusal func(t *testing.T, held *heldRefusal)
-	keystroke     func(t *testing.T, alice *docstest.Peer)
 }
 
 func holdRefusal(t *testing.T, refusal stateRefusal, opts heldRefusalOptions) heldRefusal {
@@ -73,11 +72,7 @@ func holdRefusal(t *testing.T, refusal stateRefusal, opts heldRefusalOptions) he
 	}
 
 	refusal.refuse(t, database, artifactID)
-	if opts.keystroke != nil {
-		opts.keystroke(t, alice)
-	} else {
-		typeOver(t, alice, "before", refusedKeystrokeText)
-	}
+	typeOver(t, alice, "before", refusedKeystrokeText)
 	testwait.Receive(t, "the worker's refused append to give back the room's lock", parked)
 	return held
 }
@@ -188,31 +183,6 @@ func TestASettlementWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing
 
 			settleNow(held.service, held.artifactID)
 
-			requireNoVersionHolds(t, held.database, held.artifactID, refusedKeystrokeText)
-			requireNothingOfAliceStored(t, held.parkedRefusal)
-		})
-	}
-}
-
-func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.T) {
-	t.Parallel()
-	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
-		t.Run(refusal.name, func(t *testing.T) {
-			t.Parallel()
-			held := holdRefusal(t, refusal, heldRefusalOptions{
-				keystroke: func(t *testing.T, alice *docstest.Peer) {
-					sendTreeEdit(t, alice, func(tree *pmdoc.Node) *pmdoc.Node {
-						id := tree.Children[0].ID()
-						return appendBlockWithCraftedID(t, refusedKeystrokeText+"\n", id)(tree)
-					})
-				},
-			})
-			held.lift(t)
-
-			report := held.service.backfillBlockIDs(context.Background(), held.artifactID)
-			if report.Stamped == 0 {
-				t.Fatalf("the backfill stamped nothing (%v), so it never reached the store and nothing here is tested", report.Err)
-			}
 			requireNoVersionHolds(t, held.database, held.artifactID, refusedKeystrokeText)
 			requireNothingOfAliceStored(t, held.parkedRefusal)
 		})

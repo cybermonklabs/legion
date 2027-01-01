@@ -6,8 +6,6 @@ import (
 	"context"
 	"sync/atomic"
 	"time"
-
-	"github.com/sjawhar/envoy/clock"
 )
 
 type intakeHooks struct {
@@ -44,16 +42,6 @@ func WithShortTestHolds(enabled bool) IntakeOption {
 // WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
 func WithTestStandbyReports(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
-}
-
-// WithMergedHeadClock sets the clock that the merged-head reader's settler key scan, bounded by
-// cistore.RecordWait, runs on: clock.Real() unless a test gives one, and when c is nil.
-func WithMergedHeadClock(c clock.Clock) IntakeOption {
-	return func(tuning *intakeTuning) {
-		if c != nil {
-			tuning.mergedHeadClock = c
-		}
-	}
 }
 
 // SetStopBudget sets how long a stop waits for the held work.
@@ -109,7 +97,6 @@ type ciIntakeHooks struct {
 	afterFetch        atomic.Pointer[func(ctx context.Context, n int, err error)]
 	fetched           atomic.Pointer[func(n int)]
 	watched           atomic.Pointer[func()]
-	beforePublish     atomic.Pointer[func() error]
 	beforeCreate      atomic.Pointer[func() error]
 }
 
@@ -130,8 +117,6 @@ func (h *ciIntakeHooks) runAfterBatch(n int) {
 }
 
 func (h *ciIntakeHooks) runAfterWatch() { runHook(&h.watched) }
-
-func (h *ciIntakeHooks) runBeforePublish() error { return failingHook(&h.beforePublish) }
 
 func (h *ciIntakeHooks) runBeforeCreate() error { return failingHook(&h.beforeCreate) }
 

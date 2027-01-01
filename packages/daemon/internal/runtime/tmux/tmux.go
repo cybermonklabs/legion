@@ -22,9 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var _ runtime.Runtime = (*Runtime)(nil)
@@ -42,6 +44,7 @@ type Options struct {
 	DaemonURL               string
 	EnvoyURL                string
 	NatsURLs                []string
+	NativeNatsURLs          []string
 	DispatchURL             string
 	DispatchTokenFile       string
 	DispatchTokenBroker     bool
@@ -64,6 +67,7 @@ type Options struct {
 	TakeOver                string
 	CommandTimeout          time.Duration
 	Conns                   runtime.Conns
+	AgentRuns               launcherconn.AgentRuns
 	PaneUser                *paneuser.Deployment
 	LaunchGate              func(ctx context.Context) error
 	ProvisionTask           func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
@@ -76,12 +80,15 @@ type Options struct {
 }
 
 type Runtime struct {
+	launcherconn.Agents
+	paneLaunchers           *launcherconn.Launchers
 	socket                  string
 	stateDir                string
 	streamAddress           string
 	daemonURL               string
 	envoyURL                string
 	natsURLs                []string
+	nativeNatsURLs          []string
 	dispatchURL             string
 	dispatchToken           string
 	newGitHubBundles        func() *appauth.Bundles
@@ -132,6 +139,8 @@ type Runtime struct {
 	tracked      map[string]*trackedProcess
 	displaced    map[claim.Token]runtime.Locator
 	paneReplaced map[string]paneReplacement
+
+	conversationUnknown map[string]bool
 }
 
 type trackedProcess struct {
@@ -240,6 +249,7 @@ func New(opts Options) (*Runtime, error) {
 		daemonURL:               opts.DaemonURL,
 		envoyURL:                opts.EnvoyURL,
 		natsURLs:                opts.NatsURLs,
+		nativeNatsURLs:          opts.NativeNatsURLs,
 		dispatchURL:             opts.DispatchURL,
 		dispatchToken:           opts.DispatchTokenFile,
 		newGitHubBundles:        opts.GitHubBundles,
@@ -277,6 +287,7 @@ func New(opts Options) (*Runtime, error) {
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},
+		conversationUnknown:     map[string]bool{},
 		paneReplaced:            map[string]paneReplacement{},
 		paneBroker:              broker,
 		githubSession:           opts.GitHubSession,
@@ -294,10 +305,12 @@ func New(opts Options) (*Runtime, error) {
 	if r.log == nil {
 		r.log = slog.Default()
 	}
+	r.paneLaunchers = launcherconn.New(opts.AgentRuns, func(*launcherconn.Session, shimwire.Frame) {}, r.log)
+	r.Agents = r.paneLaunchers.Agents()
 	r.environ = daemonClientEnvironment(paneEnv, environ)
 	r.run = r.runTmux
 	if r.takeOver != "" {
-		r.log.Warn("tmux runtime: runtime.tmux.take_over is set, so this runtime resumes the other runtime's claims without waiting out their processes; remove the key once the move is done (docs/deployment.md, \"Moving a project onto tmux\", step 5)",
+		r.log.Warn("tmux runtime: runtime.tmux.take_over is set, so this runtime resumes the other runtime's claims without waiting out their processes; remove the key once the move is done",
 			"takeOver", opts.TakeOver, "takesOver", r.takeOver)
 	}
 	return r, nil
@@ -401,9 +414,12 @@ func exited(res result) string {
 	return fmt.Sprintf(" exited %d%s", res.exitCode, failure(res))
 }
 
+// incarnation is the process of a pane. A launcher's process outlives its pane while it ends what
+// runs below it.
 type incarnation struct {
-	pid   int
-	ticks uint64
+	pid      int
+	ticks    uint64
+	launcher bool
 }
 
 func (i incarnation) String() string {
@@ -435,6 +451,7 @@ func (r *Runtime) paneOf(loc runtime.Locator) (string, incarnation, error) {
 	if err != nil {
 		return "", incarnation{}, fmt.Errorf("locator %s: %w", loc.Claim, err)
 	}
+	inc.launcher = loc.Tmux.Generation != 0
 	return loc.Tmux.Pane, inc, nil
 }
 
@@ -452,6 +469,12 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 }
 
 func (r *Runtime) TrackTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	if loc.LauncherID() != "" {
+		if _, connected := r.AgentConnection(loc.Claim, loc.LauncherID(), generation); !connected {
+			return fmt.Errorf("task scope of %s has no connected launcher", loc.Claim)
+		}
+		return nil
+	}
 	_, _, err := r.taskScopeConn(ctx, loc, generation)
 	return err
 }
@@ -501,6 +524,9 @@ func (r *Runtime) VerifyTaskScopePeer(ctx context.Context, loc runtime.Locator, 
 }
 
 func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	if loc.LauncherID() != "" {
+		return r.stop(ctx, loc) // The end of the launcher is the proof (stopLauncherPane).
+	}
 	conn, peer, err := r.taskScopeConn(ctx, loc, generation)
 	if err != nil {
 		return err
@@ -526,7 +552,11 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	}
 	defer r.untrackClaim(k.Claim)
 	if k.Locator == nil {
-		return nil
+		loc, runs, err := r.recordedLauncher(k.Claim)
+		if err != nil || !runs {
+			return err
+		}
+		k.Locator = &loc
 	}
 	return r.stop(ctx, *k.Locator)
 }
@@ -545,6 +575,9 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if err != nil {
 		return fmt.Errorf("stop %s: %w", loc.Claim, err)
 	}
+	if inc.launcher && (v.verified() || v.launcherRuns) {
+		return r.stopLauncherPane(ctx, loc, pane, inc, v)
+	}
 	if !v.verified() {
 		return r.settleUnverified(loc, pane, inc, v)
 	}
@@ -560,6 +593,14 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 			}
 		}
 	}
+	if err := r.killPane(ctx, loc, pane); err != nil {
+		return err
+	}
+	r.untrack(loc)
+	return nil
+}
+
+func (r *Runtime) killPane(ctx context.Context, loc runtime.Locator, pane string) error {
 	res, err := r.run(ctx, killPaneArgv(r.socket, pane))
 	if err != nil {
 		return fmt.Errorf("stop %s: %w", loc.Claim, err)
@@ -567,7 +608,6 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if res.exitCode != 0 && !paneGoneStderr.MatchString(res.stderr) {
 		return fmt.Errorf("stop %s: kill-pane %s%s", loc.Claim, pane, exited(res))
 	}
-	r.untrack(loc)
 	return nil
 }
 

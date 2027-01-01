@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +79,19 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 			launched: func(o *Options) { o.NATSURLs = []string{"nats://192.0.2.9:4222", "nats://192.0.2.10:4222"} },
 			want:     &movedAddress{"ENVOY_NATS_URL", "nats://192.0.2.9:4222,nats://192.0.2.10:4222", "nats://192.0.2.250:4222"},
 		},
+		"the native NATS servers moved": {
+			launched: func(o *Options) { o.NativeNATSURLs = []string{"wss://192.0.2.9:443", "wss://192.0.2.10:443"} },
+			now:      func(o *Options) { o.NativeNATSURLs = []string{"wss://192.0.2.11:443", "wss://192.0.2.12:443"} },
+			want:     &movedAddress{"ENVOY_NATIVE_NATS_URL", "wss://192.0.2.9:443,wss://192.0.2.10:443", "wss://192.0.2.11:443,wss://192.0.2.12:443"},
+		},
+		"the native NATS servers configured only now": {
+			now:  func(o *Options) { o.NativeNATSURLs = []string{"wss://192.0.2.9:443"} },
+			want: &movedAddress{"ENVOY_NATIVE_NATS_URL", "(unset)", "wss://192.0.2.9:443"},
+		},
+		"the native NATS servers no longer configured": {
+			launched: func(o *Options) { o.NativeNATSURLs = []string{"wss://192.0.2.9:443"} },
+			want:     &movedAddress{"ENVOY_NATIVE_NATS_URL", "wss://192.0.2.9:443", "(unset)"},
+		},
 		"Envoy moved": {
 			launched: func(o *Options) { o.EnvoyURL = "http://192.0.2.9:9020" },
 			want:     &movedAddress{"ENVOY_URL", "http://192.0.2.9:9020", testOptions().EnvoyURL},
@@ -125,6 +139,47 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 			}
 			if !slices.Equal(moved, want) {
 				t.Fatalf("moved addresses %+v, want %+v", moved, want)
+			}
+		})
+	}
+}
+
+func TestAPodRecordedBeforeTheNativeNATSServersIsStaleOnlyOnceTheyAreConfigured(t *testing.T) {
+	t.Parallel()
+	const native = "ENVOY_NATIVE_NATS_URL"
+	for name, tc := range map[string]struct {
+		now  func(*Options)
+		want []movedAddress
+	}{
+		"configured": {
+			now:  func(o *Options) { o.NativeNATSURLs = []string{"wss://192.0.2.9:443"} },
+			want: []movedAddress{{native, "(unrecorded)", "wss://192.0.2.9:443"}},
+		},
+		"not configured": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			launched := addressRuntime(t, nil)
+			pod := &corev1.Pod{Spec: podOf(t, launched, workerSpec(t))}
+			written, err := launched.recordFor(claim.RoleTester, 1, launched.enrollsIn(&pod.Spec, claim.RoleTester), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record addressRecord
+			if err := json.Unmarshal([]byte(written), &record); err != nil {
+				t.Fatal(err)
+			}
+			record.Addresses = slices.DeleteFunc(record.Addresses, func(a recordedAddress) bool { return a.Variable == native })
+			earlier, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &sandbox{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{addressesAnnotation(claim.RoleTester): string(earlier)}}}
+			moved, _, err := addressRuntime(t, tc.now).movedEnvironment(s, pod, claim.RoleTester, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(moved, tc.want) {
+				t.Fatalf("moved addresses %+v, want %+v", moved, tc.want)
 			}
 		})
 	}
@@ -189,6 +244,7 @@ func TestTheAddressRecordHoldsNoCredential(t *testing.T) {
 	r := addressRuntime(t, func(o *Options) {
 		o.DaemonURL = "http://legion:daemon-password@192.0.2.5:13370"
 		o.NATSURLs = []string{"nats://legion:nats-password@192.0.2.9:4222/tenant%2Fnats-path", "nats://192.0.2.10:4222?token=nats-query"}
+		o.NativeNATSURLs = []string{"wss://legion:native-password" + "@192.0.2.9:443/native-path"}
 		o.EnvoyURL = "http://envoy-user@192.0.2.6:9020/envoy-path#envoy-fragment"
 		o.DispatchURL = "https://legion:dispatch-password@dispatch.internal.example"
 		o.AgentSecrets.URL = "https://secrets.internal.example/?token=broker-query"
@@ -198,7 +254,7 @@ func TestTheAddressRecordHoldsNoCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, secret := range []string{
-		"daemon-password", "nats-password", "nats-path", "nats-query", "envoy-user", "envoy-path", "envoy-fragment",
+		"daemon-password", "nats-password", "nats-path", "nats-query", "native-password", "native-path", "envoy-user", "envoy-path", "envoy-fragment",
 		"dispatch-password", "broker-query", "tenant", "token=",
 	} {
 		if strings.Contains(record, secret) {

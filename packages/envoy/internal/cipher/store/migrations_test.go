@@ -94,15 +94,15 @@ const withdrawnVersion = 78
 
 func TestMigrationVersionsRunOneToNWithVersion78Taken(t *testing.T) {
 	t.Parallel()
-	if err := pgmigratetest.CheckNumberedOneToN(migrationFiles, "migrations", withdrawnVersion); err != nil {
+	if err := pgmigratetest.CheckNumberedOneToN(migrationFiles, "migrations", pgmigratetest.Gaps{Withdrawn: []int{withdrawnVersion}}); err != nil {
 		t.Fatalf("the shipped set: %v", err)
 	}
 	set := shippedSet(t, func(int) bool { return true })
-	if err := pgmigratetest.CheckNumberedOneToN(set, "migrations"); err == nil || !strings.Contains(err.Error(), "is numbered 79 where 78 comes next") {
+	if err := pgmigratetest.CheckNumberedOneToN(set, "migrations", pgmigratetest.Gaps{}); err == nil || !strings.Contains(err.Error(), "is numbered 79 where 78 comes next") {
 		t.Errorf("control, the shipped set with no version withdrawn: %v; want the gap at 78 refused", err)
 	}
 	set["migrations/0078_another.up.sql"] = &fstest.MapFile{Data: []byte("select 78")}
-	if err := pgmigratetest.CheckNumberedOneToN(set, "migrations", withdrawnVersion); err == nil || !strings.Contains(err.Error(), "0078_another.up.sql is numbered 78, which stays taken") {
+	if err := pgmigratetest.CheckNumberedOneToN(set, "migrations", pgmigratetest.Gaps{Withdrawn: []int{withdrawnVersion}}); err == nil || !strings.Contains(err.Error(), "0078_another.up.sql is numbered 78, which stays taken") {
 		t.Errorf("control, a file of version 78: %v; want it refused", err)
 	}
 }

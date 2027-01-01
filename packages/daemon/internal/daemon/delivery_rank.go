@@ -9,6 +9,7 @@ import (
 	"time"
 
 	legionclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -178,7 +179,7 @@ func (w *workflowRuntime) rankReadClock() legionclock.Clock {
 	return w.rankClock
 }
 
-func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *record.RankDecision {
+func rankDecisionFromDispatch(d *issues.DeliveryRankDecision, requestedAt time.Time) *record.RankDecision {
 	if d == nil {
 		return nil
 	}
@@ -202,11 +203,18 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *
 		revisions = &converted
 	}
 	return &record.RankDecision{
-		Project: d.Project, Setting: record.RankSetting(d.Setting), Bands: bands, First: d.First, Holders: holders,
+		Project: d.Project, Setting: record.RankSetting(d.Setting), Bands: bands, First: orZero(d.First), Holders: holders,
 		ReadSet: record.RankReadSet(d.ReadSet), Revisions: revisions,
 		HiddenInputs: d.HiddenInputs, ReadAt: d.ReadAt,
 		RequestedAt: requestedAt,
 	}
+}
+
+func orZero[T any](member *T) T {
+	if member == nil {
+		return *new(T)
+	}
+	return *member
 }
 
 func (w *workflowRuntime) applyRankFact(ctx context.Context, id string, fact intake.Fact) {

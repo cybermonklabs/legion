@@ -2,18 +2,25 @@ import {
   type CanonicalScope,
   isNativeSessionId,
   type SessionMailPageGap,
+  type SessionReplaced,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { Fanout } from "./fanout";
+import type { GapWords } from "./gaps";
+import { bringLate, type GivenAgainAnswer, giveAgain } from "./given-again";
+import { Handovers } from "./handovers";
 import { Ledger } from "./ledger";
 import { growLog } from "./log";
 import type { StoredMessage } from "./mailbox";
+import { type Situation, situate } from "./predecessors";
 import { restore, type StoreIds } from "./restore";
 import { stateText } from "./state-text";
 import { Transport } from "./transport";
 import type {
   Clock,
+  CopyEntry,
   Delivery,
+  Entry,
   Fault,
   Frame,
   LiveFault,
@@ -28,6 +35,7 @@ export class SessionService {
   readonly #ledger: Ledger;
   readonly #transport: Transport;
   readonly #fanout: Fanout;
+  readonly #handovers: Handovers;
 
   constructor(
     readonly clock: Clock,
@@ -44,13 +52,20 @@ export class SessionService {
               lists: new Map(),
               entries: [],
             },
-            records: { id: "records-1", sessions: new Map(), lists: new Map() },
+            records: {
+              id: "records-1",
+              sessions: new Map(),
+              lists: new Map(),
+              names: new Map(),
+              looks: new Map(),
+            },
             mailboxes: { id: "mailbox-1", last: 0n, entries: new Map() },
             fanout: {
               id: "fanout-1",
               began: { log_id: "log-1", log_seq: 0n },
               place: { log_id: "log-1", log_seq: 0n },
               rows: new Map(),
+              behind: new Map(),
             },
             settings: {
               isAway: false,
@@ -70,7 +85,10 @@ export class SessionService {
             notices: [],
             topicRules: new Map(),
             cameBy: new Map(),
+            movedUnder: new Map(),
             oldTopics: new Map(),
+            back: new Set(),
+            replacedWords: new Map(),
             emptyLooks: new Map(),
             holds: {},
             serial: 0,
@@ -83,6 +101,7 @@ export class SessionService {
         : structuredClone(state);
     this.#ledger = new Ledger(this.#state, clock, () => this.#fanout.read());
     this.#transport = new Transport(this.#ledger);
+    this.#handovers = new Handovers(this.#ledger);
     this.#fanout = new Fanout(this.#ledger, (session, entry) => {
       for (const frame of this.#fanout.frames(session, entry))
         this.#transport.queue({
@@ -164,10 +183,36 @@ export class SessionService {
     this.#fanout.read();
   }
 
-  /** @internal A held fan-out reads no new log entry; release reads the queued entries in order. */
-  holdFanout(isHeld: boolean): void {
+  /** @internal A held fan-out reads no new log entry; release reads the queued entries in order. With a session it is behind for
+   * that one alone. */
+  holdFanout(isHeld: boolean, session?: string): void {
+    if (session !== undefined) {
+      this.#fanout.hold(session, isHeld);
+      return;
+    }
     this.settings.isFanoutHeld = isHeld;
     this.#fanout.read();
+  }
+
+  /** @internal What another session finds when it names this one in `replaces`. A replaced session that is `live` has woken. */
+  predecessor(session: string, situation: Situation, rights: CanonicalScope): void {
+    situate(this.#ledger, this.#handovers, { session, situation, rights });
+  }
+
+  /** @internal The word for this name in `replaced`, whatever the stores say. Without one they say it again. */
+  sayReplaced(session: string, word?: SessionReplaced): void {
+    if (word === undefined) this.#state.replacedWords.delete(session);
+    else this.#state.replacedWords.set(session, word);
+  }
+
+  /** @internal So many older names are no longer counted, which the next list says. */
+  leaveOut(session: string, left_out: number, left_out_since: number): void {
+    const { names } = this.#state.records;
+    names.set(session, { sessions: names.get(session)?.sessions ?? [], left_out, left_out_since });
+  }
+
+  moveBack(session: string): void {
+    this.#handovers.moveBack(session);
   }
 
   topic(topic: string, rule?: TopicRule): void {
@@ -175,9 +220,16 @@ export class SessionService {
     else this.#state.topicRules.set(topic, structuredClone(rule));
   }
 
+  /** @internal The end of the stay on this path. A loss that fan-out can tell by now is noted in the session's record. */
+  endStay(session: string): void {
+    this.#ledger.settle(session);
+  }
+
   /** @internal The move's mailbox and handovers are outside the read-service model. */
   move(session: string, place: bigint, topics: readonly string[] = []): void {
+    this.#state.back.delete(session);
     this.#state.cameBy.set(session, place);
+    this.#state.movedUnder.set(session, this.#state.log.id);
     this.#state.oldTopics.set(session, [...topics]);
     const record = this.#ledger.record(session);
     record.place_set_for = place;
@@ -194,8 +246,10 @@ export class SessionService {
     return this.#fanout.store(session, message)?.seq;
   }
 
-  copyAgain(session: string, id: string): void {
-    if (this.#fanout.copyAgain(session, id) === undefined) throw new Error("no list to copy by");
+  copyAgain(session: string, id: string): bigint {
+    const copy = this.#fanout.copyAgain(session, id);
+    if (copy === undefined) throw new Error("no list to copy by");
+    return copy.seq;
   }
 
   storeGap(
@@ -205,34 +259,40 @@ export class SessionService {
     this.#fanout.gap(session, { reason: "list_lost", ...options });
   }
 
-  loseCopy(session: string, seq: bigint): void {
+  #copy(session: string, seq: bigint): CopyEntry {
     const entry = this.#state.mailboxes.entries.get(session)?.find((entry) => entry.seq === seq);
-    if (entry?.type !== "copy") throw new Error("no copy to lose");
-    entry.lost = true;
+    if (entry?.type !== "copy") throw new Error("no such copy");
+    return entry;
+  }
+
+  loseCopy(session: string, seq: bigint): void {
+    this.#copy(session, seq).lost = true;
   }
 
   findCopy(session: string, seq: bigint): void {
-    const entry = this.#state.mailboxes.entries.get(session)?.find((entry) => entry.seq === seq);
-    if (entry?.type !== "copy") throw new Error("no copy to find");
-    entry.lost = false;
+    this.#copy(session, seq).lost = false;
   }
 
   hide(session: string, seq: bigint, isHidden: boolean): void {
-    const entry = this.#state.mailboxes.entries.get(session)?.find((entry) => entry.seq === seq);
-    if (entry?.type !== "copy") throw new Error("no copy to hide");
-    entry.hidden = isHidden;
+    this.#copy(session, seq).hidden = isHidden;
   }
 
-  noteGap(
-    session: string,
-    options: {
-      readonly last_lost?: bigint;
-      readonly since?: number;
-      readonly kind?: string;
-      readonly open_start?: true;
-    } = {}
-  ): SessionMailPageGap {
-    return this.#ledger.note(session, options);
+  /** @internal An operator gives the handled copies of this mailbox again, of messages from `since` on. */
+  giveAgain(session: string, since?: number): GivenAgainAnswer {
+    return giveAgain(this.#ledger, session, since);
+  }
+
+  /** @internal A server brings a copy late, and the answer is its `given_at`. */
+  bringLate(session: string, seq: bigint): number {
+    return bringLate(this.#ledger, session, seq);
+  }
+
+  noteGap(session: string, words: GapWords = {}): SessionMailPageGap {
+    return this.#ledger.note(session, words);
+  }
+
+  entries(session: string, from = 0): Entry[] {
+    return structuredClone((this.#state.mailboxes.entries.get(session) ?? []).slice(from));
   }
 
   list(session: string) {

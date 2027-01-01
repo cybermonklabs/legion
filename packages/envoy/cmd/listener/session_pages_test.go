@@ -106,7 +106,7 @@ func refusedSessionsQuery(t *testing.T, response *http.Response, target string, 
 }
 
 type pausedListClock struct {
-	clock.Timeouts
+	clock.Clock
 	entered chan struct{}
 	release <-chan struct{}
 	once    sync.Once
@@ -117,7 +117,7 @@ func (c *pausedListClock) WithTimeout(ctx context.Context, d time.Duration) (con
 		close(c.entered)
 		<-c.release
 	})
-	return c.Timeouts.WithTimeout(ctx, d)
+	return c.Clock.WithTimeout(ctx, d)
 }
 
 func TestAnUnlimitedSessionListAnswersTheCopyItReadWhileSessionsRegisterAndLeave(t *testing.T) {
@@ -129,8 +129,9 @@ func TestAnUnlimitedSessionListAnswersTheCopyItReadWhileSessionsRegisterAndLeave
 	awaitSessionCopy(t, d, "s1", "s2", "s3")
 	resume, release := newRelease(t)
 	defer release()
-	pause := &pausedListClock{Timeouts: clock.Real(), entered: make(chan struct{}), release: resume}
-	server := httptest.NewServer(sessionsHandler(pause, d.registry, d.sessions, nil, nil))
+	pause := &pausedListClock{Clock: clock.Real(), entered: make(chan struct{}), release: resume}
+	d.clock = pause
+	server := httptest.NewServer(sessionsHandler(d))
 	t.Cleanup(server.Close)
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/sessions", nil)
 	if err != nil {
@@ -149,18 +150,18 @@ func TestAnUnlimitedSessionListAnswersTheCopyItReadWhileSessionsRegisterAndLeave
 	if err := d.sessions.Delete(testwait.Context(t), "s2"); err != nil {
 		t.Fatalf("delete s2: %v", err)
 	}
-	register(t, d, "s0", session.SessionEntry{MachineID: "test-machine", Title: "worker s0"})
-	awaitSessionCopy(t, d, "s0", "s1", "s3")
+	register(t, d, "s4", session.SessionEntry{MachineID: "test-machine", Title: "worker s4"})
+	awaitSessionCopy(t, d, "s1", "s3", "s4")
 	release()
-	inFlight := testwait.Receive(t, "the list read before s2 left and s0 came to answer", answered)
+	inFlight := testwait.Receive(t, "the list read before s2 left and s4 came to answer", answered)
 	if inFlight.err != nil {
 		t.Fatalf("GET /v1/sessions: %v", inFlight.err)
 	}
 	if page := sessionPageOf(t, inFlight.response, "/v1/sessions"); !slices.Equal(page.ids, []string{"s1", "s2", "s3"}) || page.total != noTotal {
-		t.Errorf("GET /v1/sessions, which read the copy before s2 left and s0 came, lists %v with total %d; want s1, s2 and s3 and no total", page.ids, page.total)
+		t.Errorf("GET /v1/sessions, which read the copy before s2 left and s4 came, lists %v with total %d; want s1, s2 and s3 and no total", page.ids, page.total)
 	}
-	if page := readSessionPage(t, server, "/v1/sessions"); !slices.Equal(page.ids, []string{"s0", "s1", "s3"}) || page.total != noTotal {
-		t.Errorf("GET /v1/sessions after the change lists %v with total %d; want s0, s1 and s3 and no total", page.ids, page.total)
+	if page := readSessionPage(t, server, "/v1/sessions"); !slices.Equal(page.ids, []string{"s1", "s3", "s4"}) || page.total != noTotal {
+		t.Errorf("GET /v1/sessions after the change lists %v with total %d; want s1, s3 and s4 and no total", page.ids, page.total)
 	}
 }
 
@@ -325,6 +326,7 @@ func TestASessionListRefusesAQueryItCannotReadWhole(t *testing.T) {
 	}{
 		{"/v1/sessions?limit=1001", []string{"limit"}},
 		{"/v1/sessions?limit=1" + strings.Repeat("&", 10000), nil},
+		{"/v1/sessions?machine=", []string{"machine"}},
 	} {
 		refusedSessionsQuery(t, getSessions(t, server, refused.target), fmt.Sprintf("%.80s", refused.target), http.StatusBadRequest, "", refused.expected...)
 	}
@@ -336,7 +338,7 @@ func TestAnEdgeCallersListHoldsOnlyTheSessionsItMaySee(t *testing.T) {
 	for id, project := range map[string]string{"a": "OUT", "b": "OTHER", "c": "OTHER", "d": "OUT"} {
 		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id, Projects: []string{project}})
 	}
-	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil)
+	handler := sessionsHandler(d)
 	for _, test := range []struct {
 		target string
 		want   []string
@@ -381,8 +383,44 @@ func TestAPrivateProjectsSessionNeitherFillsNorCountsInABoundedListOfATokenThatD
 	}
 }
 
+func TestAHiddenSessionThatSortsFirstTakesNoPlaceInABoundedList(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	register(t, rig.deps, "a-priv", session.SessionEntry{MachineID: "test-machine", Title: "worker a-priv", Projects: []string{"PRIV"}})
+	for _, id := range []string{"b1", "b2", "b3"} {
+		register(t, rig.deps, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id, Projects: []string{"INFRA"}})
+	}
+	for _, reader := range []struct {
+		name    string
+		token   string
+		bounded []string
+		total   int
+		whole   []string
+	}{
+		{"the INFRA token", rig.personToken("ses_reader", "INFRA"), []string{"b1", "b2", "b3"}, 3, []string{"b1", "b2", "b3"}},
+		{"a token naming PRIV (control)", rig.personToken("ses_priv_reader", "INFRA", "PRIV"), []string{"a-priv", "b1", "b2"}, 4, []string{"a-priv", "b1", "b2", "b3"}},
+	} {
+		for _, test := range []struct {
+			target string
+			want   []string
+			total  int
+		}{
+			{"/v1/sessions?limit=3", reader.bounded, reader.total},
+			{"/v1/sessions", reader.whole, noTotal},
+		} {
+			page := sessionPageOf(t, rig.call(t, http.MethodGet, reader.token, test.target, "").Result(), test.target)
+			if !slices.Equal(page.ids, test.want) || page.total != test.total {
+				t.Errorf("%s's GET %s lists %v with total %d, want %v and total %d (-1 is no Envoy-Total)",
+					reader.name, test.target, page.ids, page.total, test.want, test.total)
+			}
+		}
+	}
+}
+
 func privateListReader(t *testing.T, d *listenerDeps, private *privateProjects) func(target string, projects ...string) *httptest.ResponseRecorder {
-	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, private)
+	d.privateProjects = private
+	handler := sessionsHandler(d)
 	return func(target string, projects ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		ctx := withBrokerCaller(testwait.Context(t), ciphertoken.Caller{Session: "ses_reader", Projects: projects})

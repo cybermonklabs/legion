@@ -2,6 +2,7 @@ package graphcensus
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -154,6 +156,50 @@ func TestTheHeldBlockRefReadProbesEachRowsBlockNode(t *testing.T) {
 	}
 }
 
+func TestTheWalkOfTheDocumentsReadsTheNodesOfItsStepAlone(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	pool := database.Pool
+	const documents, step = 3000, 1000
+	seedWalkedIssues(t, database, 1, nil)
+	for _, sql := range []string{`
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select 'WALK-10001', 'WALK', n::text, n::text, 'file', '{"kind":"user","id":"alice"}'
+		from generate_series(10001, 10000 + $1::int) n`, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+		select 'artifact', 'WALK-10001/' || n, 'artifact', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'WALK'
+		from generate_series(10001, 10000 + $1::int) n`,
+	} {
+		if _, err := pool.Exec(ctx, sql, documents); err != nil {
+			t.Fatalf("seed the documents and their nodes: %v", err)
+		}
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze artifacts, graph_nodes`); err != nil {
+		t.Fatalf("analyze the walked tables: %v", err)
+	}
+	read := objectKinds[slices.IndexFunc(objectKinds, func(kind objectKind) bool { return kind.kind == graphstore.KindArtifact })].read
+	unbounded := strings.Replace(read, documentStepNodes, "", 1)
+	if unbounded == read {
+		t.Fatal("the control is the statement itself: the bounds of the nodes were not found in it")
+	}
+	keys := explaintest.NewIndexKeys(pool)
+	byIndex, joinedWhole := "set local enable_seqscan = off", "set local enable_nestloop = off"
+	nodesRead := func(sql string, settings ...string) (planReads, string) {
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, pool, sql, settings,
+			fmt.Sprintf("WALK-10001/%d", 10000+documents-step), backfillBatch, fmt.Sprintf("WALK-10001/%d", 10000+documents))
+		return relationReads(t, keys, plan, "graph_nodes", "graph_nodes_pkey"), explaintest.Outline(t, plan)
+	}
+	for _, settings := range [][]string{{byIndex}, {byIndex, joinedWhole}} {
+		if reads, plan := nodesRead(read, settings...); reads.rows > step || len(reads.unprobed) > 0 {
+			t.Errorf("under %q a step of %d documents reads %.0f nodes, and %q by no key, want those of its own documents by their key:\n%s", settings, step, reads.rows, reads.unprobed, plan)
+		}
+	}
+	if reads, plan := nodesRead(unbounded, byIndex, joinedWhole); reads.rows < documents {
+		t.Errorf("without its bounds, the control, a step of %d documents reads %.0f nodes, want all %d, so this test cannot tell the two apart:\n%s", step, reads.rows, documents, plan)
+	}
+}
+
 func TestTheBackfillAnalyzesTheColumnsItsWalksReadBy(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -164,6 +210,7 @@ func TestTheBackfillAnalyzesTheColumnsItsWalksReadBy(t *testing.T) {
 	`, document.artifactID, document.refKey+"#only"); err != nil {
 		t.Fatalf("write a block reference naming no node: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body)
 		select key, '{"kind":"user","id":"alice"}', 'A remark.' from issues where project_key = 'CORE'

@@ -17,7 +17,7 @@ import (
 var (
 	// ErrStale refuses an order for a conversation that is not open here. Nothing changed.
 	ErrStale = errors.New("this agent does not have that conversation open")
-	// ErrBusy refuses a compaction while a turn runs. Nothing changed.
+	// ErrBusy refuses a compaction while a turn runs, or while turn admission is closed. Nothing changed.
 	ErrBusy = errors.New("the agent is not idle")
 	// ErrNotKnown says that the program did not confirm an order in time, and can still follow it.
 	ErrNotKnown = errors.New("the agent program did not confirm it in time")
@@ -25,15 +25,18 @@ var (
 
 // Orders are the controller's orders to a running agent. Each names the conversation that it is for.
 //
-// CancelTurn stops this turn and no other, as a person's stop does. It returns false when the turn has
-// ended already, and ErrNotKnown when the turn has not ended after cancelTimeout.
+// CancelTurn stops this turn and no other, as a person's stop does. It returns false when this turn does
+// not run, and ErrNotKnown when it has not ended after cancelTimeout.
 //
 // Compact compacts the conversation of an idle agent, in a turn of its own. Instructions say what the
 // summary must keep. It returns when that turn has ended. When ctx ends first, it returns ErrNotKnown,
 // and the compaction goes on.
+//
+// TurnAdmission closes and opens the agent's turn admission, and reads it. It names no conversation.
 type Orders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (cancelled bool, err error)
 	Compact(ctx context.Context, conversation, instructions string) (Compaction, error)
+	TurnAdmission
 }
 
 // Compaction is what became of a compaction. Done is true only when the program said that the
@@ -43,8 +46,6 @@ type Compaction struct {
 	Reason string
 }
 
-// cancelTimeout is longer than a person's stop waits, because Claude Code can need more than four seconds
-// to end a turn. It is shorter than the 30 seconds that the daemon waits for the answer.
 const cancelTimeout = 20 * time.Second
 
 func (r *runner) CancelTurn(ctx context.Context, conversation, turn string) (bool, error) {
@@ -89,19 +90,19 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	case !r.free() || r.owes():
 		return nil, fmt.Errorf("%w: a turn is about to start", ErrBusy)
 	}
-	if err := r.begin(journal.KindCompact, "", compactPrompt(instructions)); err != nil {
+	switch err := r.begin(journal.KindCompact, "", compactPrompt(instructions)); {
+	case errors.Is(err, ErrAdmissionClosed):
+		return nil, fmt.Errorf("%w: %w", ErrBusy, err)
+	case err != nil:
 		return nil, err
 	}
 	return r.turn, nil
 }
 
-// compactPrompt is the command that Claude Code and Codex both take. Codex reads no instructions.
 func compactPrompt(instructions string) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace("/compact " + instructions))}
 }
 
-// compacting is what the program said of the compaction that a turn is for. The answer to the prompt
-// says nothing of it: Claude Code ends such a turn with end_turn also when nothing was compacted.
 type compacting struct {
 	status  acp.CompactionStatus
 	failure string

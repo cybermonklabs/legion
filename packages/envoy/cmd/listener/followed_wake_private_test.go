@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -138,7 +137,7 @@ func TestAStoppedSessionIsWokenOnlyByAProjectItsLastCredentialNames(t *testing.T
 			wakes := startFollowedWakeRig(t, rig.harness, rig.deps.known, rig.private)
 			wakes.handEvent(t, privEvent, wakeMember, claimedIn, tokenLast)
 			wakes.handEvent(t, infraEvent, ids...)
-			subject, ofPub := undeliveredFrame(t, "INFRA", "PUB")
+			subject, ofPub := undeliveredFrame(t, "INFRA", "INFRA", "PUB")
 			wakes.hand(t, subject, ofPub, shared, tokenless)
 			rig.makePublic(t, "PRIV")
 			wakes.handEvent(t, privEvent, wakeOutsider, shared, tokenless, claimedOut, tokenKept)
@@ -151,15 +150,38 @@ func TestAFollowedWakeAsksWhichProjectTheWholeMessageIsOf(t *testing.T) {
 	harness := newListenerDeliveryHarness(t)
 	rig := startFollowedWakeRig(t, harness, stoppedMemberAndOutsider(t, harness), privateList(harness, "PRIV"))
 	const onTeamTopic, unplaced = "notifications.team.private-event", "notifications.team.unplaced-event"
-	rig.hand(t, onTeamTopic, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), onTeamTopic, ""), wakeMember)
+	rig.hand(t, onTeamTopic, dispatchComment(t, "PRIV", "private", onTeamTopic, ""), wakeMember)
 	item := listenerTestEnvelope(unplaced, "a-dispatch-message-of-no-readable-project")
 	item.Source = "dispatch"
 	rig.hand(t, unplaced, marshalListenerEnvelope(t, item), wakeMember)
 	quoting := contracts.DispatchIssueSubject("PUB", "PUB-1", "issue.updated")
-	rig.hand(t, quoting, routed(t, issueEvent("PUB", "issue.updated", model.IssueEventPayload{
-		Issue: model.Issue{Key: "PUB-1", Title: "open", Status: "todo", BlockedBy: []string{"PRIV-2"}},
-	}), quoting, ""), wakeMember, wakeOutsider)
+	rig.hand(t, quoting, dispatchFrame(t, "issue.updated on PUB-1, blocked by PRIV-2 and PUB-3, under PRIV-9"), wakeMember, wakeOutsider)
 	rig.handEvent(t, followedTeamTopic, wakeMember, wakeOutsider)
+}
+
+func TestAFollowedWakeAsksTheLoginOfTheStoppedSession(t *testing.T) {
+	t.Parallel()
+	for name, private := range map[string]func(listenerDeliveryHarness) *privateProjects{
+		"no private list is read": func(listenerDeliveryHarness) *privateProjects { return nil },
+		"no project is private":   func(harness listenerDeliveryHarness) *privateProjects { return privateList(harness) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			rig := startFollowedWakeRig(t, harness, stoppedMemberAndOutsider(t, harness), private(harness))
+			for _, row := range []struct {
+				topic, list string
+				woken       []string
+			}{
+				{"notifications.team.asks-one-login", `["login:PRIV"]`, []string{wakeMember}},
+				{"notifications.team.asks-either-login", `["login:INFRA,PRIV"]`, []string{wakeMember, wakeOutsider}},
+				{"notifications.team.asks-another-login", `["login:CORE"]`, nil},
+				{"notifications.team.asks-no-login", `["login:"]`, nil},
+			} {
+				rig.hand(t, row.topic, protectedBy(t, dispatchComment(t, "PUB", "public", row.topic, row.topic), row.list), row.woken...)
+			}
+		})
+	}
 }
 
 func TestAnOldProjectCheckKeepsNoMembersWakeBack(t *testing.T) {
@@ -296,8 +318,8 @@ func TestAStoppedAgentIsWokenByTheNoticesThatALiveOneGets(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, rig.personToken(named, "INFRA", "PUB"), named, issueWild), http.StatusOK, "the registration of a token that names PUB")
 	requireStatus(t, rig.subscribe(t, rig.personToken(narrow, "INFRA"), narrow, issueWild), http.StatusOK, "the registration of a token that does not name PUB")
 	rig.makePrivate(t, "PRIV")
-	subject, public := undeliveredFrame(t, "INFRA", "PUB")
-	_, private := undeliveredFrame(t, "INFRA", "PRIV")
+	subject, public := undeliveredFrame(t, "INFRA", "INFRA", "PUB")
+	_, private := undeliveredFrame(t, "INFRA", "INFRA", "PRIV")
 	registered := map[string]frameAction{shared: framePass, tokenless: framePass, named: framePass, narrow: frameDrop}
 	relays := &sessionRelays{sessions: rig.deps.sessions, private: rig.private}
 	for id, want := range registered {

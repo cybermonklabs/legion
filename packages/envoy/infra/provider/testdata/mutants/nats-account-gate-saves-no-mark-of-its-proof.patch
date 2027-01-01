@@ -1,0 +1,13 @@
+# nats-account-gate-saves-no-mark-of-its-proof: the state does not hold which proof the last pass wrote, so each update compares again.
+# package: ./infra/provider/
+# must fail: TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview
+--- a/packages/envoy/infra/provider/account_gate.go
++++ b/packages/envoy/infra/provider/account_gate.go
+@@ -122,6 +122,6 @@
+ 	if err != nil {
+ 		return AccountGateState{}, err
+ 	}
+-	state.PassedUID, state.PassedGeneration, state.PassedRun = passed.UID, int(passed.Generation), passed.Run
++	state.PassedUID, state.PassedGeneration = passed.UID, int(passed.Generation)
+ 	return state, nil
+ }

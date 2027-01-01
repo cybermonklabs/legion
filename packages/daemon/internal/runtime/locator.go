@@ -47,9 +47,24 @@ func (l *Locator) HasGitHubRoleRoute() bool {
 	return l != nil && (l.GitHubEnrollmentThumbprint != "" || l.GitHubRoleSessions)
 }
 
+// LauncherID is what the launcher of the process says hello as: its pod, or its pane's run. It is
+// empty for a pane without a launcher.
+func (l Locator) LauncherID() string {
+	switch {
+	case l.Sandbox != nil:
+		return l.Sandbox.PodUID
+	case l.Tmux != nil && l.Tmux.Generation != 0:
+		return string(l.Claim) + "." + strconv.FormatUint(l.Tmux.Generation, 10)
+	}
+	return ""
+}
+
+// TmuxLocator names a pane. Generation is set for a pane that runs a launcher, whose agent the
+// daemon starts and stops over the launcher's connection.
 type TmuxLocator struct {
-	Window string `json:"window"`
-	Pane   string `json:"pane"`
+	Window     string `json:"window"`
+	Pane       string `json:"pane"`
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 type SandboxLocator struct {

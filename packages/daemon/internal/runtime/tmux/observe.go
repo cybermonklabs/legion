@@ -19,6 +19,22 @@ const githubLaunchStamp = ": legion-github-launch-key="
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
+	loc, found, err := r.findTaskPane(ctx, token, generation)
+	if found || err != nil {
+		return loc, found, err
+	}
+	loc, runs, err := r.recordedLauncher(token)
+	if err != nil || !runs || loc.Tmux.Generation > generation {
+		return runtime.Locator{}, false, err
+	}
+	if loc.Tmux.Generation < generation {
+		return runtime.Locator{}, false, fmt.Errorf("find the task process of %s at generation %d: the launcher %s of generation %d still runs",
+			token, generation, loc.Incarnation, loc.Tmux.Generation)
+	}
+	return loc, true, nil
+}
+
+func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	result, err := r.run(ctx, utf8Argv(r.socket, "list-panes", "-a", "-F",
 		"#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_start_command}"))
 	if err != nil || targetAbsent(result) {
@@ -28,7 +44,8 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 		return runtime.Locator{}, false, fmt.Errorf("find the task process: list-panes%s", exited(result))
 	}
 	stamp := "export LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + " && "
-	bootFile := " --boot-token-file " + shellprefix.Word(filepath.Join(runtime.SecretsDir(r.stateDir), string(token))) + " "
+	bootFile := filepath.Join(runtime.SecretsDir(r.stateDir), string(token))
+	shimFile, launcherFile := " --boot-token-file "+shellprefix.Word(bootFile)+" ", launcherTokenFlag(bootFile)
 	var found runtime.Locator
 	for _, line := range strings.Split(result.stdout, "\n") {
 		fields := strings.SplitN(line, "\t", 5)
@@ -36,7 +53,14 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 			continue
 		}
 		_, command, stamped := strings.Cut(fields[4], stamp)
-		if !stamped || !strings.Contains(command, bootFile) {
+		if !stamped {
+			continue
+		}
+		pane := &runtime.TmuxLocator{Window: fields[1], Pane: fields[0]}
+		switch {
+		case strings.Contains(command, launcherFile):
+			pane.Generation = generation
+		case !strings.Contains(command, shimFile):
 			continue
 		}
 		pid, err := strconv.Atoi(fields[2])
@@ -55,7 +79,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 		}
 		found = runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token,
 			Incarnation: incarnation{pid: pid, ticks: ticks}.String(),
-			Tmux:        &runtime.TmuxLocator{Window: fields[1], Pane: fields[0]}}
+			Tmux:        pane}
 		if marker, stamped := strings.CutPrefix(command, githubLaunchStamp); stamped {
 			if thumbprint, _, ok := strings.Cut(marker, " && "); ok {
 				found.GitHubEnrollmentThumbprint = thumbprint

@@ -184,7 +184,15 @@ try {
     await exit();
   }
   if (airlock !== null) {
-    out({ airlock, said: raw.trim().split("\\n")[0].slice(0, 600) });
+    let masked = raw;
+    if (token !== "") masked = masked.split(token).join("[redacted]");
+    const firstLine = masked.trim().split("\\n")[0];
+    let end = Math.min(firstLine.length, 600);
+    if (end > 0 && end < firstLine.length) {
+      const last = firstLine.charCodeAt(end - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) end--;
+    }
+    out({ airlock, said: firstLine.slice(0, end) });
     await exit();
   }
   let answer;

@@ -19,6 +19,7 @@ go_library(
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "dispatch_issue_event.go",
+        "dispatch_issue_status.go",
         "dispatch_reference.go",
         "dispatch_status_comment.go",
         "dispatch_stop_event.go",
@@ -47,6 +48,7 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/prtext",
         "//packages/envoy/listenerwire",
@@ -61,6 +63,7 @@ go_test(
         "approval_frame_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
+        "ci_reference_test.go",
         "ci_repair_test.go",
         "ci_unattributed_test.go",
         "decode_fault_test.go",
@@ -95,8 +98,10 @@ go_test(
         "step_answers_test.go",
         "subject_project_test.go",
         "verdict_app_test.go",
+        "workflow_display_title_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "envelope-contracts.md",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
@@ -112,6 +117,7 @@ go_test(
         "//packages/envoy/checknames",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/routing",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )
@@ -133,6 +139,7 @@ filegroup(
     name = "reads_contracts",
     srcs = [
         "dispatch_frame_generated.go",
+        "dispatch_issue_status.go",
         "generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],

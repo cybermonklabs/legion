@@ -354,7 +354,7 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	if output := logs.String(); strings.Contains(output, `msg="dispatch duty: free the lease"`) {
 		t.Fatalf("the stopped gate could not unlock its lease:\n%s", output)
 	}
-	if stat := leases.Stat(); stat.TotalConns() != 1 || stat.IdleConns() != 1 {
+	if stat := storetest.OpenedLeases(t, leases).Stat(); stat.TotalConns() != 1 || stat.IdleConns() != 1 {
 		t.Fatalf("lease pool after the stopped gate: total %d, idle %d; want its connection returned",
 			stat.TotalConns(), stat.IdleConns())
 	}
