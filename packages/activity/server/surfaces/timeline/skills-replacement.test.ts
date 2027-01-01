@@ -199,8 +199,14 @@ function sameConflict(displaced: HttpResult, absent: HttpResult, child: string, 
 // Where an error was thrown: the first frame of its stack that gives a file position (line and
 // column), or else its first frame. A send-all failure line carries it, so the test report still
 // shows the code location of an unexpected exception (the report prints the cause's inner errors
-// without their frames). A built-in's frame, such as JSON.parse's "at parse (unknown)", gives no
-// position, so the line takes the frame of the code that called the built-in.
+// without their frames). In Bun 1.4.4 most built-ins print no position: JSON.parse prints
+// "at <parse> (:0)" and "at parse (unknown)", and fetch, URL, URLSearchParams, Response.text,
+// decodeURIComponent and Date.toISOString print "(unknown)" or no frame. So the line takes the
+// frame of the code that called the built-in. Built-ins written in JavaScript do print a position,
+// which the find below takes: [1].map(null) prints "at map (native:1:11)", as Array.from and
+// filter do, and createHash("nope") prints "at new Hash (node:crypto:168:25)". No client's get call
+// can make one of these throw itself: each gets a callback or the fixed hash name "sha256", and a
+// callback that throws has its own frame first.
 function whereThrown(error: unknown): string {
   const stack = error instanceof Error ? error.stack : undefined;
   const frames = stack?.split("\n").filter((line) => /^\s+at /.test(line)) ?? [];
