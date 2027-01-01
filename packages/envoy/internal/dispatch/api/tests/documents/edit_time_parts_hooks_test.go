@@ -5,6 +5,7 @@ package documents_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -16,8 +17,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -503,5 +506,84 @@ func TestAnEditOfManyChanges(t *testing.T) {
 			fmt.Printf("PARTS-TRIPS-OF shape=%s changes=%d statements=%.1f took=%.2f %s\n", shape, count, float64(statements[key].calls)/float64(edits), ms(statements[key].took)/float64(edits), key)
 		}
 		eachAlone(t, rig, recorder, given, name, [][]model.EditOp{edit("alone1"), edit("alone2"), edit("alone3")})
+	}
+}
+
+func (r *editRig) uploads(t *testing.T, document editedDocument, name, markdown string) timedEdit {
+	t.Helper()
+	trace := &editTrace{lockKey: store.IssueOwner(document.issue).LockKey(), phase: beforeTheLock}
+	var took time.Duration
+	response := apitest.IssueDocumentUpload(t, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodGet {
+			r.handler.ServeHTTP(w, request)
+			return
+		}
+		if !r.tracer.current.CompareAndSwap(nil, trace) {
+			t.Error("the rig times one request at a time, and one is running")
+		}
+		defer r.tracer.current.Store(nil)
+		began := time.Now()
+		r.handler.ServeHTTP(w, request.WithContext(context.WithValue(request.Context(), editRequestKey{}, trace)))
+		took = time.Since(began)
+	}), document.issue, name, markdown)
+	if response.Code >= 300 {
+		t.Fatalf("the upload was answered %d: %s", response.Code, oneLine(response.Body.String(), 300))
+	}
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	return timedEdit{granted: trace.granted, hold: trace.committed.Sub(trace.granted), request: took}
+}
+
+//nolint:paralleltest // it times the work of the whole process.
+func TestTheCallsOfAnEditAndOfAnUpload(t *testing.T) {
+	file := os.Getenv(givenFileEnv)
+	if file == "" {
+		t.Skip("no given document")
+	}
+	text, err := os.ReadFile(file) //nolint:gosec // G304: the file that the caller names.
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "calls.md"
+	plain := shortened(t, withoutTypedBlocks(string(text)), 100_000)
+	database := storetest.OpenFilled(t, storetest.Filled{Key: "one document for the calls of an edit and of an upload", Fill: func(_ context.Context, database *store.Store) error {
+		server := newEditServer(t, database, nil)
+		server.namedIssues(t, plain)
+		server.uploadWarmUp(t)
+		server.upload(t, name, plain)
+		server.index(t)
+		server.stop()
+		return nil
+	}})
+	tracer := &editTracer{}
+	recorder := &partsTracer{editTracer: tracer}
+	rig := newEditRigOn(newEditServer(t, database, recorder), newEditServer(t, database, nil), tracer)
+	warmUp(t, rig, rig.named(t, warmUpDocument))
+	document := rig.named(t, name)
+	markdown := func() string { return markdownOf(t, treeOf(t, decodedState(t, rig.stored(t, document)))) }
+	tree := treeOf(t, decodedState(t, rig.stored(t, document)))
+	places := manyPlaces(markdownOf(t, tree), tree, 8, 1)
+	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, what := range []string{"edit", "upload"} {
+		var holds, requests []time.Duration
+		for number, place := range places {
+			recorder.take()
+			var timed timedEdit
+			if what == "edit" {
+				timed = rig.edit(t, document, editRequest{ops: []model.EditOp{{Op: "replace", Find: place.phrase, With: place.phrase + " edited"}}})
+			} else {
+				timed = rig.uploads(t, document, name, strings.Replace(markdown(), place.phrase, place.phrase+" uploaded", 1))
+			}
+			trips := recorder.take()
+			if number > 1 {
+				holds, requests = append(holds, timed.hold), append(requests, timed.request)
+			}
+			if number == len(places)-1 {
+				printTrips("calls-of-an-"+what, timed, trips)
+			}
+		}
+		fmt.Printf("PARTS-EDIT shape=calls-of-an-%s edits=%d hold=%.1f request=%.1f\n", what, len(holds), medianMS(holds), medianMS(requests))
 	}
 }

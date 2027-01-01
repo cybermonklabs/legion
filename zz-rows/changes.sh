@@ -11,4 +11,4 @@ echo "processors of the machine = $(grep -c '^processor' /proc/cpuinfo)"
 [[ -f ${RT_INPUTS:?}/given.md ]] || { echo 'parts.sh: no given.md' >&2; exit 2; }
 mkdir -p /work/out
 EDIT_TIME_GIVEN=$RT_INPUTS/given.md EDIT_TIME_GIVEN_SPEC=$spec EDIT_TIME_GIVEN_SHORT=$short EDIT_TIME_RUNS=$runs EDIT_TIME_PROFILE=/work/out \
-  go test $(scripts/nats-server-stamp.sh) -v -tags testhooks -count=1 -timeout 150m -run '^(TestAnEditOfManyChanges|TestThePartsOfStoringAVersion)$' ./internal/dispatch/api/tests/documents/ 2>&1 | tee /work/out/given.log
+  go test $(scripts/nats-server-stamp.sh) -v -tags testhooks -count=1 -timeout 150m -run '^(TestTheCallsOfAnEditAndOfAnUpload|TestAnEditOfManyChanges|TestThePartsOfStoringAVersion)$' ./internal/dispatch/api/tests/documents/ 2>&1 | tee /work/out/given.log
