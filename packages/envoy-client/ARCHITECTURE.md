@@ -29,15 +29,19 @@ This package has no `AGENTS.md`.
   It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and the plugin's harness supplies what differs between the programs (`SessionMailHarness`): it shows a line, takes one back, runs a command, and speaks to Dispatch.
   Which messages the program carries out for Dispatch is one rule for every plugin (`isPersonsTurn` in `src/delivery.ts`): a person's direct message, and each side question, whoever asked it.
   A Stop takes back only those that a person wrote, so a side question of another session keeps its place and gets its answer.
+  Mail to the own address of a session that this one did not replace waits for that session, on every host and in both forms of the address (`isOtherSessionsSubject`).
+  It shows nowhere here, and Dispatch is not asked for it.
   Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record, also after a restart.
   An append that got no answer is looked for in the store by its record id before it is tried again, since what reads `view.records` in an older build applies the second copy too and could so follow an ended topic again.
   A record that its schema refuses never goes to the store: the call that wanted it fails, and a message that needs it is refused for good, so neither holds back other mail.
   That holds for a result of the harness too.
   A `hand-over` record without an end marks its message as a possible repeat at the next start, also one that a program saved for a subagent's message.
+  A harness that saves one for each card says which of these messages it knows not to have shown, and those come again without the mark (`knowsHandOver`).
   Dispatch gives no take for a side question, so the host asks for none and saves a `hand-over` before the question runs: one with that record and no answer is a card at the next start, and does not run again.
-  The relay of the same program can still carry out a side question or a command when the path moves.
+  The relay of the same program can still carry out a side question or a command when the path moves, and the program can still hold a person's message that the relay typed.
   The harness names that work with `stillHandling`, and a native copy waits for it and takes its outcome, so nothing is asked, run or answered twice.
   Where the relay gives the work up, the copy is put off, and when it comes again the record decides.
+  A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
   That line has the id of each of them, so a kill before the write shows none twice.
   A line on topics that slept names those of the list that the library had when it asked for its mail, not what the agent changed since.
@@ -1361,7 +1365,8 @@ Only these entries decide who reads what: the names that a session has stated sa
 A page (`page.ts`) takes the newest predecessor first, an order that the calls leave open.
 The stand-in looks at each call whether a predecessor is gone, and not once a minute as the service does.
 `predecessor` in `service.ts` puts a session into the situation in which its successor finds it.
-Neither the gap for a copy that a reader passed unseen nor mail that an operator gives again is modelled, so a test puts these into an answer by hand.
+The gap for a copy that a reader passed unseen is not modelled, so a test puts it into an answer by hand.
+Mail that is given again is (`session-mail/given-again.ts`).
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both views only look.
@@ -1432,6 +1437,39 @@ It stays as long for a sign-in that was out: if the service takes that one after
 So both ends go once more, the one of the list with the name from that late answer.
 Without rights no end can go, so the connection closes as soon as a sign-in states none, or with the stop where that one still waits.
 The host hears `no-rights` only while the stop waits, since this session is over for it afterwards.
+
+### Mail given again
+
+An operator can give handled messages again, and a server can bring a copy late that the session was told to be lost.
+Both come in `given_again` of a page, beside the ordinary copies, and each carries the time at which it was given (`given-again.ts`).
+A message counts once for each such time: that pair is its key, so it goes to the host although its ordinary copy is known, handled or still open.
+It stands outside the row (`session-again.ts`).
+It is given where the ordinary mail has nothing to give, it takes one of the 16 calls of the host, and no place, number or refusal changes by it.
+One that the host puts off comes again after five seconds and holds back nothing else.
+One that this host cannot be shown is finished without a word to anybody, since its sender has had an answer before.
+
+What was given at one time out of one mailbox is a stretch, for which the service keeps one number.
+A receipt names the last copy of a stretch before the first one that is not finished, among those that pages have brought.
+So a finished copy waits for each lower one, or a crash would lose what the host has put off.
+A message that leaves the memory unfinished, as at a lost connection, goes on holding its stretch.
+The page of a later read ends that: it brings the message again, or it names a higher copy of the stretch without it, and then the service has passed it over.
+The pair of a finished message stays known while the program runs, without its text, so another number of it is confirmed and not shown.
+
+Two things start a read for such mail (`owed`):
+
+- The flag `given_again` of a heartbeat, where nothing of it is known or something has left the memory.
+  Else the flag says only what the host already has.
+
+- The answer to a receipt that named some of it.
+  The read goes out after that answer, because one that was out before can bring the same copies once more: those are passed over by the number that the receipt has confirmed.
+
+Both wait for what each read waits for: a free call of the host, the sign-in, and the wait that the service has named.
+A receipt for such mail goes at once, but after an answer with a lower place it waits with that place.
+A stretch ends where its mailbox is no longer read, and with another `mailbox_id`: then no receipt names it, and a page can begin it again.
+The ids that a replaced session passes on at its end name what was given again too, as the message's id, a space and its time, where no answered receipt covers it.
+They stay until such a receipt, also where the mailbox was restored in between and no page has named them since.
+The next host saves them as they are, and answers `handled-before` to a message with that id and time, also in a later program.
+For the bound of the calls a page counts as progress where a stretch has gone further, and not where each page names a new time.
 
 ### The connection of a session
 
@@ -1519,6 +1557,7 @@ A longer order that no start stands for and no walk met has not been played.
 The host saves three things, and each of them is one write:
 
 - What it was given and has handled goes to disk by its id, with the newest `status().listConfirmedAt`, before the host answers `handled`: a message and one that cannot be read by the message's id, and a gap by its `gap_id`.
+  A message with `givenAgain` goes there by its id and `givenAt` together.
 
 - The news of a `save` goes to disk whole, before its promise resolves.
 
@@ -1545,6 +1584,7 @@ This is what the library promises about one message:
 | The host has answered `not-now` | It comes again, after five seconds at the earliest |
 | The program starts again | It comes again if the service has not taken its receipt, so the host looks for its `message_id` in the record and answers `handled-before` |
 | New rights bring a message that the old ones hid | It comes late, after newer ones |
+| An operator gives a message again, or a server brings it late | It comes with `givenAgain`, once for each `givenAt`, in no order with the ordinary mail |
 | The message cannot be read | It comes as `unreadable`, without its content |
 | Mail can be missing | A `gap` says so, and it comes again until the host has answered that it is handled; one that a list brings comes in a `save` instead, and once that is saved it is told |
 
@@ -1577,21 +1617,21 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 
 - `takeBack`: `taken` is out of the harness's queue and unseen, `seen` is in the conversation, and `not-known` can still come.
   For a Stop (`forStop`) the host ends the running turn in the same step, so the harness also takes back what that turn has taken and not shown.
+  All three hosts make what they place with `place` (`src/host/placed.ts`): once a message is taken back, an error of its work no longer ends it.
 
 - `accept` is called for a Send and an Aside alone, and asks Dispatch until it answers or `signal` is aborted.
-  An attempt that this session took before is `taken`, also where an earlier process or another copy asked for it.
+  An attempt that this session took before is `taken` where the host's `isNew` says so, also where an earlier process asked for it, and else `card`.
   `card` means that another take stands: the message shows, and nothing of it runs.
 
 - `carryOut` awaits `begin` right before a command starts.
   Where `begin` rejects, nothing starts, and `effect` rejects with the same error.
+  A shell command of a session whose path moves meanwhile is the exception: its start is saved on the new path, and it goes on.
   It ends with `stopped` where the program took a person's message back in its own Stop and the host did not ask for it: `not-run` where the agent cannot have read it, else `not-known`.
   A message that only waits for a later turn has no such end, and it is shown then.
 
 - `mayHaveSeen` also counts a step that has no saved end, and for a Retry such a step of an earlier attempt (`mayRepeat`).
   The host asks it only where the record has no row, no owed answer and no end of the message.
   It has to settle: the message, a Stop and the mail behind wait for it.
-
-- `wasRead` is always true on Claude Code: its records find only a line that a request carried or that the conversation still holds.
 
 - `mailTimes` gives the times of the library's `status()`: those at which a call went out, so that none is too late.
 
