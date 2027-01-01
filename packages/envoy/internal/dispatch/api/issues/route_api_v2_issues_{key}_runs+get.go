@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const incompleteRunText = "A run is in runs from the moment it is taken, and what Dispatch does not know of it is empty or null: a run without " +
@@ -32,8 +33,8 @@ const issueRunsAtACutText = "At a cut the route reads the runs, the plan and the
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/runs", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/runs", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.AnswersAtACut(core.ReadNoHistory, issueRunsAtACutText),
 		Description: "Every run of the steps of the issue's workflow, with the tasks of its plan, its attestations and the sessions " +
 			"that hold its roles, all read from one snapshot. The answer is whole: it has no pages and no limit, and a part that cannot be " +
@@ -57,11 +58,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"sorted: [] for a credential that does not act for a person. A closed issue's read too, and an issue with no plan and no run " +
 			"answers [] for each. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).getIssueRuns,
-		Resource: "runs", Kind: core.KindReportForAPI,
+		Resource: "runs", Kind: routing.KindReport,
 		Query:        issueRunsV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: IssueRuns{}},
 		AbsentFields: issueRunsAbsentFields(),
 		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
-		RefusalForm:  core.RefusalProblem,
+		RefusalForm:  routing.RefusalProblem,
 	}
 })
