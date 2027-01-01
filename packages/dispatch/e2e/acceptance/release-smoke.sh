@@ -20,10 +20,13 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
                      The spec calls no test hook, its seed included: a release's production build
                      answers 410 there, and an older release 404.
   --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT), run
-                     as Dispatch B of the two-process harness, which builds the bus of the two
-                     servers with Go.
+                     as Dispatch B of the two-process harness, which also builds the bus of the
+                     two servers with Go.
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
+
+The harness builds the stack's fake broker with Go, unless DISPATCH_E2E_BROKER_BIN_DIR names a
+directory that holds cipher-fake.
 
 exit statuses: 0 every reading matches and every row passed; 1 another image served, or a row
 failed; 2 nothing is proved.

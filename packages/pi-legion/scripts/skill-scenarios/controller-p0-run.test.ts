@@ -129,6 +129,7 @@ const rigBuilds: readonly RigBuild[] = [
     47_200
   ),
   envoyBuild("SKILL_SCENARIOS_PREBUILT_LISTENER", "./cmd/listener", 16_100),
+  envoyBuild("SKILL_SCENARIOS_PREBUILT_CIPHERFAKE", "./cmd/cipher-fake", 16_100),
   envoyBuild(
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
     "./internal/testnats/cmd/fixturebuckets",
@@ -190,7 +191,7 @@ beforeAll(async () => {
   }
   prebuilt.SKILL_SCENARIOS_PREBUILT_PLUGINS = plugins;
   prebuiltTree = key;
-}, 4_913_000);
+}, 5_106_200);
 
 const TARGET_TERM_AFTER_END_MS = 5_000;
 const FAILURE_PRINT_MS = 500;
