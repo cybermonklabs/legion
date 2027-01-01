@@ -18,6 +18,7 @@ import {
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
@@ -480,12 +481,12 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         return history === previous.history ? previous : { ...previous, history };
       });
     };
-    void api
-      .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
-      .then(
-        (page) => reportSupport(page.supported !== false),
-        (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
-      );
+    void readingAs(probeReplay > 1 ? backgroundRead() : readContext(), () =>
+      api.getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
+    ).then(
+      (page) => reportSupport(page.supported !== false),
+      (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
+    );
   }, [probeReplay, scope, update]);
 
   const status = streamStatus(heard, connection);
@@ -548,6 +549,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   const automatic = disabled
     ? undefined
     : history.gaps.find((gap) => gap.kind === "gap" && !gap.error);
+  const pressed =
+    history.run?.pressed === true &&
+    automatic?.kind === "gap" &&
+    history.run.next === automatic.before;
   useEffect(() => {
     const current = active.current;
     if (automatic?.kind !== "gap" || current?.scope !== scope || current.request !== undefined) {
@@ -556,12 +561,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     const revision = current.revision;
     let cancelled = false;
     queueMicrotask(() => {
-      if (!cancelled && current.revision === revision) void loadGap(automatic);
+      if (cancelled || current.revision !== revision) return;
+      if (pressed) void loadGap(automatic);
+      else void readingAs(backgroundRead(), () => loadGap(automatic));
     });
     return () => {
       cancelled = true;
     };
-  }, [automatic, loadGap, scope]);
+  }, [automatic, loadGap, pressed, scope]);
 
   useEffect(() => {
     const current = active.current;
