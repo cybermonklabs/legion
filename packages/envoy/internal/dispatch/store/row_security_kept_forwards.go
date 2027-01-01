@@ -20,7 +20,8 @@ const keptDeliveryForwardsKeysHead = `-- 20261231201248_kept_delivery_forwards_k
 --
 -- The functions come first, because they lock no table: the stamp of the table, and the functions by which a comment and
 -- a message pass their keys on, which now also reach the table. The rest locks kept_delivery_forwards alone, which the
--- outbox writes when it reads a forward notice, so the outbox waits no longer than the lock_timeout.
+-- outbox writes when it reads a forward notice, so the outbox waits no longer than the lock_timeout. It ends with the
+-- table's row security, which 20261229080407_content_policy_other, a file that main holds, does not give it.
 set local lock_timeout = '500ms';
 `
 
@@ -32,7 +33,7 @@ create index kept_delivery_forwards_post
 `
 
 // RowSecurityKeptForwardsSQL renders the keys of kept_delivery_forwards: its stamp, the functions of comments and messages
-// that pass their keys on to it, its columns and its triggers.
+// that pass their keys on to it, its columns, its triggers and its row security.
 func RowSecurityKeptForwardsSQL() (string, error) {
 	stamp, err := RowSecurityClasses.stampSQL(keptDeliveryForwards)
 	if err != nil {
@@ -64,5 +65,10 @@ func RowSecurityKeptForwardsSQL() (string, error) {
 		"  end if;\nend\n$$;\n\n")
 	sql.WriteString(keptDeliveryForwardsIndex)
 	sql.WriteString(trigger + triggers)
+	policy, err := rowSecurityPolicySQL(classes, keptDeliveryForwards)
+	if err != nil {
+		return "", err
+	}
+	sql.WriteString(policy)
 	return sql.String(), nil
 }

@@ -127,12 +127,13 @@ var contentPolicies = tableStage{
 	AboutOther: "Stored-key policies restrict content while preserving non-request logins.",
 }
 
-// RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open.
+// RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
+// kept_delivery_forwards, whose keys' file (RowSecurityKeptForwardsSQL) gives it its policies.
 func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 	classes := contentFinalRegistry()
 	policies := map[string]string{}
 	for _, name := range contentSQLTables() {
-		if classes[name].ClosedLater != "" {
+		if classes[name].ClosedLater != "" || name == keptDeliveryForwards {
 			continue
 		}
 		policy, err := rowSecurityPolicySQL(classes, name)
