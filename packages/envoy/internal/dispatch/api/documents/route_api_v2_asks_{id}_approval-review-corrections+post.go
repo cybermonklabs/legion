@@ -43,12 +43,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Every current review must belong to this approval request. " +
 			"Send state approved or changes_requested. A request for changes needs a reason. " +
 			"A moved answer, edited request, changed document set, superseding review, newer version or stored edit after settlement returns 409. " +
+			"A full write queue returns 429 EDIT_QUEUE_FULL and Retry-After. It saves nothing. " +
 			"Approval applies The Spec's form checks. Returns 201 with the replacement answer and every new review, written in one transaction.",
 		Handler: (&Server{Server: s}).correctClosedApproval, Resource: "approval-review-corrections", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: ApprovalReviewCorrectionInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: approvalReviewCorrectionResponse{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}}},
-		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
+			Refusals: []core.RouteAnswer{
+				{Status: http.StatusConflict, Body: core.SpecFormError{}},
+				{Status: http.StatusTooManyRequests},
+			}},
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
 			core.ActingSessionMismatchRefusal, core.ValuePastBoundRefusal, reviewInvalidRefusal, core.ReasonMissingRefusal, documentkit.SpecFormBrokenRefusal,
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 			apicode.Refusal{Condition: apicode.AnswerInvalid, Code: apicode.InvalidAnswer},
