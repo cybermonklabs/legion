@@ -23,8 +23,7 @@ export function FootReferences({ issueKey }: { issueKey: string }): ReactNode {
     firstUsable(value.current?.querySelector<HTMLElement>("a[href]"), control.current)
   );
   return (
-    <section
-      aria-label={referencedByControlName(undefined)}
+    <div
       className="flex min-w-0 flex-col items-start gap-2"
       data-testid="issue-foot-references"
       {...{ [FOOT_REFERENCES_ATTRIBUTE]: "" }}
@@ -50,6 +49,6 @@ export function FootReferences({ issueKey }: { issueKey: string }): ReactNode {
           toggle={{ id: panel }}
         />
       ) : null}
-    </section>
+    </div>
   );
 }
