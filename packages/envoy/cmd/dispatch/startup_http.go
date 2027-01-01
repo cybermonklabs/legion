@@ -284,7 +284,6 @@ func (state *startupState) serve() {
 	waitKeepWarm := state.waitKeepWarm
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
-	decisionStep := state.decisionStep
 	var reads *gitHubReads
 	if gitHubReadCopy != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
@@ -303,8 +302,6 @@ func (state *startupState) serve() {
 	}
 	health := natsHealth{client: natsClient, outbox: outbox, presence: state.presence, roleDelivery: boot.RoleDelivery, access: state.natsAccess}
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
-		// kept for one release: decisions-step
-		decisionStep,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
 		state.server = state.httpServer(handler, accesslog.NewObserver(met, mountedMethods()))
@@ -365,10 +362,6 @@ func (state *startupState) serve() {
 		}
 		state.startMeaningVectorIndexBuild()
 		state.startAnnouncer()
-		// kept for one release: decisions-step
-		if !boot.DecisionsStepHeld() {
-			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
-		}
 	}
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
@@ -421,6 +414,7 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 			{jobs[jobTesterWaitNotices].name, func() { waitForJob(state.testerWaitsStopped) }},
 			{jobs[jobEmbeddingQueue].name, func() { waitForJob(state.embeddingStopped) }},
 			{jobs[jobPushSender].name, state.waitPush},
+			{"count of committed events", state.stopCount},
 		}),
 		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
 		deregister: deregister, outboxStopped: state.outboxStopped,

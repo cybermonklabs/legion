@@ -137,6 +137,7 @@ type taskPullState struct {
 	stateAt                                         *time.Time
 	unownedJoin                                     bool
 	currentConflict                                 bool
+	reviewCheckPolicy                               *taskPullWindowReadiness
 	// latest marks the latest observation under its lowercased name, the one Pull returns.
 	latest bool
 }
@@ -154,6 +155,7 @@ type TaskWorkflow struct {
 	pullState             map[taskPullID]taskPullState
 	positionalSteps       []StepRead
 	otherPullObservations []TaskPull
+	openingInIssueRepo    bool
 	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
 	retainedDependencies  map[string]resolvedTaskDependencies
@@ -348,7 +350,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	if err != nil {
 		return nil, err
 	}
-	w.OpeningGitHubReference, err = ReadOpeningGitHubReference(ctx, q, issue, w.Repository)
+	w.OpeningGitHubReference, w.openingInIssueRepo, err = readOpeningGitHubReference(ctx, q, issue, w.Repository)
 	if err != nil {
 		return nil, err
 	}
@@ -2036,6 +2038,9 @@ func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
 	}
 	if task.Repository != "" {
 		return task.Repository
+	}
+	if opening, _ := w.TaskOpeningPull(task); opening != nil {
+		return opening.Repository
 	}
 	if w.Repository != nil {
 		return *w.Repository

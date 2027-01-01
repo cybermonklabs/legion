@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -511,7 +513,7 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 
 // An earlier daemon's tester failed work that had already merged: the check at the tested commit
 // failed, and the workflow import decides that report from it. The import records one defect of the
-// merged work and tells the issue architect once.
+// merged work and tells the issue architect once. It also declares a wait on a person.
 func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
@@ -530,8 +532,14 @@ func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 	}
 	failure := report.Receipt{ID: uuid.NewString(), Issue: f.Issue.Key, Run: test, Launch: 1, Session: tester.Token, Status: report.Accepted,
 		Facts: report.Facts{Summary: "The merged work fails its tests", Verdict: "fail", Commit: apitest.TaskWorkflowHead, FailedTasks: []string{"work"}}}
+	asker := testserver.PeopleSession(t, rig.RouteTour, rig.Issue, apitest.TourSession)
+	ask := apitest.DecodeBody[displaymodel.AskCreatedV2](t, apitest.WantStatus(t, "ask a person before the import", rig.Call(t, http.MethodPost, "/asks", asker, map[string]any{
+		"question": "Which version ships?", "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
+	}), http.StatusCreated))
 	body := map[string]any{
 		"import_id": importID,
+		"person_wait": map[string]any{"id": uuid.NewString(), "ask_id": ask.ID,
+			"ask_revision": testserver.ReadPeopleSnapshot(t, rig.RouteTour, rig.Issue, asker).People.Asks[0].Revision},
 		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
 			{"id": "work", "role": "implementer", "merges": false}, {"id": "test", "role": "tester", "attests": []string{"work"}}}},
 		"attempts": []map[string]any{
@@ -547,7 +555,11 @@ func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 	}
 	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull,
 		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
-	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 2)
+	tally, end := apitest.TallyEvents(t, api.ServerDepsForTest(rig.Served).Events, rig.Database)
+	defer end()
+	want := map[string]int64{"workflow.wait.declared": 1, report.TaskChangedEvent: 1, model.MessageCreated.Type(): 1}
+	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 3)
+	tally.Require(t, "after the import", want)
 	after := f.Workflow(t)
 	if !apitest.TaskAttemptIn(t, after, work).Delivered || !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: work, Receipt: failure.ID}}) {
 		t.Fatalf("the imported failure of merged work recorded defects %+v, want one naming attempt %s and report %s: %+v",
@@ -555,6 +567,7 @@ func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 	}
 	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: work, Receipt: failure.ID}: {"`work`", merge}})
 	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 0)
+	tally.Require(t, "after the same import again", want)
 	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: work, Receipt: failure.ID}: {"`work`", merge}})
 }
 

@@ -613,7 +613,8 @@ After its `Config OK: project=…` line it prints one line per deployment capabi
 add to legion.yaml: capabilities.decided.<name>: "<reason>"`), and still exits 0:
 a report, not a refusal ([The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report)).
 It prints each loader warning after that line too, and exits 0:
-For example, the loader accepts `projects.<KEY>.deploys` and warns that the key is unused. `legion start` logs the same warning as it boots.
+For example, the loader accepts `projects.<KEY>.deploys` and warns that the key is unused.
+`legion start` logs the same warning as it boots.
 What it does not do is what boot writes or runs: the state directory, secretsd's provider keys, the plugin gate and the image probe.
 
 The NATS nkey seed is optional, as on tmux:

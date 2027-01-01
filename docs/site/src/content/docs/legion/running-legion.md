@@ -1299,11 +1299,9 @@ What each part is for:
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
 
-- **`production_check_hours`** is a removed key: any value loads and sets nothing, since no time
-  limit applies to a production check. The loader warns once when the key is
-  set, `legion start` logs the warning as it boots, and `legion config check` prints it after its
-  `Config OK` line and exits 0. Remove the key. At boot the daemon closes as not run each open
-  production check, which only an earlier release opened.
+- **`production_check_hours`** is accepted and ignored. The loader warns once when the key is set.
+  `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
+  Remove the unused key.
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
   waits for the roles of each pod before it cuts the turns that still run; decimals are allowed.
   It does not end the release's wait for a started agent whose task is unfinished, which has no

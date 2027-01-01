@@ -5,7 +5,9 @@ package legion_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,14 +86,17 @@ func TestSignedAuthoredCheckDefaultsOnlyTheOmittedRole(t *testing.T) {
 
 func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 	for _, row := range []struct {
-		name, role, afterLaunch string
-		amended                 bool
+		name, role, afterLaunch, substitute string
+		amended, fail                       bool
 	}{
 		{name: "initial", role: "verify"},
 		{name: "amendment", role: "verify", amended: true},
 		{name: "omitted_role"},
 		{name: "explicit_implementer", role: "implementer"},
 		{name: "role_changed_before_the_report", role: "implementer", afterLaunch: "reviewer"},
+		{name: "architect_result_on_the_assigned_revision", role: "verify", substitute: "architect"},
+		{name: "unassigned_worker_result_on_the_assigned_revision", role: "verify", substitute: "worker"},
+		{name: "assigned_result_fails", role: "verify", fail: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f, architect, custody := authoredCheckFixture(t)
@@ -194,13 +199,17 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 				}
 			}
 			facts := report.Facts{Summary: "Checked the protected revision", Verdict: "pass"}
+			if row.fail {
+				facts.Verdict = "fail"
+			}
 			if role != "verify" {
 				facts.Body = "{}"
 			}
 			wrongReport := facts
 			wrongReport.Commit = head
 			apitest.RequireRefused(t, f.Submit(t, attempt, bind.BindingID, verifier, wrongReport), http.StatusBadRequest, "RUN_REPORT_INPUT")
-			receipt := f.ReportFor(t, attempt, bind.BindingID, verifier, facts)
+			firstReport := apitest.WantStatus(t, "accept the bound check report", f.Submit(t, attempt, bind.BindingID, verifier, facts), http.StatusOK)
+			receipt := apitest.DecodeBody[report.Receipt](t, firstReport)
 			if receipt.Status != report.Accepted || receipt.Commit != merge || receipt.PullRequest != nil {
 				t.Fatalf("accepted report with no commit or pull should retain the protected revision %s: %+v", merge, receipt)
 			}
@@ -257,14 +266,17 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 			f.PublishAt(t, protected, nil)
 			settleAuthoredCheckFixture(t, f)
 			want(report.TaskWaiting)
-			recordAt := func(check, commit, expectedRepo string) apitest.RecordedResult {
+			recordAt := func(writer testserver.TourCaller, check, commit, expectedRepo, verdict string) apitest.RecordedResult {
 				t.Helper()
 				f.Github.Answer(http.MethodGet, "/repos/"+repo+"/commits/"+commit, func(w http.ResponseWriter, _ *http.Request) {
 					core.WriteJSON(w, http.StatusOK, map[string]any{"sha": commit})
 				})
-				body := apitest.ResultBody(check, "pass", commit, map[string]any{"negative_control": "Remove the production marker and observe a failed check."})
+				body := apitest.ResultBody(check, verdict, commit, map[string]any{"negative_control": "Remove the production marker and observe a failed check."})
 				delete(body, "role")
-				result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the signed ordinary result", f.Call(t, http.MethodPost, "/results", verifier, body), http.StatusCreated))
+				result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the signed ordinary result", f.Call(t, http.MethodPost, "/results", writer, body), http.StatusCreated))
+				if result.Result.Session != writer.Token || result.Result.CommitSHA != commit {
+					t.Fatalf("result did not retain the signed actor and tested commit: %+v", result.Result)
+				}
 				stored := apitest.StoredCommitRepo(t, f.Database, result.Result)
 				if expectedRepo != "" && (stored == nil || *stored != expectedRepo) || expectedRepo == "" && stored != nil {
 					t.Fatalf("signed result %s at %s has repository %v, want %q", check, commit, stored, expectedRepo)
@@ -272,24 +284,57 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 				settleAuthoredCheckFixture(t, f)
 				return result
 			}
-			recordAt("protected", head, "")
+			recordAt(verifier, "protected", head, "", "pass")
 			want(report.TaskWaiting)
 			const foreignRepo = "acme/other"
 			foreignPull := apitest.SettlementPull + 1
 			apitest.LinkPullRequests(t, f.Handler, f.Issue.Key, fmt.Sprintf("https://github.com/%s/pull/%d", foreignRepo, foreignPull))
 			apitest.WriteHead(t, f.Database, foreignRepo, foreignPull, protected, "open", "")
 			apitest.VerifyFixturePullRepository(t, f.Database, foreignRepo, foreignPull)
-			recordAt("protected", protected, foreignRepo)
+			recordAt(verifier, "protected", protected, foreignRepo, "pass")
 			want(report.TaskWaiting)
 			apitest.WriteHead(t, f.Database, foreignRepo, foreignPull, strings.Repeat("d", 40), "open", "")
-			recordAt("other", protected, "")
+			recordAt(verifier, "other", protected, "", "pass")
 			requireAuthoredCheckSelection(t, f, plan, draft.Version.Number, "other")
 			want(report.TaskWaiting)
-			exact := recordAt("protected", protected, "").Result
+			switch row.substitute {
+			case "architect":
+				recordAt(architect, "protected", protected, "", "pass")
+				want(report.TaskWaiting)
+			case "worker":
+				recordAt(worker, "protected", protected, "", "pass")
+				want(report.TaskWaiting)
+			}
+			if row.fail {
+				failure := recordAt(verifier, "protected", protected, "", "fail").Result
+				f.RequireStoredDecision(t, receipt.ID, string(report.TaskFail))
+				settleAuthoredCheckFixture(t, f)
+				f.RequireStoredDecision(t, receipt.ID, string(report.TaskFail))
+				snapshot := f.Workflow(t)
+				preserved := apitest.TaskAttemptIn(t, snapshot, work)
+				checker := apitest.TaskAttemptIn(t, snapshot, attempt)
+				if !preserved.Delivered || preserved.Report == nil || preserved.Report.PullRequest == nil ||
+					preserved.Report.PullRequest.Number != number || checker.Report == nil || checker.Report.ID != receipt.ID ||
+					checker.TestedCommit != protected || checker.Delivered || len(snapshot.FailureRounds) != 0 {
+					t.Fatalf("assigned failure changed original delivery, receipt or work: producer=%+v checker=%+v rounds=%+v", preserved, checker, snapshot.FailureRounds)
+				}
+				notices := slices.DeleteFunc(taskNoticeDeliveries(t, f), func(n taskNoticeDelivery) bool {
+					return !strings.Contains(n.Body, failure.ID)
+				})
+				if len(notices) != 1 || notices[0].Target != "session:"+architect.Token ||
+					notices[0].Type != "message.created" || !strings.Contains(notices[0].Body, protected) ||
+					!strings.Contains(notices[0].Body, "`protected`") {
+					t.Fatalf("result %s sent %+v, want one notice naming the check and protected commit to %s", failure.ID, notices, architect.Token)
+				}
+				requireIgnoredAuthoredVerdict(t, firstReport)
+				return
+			}
+			exact := recordAt(verifier, "protected", protected, "", "pass").Result
 			if exact.EventSeq == nil {
 				t.Fatalf("the exact ordinary result %s has no recorded event", exact.ID)
 			}
 			want(report.TaskPass)
+			requireIgnoredAuthoredVerdict(t, firstReport)
 			settleAuthoredCheckFixture(t, f)
 			want(report.TaskPass)
 			var accepted, acceptedSeq, earlierWakes, settlements, settledSeq int64
@@ -326,6 +371,13 @@ func TestSignedAuthoredCheckSettlesItsOriginalReceipt(t *testing.T) {
 			}
 			want(report.TaskPass)
 		})
+	}
+}
+
+func requireIgnoredAuthoredVerdict(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if got := apitest.DecodeBody[map[string]any](t, response)["notice"]; got != core.TesterVerdictNotice {
+		t.Fatalf("the authored report responds with notice %q, want %q", got, core.TesterVerdictNotice)
 	}
 }
 

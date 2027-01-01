@@ -44,6 +44,9 @@ type TaskGitHubReadinessWake struct {
 
 const CheckoutMismatch = "checkout_mismatch"
 
+// RepositoryCorrected records the end of a launch's authority when its issue changes repository.
+const RepositoryCorrected = "repository_corrected"
+
 type Facts struct {
 	Summary      string             `json:"summary" required:"true"`
 	Verdict      string             `json:"verdict,omitempty"`
@@ -241,7 +244,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
-	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	Retired bool     `json:"retired,omitempty"`
 }
 

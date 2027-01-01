@@ -1367,6 +1367,22 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("stamp %s's legacy check sets: %w", issue, err)
 		}
 	}
+	if taskWorkflow && len(marks) != 0 && beforeTasks.Plan.TaskForm() && beforeTasks.Open {
+		authored, err := checkkit.SettleAuthoredChecks(ctx, tx, beforeTasks, serial+1)
+		if err != nil {
+			return settled, err
+		}
+		if len(authored) != 0 {
+			serial++
+		}
+		for _, task := range authored {
+			wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, report.TaskChanged{Task: task}))
+			if err != nil {
+				return settled, err
+			}
+			part = append(part, wake)
+		}
+	}
 	restamp := stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil
 	if len(part) > 0 || settled.events > 0 || restamp {
 		if _, err := tx.Exec(ctx, `
@@ -1433,19 +1449,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			where issue_key = $1 and task_decision = 'waiting' and verdict = 'pass' and state in ('accepted', 'applied')
 		)`, issue).Scan(&waitingReview); err != nil {
 			return settled, fmt.Errorf("read reviews waiting on the checks of %s: %w", issue, err)
-		}
-	}
-	if taskWorkflow && len(marks) != 0 && beforeTasks.Plan.TaskForm() && beforeTasks.Open {
-		authored, err := checkkit.SettleAuthoredChecks(ctx, tx, beforeTasks)
-		if err != nil {
-			return settled, err
-		}
-		for _, task := range authored {
-			wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, report.TaskChanged{Task: task}))
-			if err != nil {
-				return settled, err
-			}
-			part = append(part, wake)
 		}
 	}
 	if taskWorkflow && (len(taskHeads) > 0 || restamp || waitingReview || len(windowWakes) > 0) {

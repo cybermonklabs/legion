@@ -213,7 +213,11 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		if facts.Commit != delivery.Revision || facts.PullRequest != nil || len(facts.FailedTasks) != 0 {
 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the authored check report must name its protected revision %s without a pull request or failed task", delivery.Revision)
 		}
-		return core.TaskDecision{Decision: report.TaskWaiting, Tested: workflowstore.TestingResult{Head: delivery.Revision}}, nil
+		result := core.TaskDecision{Decision: report.TaskWaiting, Tested: workflowstore.TestingResult{Head: delivery.Revision}}
+		if facts.Verdict != "" {
+			result.Notice = core.TesterVerdictNotice
+		}
+		return result, nil
 	}
 	if source, production := workflow.ProductionSource(a); production {
 		if source == nil {

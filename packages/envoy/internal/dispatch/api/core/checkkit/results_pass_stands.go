@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// SettleAuthoredChecks applies standing results to their accepted attempts.
-func SettleAuthoredChecks(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) ([]string, error) {
+// SettleAuthoredChecks applies the assigned session's standing result to its accepted attempt.
+func SettleAuthoredChecks(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, serial int64) ([]string, error) {
 	var changed []string
 	for i := range workflow.Attempts {
 		attempt := &workflow.Attempts[i]
@@ -33,37 +33,42 @@ func SettleAuthoredChecks(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 			launch.Placement.Revision != delivery.Revision || launch.Placement.PullRequest != 0 {
 			continue
 		}
-		stands, err := authoredCheckPass(ctx, tx, workflow.Issue, *check, *delivery)
+		decision, err := authoredCheckDecision(ctx, tx, workflow.Issue, launch.Session, *check, *delivery)
 		if err != nil {
 			return nil, err
 		}
-		if stands {
-			if err := workflow.RecordTaskDecision(ctx, tx, attempt, *receipt, report.TaskPass, 0, nil,
-				workflowstore.TestingResult{Head: delivery.Revision}); err != nil {
-				return nil, err
-			}
-			changed = append(changed, attempt.Task)
+		if decision == report.TaskWaiting {
+			continue
 		}
+		tested := workflowstore.TestingResult{Head: delivery.Revision}
+		if decision == report.TaskFail {
+			tested.NotPassed = []string{check.Block}
+		}
+		if err := workflow.RecordTaskDecision(ctx, tx, attempt, *receipt, decision, serial, nil, tested); err != nil {
+			return nil, err
+		}
+		changed = append(changed, attempt.Task)
 	}
 	return changed, nil
 }
 
-func authoredCheckPass(ctx context.Context, q core.Queryer, issue string, check report.PlanCheck, delivery report.TaskDependencyResult) (bool, error) {
+func authoredCheckDecision(ctx context.Context, q core.Queryer, issue, session string, check report.PlanCheck, delivery report.TaskDependencyResult) (report.TaskDecision, error) {
 	results, err := LoadCheckResults(ctx, q, check.Artifact)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	retractions, err := LoadCheckResultRetractions(ctx, q, check.Artifact)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	ownRepo, err := refs.IssueRepository(ctx, q, check.Issue)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	var exact []displaymodel.CheckResult
 	for _, result := range results[check.Block] {
-		if result.CIAbsent || result.CommitSHA != delivery.Revision || result.IssueKey != issue || result.CheckIssueKey != check.Issue ||
+		if result.Session != session || result.CIAbsent || result.CommitSHA != delivery.Revision ||
+			result.IssueKey != issue || result.CheckIssueKey != check.Issue ||
 			result.CheckVersion != check.BlockVersion && result.CheckSHA256 != check.Words {
 			continue
 		}
@@ -81,7 +86,15 @@ func authoredCheckPass(ctx context.Context, q core.Queryer, issue string, check 
 		result.CheckWordsMoved = new(false)
 		exact = append(exact, result)
 	}
-	return newestResultStands(displaymodel.CheckBlock{Results: exact}, comparison{}).Answer == model.PassStandsYes, nil
+	stands := newestResultStands(displaymodel.CheckBlock{Results: exact}, comparison{})
+	switch {
+	case stands.Answer == model.PassStandsYes:
+		return report.TaskPass, nil
+	case stands.Answer == model.PassStandsNo && stands.Reason == model.PassStandsReasonFail:
+		return report.TaskFail, nil
+	default:
+		return report.TaskWaiting, nil
+	}
 }
 
 func StandingCommit(result displaymodel.CheckResult) string {

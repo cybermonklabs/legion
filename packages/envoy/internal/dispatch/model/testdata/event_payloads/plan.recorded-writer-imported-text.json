@@ -56,11 +56,6 @@
         "role_prompt": "Preserve the confirmed task definition while updating its instructions."
       }
     ],
-    "changed": [
-      "source",
-      "artifact_id",
-      "version",
-      "tasks"
-    ]
+    "changed": ["source", "artifact_id", "version", "tasks"]
   }
 }
