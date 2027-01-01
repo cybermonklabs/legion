@@ -441,6 +441,7 @@ export async function connectNats(
         clock
       );
       restoreCallerOptions(nc, timeout);
+      if (nc instanceof NatsConnectionImpl) nc.protocol.disconnect = () => undefined;
       over = true;
       brokerRefusals?.admitted(dialedAt);
       return nc;
