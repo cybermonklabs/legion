@@ -293,7 +293,7 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 				map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
 			first, implementer := rig.Take(t, "work", f.Team), rig.Worker(t, "session-implementer")
 			firstBinding := f.ConfirmAt(t, first, implementer, firstHead)
-			f.ReportFor(t, first, firstBinding, implementer, report.Facts{Summary: "First implementation", Commit: firstHead, Body: "{}",
+			produced := f.ReportFor(t, first, firstBinding, implementer, report.Facts{Summary: "First implementation", Commit: firstHead, Body: "{}",
 				PullRequest: &report.ResultPullRequest{Repository: original, Number: number, RepositoryID: repositoryID, PullID: pullID}})
 			check, tester := rig.Take(t, "test", f.Team), rig.Worker(t, "session-tester")
 			checkBinding := f.ConfirmAt(t, check, tester, firstHead)
@@ -301,7 +301,7 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 				Check: "a-proof", State: "no", Reason: "fail", Version: 1}))
 			receipt := f.ReportFor(t, check, checkBinding, tester, report.Facts{Summary: "Return first implementation", FailedTasks: []string{"work"}, Body: "{}"})
 			f.RequireStoredDecision(t, receipt.ID, "fail")
-			returned := apitest.TaskSlotIn(t, f.Workflow(t), "work").Attempt
+			returned := rig.TakeReturned(t, "work", "", produced, []string{receipt.ID})
 			if got := apitest.TaskAttemptIn(t, f.Workflow(t), returned); got.Previous != first {
 				t.Fatalf("returned attempt %s follows %q, want %s", returned, got.Previous, first)
 			}
@@ -532,8 +532,8 @@ func checkOlderDaemonRenameLaunch(t *testing.T, f testserver.TaskSettlementFixtu
 	}
 	failed := f.ReportFor(t, check, testBinding.BindingID, tester, report.Facts{Summary: "Return second implementation", FailedTasks: []string{"work"}, Body: "{}"})
 	f.RequireStoredDecision(t, failed.ID, "fail")
+	third := f.TaskWorkflowRig.TakeReturned(t, "work", "", receipt, []string{failed.ID})
 	view := f.Workflow(t)
-	third := apitest.TaskSlotIn(t, view, "work").Attempt
 	if next := apitest.TaskAttemptIn(t, view, third); next.Previous != attempt || next.BoundPull == nil || *next.BoundPull != renamed {
 		t.Fatalf("third implementation = %+v, want the renamed pull after %s", next, attempt)
 	}
