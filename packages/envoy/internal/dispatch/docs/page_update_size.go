@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"unicode/utf16"
@@ -40,6 +41,7 @@ type waitingMessage struct {
 	before  *waitingMessage
 	// owed and owedDeletes can name more than is left. Read them through owes and owesDeletes.
 	owed, owedDeletes []guardedRange
+	answer            *owedAnswer
 }
 
 type guardedPart struct {
@@ -171,15 +173,21 @@ func (r *roomRendering) registerArrival(origin any, note *commitNote, view *crdt
 	deletes := r.arrivingDeletes(view, content, rest, committedDeletionIDs(view))
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
+	ranges, deleted := guardedRangesOf(idsForRanges(ranges)), guardedRangesOf(deletes)
 	var knownRanges, knownDeletes []guardedRange
 	for _, known := range r.messages.waiting {
-		knownRanges, knownDeletes = append(knownRanges, known.ranges...), append(knownDeletes, known.deletes...)
+		if some, _ := rangesIn(ranges, known.ranges); some {
+			knownRanges = append(knownRanges, known.ranges...)
+		}
+		if some, _ := rangesIn(deleted, known.deletes); some {
+			knownDeletes = append(knownDeletes, known.deletes...)
+		}
 	}
-	ranges, deletes = withoutRanges(ranges, knownRanges), crdt.ExcludeIDSet(deletes, idsForRanges(knownDeletes))
+	ranges, deleted = withoutRanges(ranges, knownRanges), withoutRanges(deleted, knownDeletes)
 	if len(ranges) == 0 {
 		return
 	}
-	note.arrival = r.arrivedMessage(ranges, guardedRangesOf(deletes), rest, &note.size)
+	note.arrival = r.arrivedMessage(ranges, deleted, rest, &note.size)
 	note.owing = note.arrival.unfinished()
 	r.messages.waiting = append(r.messages.waiting, note.arrival)
 	if staged {
@@ -229,6 +237,7 @@ func storedForSize(cause string) bool {
 	return reason == contracts.DocumentTooLargeCloseReason
 }
 
+// textLimitRefusalIn is what a log names of err, whose own text lists each item of the edit.
 func textLimitRefusalIn(err error) *textLimitRefusal {
 	var refusal *textLimitRefusal
 	if errors.As(err, &refusal) {
@@ -412,6 +421,22 @@ func guardedRangesOf(ids *crdt.IDSet) []guardedRange {
 	return ranges
 }
 
+// rangesIn reports whether held, the ranges of a set in order (guardedRangesOf), has some of ranges and
+// all of them. It allocates nothing, since a landing and an arrival ask it for every waiting message.
+func rangesIn(held, ranges []guardedRange) (some, all bool) {
+	all = true
+	for _, span := range ranges {
+		end := span.clock + span.length
+		at := sort.Search(len(held), func(at int) bool {
+			return held[at].client > span.client || held[at].client == span.client && held[at].clock+held[at].length > span.clock
+		})
+		meets := at < len(held) && held[at].client == span.client && held[at].clock < end
+		some = some || meets
+		all = all && meets && held[at].clock <= span.clock && end <= held[at].clock+held[at].length
+	}
+	return some, all
+}
+
 func insertedIDsOf(view *crdt.ApplyView) *crdt.IDSet {
 	ids := crdt.NewIDSet()
 	view.EachInserted(func(item crdt.InsertedItem) bool {
@@ -444,20 +469,22 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 			return r.judgeMessage(view, ids, []*waitingMessage{message})
 		}
 	}
-	waiting := r.waitingInOrder()
+	waiting, inserted := r.waitingInOrder(), guardedRangesOf(ids)
 	var messages []*waitingMessage
-	partial, rest := false, ids
+	partial, owned := false, crdt.NewIDSet()
 	for _, message := range waiting {
-		owned := idsForRanges(message.ranges)
-		if crdt.IntersectIDSets(ids, owned).IsEmpty() {
+		some, all := rangesIn(inserted, message.ranges)
+		if !some {
 			continue
 		}
 		messages = append(messages, message)
-		partial = partial || !crdt.ExcludeIDSet(owned, ids).IsEmpty()
-		rest = crdt.ExcludeIDSet(rest, owned)
+		partial = partial || !all
+		for _, span := range message.ranges {
+			owned.Add(span.client, span.clock, span.length)
+		}
 	}
 	edits := len(messages)
-	if !rest.IsEmpty() {
+	if !crdt.ExcludeIDSet(ids, owned).IsEmpty() {
 		edits++
 	}
 	switch {
@@ -487,13 +514,17 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 }
 
 func holdMessages(waiting []*waitingMessage) error {
+	return &crdt.HeldMessagesError{Messages: guardedMessages(waiting)}
+}
+
+func guardedMessages(waiting []*waitingMessage) []crdt.GuardedMessage {
 	groups := make([]crdt.GuardedMessage, 0, len(waiting))
 	for _, message := range waiting {
 		if queued := withoutRanges(message.ranges, message.owes()); len(queued) > 0 {
 			groups = append(groups, crdt.GuardedMessage{ID: message, Ranges: rangesForIDs(idsForRanges(queued))})
 		}
 	}
-	return &crdt.HeldMessagesError{Messages: groups}
+	return groups
 }
 
 func (r *roomRendering) measureLanding(view *crdt.ApplyView, messages []*waitingMessage) *insertedIDs {

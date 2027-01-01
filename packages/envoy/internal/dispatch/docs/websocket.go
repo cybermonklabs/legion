@@ -333,7 +333,7 @@ func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte)
 			err = fmt.Errorf("decode room %q: %w: %v", room, errLoadPanic, recovered)
 		}
 	}()
-	return decodeStoredState(doc, state)
+	return s.applyPastDeletionLimit(doc, state, nil)
 }
 
 func loadableHistory(update []byte) error {
@@ -578,7 +578,7 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	instance := s.instanceOf(info.Doc)
 	admission := socketAdmissionOf(info.Context)
 	instance.notePeer(info.Origin, admission)
-	instance.beginFrame(info.Origin, admission, info.Update)
+	instance.beginFrame(info.Doc, info.Origin, admission, info.Update)
 	stood := false
 	defer func() { instance.endFrame(info.Doc, info.Origin, stood) }()
 	if s.beforePeerApply != nil {
@@ -588,7 +588,10 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
 	applied = stood
 	if frameBlocked(err) {
-		instance.awaitProgress(info.Origin)
+		asked := instance.awaitProgress(info.Doc, info.Origin, err)
+		if errors.Is(frameRefusal(err), crdt.ErrStagedReads) {
+			s.log().Warn("dispatch: the document stopped reading a page's document update whose parts wait for each other", "room", info.Room, "asked_again", asked)
+		}
 	}
 	s.handOffParked(info.Room)
 	return s.refusePageUpdate(info, err)
@@ -748,11 +751,19 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		class.resident = instance.resident
 	}
 	if note != nil {
-		class.partial = note.partial
-		if err := markHeld(class.partial, logged.Update); err != nil {
+		partial := note.partial
+		if err := markHeld(partial, logged.Update); err != nil {
 			instance.cursor.dropRefused()
 			s.failRoom(room, fmt.Errorf("read the clocks a waiting message's text arrived with: %w", err))
 			return false, false, false
+		}
+		switch {
+		case published:
+			instance.factsToStore = append(instance.factsToStore, partial...)
+		case remote || identityRepair:
+			class.partial = partial
+		default:
+			class.partial, instance.factsToStore = append(instance.factsToStore, partial...), nil
 		}
 	}
 	if identityRepair {

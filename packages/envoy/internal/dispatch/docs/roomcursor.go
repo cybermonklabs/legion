@@ -30,6 +30,9 @@ type roomInstance struct {
 	unstored   []*queuedClass
 	delivery   roomDelivery
 	resyncs    parkedResyncs
+	// factsToStore is what direct writes did to waiting messages. The row of such a write is stored
+	// before the room applies it, so the room's next row stores them.
+	factsToStore []waitingMessage
 }
 
 type roomLoad struct {
@@ -181,7 +184,7 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 	load := value.(*roomLoad)
 	instance := load.start(deletes)
 	instance.resident, instance.retired, instance.refused = counted, retired, refused
-	instance.resyncs.resync = s.srv.ResyncPeer
+	instance.resyncs.live, instance.resyncs.resync = weak.Make(live), s.srv.ResyncPeer
 	listResident(&s.instances, live, instance)
 	owner, record := weak.Make(s), weak.Make(load)
 	runtime.AddCleanup(live, func(struct{}) {

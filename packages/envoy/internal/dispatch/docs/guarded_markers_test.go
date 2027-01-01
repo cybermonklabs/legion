@@ -1000,8 +1000,11 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 
 func TestAReaderCutsOnlyTheRowsItsMarkersName(t *testing.T) {
 	t.Parallel()
-	db, p, room, f := storeGuardedHistory(t, false, true)
-	appendUpdates(t, p, room, f.update)
+	db, _, room, f := storeGuardedHistory(t, false, true)
+	// An append of the same clocks lands them and takes the markers away.
+	if _, err := db.Pool.Exec(context.Background(), `insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 4, $2, true)`, room, f.update); err != nil {
+		t.Fatal(err)
+	}
 	tx, err := db.Pool.BeginTx(context.Background(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)

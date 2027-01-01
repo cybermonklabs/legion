@@ -34,6 +34,43 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
+// A page's message that would hold the document for more than about a second is not applied. maxSplits
+// is what its cuts may count (crdt.ApplyBudget.Split). A cut inside a surrogate pair writes the whole
+// text anew, and each cut moves the structs behind it. This allows 255 cuts inside the pairs of the
+// largest text, and as many ordinary cuts as one message can ask for. maxSearched is how many structs
+// the search for the places of its inserts may pass.
+const (
+	maxSplits   = 1 << 21
+	maxSearched = 1 << 22
+)
+
+func splitBudget(any) crdt.ApplyBudget {
+	return crdt.ApplyBudget{Decoded: -1, Structs: -1, Bytes: -1, Split: maxSplits}
+}
+
+func searchBudget(any) int { return maxSearched }
+
+// boundWork gives a copy of a document the bounds of its room. Where a text arrives, the two would
+// otherwise keep different parts of the edits that wait for it.
+func boundWork(doc *crdt.Doc) {
+	doc.SetJudgedOrigins(isGuardedLanding)
+	doc.SetApplyBudget(splitBudget)
+	doc.SetIntegrateScanBudget(searchBudget)
+}
+
+func (r *roomRendering) splitBudget(givenUp func(map[crdt.ClientID][]crdt.ClockRange)) func(any) crdt.ApplyBudget {
+	return func(origin any) crdt.ApplyBudget {
+		budget := splitBudget(origin)
+		budget.GivenUp = givenUp
+		budget.HeldMessages = func() []crdt.GuardedMessage {
+			r.messages.mu.Lock()
+			defer r.messages.mu.Unlock()
+			return guardedMessages(r.waitingInOrder())
+		}
+		return budget
+	}
+}
+
 func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
 	fragment := doc.GetXmlFragment(fragmentName)
 	holds := heldSizesOf(doc, fragment)
@@ -43,6 +80,14 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 	}
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
+	doc.SetIntegrateScanBudget(searchBudget)
+	doc.SetApplyBudget(judge.splitBudget(func(clocks map[crdt.ClientID][]crdt.ClockRange) {
+		ranges := 0
+		for _, spans := range clocks {
+			ranges += len(spans)
+		}
+		s.log().Warn("dispatch: a document gave up deletions that waited, since their cuts would pass the bound", "room", room, "ranges", ranges)
+	}))
 	doc.SetApplyCheck(s.refuseWholeMessage(room, judge, refusedSuffixCheck(judge, pageUpdateCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged), judge))))
 	if judge.recordsFacts && judge.instance != nil {
 		judge.replayInStages(doc)
@@ -325,10 +370,10 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) 
 			connection, actor = state.id, state.caller.Actor
 		}
 	}
-	tooLarge := textLimitRefusalIn(err) != nil
-	if tooLarge {
+	tooLarge := textLimitRefusalIn(err)
+	if tooLarge != nil {
 		s.log().Warn("dispatch: refuse a page's document update that takes the document past its size limit",
-			"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0], "error", LoggedError(err))
+			"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0], "error", tooLarge)
 	} else {
 		block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
 		s.log().Warn("dispatch: refuse a page's document update that inserts what the Proof schema never admits",
@@ -337,7 +382,7 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) 
 	}
 	return &websocket.PeerClose{
 		Code:      contracts.DocumentTooLargeCloseCode,
-		Reason:    refusalReason(socketAdmissionOf(info.Context), tooLarge),
+		Reason:    refusalReason(socketAdmissionOf(info.Context), tooLarge != nil),
 		Stateless: contracts.DocumentUpdateRefusedMessagePrefix + string(payload),
 	}
 }
@@ -448,12 +493,13 @@ func (s *Service) storeRefusal(room string, write *refusalWrite, decision refusa
 		cause, direct := decision.cause, refusedClocks(decision.items)
 		var again *refusedSuffixError
 		withAnother := errors.As(cause, &again)
+		tooLarge := textLimitRefusalIn(cause)
 		for _, id := range stored.won {
 			_, listed := direct[id.Client]
 			switch {
-			case listed && textLimitRefusalIn(cause) != nil:
+			case listed && tooLarge != nil:
 				s.log().Warn("dispatch: refuse a parked part of a page's document update that takes the document past its size limit",
-					"room", room, "client", uint64(id.Client), "clock", id.Clock, "error", LoggedError(cause))
+					"room", room, "client", uint64(id.Client), "clock", id.Clock, "error", tooLarge)
 				continue
 			case !listed || withAnother:
 				s.log().Warn("dispatch: refuse a parked part of a page's document update whose earlier part the document refused",
@@ -717,6 +763,7 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 				}
 			}
 		}
+		refusal.failures = append(refusal.failures, namelessFields(view)...)
 		if len(refusal.failures) == 0 {
 			return nil
 		}
@@ -726,6 +773,58 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 		}
 		return &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
 	}
+}
+
+// namelessFields finds the objects that hold a field whose name is empty, under every root. Such an
+// object is stored in 3 bytes beside its value and takes 336 bytes of heap, so objects nested in one
+// another would hold more than an open document is charged for them (roomHeapPerStoredByte).
+func namelessFields(view *crdt.ApplyView) []pageItemRefusal {
+	var brought []crdt.InsertedItem
+	view.EachInserted(func(item crdt.InsertedItem) bool {
+		if bringsNamelessField(item) {
+			brought = append(brought, item)
+		}
+		return true
+	})
+	if len(brought) == 0 {
+		return nil
+	}
+	deleted := crdt.NewIDSet()
+	view.EachDeleted(func(item crdt.DeletedItem) bool {
+		if item.Inserted {
+			deleted.Add(item.ID.Client, item.ID.Clock, item.Len)
+		}
+		return true
+	})
+	var failures []pageItemRefusal
+	for _, item := range brought {
+		for offset := range insertedLength(item) {
+			if !deleted.Has(item.ID.Client, item.ID.Clock+offset) {
+				failures = append(failures, pageItemRefusal{
+					id: item.ID, inserted: fmt.Sprintf("value %q", item.Key),
+					rule: fmt.Errorf("%w: an object has a field whose name is empty", pmdoc.ErrSchema),
+				})
+				break
+			}
+		}
+	}
+	return failures
+}
+
+func bringsNamelessField(item crdt.InsertedItem) bool {
+	switch content := item.Content.(type) {
+	case *crdt.ContentAny:
+		return slices.ContainsFunc(content.Vals, pmdoc.HasNamelessField)
+	case *crdt.ContentJSON:
+		return slices.ContainsFunc(content.Vals, pmdoc.HasNamelessField)
+	case *crdt.ContentEmbed:
+		return pmdoc.HasNamelessField(content.Val)
+	case *crdt.ContentFormat:
+		return pmdoc.HasNamelessField(content.Val)
+	case crdt.Content:
+		return false
+	}
+	return pmdoc.HasNamelessField(item.Content) || slices.ContainsFunc(item.Values, pmdoc.HasNamelessField)
 }
 
 func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.InsertedItem) bool {
@@ -860,7 +959,7 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded guardedPart) error {
 		})
 		listResident(&scratchSizes, doc, scratchJudge{holds: holds, text: weak.Make(text)})
 	}
-	doc.SetJudgedOrigins(isGuardedLanding)
+	doc.SetApplyBudget(text.splitBudget(nil))
 	doc.SetApplyCheck(pageUpdateCheck(insertedMembershipCheck(fragment, holds, nil), text))
 	text.awaitMessages(guarded.messages)
 	if err := restoreHeldDeletions(doc, guarded.messages); err != nil || len(guarded.update) == 0 {

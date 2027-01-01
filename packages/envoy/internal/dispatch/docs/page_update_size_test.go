@@ -236,12 +236,12 @@ func mergedEdits(t *testing.T, edits ...[]byte) []byte {
 }
 
 const (
-	binaryContent   = 3
-	stringContent   = 4
-	formatContent   = 6
-	typeContent     = 7
-	anyContent      = 8
-	documentContent = 9
+	binaryContent      = 3
+	stringContent      = 4
+	formatContent      = 6
+	typeContent        = 7
+	anyContent         = 8
+	subdocumentContent = 9
 
 	xmlTextType = 6
 )
@@ -1019,10 +1019,10 @@ func TestAPageEditThatCarriesADocumentIsNotSaved(t *testing.T) {
 		change func(*testing.T, *crdt.Doc, uint64) []byte
 	}{
 		{"inside a paragraph", func(t *testing.T, d *crdt.Doc, client uint64) []byte {
-			return craftedItemAfter(client, 0, lastTextID(editedText(t, d)), documentContent, writeSubdocument)
+			return craftedItemAfter(client, 0, lastTextID(editedText(t, d)), subdocumentContent, writeSubdocument)
 		}},
 		{"in a root no page opens", func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
-			return craftedItemInUnopenedRoot(client, documentContent, writeSubdocument)
+			return craftedItemInUnopenedRoot(client, subdocumentContent, writeSubdocument)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

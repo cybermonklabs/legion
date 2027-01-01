@@ -145,12 +145,35 @@ func (r *roomRendering) replayInStages(doc *crdt.Doc) {
 	doc.SetGuardedRetry(r.retryGuarded)
 }
 
+// owedAnswer is what the document is told that a message's sender keeps, and the message's lists that
+// it was read from. A change of a message replaces the lists that it changes.
+type owedAnswer struct {
+	lists [4][]guardedRange
+	part  crdt.OwedPart
+}
+
+// owedPart keeps its answer: the document asks at each page's frame, under its write lock, and the
+// senders can keep parts of very many messages.
+func (m *waitingMessage) owedPart() crdt.OwedPart {
+	lists := [4][]guardedRange{m.ranges, m.owed, m.deletes, m.owedDeletes}
+	same := func(a, b []guardedRange) bool {
+		return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+	}
+	if m.answer == nil || !slices.EqualFunc(m.answer.lists[:], lists[:], same) {
+		m.answer = &owedAnswer{lists: lists, part: crdt.OwedPart{
+			Ranges:  rangesForIDs(idsForRanges(m.owes())),
+			Deletes: rangesForIDs(idsForRanges(m.owesDeletes())),
+		}}
+	}
+	return m.answer.part
+}
+
 func (r *roomRendering) owedParts(any) []crdt.OwedPart {
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
 	var unfinished []*waitingMessage
 	for _, message := range r.messages.waiting {
-		if message.unfinished() {
+		if part := message.owedPart(); len(part.Ranges)+len(part.Deletes) > 0 {
 			unfinished = append(unfinished, message)
 		}
 	}
@@ -159,11 +182,8 @@ func (r *roomRendering) owedParts(any) []crdt.OwedPart {
 	})
 	parts := make([]crdt.OwedPart, len(unfinished))
 	for index, message := range unfinished {
-		parts[index] = crdt.OwedPart{
-			ID:      message,
-			Ranges:  rangesForIDs(idsForRanges(message.owes())),
-			Deletes: rangesForIDs(idsForRanges(message.owesDeletes())),
-		}
+		parts[index] = message.owedPart()
+		parts[index].ID = message
 	}
 	return parts
 }
@@ -481,6 +501,7 @@ type blockedFrame struct {
 	admission  *schemaAdmission
 	reach      resyncReach
 	overBudget bool
+	deletions  waitingDeletions
 }
 
 // frameRefusal is the error that refuses a page's frame. The refusal of what a frame made ready is
@@ -505,33 +526,45 @@ func frameBlocked(err error) bool {
 	return errors.As(err, &partial) || errors.Is(err, crdt.ErrPendingCap)
 }
 
-// awaitProgress has the sender of a frame that had no space send again once some space is free. A
-// page that is answered 0 keeps its edit and sends nothing until the server asks. Nothing else asks
-// here: a commit that frees nothing would get the same answer.
-func (instance *roomInstance) awaitProgress(origin any) {
+// awaitProgress has the sender of a frame that was not applied whole send again once that can apply
+// more, and reports whether it asked at once. A page that is answered 0 keeps its edit and sends
+// nothing until the server asks. A frame that had no space is asked for once some space is free, and
+// one that the document stopped reading at once, since what it applied is not read again. Nothing
+// else asks here: a commit that frees nothing, or a reading that applied nothing, would get the same
+// answer.
+func (instance *roomInstance) awaitProgress(live *crdt.Doc, origin any, err error) (asked bool) {
 	if instance == nil {
-		return
+		return false
 	}
+	waited := live.PendingStats().DeleteRanges
 	r := &instance.resyncs
 	r.mu.Lock()
 	frame, listed := r.frames[origin]
 	if !listed {
 		r.mu.Unlock()
-		return
+		return false
 	}
 	delete(r.frames, origin)
-	resync := frame.shrank || frame.refused || frame.overBudget && frame.freed
-	if !resync {
+	asked = frame.shrank || frame.refused || frame.overBudget && frame.freed ||
+		frame.decided && errors.Is(frameRefusal(err), crdt.ErrStagedReads)
+	if !asked {
 		if r.blocked == nil {
 			r.blocked = make(map[any]*blockedFrame)
 		}
-		r.blocked[origin] = &blockedFrame{admission: frame.admission, reach: frame.reach, overBudget: frame.overBudget}
+		deletions := frame.deletions
+		if deletions.waited == 0 && !deletions.fit(waited) {
+			deletions.waited = waited
+		}
+		r.blocked[origin] = &blockedFrame{admission: frame.admission, reach: frame.reach, overBudget: frame.overBudget, deletions: deletions}
 	}
 	r.updateActiveLocked()
 	r.mu.Unlock()
-	if resync {
+	if asked {
 		r.resyncPeer(origin)
+	} else if frame.deletions.ranges > 0 {
+		instance.askForDeletions(live)
 	}
+	return asked
 }
 
 func (instance *roomInstance) progressed(shrank, freed bool) {

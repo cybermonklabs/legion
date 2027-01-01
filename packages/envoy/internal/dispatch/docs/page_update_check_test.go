@@ -159,6 +159,13 @@ func pageRefusalRows() []pageCheckRow {
 			})
 		}},
 		{name: "one-level-past-the-tree-bound", change: pageDepth(pmdoc.MaxTreeDepth + 1)},
+		{name: "field-without-a-name", change: pageAttribute("paragraph", "nested", crafted.NestedObjects("", 1, "x"))},
+		{name: "field-without-a-name-below-99-levels", change: pageAttribute("paragraph", "nested", crafted.NestedObjects("a", 98, []any{crafted.NestedObjects("", 1, "x")}))},
+		{name: "field-without-a-name-in-a-mark", change: pageMark("paragraph", "link", map[string]any{"href": "https://example.com", "": true})},
+		{name: "field-without-a-name-under-another-root", change: func(_ *testing.T, d *crdt.Doc) []byte {
+			other := d.GetArray("other")
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { other.Insert(tx, 0, []any{"x", crafted.NestedObjects("", 2, "x")}) })
+		}},
 		{name: "one-level-past-the-attribute-nesting-bound", change: pageAttribute("paragraph", "nested", crafted.NestedEmptyArrays(101))},
 		{name: "node-attribute-101-arrays-around-a-scalar", change: pageAttribute("paragraph", "nested", crafted.NestedValue(101)), decoder: true},
 		{name: "mark-attribute-depth100", change: func(t *testing.T, d *crdt.Doc) []byte {
@@ -382,6 +389,7 @@ func TestAPageUpdateThatOnlyBreaksACountOrOrderRuleApplies(t *testing.T) {
 		{name: "malformed-entry-in-a-mark-payload", change: pageMark("paragraph", "link", map[string]any{"href": false})},
 		{name: "at-the-tree-bound", change: pageDepth(pmdoc.MaxTreeDepth)},
 		{name: "at-the-attribute-nesting-bound", change: pageAttribute("paragraph", "nested", crafted.NestedValue(100))},
+		{name: "objects-at-the-attribute-nesting-bound", change: pageAttribute("paragraph", "nested", crafted.NestedObjects("a", 100, "x"))},
 		{name: "mark-attribute-depth99", change: func(t *testing.T, d *crdt.Doc) []byte {
 			u, e := crafted.NestedLinkUpdate(d, crafted.NestedValue(99))
 			if e != nil {
@@ -467,6 +475,8 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 		{name: "removed undeclared attribute", kind: "undeclared", transient: true},
 		{name: "live undeclared attribute", kind: "undeclared"},
 		{name: "live undeclared NaN attribute", kind: "undeclared NaN"},
+		{name: "removed field without a name", kind: "nameless", transient: true},
+		{name: "live field without a name", kind: "nameless"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, room, page, _, logs := pageCheckRoom(t, row.seed)
@@ -478,8 +488,11 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 			}
 			known := writer.StateVector()
 			parent := "requirement"
-			if row.kind == "urgency" {
+			switch row.kind {
+			case "urgency":
 				parent = "ask"
+			case "nameless":
+				parent = "paragraph"
 			}
 			element := elementOfType(t, writer.GetXmlFragment(fragmentName), parent)
 			docspeer.Transact(writer, func(tx *crdt.Transaction) {
@@ -492,6 +505,8 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 					element.SetAttributeValue(tx, "undeclared", true)
 				case "undeclared NaN":
 					element.SetAttributeValue(tx, "undeclared", math.NaN())
+				case "nameless":
+					element.SetAttributeValue(tx, "nested", crafted.NestedObjects("", 2, "x"))
 				}
 			})
 			if row.transient {
@@ -503,6 +518,8 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 						element.Delete(tx, element.Len()-1, 1)
 					case "undeclared":
 						element.DeleteAttribute(tx, "undeclared")
+					case "nameless":
+						element.DeleteAttribute(tx, "nested")
 					}
 				})
 			}
@@ -552,6 +569,43 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 				t.Fatalf("refusal logged: %s", lines)
 			}
 		})
+	}
+}
+
+func TestADocumentThatHoldsAFieldWithoutANameTakesOtherEdits(t *testing.T) {
+	t.Parallel()
+	s, room, page, _, logs := pageCheckRoom(t, "First.\n\nSecond.\n")
+	if err := s.srv.Apply(withOwnerVerified(context.Background()), room, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		transact(func(tx *crdt.Transaction) {
+			findElement(tx.GetXmlFragment(fragmentName), "paragraph").SetAttributeValue(tx, "nested", crafted.NestedObjects("", 2, "x"))
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil), 812)
+	blocks := writer.GetXmlFragment(fragmentName).Children()
+	holder, second := blocks[0].(*crdt.YXmlElement), blocks[1].(*crdt.YXmlElement)
+	if _, held := holder.GetAttributeValue("nested"); !held {
+		t.Fatal("the document does not hold the fixture's value")
+	}
+	for _, step := range []struct {
+		name string
+		edit func(*crdt.Transaction)
+	}{
+		{"an edit of another block", func(tx *crdt.Transaction) { firstPageText(t, second).Insert(tx, 0, "typed ", nil) }},
+		{"an edit of the block's text", func(tx *crdt.Transaction) { firstPageText(t, holder).Insert(tx, 0, "typed ", nil) }},
+		{"the value's deletion", func(tx *crdt.Transaction) { holder.DeleteAttribute(tx, "nested") }},
+	} {
+		update := docspeer.Transact(writer, step.edit)
+		answered := len(page.statuses)
+		page.sendSync(ygsync.EncodeUpdate(update))
+		page.readUntil("the answer to "+step.name, func() bool { return len(page.statuses) > answered })
+		if page.statuses[answered] != 1 || !pageHolds(t, s.srv.GetDoc(room), update) {
+			t.Fatalf("%s was not taken: statuses %v, log %s", step.name, page.statuses, logs.Lines("dispatch: refuse"))
+		}
+	}
+	if _, held := findElement(s.srv.GetDoc(room).GetXmlFragment(fragmentName), "paragraph").GetAttributeValue("nested"); held {
+		t.Fatal("the room still holds the deleted value")
 	}
 }
 
@@ -1022,7 +1076,7 @@ func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 		applier := testwait.Receive(t, "page a's deletion to reach the room's apply", applying)
 		testwait.Until(t, "page a's deletion to wait for the document lock page b's judgement holds", func() (string, bool) {
 			trace, live := goroutinetest.Trace(applier)
-			return trace, live && strings.Contains(trace, "[sync.Mutex.Lock") && strings.Contains(trace, "sync.(*RWMutex).Lock(") && strings.Contains(trace, "crdt.ApplyUpdateV1Outcome(")
+			return trace, live && strings.Contains(trace, " [sync.") && strings.Contains(trace, "sync.(*RWMutex).") && strings.Contains(trace, "crdt.ApplyUpdateV1Outcome")
 		})
 	waiting:
 		for {

@@ -451,7 +451,7 @@ func newCappedDocumentCopy(maxPending int, options ...crdt.DocOption) *crdt.Doc 
 }
 
 func documentCopyOptions(maxPending int, options ...crdt.DocOption) []crdt.DocOption {
-	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false))
+	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false), boundWork)
 }
 
 var emptyUpdateV1 = crdt.EncodeStateAsUpdateV1(crdt.New(), nil)

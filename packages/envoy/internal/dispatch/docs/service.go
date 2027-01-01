@@ -697,7 +697,7 @@ func New(deps Deps) *Service {
 	srv.AnswerParkedNotApplied = true
 	srv.RelayIntegratedOnly = true
 	srv.CompactEvery = 200
-	srv.MaxPendingItems = service.maxPendingItems
+	srv.MaxPendingItems, srv.MaxPendingDeleteRanges = service.maxPendingItems, maxWaitingDeletions
 	srv.MaxMessageBytes = maxMessageBytes
 	srv.PeerWriteQueueSize = peerWriteQueueFrames
 	srv.PeerWriteQueueBytes = cmp.Or(deps.PeerWriteQueueBytes, peerWriteQueueBytes)

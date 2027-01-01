@@ -2,7 +2,6 @@ import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createIssueArtifact, createProject, getArtifactText } from "./api";
 import { admittedSocket, socketAnswers } from "./document-checks";
 import {
-  connectedDot,
   documentEditor,
   documentTransport,
   type DocumentTransport,
@@ -64,7 +63,9 @@ export async function openSizeDocument(
   const transport = await documentTransport(page);
   await page.goto(`/issues/${document.key}/${document.tab}`);
   await expect(documentEditor(page)).toContainText(LAST_PARAGRAPH);
-  await expect(connectedDot(page)).toBeVisible();
+  // The Verification tab shows no connection dot.
+  await admittedSocket(transport);
+  await expect(documentEditor(page)).toBeEditable();
   await placeCaretAtEnd(documentEditor(page));
   await documentEditor(page).getByText(LAST_PARAGRAPH, { exact: true }).scrollIntoViewIfNeeded();
   await expect(documentEditor(page).getByText(LAST_PARAGRAPH, { exact: true })).toBeInViewport();
@@ -95,7 +96,6 @@ export async function settledSizeSocket(
       (await pendingEditRows(page, artifactId)).filter((row) => !row.parked).length
     )
     .toBe(0);
-  await expect(connectedDot(page)).toBeVisible();
   return socket;
 }
 

@@ -14,7 +14,7 @@ import (
 )
 
 func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool, kind appendKind, owes bool) (persistence.Version, error) {
-	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil, false, owes)
+	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged, direct: true}}, kind, nil, false, owes)
 	return version, err
 }
 
@@ -228,7 +228,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 			landed = append(landed, ranges...)
 			partial = append(partial, update.partial...)
 			for _, arrival := range arrivals {
-				statements, err := arrival.land(room, ranges, update.partial)
+				statements, err := arrival.land(room, ranges, update.partial, update.direct)
 				if err != nil {
 					return appendPlan{}, err
 				}
@@ -278,7 +278,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	if len(arrivals) > 0 {
 		through = min(head, arrivals[0].version-1)
 	}
-	rewrites, err := landedGuardRewrites(ctx, reads, room, through, landed, partial, continued, refused)
+	rewrites, err := landedGuardRewrites(ctx, reads, room, through, landed, partial, continued, refused, updates[0].direct)
 	if err != nil {
 		return appendPlan{}, err
 	}

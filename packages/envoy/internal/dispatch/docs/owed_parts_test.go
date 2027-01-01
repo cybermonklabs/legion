@@ -5,12 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
@@ -342,6 +342,8 @@ type fullRoomFixture struct {
 	// unopened, if it is not empty, is what last inserts, in a root that no page opens. Each byte of
 	// it counts as hidden, and each of its characters takes one clock.
 	unopened string
+	// spare is how many parts more than the waiting message the queue has space for.
+	spare int
 	// stored runs before the room loads its rows.
 	stored func(r sizeRoom)
 }
@@ -367,9 +369,9 @@ func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFra
 	if fixture.stored != nil {
 		fixture.stored(r)
 	}
-	structs := 1
+	structs := 1 + fixture.spare
 	if fixture.unopened != "" {
-		structs = 2
+		structs++
 	}
 	r.service.maxPendingItems, r.service.srv.MaxPendingItems = structs, structs
 	r.url = newTestServer(t, r.service).URL
@@ -544,6 +546,27 @@ func TestTheRestOfASavedStartIsJudgedWithIt(t *testing.T) {
 				requireMessageEnd(t, r, again, answered, size.saved)
 			})
 		}
+	}
+}
+
+// The frame's end waits in the queue until the frame's start has landed the message that it follows. So
+// the end is refused as it lands, in the same apply that saved the start.
+func TestAFrameWhoseEndIsRefusedAsItLandsIsToldOnceAndNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	full, page := openFullRoomOf(t, fullRoomFixture{firstHidden: 600_000, lastHidden: 600_000, spare: 1})
+	end, err := insertedRanges(full.last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered, asked := len(page.statuses), len(page.step1At)
+	page.sendOwnEdit(full.frame(t))
+	requireMessageEnd(t, full.sizeRoom, page, answered, false)
+	requireSizeClose(t, page, "the frame whose end is too large", "DOC_TOO_LARGE", [][2]uint64{{uint64(replayClient), end[0].clock}})
+	if slices.Contains(page.statuses[answered:], 1) {
+		t.Fatalf("the frame was answered %v, and the document did not save its end", page.statuses[answered:])
+	}
+	if len(page.step1At) != asked {
+		t.Fatalf("the room asked the page to send the refused end again, after %v answers", page.step1At[asked:])
 	}
 }
 
@@ -740,100 +763,90 @@ func TestAFrameThatIsAllBehindAFullQueueIsAskedForOnceThereIsSpace(t *testing.T)
 	requireMessageEnd(t, full.sizeRoom, page, answered, true)
 }
 
-func TestARefusedWaitingPartKeepsItsPlaceInItsBatch(t *testing.T) {
+// Each of the first page's characters is a message of its own that its sender keeps, and the second
+// page's message has edits after each of them. So that message is read again after each character.
+func TestAFrameThatTheDocumentStopsReadingIsAskedForAgainAtOnce(t *testing.T) {
 	t.Parallel()
-	for _, joined := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stored in another write's transaction %t", joined), func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			r, page := openWaitingRoom(t)
-			requireSaved(t, page, "the page's first edit", typedPredecessor(t, r, 1100, "x"))
-			waitForLandedAppends(t, r.service, r.room)
-			live := r.service.srv.GetDoc(r.room)
-			instance, rendering := r.service.instanceOf(live), r.service.renderingOf(live)
-			var seq uint64
-			live.View(func(*crdt.ApplyView) { seq = rendering.seq })
-			var origin any
-			var admission *schemaAdmission
-			instance.unstoredMu.Lock()
-			for peer, known := range instance.delivery.peers {
-				origin, admission = peer, known
-			}
-			instance.unstoredMu.Unlock()
-			if admission == nil {
-				t.Fatal("the room knows no page")
-			}
+	const characters, edits = 80, 2000
+	const early, late crdt.ClientID = 1201, 1202
+	full, _ := openFullRoomOf(t, fullRoomFixture{firstHidden: 1, lastHidden: 1, stored: func(r sizeRoom) {
+		if _, err := r.service.store.Pool.Exec(context.Background(), `
+			insert into doc_guarded_ranges (artifact_id, version, client, clock, length, text_growth, visible_bytes, hidden_bytes, original, owed)
+			select $1::uuid, 1, $2::bigint, n, 1, 0, 0, 0, -1 - n, true from generate_series(0, $3::int - 1) n
+			union all select $1::uuid, 1, $4::bigint, 0, $5::int, 0, 0, 0, -1 - $3::int, true
+		`, r.room, int64(early), characters, int64(late), edits); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	writer := copyPageDocument(t, full.base, early)
+	run := xmlTextWithPrefix(t, writer.GetXmlFragment(fragmentName), "Earlier.")
+	first := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		run.Insert(tx, 0, strings.Repeat("e", characters), nil)
+	})
+	editor := copyPageDocument(t, mergedEdits(t, full.base, first), late)
+	run = xmlTextWithPrefix(t, editor.GetXmlFragment(fragmentName), "eee")
+	second := docspeer.Transact(editor, func(tx *crdt.Transaction) {
+		for edit := range edits {
+			character, before := edit%characters, edit/characters
+			run.Insert(tx, 1+character+character*(before+1), "z", nil)
+		}
+	})
+	page := full.dial(t, previousPageCapabilities)
+	answered, asked := len(page.statuses), len(page.step1At)
 
-			predecessor := typedPredecessor(t, r, 1001, "First.")
-			second := replaceBehind(t, r, predecessor, "First.", 0, 20)
-			thirdWriter := copyPageDocument(t, mergedEdits(t, r.state(), predecessor), 1004)
-			behind := xmlTextWithPrefix(t, thirdWriter.GetXmlFragment(fragmentName), "First.")
-			third := docspeer.Transact(thirdWriter, func(tx *crdt.Transaction) { behind.Insert(tx, 0, "third", nil) })
-			waits := func(update []byte, owed ...guardedRange) (ranges []guardedRange, message *waitingMessage) {
-				ranges, err := insertedRanges(update)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return ranges, arrivedPart(slices.Concat(ranges, owed), nil, owedRanges(owed), &messageSize{})
-			}
-			secondRanges, secondMessage := waits(second, guardedRange{client: waitingClient, clock: 20, length: 5})
-			thirdRanges, thirdMessage := waits(third)
+	page.sendOwnEdit(mergedEdits(t, first, second))
 
-			elsewhere := NewPgVersioned(storetest.SecondProcess(t, r.service.store))
-			if _, _, err := elsewhere.RefuseGuarded(ctx, r.room, []crdt.ID{{Client: waitingClient, Clock: 0}}, errors.New("membership")); err != nil {
-				t.Fatal(err)
-			}
-			head := storedHead(t, r.service.store, r.room)
-			classes := []documentUpdateClass{
-				{update: typedPredecessor(t, r, 1002, "Second."), contentChanged: true},
-				{update: bytes.Clone(emptyUpdateV1), row: second, guarded: secondRanges, message: secondMessage.record},
-				{update: bytes.Clone(emptyUpdateV1), row: third, guarded: thirdRanges, message: thirdMessage.record},
-			}
-			queued := make([]*queuedClass, len(classes))
-			for index, class := range classes {
-				class.seq, class.durable, class.cursor, class.instance = seq+uint64(index+1), true, &instance.cursor, instance
-				class.origin, class.admission = origin, admission
-				queued[index] = r.service.queueUpdateClass(r.room, class.update, class, false)
-				instance.listUnstored(queued[index])
-			}
-			answered := len(page.statuses)
-			if joined {
-				if err := joinedWrite(r.service, func(ctx context.Context) error {
-					tx, _ := txFromContext(ctx)
-					if err := lockDocumentRoom(ctx, tx, r.room); err != nil {
-						return err
-					}
-					return ledgerFrom(ctx).flushThrough(ctx, tx, r.room, roomPoint{cursor: &instance.cursor, seq: seq + uint64(len(classes))})
-				}); err != nil {
-					t.Fatalf("the write that stores the batch: %v", err)
-				}
-			}
-			adapter := &servicePersistenceAdapter{store: r.service.persistence, service: r.service}
-			for index, class := range queued {
-				if stored, err := adapter.StoreUpdateStored(ctx, r.room, class.update); err != nil || !stored {
-					t.Fatalf("update %d of the batch: stored %t, %v", index+1, stored, err)
-				}
-			}
-			if got := storedHead(t, r.service.store, r.room); got != head+3 {
-				t.Fatalf("the batch took the head from %d to %d, want one row for each update", head, got)
-			}
-			if got := thirdMessage.record.version.Load(); got != head+3 {
-				t.Fatalf("the third update's message has version %d, want %d", got, head+3)
-			}
-			for _, row := range storedRows(t, r.service.store, r.room) {
-				held, err := insertedRanges(row.update)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if rangesMeet(held, secondRanges) || rangesMeet(held, thirdRanges) != (row.version == head+3) {
-					t.Fatalf("row %d holds %v, want the third update in row %d and the refused one in none", row.version, held, head+3)
-				}
-			}
-			if count := guardedMarkerCount(t, r.service.store, r.room); count != 1 {
-				t.Fatalf("the document has %d markers, want the third update's alone", count)
-			}
-			ended := page.readUntilEndWithin(20 * time.Second)
-			requireNoOneFor(t, page, answered, ended, "the part that another process refused")
+	page.awaitAnsweredZero(answered, "the frame that the document stopped reading")
+	saved := page.readUntilWithin(resyncWait, func() bool { return page.statuses[len(page.statuses)-1] == 1 })
+	text := full.text(t)
+	if !saved || strings.Count(text, "z") != edits || strings.Contains(text, "ee") {
+		t.Fatalf("the text is %q after the statuses %v (socket end %v), want every edit saved and a last answer of 1", text, page.statuses, page.ended)
+	}
+	if got := len(page.step1At) - asked; got != 1 {
+		t.Fatalf("the server asked the page %d times, want once", got)
+	}
+}
+
+func TestAFrameThatTheDocumentStoppedReadingIsAskedForOnlyIfSomeOfItWasApplied(t *testing.T) {
+	t.Parallel()
+	for _, applied := range []bool{true, false} {
+		asked := 0
+		instance := &roomInstance{}
+		instance.resyncs.resync = func(any) bool { asked++; return true }
+		instance.resyncs.frames = map[any]*resyncFrame{"page": {admission: &schemaAdmission{}, decided: applied}}
+
+		told := instance.awaitProgress(crdt.New(), "page", &crdt.PartialApplyError{Err: crdt.ErrStagedReads})
+
+		if told != applied || (asked == 1) != applied || (len(instance.resyncs.blocked) == 0) != applied {
+			t.Errorf("applied %t: asked %d times (told %t), and %d frames wait for space", applied, asked, told, len(instance.resyncs.blocked))
+		}
+	}
+}
+
+func TestTheDocumentIsToldAgainOnlyOfAChangedMessage(t *testing.T) {
+	const messages = 1000
+	judge := &roomRendering{}
+	for n := range uint64(messages) {
+		ranges := []guardedRange{{client: 1, clock: 3 * n, length: 2}}
+		judge.messages.waiting = append(judge.messages.waiting, &waitingMessage{
+			ranges: ranges, owed: ranges, record: storedRecord(waitingMessage{version: int64(n + 1)}),
 		})
+	}
+	first := judge.owedParts(nil)
+	if len(first) != messages {
+		t.Fatalf("the document is told of %d messages, want %d", len(first), messages)
+	}
+	if allocations := testing.AllocsPerRun(5, func() { judge.owedParts(nil) }); allocations > 100 {
+		t.Errorf("a second answer about %d unchanged messages makes %.0f allocations", messages, allocations)
+	}
+	changed, done := judge.messages.waiting[1], judge.messages.waiting[2]
+	changed.ranges = withoutRanges(changed.ranges, []guardedRange{{client: 1, clock: 3, length: 1}})
+	done.ranges = nil
+
+	again := judge.owedParts(nil)
+
+	want := map[crdt.ClientID][]crdt.ClockRange{1: {{Clock: 4, Len: 1}}}
+	if len(again) != messages-1 || again[1].ID != changed || !maps.EqualFunc(again[1].Ranges, want, slices.Equal) {
+		t.Fatalf("after a change the document is told of %d messages, the second as %+v, want %d and %v", len(again), again[1], messages-1, want)
 	}
 }

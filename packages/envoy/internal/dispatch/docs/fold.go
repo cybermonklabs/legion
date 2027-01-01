@@ -216,22 +216,6 @@ func fold(updates updateSource, maxPending int) (state []byte, readBack *crdt.Do
 	}
 	state = crdt.EncodeStateAsUpdateV1(doc, nil)
 	made := doc.StateVector()
-	if parks(doc) {
-		parts := [][]byte{state}
-		if err := updates(func(update []byte) error {
-			rest, err := crdt.DiffUpdateV1(update, made)
-			if err != nil {
-				return fmt.Errorf("read parked document update: %w", err)
-			}
-			parts = append(parts, rest)
-			return nil
-		}); err != nil {
-			return nil, nil, nil, err
-		}
-		if state, err = crdt.MergeUpdatesV1(parts...); err != nil {
-			return nil, nil, nil, fmt.Errorf("keep parked document updates: %w", err)
-		}
-	}
 	doc = nil
 	readBack, misread = readsBackOtherwise(state, made, maxPending)
 	return state, readBack, misread, nil

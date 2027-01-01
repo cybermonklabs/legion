@@ -247,7 +247,7 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte, gu
 			applied = append([]byte(nil), update...)
 		}
 	})
-	err = crdt.ApplyUpdateV1(live, batch, origin)
+	err = s.applyPastDeletionLimit(live, batch, origin)
 	unsubscribe()
 	if applied == nil {
 		s.cancelSuppressedPersistence(room, slot)

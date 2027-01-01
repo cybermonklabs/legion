@@ -776,7 +776,7 @@ const landedGuardRowsStatement = `
 	where g.artifact_id = $1::uuid and g.owed is not true
 	order by retained.version`
 
-func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head int64, landed []guardedRange, partial []waitingMessage, continued, refused []guardedRange) ([]writeStatement, error) {
+func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head int64, landed []guardedRange, partial []waitingMessage, continued, refused []guardedRange, direct bool) ([]writeStatement, error) {
 	if len(landed) == 0 && len(partial) == 0 && len(continued) == 0 {
 		return nil, nil
 	}
@@ -794,7 +794,7 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head
 	if len(continued) > 0 {
 		return nil, fmt.Errorf("%w: room %s stores a later part of a message, and the rows no longer name it as its sender's", ErrRoomBehindHead, room)
 	}
-	facts, err := landedFactsWrites(room, messages, landed, partial, refused)
+	facts, err := landedFactsWrites(room, messages, landed, partial, refused, direct)
 	if err != nil {
 		return nil, err
 	}
@@ -843,7 +843,7 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head
 	return append(statements, facts...), nil
 }
 
-func landedFactsWrites(room string, messages []waitingMessage, landed []guardedRange, partial []waitingMessage, refused []guardedRange) ([]writeStatement, error) {
+func landedFactsWrites(room string, messages []waitingMessage, landed []guardedRange, partial []waitingMessage, refused []guardedRange, direct bool) ([]writeStatement, error) {
 	first, last := make(map[int64]waitingMessage), make(map[int64]waitingMessage)
 	for _, message := range partial {
 		if len(refused) > 0 && message.before != nil {
@@ -873,7 +873,7 @@ func landedFactsWrites(room string, messages []waitingMessage, landed []guardedR
 	var statements []writeStatement
 	for _, stored := range messages {
 		message, read := last[stored.version]
-		facts, changed, err := landedFacts(room, stored, landed, first[stored.version].before, message, read)
+		facts, changed, err := landedFacts(room, stored, landed, first[stored.version].before, message, read, direct)
 		if err != nil {
 			return nil, err
 		}
@@ -884,7 +884,11 @@ func landedFactsWrites(room string, messages []waitingMessage, landed []guardedR
 	return statements, nil
 }
 
-func landedFacts(room string, stored waitingMessage, landed []guardedRange, before *waitingMessage, message waitingMessage, read bool) (facts waitingMessage, changed bool, err error) {
+func landedFacts(room string, stored waitingMessage, landed []guardedRange, before *waitingMessage, message waitingMessage, read, direct bool) (facts waitingMessage, changed bool, err error) {
+	if direct && !read && !rangesMeet(stored.ranges, landed) {
+		// What the write brings stands until the room or a load applies the message's deletion and credits it.
+		before, message, read = &stored, stored, true
+	}
 	// Another process can have stored what this room lands, and more of the message.
 	ahead := read && stored.reached(message) && !message.reached(stored)
 	if stored.size == nil || !stored.awaits(landed) && (!read || ahead || message.sameFacts(stored)) {
@@ -955,7 +959,7 @@ func (m waitingMessage) markersWrite(room string, version int64) writeStatement 
 	}
 }
 
-func (a *storedArrival) land(room string, landed []guardedRange, partial []waitingMessage) ([]writeStatement, error) {
+func (a *storedArrival) land(room string, landed []guardedRange, partial []waitingMessage, direct bool) ([]writeStatement, error) {
 	if len(a.ranges) == 0 {
 		return nil, nil
 	}
@@ -966,7 +970,7 @@ func (a *storedArrival) land(room string, landed []guardedRange, partial []waiti
 	}
 	facts, changed, err := a.waitingMessage, false, error(nil)
 	if !a.continues {
-		facts, changed, err = landedFacts(room, a.waitingMessage, landed, message.before, message, at >= 0)
+		facts, changed, err = landedFacts(room, a.waitingMessage, landed, message.before, message, at >= 0, direct)
 	}
 	if err != nil {
 		return nil, err

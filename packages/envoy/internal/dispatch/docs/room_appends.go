@@ -41,6 +41,8 @@ type BrowserUpdate struct {
 	// continues is whether message is one whose first part an earlier update stores.
 	continues  bool
 	refusedCut *[][2]uint64
+	// direct is whether the update is a write of a caller's transaction, which no room has applied yet.
+	direct bool
 }
 
 func (u BrowserUpdate) waits() []guardedRange {

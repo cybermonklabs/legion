@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -146,6 +147,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		}},
 		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(500_000) }},
 		{"an empty document", func() [][]byte { return markdownRows(t, "") }},
+		{"2,000 values of objects 99 levels deep", func() [][]byte { return nestedObjectRows(2_000, "a", 99) }},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -195,6 +197,20 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			t.Error("the document closed, want it open throughout")
 		}
 	})
+}
+
+func nestedObjectRows(edits int, name string, depth int) [][]byte {
+	doc := crdt.New()
+	fragment := doc.GetXmlFragment(fragmentName)
+	rows := make([][]byte, edits)
+	for index := range rows {
+		rows[index] = docspeer.Transact(doc, func(txn *crdt.Transaction) {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			fragment.InsertElement(txn, fragment.Len(), paragraph)
+			paragraph.SetAttributeValue(txn, "nested", crafted.NestedObjects(name, depth, "x"))
+		})
+	}
+	return rows
 }
 
 func editOnServer(t *testing.T, service *Service, id string) {

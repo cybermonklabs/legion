@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
@@ -71,6 +73,38 @@ func TestEachBlockAdmitsItsContentAlphabet(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNoDeclaredValueHasAFieldWithoutAName(t *testing.T) {
+	t.Parallel()
+	doc := crdt.New()
+	fragment, fixture := doc.GetXmlFragment("prosemirror"), exchangeSchemaFixture(t)
+	if err := doc.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, fixture, fixture) }); err != nil {
+		t.Fatal(err)
+	}
+	attributes, marks := 0, 0
+	page := crdt.New(crdt.WithApplyCheck(func(_ any, view *crdt.ApplyView) error {
+		view.EachInserted(func(item crdt.InsertedItem) bool {
+			value := item.Content
+			if format, ok := value.(*crdt.ContentFormat); ok {
+				value = format.Val
+				marks++
+			} else if item.Key != "" {
+				attributes++
+			}
+			if HasNamelessField(value) {
+				t.Errorf("%q holds a field without a name: %v", item.Key, value)
+			}
+			return true
+		})
+		return nil
+	}))
+	if err := crdt.ApplyUpdateV1(page, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	if attributes == 0 || marks == 0 {
+		t.Fatalf("the fixture brought %d attributes and %d marks, want some of each", attributes, marks)
 	}
 }
 
