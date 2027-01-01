@@ -132,7 +132,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	totals, err := store.MigrationText(20270101085200)
+	totals, err := store.MigrationText(20270101115300)
 	if err != nil {
 		t.Fatal(err)
 	}
