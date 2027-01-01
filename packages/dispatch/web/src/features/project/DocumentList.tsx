@@ -146,7 +146,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
 
   return (
     <section aria-label="Project documents" className="space-y-4" ref={section}>
-      <section className="space-y-3">
+      <section className={`space-y-3 border-b pb-3 ${borderDefault}`}>
         <Field label="Summary (optional)">
           <Input
             onChange={(event) => upload.setSummary(event.target.value)}
