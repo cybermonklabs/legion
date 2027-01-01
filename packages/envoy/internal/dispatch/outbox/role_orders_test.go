@@ -424,6 +424,7 @@ func playEveryOrder(t *testing.T, part orderPart) {
 					for _, one := range wrong {
 						if limit := orderLimit(orders[index], one); limit != "" {
 							limits[limit]++
+							t.Errorf("LIMIT %s => %s => %.60s", orders[index], one, limit)
 							continue
 						}
 						t.Errorf("%s => %s", orders[index], one)
