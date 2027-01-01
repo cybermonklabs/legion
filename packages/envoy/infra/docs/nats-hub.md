@@ -1017,10 +1017,13 @@ programs: then nothing is lost. If the auth service goes back first, each token 
 its calls until its program has a new one, after at most one token's life. No new token has the word, so
 each session counts as limited until the auth service is forward again.
 
-**On each stack, Dispatch goes first.** It runs a release that tells the broker of each person who
-becomes a restricted member (`POST /v1/access-losses`) before the auth service runs this release. The
-auth service takes the word `member` as the token has it, so until the token expires only that message
-ends a `full` that is no longer true.
+**On each stack, Dispatch goes first.** Before the auth service runs this release, Dispatch runs a
+release that tells the broker of each person who becomes a restricted member
+(`POST /v1/access-losses`), and has `DISPATCH_AGENT_SECRETS_URL` set. Without that setting it tells the
+broker nothing, and deletes each such loss after a day. The auth service takes the word `member` as the
+token has it, so until the token expires only that message ends a `full` that is no longer true.
+Dispatch's gauge `envoy_dispatch_access_loss_oldest_seconds` rises while there is a loss that the broker
+has not taken, also where the setting is missing.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.

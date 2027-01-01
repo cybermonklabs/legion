@@ -127,10 +127,26 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
 }
 
+type keptKindWithinKey struct{}
+
+// KeptKindWithin is ctx for a caller of Client.MemberKind that has no more time than whole: the question
+// to Dispatch ends with ctx, and the kept kind is read until whole ends. Without it that read begins at
+// the end of ctx and takes up to a second of its own, which its caller has to keep free (ReadContext).
+func KeptKindWithin(ctx, whole context.Context) context.Context {
+	return context.WithValue(ctx, keptKindWithinKey{}, whole)
+}
+
+func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if whole, ok := ctx.Value(keptKindWithinKey{}).(context.Context); ok {
+		return whole, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+}
+
 // keptKind answers a failed read. A kept restricted refuses after each cause. A kept full is served only
 // where Dispatch did not answer (Unanswered): any other cause can be an answer that takes it back.
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+	readCtx, cancel := keptKindContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
