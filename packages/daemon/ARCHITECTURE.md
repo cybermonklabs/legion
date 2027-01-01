@@ -340,6 +340,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The leak guard runs the shared public leak check and keeps no visibility: the only visibility it reads is the one the shared check asks `legion gh` for, read fresh each time.
   A pane's `legion gh` with no check named anywhere clears the call with nothing read.
+  Where the check runs for a gh call, `legion gh` first copies these files the call names into a 0700 `gh-files-*` directory under the same base (`keepGhFiles`, `packages/daemon/internal/leakguard/gh.go`): a `--body-file`, `--notes-file`, `--input`, `--from-file`, `--field name=@file`, `--env-file` or `--recover`, the key file of `gh repo deploy-key add`, `gh ssh-key add` and `gh gpg-key add`, and each release asset of `gh release create` and `gh release upload`.
+  The check reads those copies in place of the caller's files, though it reads no file of a `gh secret` call, and gh sends them: an asset by its copy's path, which keeps the file's name and its `#label`, and any other file as `/dev/fd/3` onward, so a file changed after the scan does not reach GitHub.
+  A path that is not a regular file, such as a named pipe, `<(…)`, `/dev/null`, a device or a directory, is refused (exit 2), and so are files other than release assets that hold more than 64 MiB together, the bound of the check's own read of a call.
+  Release assets count toward the same 64 MiB, because the base is memory: an asset that does not fit in what is left of them is refused (exit 2) before the check runs, naming the asset, its size and the bound, though the check itself reads an asset of any size.
+  Send such an asset in a `gh release upload` call of its own, or upload one over 64 MiB from outside the role, such as from a release workflow.
+  `gh gist create` (and `gh gist new`) is refused at the route, as the shared check refuses it.
+  For a call with no release asset the directory is removed before gh runs, which reads the copies through open descriptors; for a call with one it is removed when gh exits.
   A gh call's log line omits `session`, `app_slug`, `owner`, `repository` and `guard` when empty, and its `guard` is `none`, `whole` or `refused`.
   The leak guard runs no rule file of the deployment's: `private_name_rules_file` in `legion.yaml` and `LEGION_PRIVATE_NAME_RULES_FILE` in the daemon's environment change nothing, and the daemon reads no file they name; boot and `legion config check` warn once of each.
 

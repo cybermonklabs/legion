@@ -59,6 +59,16 @@ var slotsTaken struct {
 
 var heldSlots []*os.File
 
+// TakeSlots takes the test connection budget's slots of one binary. storetest.Main and Run, each
+// MainEager… and RunEager… form, and RunBesideFrom, take them for every package that runs them,
+// and cmd/dispatch takes them through storetest.RunProcesses. A binary uses more connections than
+// its slots in four cases: a binary whose heaviest test and harness need more than its take, as one
+// that takes one slot runs one test beside its harness; cmd/dispatch, which keeps all 8 process
+// slots however few slots it took; a binary that took no slot because nothing listened at its
+// server, once that server listens again, as after a restart of legion-testpg; and a binary that
+// makes templates beside its tests (storetest.RunBesideFrom), whose builds, up to
+// max(2, GOMAXPROCS/2) at a time, use connections beside the slot of the one test that waits for
+// them.
 func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	slotsTaken.once.Do(func() { slotsTaken.slots, slotsTaken.err = takeSlots(adminURL, processes, fewest) })
 	return slotsTaken.slots, slotsTaken.err
