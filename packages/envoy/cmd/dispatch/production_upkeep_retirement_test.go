@@ -44,7 +44,8 @@ func TestTheProductionWorkerRetiresTheWholeOlderSearchUpkeep(t *testing.T) {
 		standing, err := store.RetiredUpkeepStanding(ctx, database.Pool)
 		return readWith(reading{standing, err}, worker.Output), err == nil && len(standing) == 0
 	})
-	worker.stopped(t)
+	worker.Terminate(t)
+	worker.WaitExit(t, "SIGTERM")
 
 	rowSecurity := func(word string, wantCode int, says string) {
 		t.Helper()
