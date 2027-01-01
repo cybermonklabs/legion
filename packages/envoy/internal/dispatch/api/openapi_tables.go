@@ -176,7 +176,6 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.IssueDesignGatesInput{}), "open"}:              rawField{Fragment: map[string]any{"type": []any{"null", "boolean"}}},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
-	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in_reminder"}:     rawField{GoType: apiissues.CheckInReminderInput{}},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueListPageV2{}.Items).Elem(), "check_in"}:   rawField{GoType: apiissues.CheckInView{}, Nullable: true},

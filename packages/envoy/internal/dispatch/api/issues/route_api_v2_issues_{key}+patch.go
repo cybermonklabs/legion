@@ -124,7 +124,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Advice: displaymodel.WriteAdvice{},
 			Also: []routing.StatusBody{{Status: http.StatusOK, Body: core.StatusChangeAnswer{}}, {Status: http.StatusOK, Body: IssueCheckInAnswer{}}},
 			Refusals: []routing.StatusBody{
-				{Status: http.StatusConflict, Body: CheckInNotDueBody{}},
 				{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 				{Status: http.StatusConflict, Body: core.StatusChangeConflict{}},

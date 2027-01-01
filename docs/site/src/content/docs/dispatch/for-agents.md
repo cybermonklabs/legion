@@ -680,7 +680,7 @@ and it creates no reference graph edges.
 A person can turn on a check-in for a comment thread of an issue.
 The check-in names one agent session and a prompt.
 Once in each interval, the prompt becomes due to that session.
-A check-in is a part of its issue and has no address of its own.
+A check-in is a part of its issue, and only the record of its reminders has an address of its own.
 `GET /api/v2/issues/{key}?include=check_in` gives the issue's check-in as the member `check_in`, or null where the issue has none.
 `include=check_in_reminders` gives the newest 200 reminders of the issue, oldest first.
 
@@ -696,22 +696,16 @@ Do not send `changed_after` with `check_in`: Dispatch refuses it with `400 INVAL
 A list read with `changed_after` does not show a reminder, because a reminder adds no event to the issue.
 So in that list, `next_due_at` and `mark` can be old.
 
-When `next_due_at` comes, record the reminder with `PATCH /api/v2/issues/{key}` and the body `{"check_in_reminder": {"check_in_id": "<check_in.id>", "due_at": "<check_in.next_due_at>"}}`.
+When `next_due_at` comes, record the reminder with `POST /api/v2/issues/{key}/check-in/reminders` and the body `{"check_in_id": "<check_in.id>"}`.
 Only the session that the check-in names can record its reminders.
-Send `due_at` back as you read it, with all its digits: Dispatch compares the two times to the microsecond.
 To find how long to wait, subtract `now` from `next_due_at`, both from the same answer.
 Do not use your own clock.
 
-- The answer is `200` with the issue, its `check_in`, and `check_in_reminder`: `id`, `due_at`, `recorded_at`, `message` and `repeated`.
+- The answer is `201` with `reminder` (`id`, `due_at`, `recorded_at` and `message`), `next_due_at` and `now`.
   Give `message` to the agent unchanged.
-  `repeated` false means that this request recorded the reminder.
-  `repeated` true means that an earlier request recorded it, and this request wrote nothing.
-  When several processes of one session send the same reminder, only the process that gets `repeated` false shows it.
-  This holds only when each process sends an `Idempotency-Key` of its own: a repeat under a key gives back that key's answer, so two processes that share a key can both get `repeated` false.
-- `409 CHECK_IN_NOT_DUE` means that the due time has not come, or that `due_at` is not the due time now.
-  Its body gives `due_at` and `now`.
-  Wait `due_at - now`, and then send the reminder again with that `due_at`.
-  If `due_at` is already past, send it at once: a change of the interval or a resume can move the due time.
+- `409 CHECK_IN_NOT_DUE` means that the due time has not come.
+  Its body gives `due_at` and `now`: wait `due_at - now`, and then send the reminder again.
+  A second record for the same due time also gets this answer, because the first record started the next interval.
 - `409 CHECK_IN_PAUSED`, `409 CHECK_IN_REMOVED` and `409 ISSUE_CLOSED` mean that a person stopped the check-in.
   `403 CHECK_IN_OTHER_SESSION` means that the check-in names another session.
   After one of these, stop, and read your check-ins again.
@@ -735,8 +729,8 @@ A session's own credential cannot turn on, change or remove a check-in: it gets 
 Dispatch checks in this order: that the caller may read the issue (`404 ISSUE_NOT_FOUND`), the body (`400 INVALID_INPUT`, or `400 CAP_EXCEEDED` for a prompt over 4000 characters), the owner (`403 CHECK_IN_NOT_OWNER`), and then the thread (`400 INVALID_INPUT`).
 Each write answers `200` with the issue and its `check_in`, null where the issue has none.
 
-`check_in` and `check_in_reminder` each go alone in the body, with `actor` at most.
-Dispatch refuses any other member beside one of them with `400 INVALID_BODY`.
+`check_in` goes alone in the body, with `actor` at most.
+Dispatch refuses any other member beside it with `400 INVALID_BODY`.
 A caller who may not read the issue gets `404 ISSUE_NOT_FOUND` for every one of these writes.
 A credential that is bound to other projects gets `403 PROJECT_SCOPE` instead.
 [Keyed writes](/legion/dispatch/server/keyed-writes/) says how a repeat under an `Idempotency-Key` answers.

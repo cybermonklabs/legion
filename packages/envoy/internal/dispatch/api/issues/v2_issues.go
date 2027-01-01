@@ -232,7 +232,6 @@ type PatchIssueV2Input struct {
 	DryRun                *bool                   `json:"dry_run,omitempty"`
 	IncludeParent         *bool                   `json:"include_parent,omitempty"`
 	CheckIn               json.RawMessage         `json:"check_in,omitempty"`
-	CheckInReminder       json.RawMessage         `json:"check_in_reminder,omitempty"`
 }
 
 func (body PatchIssueV2Input) IsStatusChange() bool {
@@ -270,8 +269,8 @@ func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
 
 func (body PatchIssueV2Input) StatusChangeInput() (issuekit.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
-	if body.CheckIn != nil || body.CheckInReminder != nil {
-		return issuekit.StatusChangeInput{}, core.Errorf(apicode.StatusChangeInput, "send check_in and check_in_reminder each alone, with actor at most, never beside status-change options")
+	if body.CheckIn != nil {
+		return issuekit.StatusChangeInput{}, core.Errorf(apicode.StatusChangeInput, "send check_in alone, with actor at most, never beside status-change options")
 	}
 	if body.DesignGates != nil || body.DesignGatesOpen != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
@@ -553,15 +552,15 @@ func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.Han
 		if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 			return
 		}
-		if part, raw, ok := issuePartOf(r); ok {
-			part.write(s, w, r, raw)
+		if raw, ok := checkInPartOf(r); ok {
+			s.patchCheckIn(w, r, raw)
 			return
 		}
 		pick(r).Handler(w, r)
 	}
 	keyedFor := func(r *http.Request) (core.KeyedRoute, bool) {
-		if part, raw, ok := issuePartOf(r); ok {
-			return s.keyedIssuePart(part, raw), true
+		if _, ok := checkInPartOf(r); ok {
+			return s.keyedCheckIn(), true
 		}
 		if body := core.V2Body[PatchIssueV2Input](r); !body.IsStatusChange() && !body.CheckAdmission {
 			return core.KeyedRoute{}, false

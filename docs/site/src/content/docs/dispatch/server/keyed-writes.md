@@ -159,21 +159,10 @@ The `410` and the `404` of an address that no route serves name no key either: n
 `PUT /api/v2/issues/{key}/state` refuses a `reason` longer than an event carries whole instead of cutting it, as a message's body is cut in its event: a reader can fetch a whole message by its id, but the event's `reason` names no message to fetch.
 Where the write moves another issue too, that issue's event names in `cause` the issue that the reason was given on, and a reader who may not see that issue gets neither.
 
-The check-in parts of `PATCH /api/v2/issues/{key}`, `check_in` and `check_in_reminder`, declare no `HidesRow`, but they ask the same question.
-A repeat first asks what a new request asks of its caller: a session's own credential gets `403 OAUTH_SCOPE_REQUIRED` for `check_in`, and a person's sign-in gets `403 CHECK_IN_OTHER_SESSION` for `check_in_reminder`.
+The check-in part of `PATCH /api/v2/issues/{key}`, `check_in`, declares no `HidesRow`, but it asks the same question.
+A repeat first asks what a new request asks of its caller, so a session's own credential gets `403 OAUTH_SCOPE_REQUIRED`.
 A repeat whose caller may no longer read the issue then gets `404 ISSUE_NOT_FOUND`.
-A repeat of `check_in_reminder` whose key holds the text of an answer also asks whether that answer is the caller session's, since all the sessions of one person share that person's keys.
-A repeat from another session gets `403 CHECK_IN_OTHER_SESSION`, and never the other session's answer.
-A key that holds no text of an answer, after a lost answer or an answer too large to keep, has nothing to keep from another session, so only the next questions judge its repeat; where they pass, it gets `409 KEY_COMMITTED` or `ANSWER_NOT_KEPT`, as a repeat under any other key does.
-It then asks whether the check-in still names the caller's session and is active on an open issue.
-Where it does not, the repeat gets the refusal that a new request gets: `CHECK_IN_OTHER_SESSION`, `CHECK_IN_REMOVED`, `ISSUE_CLOSED` or `CHECK_IN_PAUSED`.
-Otherwise Dispatch replays the kept answer, and its `check_in_reminder` as it was written.
-So a repeat under the same key gets `repeated` as the first answer had it: `false` where the first request recorded the reminder.
 The kept `check_in` gives `session_title` only to a caller who may still see the session, as a new read does; another caller gets it empty.
-Dispatch keeps a `409 CHECK_IN_NOT_DUE` under its key, as it keeps other refusals, so send the next attempt under a new key.
-A request that got the reminder again (`repeated` true) wrote nothing, and Dispatch marks a key committed only when its request writes.
-So after a lost answer, a repeat under that key runs again.
-Only the key of the request that recorded the reminder answers `409 KEY_COMMITTED` after a lost answer.
 
 ## Named invocations
 

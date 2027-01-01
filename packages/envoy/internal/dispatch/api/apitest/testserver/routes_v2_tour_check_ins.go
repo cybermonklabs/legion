@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -40,16 +39,15 @@ func TourDueCheckInOf(t *testing.T, tour *RouteTour, session string) (issueKey, 
 	return issue.Key, id
 }
 
-func tourDueCheckIn(t *testing.T, tour *RouteTour) (apitest.TourIssue, string, string, time.Time) {
+func tourDueCheckIn(t *testing.T, tour *RouteTour) (apitest.TourIssue, string, string) {
 	t.Helper()
 	issue, session := tourCheckedIn(t, tour)
 	var id string
-	var due time.Time
 	if err := tour.Database.Pool.QueryRow(t.Context(), `update check_ins set anchor_at = anchor_at - interval '1 day'
-		where issue_key = $1 and state <> 'removed' returning id::text, anchor_at + interval_hours * interval '1 hour'`, issue.Key).Scan(&id, &due); err != nil {
+		where issue_key = $1 and state <> 'removed' returning id::text`, issue.Key).Scan(&id); err != nil {
 		t.Fatalf("bring the check-in of %s due: %v", issue.Key, err)
 	}
-	return issue, session, id, due
+	return issue, session, id
 }
 
 func init() { addTourSteps("check-ins", checkInsTourSteps) }
@@ -94,7 +92,7 @@ func checkInsTourSteps() []TourStep {
 			return issue.Key, body
 		}
 	}
-	const issue = "/issues/{key}"
+	const issue, reminders = "/issues/{key}", "/issues/{key}/check-in/reminders"
 	return []TourStep{
 		{
 			Method: http.MethodPatch, Pattern: issue, Name: "a check-in turned on", Status: http.StatusOK, Missing: issueMissing,
@@ -124,15 +122,12 @@ func checkInsTourSteps() []TourStep {
 			Setup: on(checkedIn(nil)),
 		},
 		{
-			Method: http.MethodPatch, Pattern: issue, Name: "a check-in reminder", Status: http.StatusOK,
-			Missing: []TourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound,
-				As: func(*testing.T, *RouteTour, string) TourCaller { return alice }}},
-			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
+			Method: http.MethodPost, Pattern: reminders, Status: http.StatusCreated, Missing: issueMissing,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue, session, id, due := tourDueCheckIn(t, tour)
+				issue, session, id := tourDueCheckIn(t, tour)
 				return TourRequest{
 					Path: map[string]string{"key": issue.Key},
-					Body: map[string]any{"check_in_reminder": map[string]any{"check_in_id": id, "due_at": due}},
+					Body: map[string]any{"check_in_id": id},
 					As:   tourRecipientCaller(t, tour, issue, session),
 				}
 			},
