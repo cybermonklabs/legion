@@ -1,9 +1,9 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, Comment, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { signOutItem } from "./__tests__/account-menu";
 import { answerDoneReads, doneIssue, pagesWithFacts } from "./__tests__/done-reads";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
@@ -18,7 +18,6 @@ import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { readContext } from "./api/read-purpose";
-import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import {
   actionWriteBegins,

@@ -1,10 +1,9 @@
+import type { IssueDetails } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
-
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueDocumentAsksQuery, issueQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { parseIssuePath } from "../refs/page-routes";
 import { useIssuePageChoice } from "./choice";
 
