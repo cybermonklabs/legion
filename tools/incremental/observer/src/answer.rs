@@ -94,6 +94,18 @@ pub fn text(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
 }
 
+/// A file by its device, its number and the time when it was made. The number of one that is gone can be given to a new one.
+pub type Born = (u32, u32, u64, i64, u32);
+
+/// Nothing where nothing is there. A file system that keeps no such time gives 0 for it.
+pub fn born(path: &[u8]) -> Option<Born> {
+    let name = CString::new(path).ok()?;
+    let mut of: statx = unsafe { std::mem::zeroed() };
+    let done = unsafe { statx(AT_FDCWD, name.as_ptr(), AT_NO_AUTOMOUNT, STATX_INO | STATX_BTIME, &raw mut of) };
+    let at = (done == 0).then_some(of.stx_btime)?;
+    Some((of.stx_dev_major, of.stx_dev_minor, of.stx_ino, at.tv_sec, at.tv_nsec))
+}
+
 /// What is at a path, but for the time of its last use, which is 0.
 ///
 /// Who asks for that time too waits for the host where the disk is one of the host (virtiofs): each read of a file or a link, and each

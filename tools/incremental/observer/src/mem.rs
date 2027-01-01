@@ -30,9 +30,28 @@ fn read(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
         done += len;
     }
     let to = iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: done };
-    match unsafe { process_vm_readv(tid, &to, 1, parts.as_ptr(), n as c_ulong, 0) } {
-        r if r < 0 => Err(errno()),
-        r => Ok(r as usize),
+    let mut got = match unsafe { process_vm_readv(tid, &to, 1, parts.as_ptr(), n as c_ulong, 0) } {
+        r if r >= 0 => r as usize,
+        _ if errno() == EFAULT => 0,
+        _ => return Err(errno()),
+    };
+    if got < done {
+        got += read_as_the_kernel(tid, at + got as u64, &mut buf[got..done])?;
+    }
+    if got == 0 && done > 0 { Err(EFAULT) } else { Ok(got) }
+}
+
+/// The same where the process itself may not read there. The kernel takes what a call names also from a page that may only be written to.
+fn read_as_the_kernel(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
+    let error = |error: std::io::Error| error.raw_os_error().unwrap_or(EIO);
+    let memory = File::open(format!("/proc/{tid}/mem")).map_err(error)?;
+    match std::os::unix::fs::FileExt::read_at(&memory, buf, at) {
+        Ok(got) => Ok(got),
+        // Nothing is there, or no address can be so high.
+        Err(why) => match error(why) {
+            EIO | EFAULT | EINVAL => Ok(0),
+            error => Err(error),
+        },
     }
 }
 
@@ -1662,14 +1681,19 @@ pub(crate) mod tests {
     }
 
     /// Whether this program runs only this test. If not, it runs it in such a program.
-    fn is_alone(test: &str) -> bool {
+    pub fn is_alone(test: &str) -> bool {
+        is_alone_in("mem", test)
+    }
+
+    /// The same for a test of another module.
+    pub fn is_alone_in(module: &str, test: &str) -> bool {
         const ALONE: &str = "OBSERVER_TEST_ALONE";
         if std::env::var_os(ALONE).is_some() {
             return true;
         }
         let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let mut again = std::process::Command::new(std::env::current_exe().unwrap());
-        let done = again.args(["--exact", &format!("mem::tests::{test}")]).env(ALONE, "1").output().unwrap();
+        let done = again.args(["--exact", &format!("{module}::tests::{test}")]).env(ALONE, "1").output().unwrap();
         let said = String::from_utf8_lossy(&done.stdout);
         assert!(done.status.success() && said.contains("1 passed"), "{said}");
         false

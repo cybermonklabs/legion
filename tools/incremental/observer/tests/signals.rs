@@ -11,8 +11,21 @@ use observer::Way;
 use std::time::{Duration, Instant};
 
 /// Waits that a signal ends, or not, also when nobody watches.
-const WAITS: [&str; 9] =
-    ["a named pipe", "a lock", "a pause", "a sleep", "events", "events and a signal", "a stop", "its end", "its death"];
+const WAITS: [&str; 13] = [
+    "a named pipe",
+    "a lock",
+    "a pause",
+    "a sleep",
+    "events",
+    "events and a signal",
+    "a stop",
+    "its end",
+    "its death",
+    "a message",
+    "a queue",
+    "a semaphore",
+    "standard error",
+];
 
 /// The ways in which this machine lets the recorder watch.
 fn ways() -> Vec<Way> {
