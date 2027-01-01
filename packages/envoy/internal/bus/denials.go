@@ -1017,7 +1017,7 @@ func (r *askRefusals) flushedBehind(subjects ...string) {
 }
 
 func (r *askRefusals) confirmedLocked(subject string) error {
-	if _, flushed := r.flushed[subject]; !flushed || r.sent[subject] != 1 {
+	if r.sent[subject] != 1 {
 		return nil
 	}
 	if violation, ok := r.published[subject]; ok {
