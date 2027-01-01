@@ -218,6 +218,47 @@ func TestARowStaysOpenUntilALookFinishesItHoweverLongThatTakes(t *testing.T) {
 	require.Empty(t, open(t, s))
 }
 
+func TestAnAnswerFinishesNothingWhileOtherServersLetLoginsIn(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	s.OtherServers = true
+	var ended []int64
+	for _, kind := range []string{"path", "token", "pod", "service"} {
+		ended = append(ended, write(t, s, kind, "example"))
+	}
+	asked := write(t, s, "path", link)
+	open(t, s)
+	require.NoError(t, s.Finish(t.Context(), ended))
+	unfinished := func(numbers []int64) int {
+		t.Helper()
+		return value[int](t, s, `select count(*) from nats_cuts where number = any($1) and finished_at is null`, numbers)
+	}
+	for _, ago := range []time.Duration{0, 16*time.Minute - 10*time.Second} {
+		for _, number := range append(ended, asked) {
+			foundAgo(t, s, number, ago)
+		}
+		require.Equal(t, []int64{asked}, numbers(open(t, s)), "the rows that a look asks about %s after the find", ago)
+		require.Equal(t, len(ended), unfinished(ended), "the answered rows that are not finished %s after the find", ago)
+	}
+	alone := s
+	alone.OtherServers = false
+	again := open(t, alone)
+	require.Equal(t, append(ended, asked), numbers(again), "the rows that a look asks about once no other servers let logins in")
+	for _, row := range again {
+		require.Equal(t, row.Number != asked, row.Answered, "whether the row of a %s is answered", row.Kind)
+	}
+
+	for _, number := range append(ended, asked) {
+		foundAgo(t, s, number, 16*time.Minute)
+	}
+	require.Equal(t, []int64{asked}, numbers(open(t, s)), "the rows that a look asks about once the time is over")
+	require.Zero(t, unfinished(ended), "the answered rows that are not finished once their time is over")
+	require.Equal(t, 1, unfinished([]int64{asked}), "the row that no server has answered is finished")
+	require.NoError(t, s.Finish(t.Context(), []int64{asked}))
+	require.Empty(t, open(t, s))
+	require.Zero(t, unfinished([]int64{asked}), "a row that is answered late is not finished")
+}
+
 func TestTheSweepDeletesOnlyTokensAndPathsADayAfterTheyFinished(t *testing.T) {
 	t.Parallel()
 	s := fixture(t)
