@@ -1,0 +1,15 @@
+# nats-native-wider-service-taken: the auth service's user may send more than its answers.
+# package: ./infra/core/
+# must fail: TestTheNativeRenderTakesTheAuthServicesUserAlone/a-wider-right
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -45,9 +45,6 @@
+ func (a Authorization) refuseForNewServers() error {
+ 	if len(a.EdgeMachines) > 0 {
+ 		return InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with accountLayout %q, where no edge listener has a place", a.Layout)
+-	}
+-	if err := a.refuseWiderService(layoutInput); err != nil {
+-		return err
+ 	}
+ 	for i, u := range a.Users {
+ 		if u.Name != a.Callout.ServiceUser {

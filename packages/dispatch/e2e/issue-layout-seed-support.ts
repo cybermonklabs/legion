@@ -197,7 +197,6 @@ async function recordSeededResults(
         failed: state === "failed" ? 2 : 0,
         negative_control: "Removed the row's state and the run failed.",
         observed: state === "failed" ? "2 failed" : "1 passed",
-        role: "tester",
         run: "bun run e2e -- e2e/issue-layout.e2e.ts",
         surface: "browser",
         verdict: state === "failed" ? "fail" : "pass",

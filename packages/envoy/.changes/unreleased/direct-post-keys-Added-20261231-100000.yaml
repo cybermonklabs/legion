@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Dispatch stores who may read a post of a conversation with an agent also where the post is a comment.
+  Such a post, its words, its deliveries, its events and its broadcast take the projects of its writer,
+  of the agent and of a post that it quotes, as a message does. The persons of the post that it answers
+  may read it too. A comment of an issue or a document is saved as before.
+
+  The release pass `moved-post-writers-copy` runs once more at each release, and `/readyz` names it
+  until it has run for the build.
+
+  On a database whose key fill has begun, and that holds such posts or has not ended the messages, the
+  migration `20270101140100_direct_posts_fill` begins some steps of the fill again and pauses it. It
+  leaves a fill that has not begun as it is, and the two commands below are not for that one.
+
+  Once no server of the release before runs, `update key_fill_control set paused = false;` lets a fill go
+  on that the migration has paused. Where such a server has stopped the fill, `stopped_because` says why,
+  and `envoy-dispatch key-fill clear-stop --stop <that text> --repair <what was repaired>` comes first.
+time: 2026-12-31T10:00:00Z
+custom:
+  Issue: INFRA-10022

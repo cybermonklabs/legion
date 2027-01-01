@@ -569,7 +569,6 @@ async function copyIssue(key: string): Promise<void> {
           failed: result.failed || undefined,
           negative_control: result.negative_control || undefined,
           observed: result.observed || undefined,
-          role: result.role,
           run: result.run || undefined,
           skipped: result.skipped || undefined,
           surface: result.surface || undefined,

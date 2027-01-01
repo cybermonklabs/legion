@@ -1164,6 +1164,41 @@ func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Contex
 	return NewestStatusChangeUpTo(events, through)
 }
 
+// StandingStatusReadCoversHistory reports whether the current title and open status
+// account for every revision after the recorded cursor.
+func StandingStatusReadCoversHistory(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error),
+	issue string, after, through int64,
+) (bool, error) {
+	covered := true
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		if event.Type != "issue.updated" {
+			covered = false
+			return nil
+		}
+		payload, err := taskLifecyclePayloadOf(event)
+		if err != nil {
+			return err
+		}
+		if payload.Key != issue || payload.LegionLabelChange != "" || len(payload.Changed) == 0 {
+			covered = false
+		}
+		for _, field := range payload.Changed {
+			switch field {
+			case "title":
+			case "status":
+				if !dispatch.ByPerson(event.Actor.Actor, nil) || payload.Status == "" ||
+					payload.Status == "todo" || record.OutOfWorkflow(payload.Status) {
+					covered = false
+				}
+			default:
+				covered = false
+			}
+		}
+		return nil
+	})
+	return covered, err
+}
+
 func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(dispatchEvent) error) error {
 	return walkTaskIssueRawRange(ctx, read, issue, after, through, func(_ json.RawMessage, event dispatchEvent) error {
 		return observe(event)

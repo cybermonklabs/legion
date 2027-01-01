@@ -21,9 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -64,6 +65,7 @@ type RouteTour struct {
 	Keys                        atomic.Int32
 	commentIssue                apitest.TourIssue
 	RouteRequests               *apitest.RouteRequests
+	DocumentsDown               *atomic.Bool
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
 }
@@ -110,9 +112,46 @@ func (tour *RouteTour) WriterSession(request TourRequest) string {
 	return named.Actor.ID
 }
 
+type TourTables struct {
+	all, sessions map[string]string
+	proofs        map[apitest.DpopProof]bool
+	owners        map[string]bool
+}
+
+func (tour *RouteTour) tables(t *testing.T) TourTables {
+	t.Helper()
+	return TourTables{
+		all: apitest.DatabaseFingerprint(t, tour.Database), sessions: apitest.AgentSessionRows(t, tour.Database),
+		proofs: apitest.DpopProofRows(t, tour.Database), owners: apitest.SessionOwnerRows(t, tour.Database),
+	}
+}
+
+func (tour *RouteTour) TablesBeforeRefusal(t *testing.T) TourTables {
+	t.Helper()
+	AwaitBackgroundWrites(t, tour.Served)
+	AwaitRelayAndOutboxIdle(t, tour.Database)
+	if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
+		t.Fatalf("stamp the personal tokens' last use: %v", err)
+	}
+	return tour.tables(t)
+}
+
+func (before TourTables) HoldAfterRefusal(t *testing.T, tour *RouteTour, request TourRequest, sent *http.Request, what string) {
+	t.Helper()
+	AwaitBackgroundWrites(t, tour.Served)
+	AwaitRelayAndOutboxIdle(t, tour.Database)
+	after := tour.tables(t)
+	apitest.AllowTheUseOf(tour.WriterSession(request), before.all, after.all, before.sessions, after.sessions)
+	proof, carried := apitest.DpopProofOf(t, sent)
+	for _, problem := range apitest.RefusedWriteProblems(before.all, after.all, before.proofs, after.proofs, before.owners, after.owners,
+		proof, carried, tour.ExpectedTie(request.As.Token)) {
+		t.Errorf("%s %s", what, problem)
+	}
+}
+
 func (tour *RouteTour) ExpectedTie(token string) string {
 	answer, told := tour.BrokerAnswer(token)
-	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
+	if !told || answer.Person == "" || answer.ProjectScope == cipheroauth.ProjectScopeResults {
 		return ""
 	}
 	return answer.Session + " " + answer.Person
@@ -176,10 +215,13 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
+	documentsDown := &atomic.Bool{}
 	eventStore := NewSightEventStore(t)
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
-		Store:                    database,
-		DocsTestOptions:          apitest.DocsTestOptions{LeavesOwedSettlements: true},
+		Store: database,
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true, Persistence: func(database *store.Store) docs.VersionedStore {
+			return apitest.SwitchedLoadStore{VersionedStore: docs.NewPgVersioned(database), Down: documentsDown}
+		}},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
@@ -218,6 +260,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		RewriteModel:   stand,
 		Statements:     statements,
 		RouteRequests:  requests,
+		DocumentsDown:  documentsDown,
 		EventStore:     eventStore,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", apitest.RunLeft(t).Seconds()); err != nil {

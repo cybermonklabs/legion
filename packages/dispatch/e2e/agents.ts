@@ -1,6 +1,4 @@
 import {
-  type BroadcastCreated,
-  type CreateBroadcastInput,
   DELIVERY_CAPABILITIES,
   type IssueCollaborators,
   type LegionRole,
@@ -8,6 +6,10 @@ import {
   roleToken,
   type TmuxPlace,
 } from "@legion/contracts";
+import type {
+  BroadcastCreated,
+  CreateBroadcastV2Input as CreateBroadcastInput,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   type BrowserContext,
   expect,
@@ -15,7 +17,6 @@ import {
   type Page,
   type Response as PlaywrightResponse,
 } from "@playwright/test";
-
 import { CONTROL } from "../web/src/components/control-names";
 import type { AgentGroup } from "../web/src/features/agents/agent-groups";
 import { issueProject } from "../web/src/lib/issue-key";
@@ -27,6 +28,7 @@ import {
   createMessage,
   createProject,
   patchIssue,
+  publishAgentStreamFrame,
   putIssueRoleHolders,
   replyToMessageDelivery,
 } from "./api";
@@ -129,6 +131,20 @@ export async function setSessionSendDelay(sessionID: string, ms: number): Promis
   await fixtureRequest(`/__fixture/sessions/${encodeURIComponent(sessionID)}`, "PATCH", {
     send_delay_ms: ms,
   });
+}
+
+export async function seedCommands(
+  session: FakeSession,
+  commands: readonly Readonly<Record<string, unknown>>[],
+  beside: readonly FakeSession[] = []
+): Promise<void> {
+  await setLiveSessions([...beside, session]);
+  const { session_id } = session;
+  await publishAgentStreamFrame(
+    session_id,
+    { frames: [{ commands, kind: "commands", seq: 1, v: 1 }], session_id, v: 1 },
+    "replay"
+  );
 }
 
 export type SessionRecord = "present" | "absent" | "unreadable";
