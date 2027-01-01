@@ -1964,15 +1964,6 @@ const EVERY_TAB = [
 ] as const;
 
 function stubEveryPanel(): () => void {
-  answerRequests(
-    http.get("/api/v1/issues/:key/results", () =>
-      Response.json({
-        checks: [],
-        issue: "CORE-1",
-        verification_artifact_id: "",
-      } satisfies IssueCheckResults)
-    )
-  );
   const spies = [
     spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] }),
     spyOn(api, "getIssueDecisions").mockResolvedValue(NO_DECISIONS),

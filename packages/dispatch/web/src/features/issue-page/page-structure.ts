@@ -1,3 +1,5 @@
+import { pageQuietText } from "../../theme/shell-classes";
+
 export function freeze<T>(value: T): T {
   for (const held of Object.values(value as Record<string, unknown>)) {
     if (typeof held === "object" && held !== null) {
@@ -21,6 +23,8 @@ export const authorText: Readonly<Record<string, string>> = freeze({
 
 export const pressLine =
   "xl:any-pointer-coarse:flex xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:items-center";
+
+export const CAP = `text-xs font-semibold ${pageQuietText}`;
 
 export const MARGIN_SECTION_ORDER = freeze(["development", "people", "references"] as const);
 

@@ -54,8 +54,8 @@ import { artifact, issueTree, node, openAsk, READER } from "../decisions-filter/
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { DocumentStage, DocumentStages } from "../document-stage";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
-import type { BriefCounts } from "../IssueThreeThings";
 import type { OutlineRequest } from "../IssueTree";
+import type { BriefCounts } from "../in-short-counts";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { TWO_THREADS } from "../outline-fixtures";

@@ -13,7 +13,7 @@ import { appKeymap } from "../shell/keymap";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { conversationTreeKey } from "./conversation-tree-key";
 import type { ConversationNode } from "./conversation-wire";
-import { ASKS_WAIT_MS } from "./tree-first-paint";
+import { FIRST_PAINT_WAIT_MS } from "./tree-first-paint";
 import {
   askReadOf,
   conversationPage,
@@ -161,7 +161,8 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
 
 const rest = (ms: number) => act(() => Bun.sleep(ms));
 
-const withoutTheWait = (body: () => Promise<void>) => withShortWait(ASKS_WAIT_MS, NEVER_MS, body);
+const withoutTheWait = (body: () => Promise<void>) =>
+  withShortWait(FIRST_PAINT_WAIT_MS, NEVER_MS, body);
 
 test("a tree that holds a question is first drawn when the questions' read answers, with the question's options in that first paint", async () => {
   await withoutTheWait(async () => {
@@ -235,7 +236,7 @@ test("a tree that holds a question, whose questions are in the cache already, is
 });
 
 test("a tree that holds a question, whose questions' read is slow, is drawn without the options after the wait, and the options come later", async () => {
-  await onShortWait(ASKS_WAIT_MS, SHORT_MS * 2, async () => {
+  await onShortWait(FIRST_PAINT_WAIT_MS, SHORT_MS * 2, async () => {
     const given = reads();
     const asks = Promise.withResolvers<void>();
     given.asksHeld = asks.promise;
@@ -703,7 +704,7 @@ const markedEntry = () =>
   document.querySelector('[data-tree-map][aria-current="true"]')?.getAttribute("data-tree-map");
 
 test("the questions' answer that says a question waits for the agent, after the wait, clears its mark in Contents and leaves the current row where the tree opened", async () => {
-  await onShortWait(ASKS_WAIT_MS, SHORT_MS, async () => {
+  await onShortWait(FIRST_PAINT_WAIT_MS, SHORT_MS, async () => {
     const given = reads(sampleNodes().filter((node) => node.id === IDS.q2 || node.id === IDS.post));
     given.waitingOnAgent = true;
     const asks = Promise.withResolvers<void>();

@@ -43,6 +43,7 @@ import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
+import { useInShortReads } from "../issue-page/in-short-reads";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { useThreadsLanding } from "../issue-threads/threads-landing";
@@ -353,6 +354,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
       ? false
       : conversationPage.tree;
+  useInShortReads(issue.data, conversationTree === true && activeTab === "conversation");
   const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);

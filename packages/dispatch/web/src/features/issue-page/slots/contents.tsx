@@ -2,11 +2,12 @@ import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { briefCounts } from "../brief-counts";
 import { useContentsChosen } from "../contents-chosen";
 import { producingMessages } from "../contents-entries";
 import { ContentsList } from "../IssueContents";
-import { briefCounts, IssueThreeThings } from "../IssueThreeThings";
-import { issueAddress } from "../issue-address";
+import { IssueThreeThings } from "../IssueThreeThings";
+import { issueAddress, presetPath } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
 import { useIssueNames } from "../one-line";
 import { useOutlineReads } from "../outline-reads";
@@ -39,10 +40,10 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
     <NoTooltips>
       <IssueThreeThings
         counts={counts}
-        issueKey={issue.key}
         lineNames={lineNames}
         look="contents"
-        summary={memo}
+        summary={memo?.tree}
+        to={(filter) => presetPath(issue.key, filter)}
       />
       <ContentsList
         focusBranch={focusBranch}

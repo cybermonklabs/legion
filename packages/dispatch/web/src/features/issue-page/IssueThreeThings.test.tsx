@@ -15,8 +15,9 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { briefCounts } from "./brief-counts";
 import { decisionsRead } from "./decisions-filter/decisions-fixtures";
-import { briefCounts, IssueThreeThings } from "./IssueThreeThings";
+import { IssueThreeThings } from "./IssueThreeThings";
 import { presetPath } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { type LineNames, useIssueNames } from "./one-line";
@@ -114,10 +115,10 @@ function Head({
       {lineNames === undefined ? null : (
         <IssueThreeThings
           counts={counts}
-          issueKey={KEY}
           lineNames={lineNames}
           look={look}
-          summary={summary}
+          summary={summary?.tree}
+          to={(filter) => presetPath(KEY, filter)}
         />
       )}
     </>

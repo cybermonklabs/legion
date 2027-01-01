@@ -143,6 +143,12 @@ function stubIssueApi() {
     api,
     "listProjectArchitectureSources"
   ).mockResolvedValue([]);
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const getIssueResults = spyOn(api, "getIssueResults").mockResolvedValue({
+    checks: [],
+    issue: "CORE-1",
+    verification_artifact_id: "",
+  });
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
     patchAnswer(issue, input)
   );
@@ -158,6 +164,8 @@ function stubIssueApi() {
       getMyState.mockRestore();
       getIssueCoverage.mockRestore();
       listProjectArchitectureSources.mockRestore();
+      getArtifactBlocks.mockRestore();
+      getIssueResults.mockRestore();
       patchIssue.mockRestore();
     },
   };
