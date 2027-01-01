@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// spawned is a rig whose issue LEGION-208 has a running actor, with its tester started, and the
-// actor's owner record and Agent Substrate paths.
+// spawned is a rig whose issue LEGION-208 has a running actor, with its tester started and each
+// of its roles connected, and the actor's owner record and Agent Substrate paths.
 func spawned(t *testing.T) (*rig, Owner, atefake.Paths) {
 	t.Helper()
 	g := newRig(t)
@@ -30,6 +30,7 @@ func spawned(t *testing.T) (*rig, Owner, atefake.Paths) {
 		t.Fatal(err)
 	}
 	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
 	paths, err := g.ate.Paths(&ateapi.ObjectRef{Atespace: owner.Atespace, Name: owner.Name})
 	if err != nil {
 		t.Fatal(err)

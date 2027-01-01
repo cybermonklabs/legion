@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -88,12 +89,14 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	if want := RepositoriesClause([]string{"acme", "globex"}); !strings.Contains(spec.Prompt.Addressing, want) {
 		t.Errorf("the coder's addressing = %q, want it to hold %q", spec.Prompt.Addressing, want)
 	}
-	s.runtimeName = "kubernetes"
-	kube, err := s.SpawnSpec(ctx, supervise.Claim{Token: token, Issue: "LEGION-43", Tree: "LEGION-42", Role: "coder"})
-	if err != nil {
-		t.Fatalf("the coder's Kubernetes spawn spec: %v", err)
-	}
-	if addressing := kube.Prompt.Addressing; strings.Contains(addressing, RepositoriesClause([]string{"acme", "globex"})) || !strings.Contains(addressing, "acme/widgets") {
-		t.Errorf("Kubernetes addressing = %q, want the issue's repository without an App-wide reach claim", addressing)
+	for _, name := range []string{"kubernetes", config.RuntimeActors} {
+		s.runtimeName, s.runsLaunchers = name, config.Runtime{Name: name}.RunsLaunchers()
+		launched, err := s.SpawnSpec(ctx, supervise.Claim{Token: token, Issue: "LEGION-43", Tree: "LEGION-42", Role: "coder"})
+		if err != nil {
+			t.Fatalf("the coder's %s spawn spec: %v", name, err)
+		}
+		if addressing := launched.Prompt.Addressing; strings.Contains(addressing, RepositoriesClause([]string{"acme", "globex"})) || !strings.Contains(addressing, "acme/widgets") {
+			t.Errorf("%s addressing = %q, want the issue's repository without an App-wide reach claim", name, addressing)
+		}
 	}
 }
