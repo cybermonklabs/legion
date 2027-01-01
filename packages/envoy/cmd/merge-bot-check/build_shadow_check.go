@@ -125,7 +125,7 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	said := map[string]bool{}
 	for _, s := range []shadowStaging{group, planted} {
 		base := readShadowBase(&out, r, s, said)
-		a := analyzeShadowStaging(&out, r, s, base)
+		a := analyzeShadowStaging(&out, r, s, base, queries)
 		switch s.ID {
 		case group.ID:
 			if trainRead {
@@ -986,7 +986,7 @@ func shadowVerdict(out *result, s shadowStaging) string {
 
 // analyzeShadowStaging applies rules 3 to 5 to a staging: the bot's verdict, the first run, its
 // target set and the second run. A rule whose evidence was not read gives way, and the others run.
-func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, base shadowBase) *shadowAnalysis {
+func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, base shadowBase, queries shadowQueryJudge) *shadowAnalysis {
 	a := &shadowAnalysis{s: s, firstStatus: map[string]string{}, firstMatch: map[string]bool{}}
 	reads := map[int]shadowPushRead{}
 	for _, read := range r.Pushes {
@@ -1203,13 +1203,26 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	case !known[counted.N]:
 		// Rule 2, or the run's own result, already says the run is unread.
 	default:
-		parts := reads[counted.N].Evidence.Parts
+		read := reads[counted.N]
+		parts := read.Evidence.Parts
 		a.secondStatus = runStatuses(parts)
-		// A target that is not a test has its build as its result.
+		// A target that is not a test of //... has its build as its result; a test needs a test
+		// result. The list of //... at the staging commit tells them apart, and where it was not
+		// read, its own line says so.
+		testsRead := queries.usable(out, s.SHA, read.Query, read.QueryRun, read.QueryError)
+		isTest := map[string]bool{}
+		for _, t := range queryTests(read.Query) {
+			isTest[t.Label] = true
+		}
+		builtOnly := map[string]bool{}
 		for _, part := range parts {
 			for _, label := range part.BEP.Built {
-				if a.secondStatus[label] == "" {
+				switch {
+				case a.secondStatus[label] != "":
+				case testsRead && !isTest[label]:
 					a.secondStatus[label] = "BUILT"
+				default:
+					builtOnly[label] = true
 				}
 			}
 		}
@@ -1219,7 +1232,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			}
 		}
 		for _, label := range sortedNamed(*counted) {
-			if a.secondStatus[label] == "" {
+			if a.secondStatus[label] == "" && (testsRead || !builtOnly[label]) {
 				out.fail("staging %s: the second run has no result of %s of its set", s.ID, label)
 			}
 		}
