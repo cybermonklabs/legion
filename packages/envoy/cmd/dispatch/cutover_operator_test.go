@@ -59,6 +59,9 @@ func startCutoverRig(t *testing.T, workers ...fakeHeldWorker) *cutoverRig {
 func startCutoverRigOn(t *testing.T, url string, dial func(*testing.T) *nats.Conn, workers ...fakeHeldWorker) *cutoverRig {
 	t.Helper()
 	rig := &cutoverRig{url: url, dial: dial}
+	for _, worker := range workers {
+		rig.serve(t, worker)
+	}
 	watch := dial(t)
 	t.Cleanup(watch.Close)
 	_, err := watch.Subscribe(">", func(message *nats.Msg) {
@@ -70,9 +73,6 @@ func startCutoverRigOn(t *testing.T, url string, dial func(*testing.T) *nats.Con
 	})
 	require.NoError(t, err)
 	require.NoError(t, watch.Flush())
-	for _, worker := range workers {
-		rig.serve(t, worker)
-	}
 	return rig
 }
 
@@ -195,7 +195,7 @@ func TestTheCutoverOperatorExitsZeroOnTwoCurrentMatchingSuccesses(t *testing.T) 
 	defer rig.mu.Unlock()
 	require.NotEmpty(t, rig.subjects)
 	for _, subject := range rig.subjects {
-		require.Contains(t, sent, subject, "the cutover operator sent a subject outside bus.ControllerProjectionOperatorSubjects")
+		require.True(t, slices.Contains(sent, subject), "the cutover operator sent %s, a subject outside bus.ControllerProjectionOperatorSubjects", subject)
 	}
 }
 
