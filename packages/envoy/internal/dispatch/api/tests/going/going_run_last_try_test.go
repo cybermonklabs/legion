@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,6 +92,42 @@ func TestARunThatEndsWithApprovedChangesUnmadeSaysWhichWereNotMade(t *testing.T)
 	if first := before[slices.IndexFunc(before, func(issue apitest.CommandIssue) bool { return issue.Key == keys[0] })]; !slices.Contains(w.Issues(t), first) {
 		t.Fatalf("the Continue changed %s, whose change failed and is not carried", keys[0])
 	}
+}
+
+// A change that moved after two refused tries waits for its person again, and a change the person
+// approves again is a new approved change, with three tries of its own.
+func TestAChangeItsPersonApprovesAgainAfterItMovedHasThreeTriesOfItsOwn(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	routes, writes, refusing := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		switch writes.Add(1) {
+		case 1, 2, 4, 5:
+			core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+			return
+		case 3:
+			if res := apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"title": "Ferry work moved"}, ""); res.Code != http.StatusOK {
+				t.Errorf("rename %s while its close is sent: %d %s", issue, res.Code, res.Body)
+			}
+		}
+		routes.ServeHTTP(out, r)
+	})
+	testserver.GoingWritesOf(w.Server).Put(refusing)
+	w.PlannerCarriesOut(t, lastTryAtOnce)
+	moved := w.ReadPlan(t, path)
+	if moved.State != "waiting" || moved.Rows[0].State != "waiting" || writes.Load() != 3 {
+		t.Fatalf("after two refused tries and a third that met the rename, the plan is %s with the change %s after %d writes, want both waiting after 3",
+			moved.State, moved.Rows[0].State, writes.Load())
+	}
+	apitest.RequireCommandStatus(t, "approve the moved close again", w.Review(t, path, moved, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	w.PlannerCarriesOut(t, lastTryAtOnce)
+	if row := w.ReadPlan(t, path).Rows[0]; row.State != "done" || writes.Load() != 6 {
+		t.Fatalf("after its person approved the moved close again the change is %s %q after %d writes, want done after three more tries (6 writes)",
+			row.State, row.Reason, writes.Load())
+	}
+	w.RequireClosedOnce(t, path, issue)
 }
 
 func TestTheLastTryOfAChangeThatMeetsAServerFaultKeepsItsLastNamedRefusal(t *testing.T) {
