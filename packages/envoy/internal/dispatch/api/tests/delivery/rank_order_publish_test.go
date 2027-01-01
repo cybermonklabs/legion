@@ -97,7 +97,7 @@ func (rig orderRig) publishAll(t *testing.T) {
 
 func (rig orderRig) waiting(t *testing.T, project string) int {
 	t.Helper()
-	return apitest.CountRows(t, rig.database, `select count(*) from delivery_rank_order_wakes where project_key = $1`, project)
+	return int(apitest.CountRows(t, rig.database, `select count(*) from delivery_rank_order_wakes where project_key = $1`, project))
 }
 
 func (rig orderRig) published(t *testing.T, project string) []model.ProjectRankOrder {

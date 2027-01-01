@@ -2,7 +2,6 @@ package issues
 
 import (
 	"context"
-
 	"log/slog"
 	"sync"
 	"time"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
