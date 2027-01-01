@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -322,8 +323,7 @@ func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 		if _, err := tx.Exec(ctx, failing); err == nil {
 			t.Fatalf("%s ran, so it fails nothing", failing)
 		}
-		var pgErr *pgconn.PgError
-		if _, err := tx.Exec(ctx, "select 1"); !errors.As(err, &pgErr) || pgErr.Code != "25P02" {
+		if _, err := tx.Exec(ctx, "select 1"); !store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction) {
 			t.Errorf("after the failed export the transaction's next statement answered %v, want SQLSTATE 25P02", err)
 		}
 	})
@@ -679,5 +679,33 @@ func TestASearchAndItsHelperOutliveTheirWaitForEachOther(t *testing.T) {
 	}
 	if answer != reference {
 		t.Errorf("after the wait the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
+	}
+}
+
+// A cancelled statement ends one item where the item's own share of the time ran out, and the whole search where
+// the search's bound ran out or its caller left.
+func TestACancelledItemStatementEndsTheSearchUnlessItsOwnShareRanOut(t *testing.T) {
+	t.Parallel()
+	ended, end := context.WithCancel(t.Context())
+	end()
+	for _, row := range []struct {
+		name    string
+		ctx     context.Context
+		timeout time.Duration
+		stops   bool
+	}{
+		{"the item's own share ran out", t.Context(), time.Second, false},
+		{"the search's bound ran out", t.Context(), 10 * time.Second, true},
+		{"the caller left", ended, time.Second, true},
+	} {
+		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, nil, nil, time.Now().Add(time.Minute), "test", nil)
+		(*core.MeaningQueueRunningForTest(q)) = 1
+		item := core.NewMeaningItemForTest(core.MeaningItemFieldsForTest{
+			Kind: core.MeaningWalkItemForTest, Arm: core.MeaningVectorIssueArmForTest, Project: "SHARE", Cold: true})
+		answer := core.NewMeaningItemAnswerForTest(core.MeaningItemAnswerFieldsForTest{Timeout: row.timeout, Left: 10 * time.Second, RolledBack: true})
+		if stops := core.MeaningQueueSettleForTest(q, row.ctx, core.MeaningFirstHelperForTest, item, *answer,
+			&pgconn.PgError{Code: pgerrcode.QueryCanceled}); stops != row.stops {
+			t.Errorf("%s: a cancelled statement ends the search %t, want %t", row.name, stops, row.stops)
+		}
 	}
 }

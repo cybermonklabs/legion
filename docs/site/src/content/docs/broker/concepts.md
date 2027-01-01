@@ -3664,12 +3664,13 @@ bound, and the ask read has a 5-second bound of its own, both inside the run's 3
 slow Dispatch leaves the model call and the row's write their time. On a
 broker with `BROKER_PROJECT_ACCESS_URL` set, the policy check asks what kind of member the
 session's person is and reads the state of a tagged secret's
-project, and the project check asks with the broker's account token whether a project the request
+project, and the project check asks with the broker's account token, read again from its file once
+the copy it holds is 30 seconds old or 10 seconds from its expiry, whether a project the request
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
-the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
-or 10 seconds from its expiry.
+the issue it names and the text of its spec document, and the ask it cites, with a token that the
+broker's own exchange issues for the pod token that `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE`
+names.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at

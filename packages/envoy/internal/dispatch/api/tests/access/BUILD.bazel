@@ -108,6 +108,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",

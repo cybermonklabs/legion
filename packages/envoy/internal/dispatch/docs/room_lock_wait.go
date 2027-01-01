@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,6 +23,8 @@ const (
 	lockWaitSliceMax = 2 * time.Second
 	lockRetryRound   = 3 * time.Second
 )
+
+var lockWaitBackoff = retry.Backoff{Base: lockWaitSlice, Cap: lockWaitSliceMax}
 
 type roomLockWaits struct {
 	store     *store.Store
@@ -53,7 +56,7 @@ func (r *roomLockWaits) underLock(ctx context.Context, lock, held func(tx pgx.Tx
 			r.retrying.Remove(retry)
 			r.mu.Unlock()
 		}()
-		for wait := 2 * lockWaitSlice; ; wait = min(2*wait, lockWaitSliceMax) {
+		for wait := lockWaitBackoff.Next(lockWaitSlice); ; wait = lockWaitBackoff.Next(wait) {
 			if locked, err := r.retryUnderLock(ctx, retry, wait, lock, held); locked || err != nil {
 				return err
 			}

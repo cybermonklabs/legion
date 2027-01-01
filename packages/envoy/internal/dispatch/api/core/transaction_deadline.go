@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 const ServerTransactionBound = 5 * time.Second
@@ -125,7 +124,7 @@ func EndedAtBound(ctx context.Context, err error) bool {
 
 func stoppedBeforeCommit(ctx context.Context, err error) bool {
 	if state := store.ReadSQLState(err); state.PgError() != nil {
-		return state.Is(pgerrcode.LockNotAvailable, sqlstate.TransactionTimeout) || store.ReadCancellation(ctx, err) == store.TimedOut
+		return state.Is(pgerrcode.LockNotAvailable, store.TransactionTimeout) || store.ReadCancellation(ctx, err) == store.TimedOut
 	}
 	return EndedAtBound(ctx, err)
 }

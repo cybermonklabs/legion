@@ -803,29 +803,24 @@ func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input me
 }
 
 func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model.Actor, id string, input AskMarkV2Input) (markStep, bool) {
-	if len(input.SnoozedUntil) == 0 {
+	until, provided, err := apiform.TriState(input.SnoozedUntil, nil, func(raw json.RawMessage) (*time.Time, error) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return nil, err
+		}
+		at, err := time.Parse(time.RFC3339, text)
+		return &at, err
+	})
+	if !provided {
 		core.WriteError(w, r, apicode.SnoozeInput, "snoozed_until is required: the time to snooze the ask until, or null to un-snooze it")
 		return nil, false
-	}
-	if string(input.SnoozedUntil) == "null" {
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			event, err := s.AskUses().SnoozeIn(ctx, tx, id, nil, actor)
-			changed, events := markEvents(event)
-			return changed, events, err
-		}, true
-	}
-	var text string
-	var until time.Time
-	err := json.Unmarshal(input.SnoozedUntil, &text)
-	if err == nil {
-		until, err = time.Parse(time.RFC3339, text)
 	}
 	if err != nil {
 		core.WriteError(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp, or null to un-snooze the ask")
 		return nil, false
 	}
 	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-		event, err := s.AskUses().SnoozeIn(ctx, tx, id, &until, actor)
+		event, err := s.AskUses().SnoozeIn(ctx, tx, id, until, actor)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true

@@ -80,15 +80,16 @@ func queryProjectControllerMatch(ctx context.Context, q Queryer, statement, proj
 const ControllerPublicationRefusal = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
 
 func ControllerSessions(r *http.Request, input ProjectControllerInput) (session, statusSession *string, invalid string) {
-	session, valid := controllerSessionInput(r, "session", input.Session)
-	if !valid {
+	session, sent, err := controllerSessionInput(r, "session", input.Session)
+	if !sent || err != nil {
 		return nil, nil, "session must be a non-empty session ID or null"
 	}
-	statusSession = session
-	if len(input.StatusSession) != 0 {
-		if statusSession, valid = controllerSessionInput(r, "status_session", input.StatusSession); !valid {
-			return nil, nil, "status_session must be a non-empty session ID or null"
-		}
+	statusSession, sent, err = controllerSessionInput(r, "status_session", input.StatusSession)
+	if err != nil {
+		return nil, nil, "status_session must be a non-empty session ID or null"
+	}
+	if !sent {
+		statusSession = session
 	}
 	if session != nil && statusSession != nil && *session != *statusSession {
 		return nil, nil, "session and status_session must name the same controller when both are non-null"
@@ -112,17 +113,16 @@ func refuseControllerWriter(_ *Server, w http.ResponseWriter, r *http.Request, r
 	WriteError(w, r, CallerRuleRefusalCode(rule), message)
 }
 
-func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) (*string, bool) {
-	var session *string
-	if err := json.Unmarshal(raw, &session); err != nil {
-		return nil, false
-	}
-	if session != nil {
-		apiform.WarnLoneCR(r.Context(), field, *session)
-		trimmed := strings.TrimSpace(*session)
-		if trimmed == "" || trimmed != *session {
-			return nil, false
+func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) (session *string, sent bool, err error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var session string
+		if err := json.Unmarshal(raw, &session); err != nil {
+			return nil, err
 		}
-	}
-	return session, true
+		apiform.WarnLoneCR(r.Context(), field, session)
+		if session == "" || strings.TrimSpace(session) != session {
+			return nil, errors.New("the session ID is empty or has spaces around it")
+		}
+		return &session, nil
+	})
 }

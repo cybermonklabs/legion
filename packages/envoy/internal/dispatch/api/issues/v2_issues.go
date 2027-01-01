@@ -235,17 +235,16 @@ func (body PatchIssueV2Input) CheckedDesignGates(warn func(string, ...string)) (
 
 // CheckedGatesOpen is the design_gates_open the request sent, nil where it sent none.
 func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
-	if body.DesignGatesOpen == nil {
+	open, sent, err := gatesOpenSent(body.DesignGatesOpen)
+	switch {
+	case !sent:
 		return nil, nil
-	}
-	if body.DesignGates == nil {
+	case body.DesignGates == nil:
 		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open goes with design_gates, the set of documents whose gate it tells of")
-	}
-	var sent core.GatesOpen
-	if err := json.Unmarshal(body.DesignGatesOpen, &sent.Open); err != nil {
+	case err != nil:
 		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open is true, false or null")
 	}
-	return &sent, nil
+	return &core.GatesOpen{Open: open}, nil
 }
 
 func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {

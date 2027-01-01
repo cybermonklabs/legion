@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,7 +93,7 @@ func testCrossRankScalePlan(t *testing.T) {
 			requestCtx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
 			response := requireCrossRank(t, row.target, r.Send(requestCtx, row.target, http.MethodGet, row.target, nil), http.StatusOK)
-			if rows, _ := crossRankListed(t, response); len(rows) != scalePlanPage {
+			if rows, _ := issuestest.CrossRankListed(t, response); len(rows) != scalePlanPage {
 				t.Fatalf("%s listed %d rows, want a page of %d", row.target, len(rows), scalePlanPage)
 			}
 			var page *apitest.CrossRankStatement
