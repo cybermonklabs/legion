@@ -37,10 +37,12 @@ export async function watchPulses(page: Page): Promise<PulseWatch> {
   return {
     expectOn: (id) =>
       expect.poll(seen, { message: "the blocks and marks that the page has pulsed" }).toContain(id),
-    forget: () =>
-      page.evaluate(() => {
+    forget: async () => {
+      await expect(page.locator(".dispatch-mark-pulse")).toHaveCount(0);
+      await page.evaluate(() => {
         window.__pulsed?.splice(0);
-      }),
+      });
+    },
     seen,
   };
 }

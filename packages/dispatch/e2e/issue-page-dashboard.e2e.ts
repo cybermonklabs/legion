@@ -482,7 +482,9 @@ test("t then w pressed within a second opens Dashboard, also when the page is to
   const seed = async () => {
     await createProject({ key: "BUSY", name: "Busy page" });
     const title = "Two keys on a busy page";
-    return (await createIssue({ force: true, project: "BUSY", title })).key;
+    const { key } = await createIssue({ force: true, project: "BUSY", title });
+    await createComment(key, { body: "A row for the focus to land on." });
+    return key;
   };
   await phase(browser, seed, async (page, key) => {
     await gotoIssue(page, presetPath(key, "conversation"));
