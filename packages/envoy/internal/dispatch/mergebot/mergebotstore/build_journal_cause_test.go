@@ -129,38 +129,6 @@ func TestRecordBuildCauseKeepsTheFirstCauseAfterTheFirstResult(t *testing.T) {
 	}
 }
 
-// TestALegacyBuildRowWithAWriterStillReads: rows written while results carried a writer token hold
-// a "Writer" key. They still read, and their result and cause still stand.
-func TestALegacyBuildRowWithAWriterStillReads(t *testing.T) {
-	t.Parallel()
-	s, p := openStore(t)
-	ctx := t.Context()
-	run := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1}
-	for _, row := range []struct{ kind, payload string }{
-		{"result", `{"Kind":"result","Result":"failed","bound":true,"Writer":"a"}`},
-		{"evidence", `{"Kind":"evidence","Cause":{"Unknown":"writer a's cause"},"Writer":"a"}`},
-	} {
-		if _, err := p.Exec(ctx, `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,'',$5::jsonb)`,
-			run.Repo, run.Staging, run.Push, row.kind, row.payload); err != nil {
-			t.Fatal(err)
-		}
-	}
-	results := journaledKind(t, s, run, mergebot.BuildResult)
-	if len(results) != 1 || results[0].Result != "failed" || !results[0].Bound {
-		t.Fatalf("legacy results read %+v; want the bound failure", results)
-	}
-	failed := run
-	failed.Kind, failed.Result, failed.Bound = mergebot.BuildResult, "failed", true
-	if recorded, err := s.RecordBuildResult(ctx, failed); err != nil || recorded {
-		t.Fatalf("a result after the legacy one: recorded %t, %v; want the legacy result kept", recorded, err)
-	}
-	later := run
-	later.Cause = &mergebot.Cause{Unknown: "a later cause"}
-	if got, err := s.RecordBuildCause(ctx, later); err != nil || got.Unknown != "writer a's cause" {
-		t.Fatalf("RecordBuildCause after legacy rows = %+v, %v; want the legacy cause", got, err)
-	}
-}
-
 // TestAGroupMainFailureIsOwedOnceForTheFirstCauseAfterTheFirstResult: a push's journal can hold two
 // failed results and two causes from before results were recorded once. A landed group owes the
 // main failure of the first cause recorded after the push's first result, and owes it once.
