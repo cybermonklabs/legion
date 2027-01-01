@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 
 import type { Artifact, ArtifactBlock, CheckBlock, IssueDetails } from "../../../api/types";
 import { COMMIT_CHARACTERS, shortCommit } from "../../../lib/commits";
+import { namedCommit } from "../../verification/check-state";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { NODE_STATE_WORDS, RESULT_STANDS_WORDS } from "../page-words";
 import { filterSignals, presetView } from "../presets";
-import { blockNodeId, namedCommit } from "../statement-rules";
+import { blockNodeId } from "../statement-rules";
 import { treeRows } from "../tree-fold";
 import {
   statementCounts,

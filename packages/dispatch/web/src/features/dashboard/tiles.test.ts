@@ -10,7 +10,7 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../api/types";
-import { checkStanding } from "../issue-page/statement-rules";
+import { checkStanding } from "../verification/check-state";
 import {
   childrenTile,
   metTile,

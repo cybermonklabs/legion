@@ -16,6 +16,7 @@ import { isDecisionEntry, personDecisionAsk } from "../issue/decision-entries";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
+import { checkStanding } from "../verification/check-state";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import {
@@ -46,7 +47,7 @@ import {
   type NodeState,
   type NodeType,
 } from "./page-words";
-import { blockNodeId, checkStanding, coverageStatements } from "./statement-rules";
+import { blockNodeId, coverageStatements } from "./statement-rules";
 import { ACTOR, documentReading, type TreeContext } from "./target-naming";
 
 export interface Draft {
