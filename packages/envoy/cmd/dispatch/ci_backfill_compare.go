@@ -219,7 +219,7 @@ func (r *ciCompareRun) compare(ctx context.Context, heads []compareHead) ([]comp
 				if err != nil {
 					return nil, fmt.Errorf("read the record of %s: %w", c.head, err)
 				}
-				c.differences, c.running = compareRecord(answer.results, record)
+				c.differences, c.running = compareRecord(answer, record)
 			}
 		}
 	}
@@ -240,41 +240,67 @@ func rateLimited(err error) bool {
 	return limited
 }
 
+var errListNotWhole = errors.New("GitHub's list is not whole")
+
 type headResults struct {
 	results []gitHubResult
+	counted int
+	suites  []gitHubSuite
 	next    string
 	err     error
+}
+
+func (h headResults) notWhole() error {
+	if len(h.results) != h.counted {
+		return fmt.Errorf("%w: %d results listed, %d counted", errListNotWhole, len(h.results), h.counted)
+	}
+	listed := map[string]bool{}
+	for _, result := range h.results {
+		if listed[result.ID] {
+			return fmt.Errorf("%w: one of its %d results is listed twice", errListNotWhole, h.counted)
+		}
+		listed[result.ID] = true
+	}
+	return nil
 }
 
 func (r *ciCompareRun) read(ctx context.Context, heads []compareHead) []headResults {
 	answers := r.query(ctx, heads, "", comparePageSizes[0])
 	for i, answer := range answers {
-		if answer.next != "" || answer.err != nil && !rateLimited(answer.err) {
-			answers[i] = r.readAlone(ctx, heads[i], answer.results, answer.next)
+		if answer.err != nil && !rateLimited(answer.err) {
+			answer = r.page(ctx, heads[i], "")
 		}
+		if answer = r.furtherPages(ctx, heads[i], answer); errors.Is(answer.err, errListNotWhole) {
+			answer = r.furtherPages(ctx, heads[i], r.page(ctx, heads[i], ""))
+		}
+		answers[i] = answer
 	}
 	return answers
 }
 
-func (r *ciCompareRun) readAlone(ctx context.Context, h compareHead, results []gitHubResult, after string) headResults {
-	for {
-		var page headResults
-		for _, size := range comparePageSizes {
-			if page = r.query(ctx, []compareHead{h}, after, size)[0]; page.err == nil || rateLimited(page.err) {
-				break
-			}
-		}
-		switch {
-		case page.err != nil:
-			return headResults{err: page.err}
-		case page.next != "" && page.next == after:
-			return headResults{err: errors.New("GitHub answered the same page twice")}
-		}
-		results = append(results, page.results...)
-		if after = page.next; after == "" {
-			return headResults{results: results}
+func (r *ciCompareRun) page(ctx context.Context, h compareHead, after string) headResults {
+	var page headResults
+	for _, size := range comparePageSizes {
+		if page = r.query(ctx, []compareHead{h}, after, size)[0]; page.err == nil || rateLimited(page.err) {
+			break
 		}
 	}
+	return page
+}
+
+func (r *ciCompareRun) furtherPages(ctx context.Context, h compareHead, read headResults) headResults {
+	for read.err == nil && read.next != "" {
+		page := r.page(ctx, h, read.next)
+		if page.err == nil && page.next == read.next {
+			page.err = errors.New("GitHub answered the same page twice")
+		}
+		page.results, page.counted = append(read.results, page.results...), max(read.counted, page.counted)
+		read = page
+	}
+	if read.err == nil {
+		read.err = read.notWhole()
+	}
+	return read
 }
 
 func (r *ciCompareRun) query(ctx context.Context, heads []compareHead, after string, size int) []headResults {
@@ -346,10 +372,10 @@ func compareQuery(heads []compareHead, after string, size int) (string, map[stri
 			variables["a"+index] = after
 		}
 		fmt.Fprintf(&parameters, ", $o%[1]d: String!, $n%[1]d: String!, $s%[1]d: GitObjectID!, $a%[1]d: String", i)
-		fmt.Fprintf(&fields, ` h%[1]d: repository(owner: $o%[1]d, name: $n%[1]d) { object(oid: $s%[1]d) { ... on Commit { oid statusCheckRollup {
-			contexts(first: $first, after: $a%[1]d) { pageInfo { hasNextPage endCursor } nodes { __typename
-				... on CheckRun { databaseId name status conclusion checkSuite { databaseId status } }
-				... on StatusContext { context state createdAt } } } } } } }`, i)
+		fmt.Fprintf(&fields, ` h%[1]d: repository(owner: $o%[1]d, name: $n%[1]d) { object(oid: $s%[1]d) { ... on Commit { oid checkSuites(first: 100) { nodes { databaseId status } }
+			statusCheckRollup { contexts(first: $first, after: $a%[1]d) { totalCount pageInfo { hasNextPage endCursor } nodes { __typename
+				... on CheckRun { id databaseId name status conclusion checkSuite { databaseId status } }
+				... on StatusContext { id context state createdAt } } } } } } }`, i)
 	}
 	return "query($first: Int!" + parameters.String() + ") {" + fields.String() + " }", variables
 }
@@ -375,9 +401,11 @@ func (entry gitHubQueryError) failure() error {
 type gitHubHead struct {
 	Object *struct {
 		OID               string
+		CheckSuites       struct{ Nodes []gitHubSuite }
 		StatusCheckRollup *struct {
 			Contexts struct {
-				PageInfo struct {
+				TotalCount int
+				PageInfo   struct {
 					HasNextPage bool
 					EndCursor   string
 				}
@@ -387,27 +415,31 @@ type gitHubHead struct {
 	}
 }
 
+type gitHubSuite struct {
+	DatabaseID int64
+	Status     string
+}
+
 type gitHubResult struct {
 	Type                     string `json:"__typename"`
+	ID                       string
 	DatabaseID               int64
 	Name, Status, Conclusion string
-	CheckSuite               struct {
-		DatabaseID int64
-		Status     string
-	}
-	Context, State string
-	CreatedAt      time.Time
+	CheckSuite               gitHubSuite
+	Context, State           string
+	CreatedAt                time.Time
 }
 
 func (head *gitHubHead) page(sha string) headResults {
 	if head == nil || head.Object == nil || head.Object.OID != sha {
 		return headResults{err: errors.New("GitHub answered no such commit")}
 	}
+	page := headResults{suites: head.Object.CheckSuites.Nodes}
 	if head.Object.StatusCheckRollup == nil {
-		return headResults{}
+		return page
 	}
 	contexts := head.Object.StatusCheckRollup.Contexts
-	var page headResults
+	page.counted = contexts.TotalCount
 	for _, node := range contexts.Nodes {
 		if node == nil || node.Type != "CheckRun" && node.Type != "StatusContext" {
 			return headResults{err: errors.New("GitHub answered a result it does not show")}
@@ -463,14 +495,17 @@ func gapKey(gap cievents.Gap) (resultKey, string) {
 	return resultKey{}, gap.Reason
 }
 
-func compareRecord(answered []gitHubResult, record cievents.Head) (differences []string, running bool) {
+func compareRecord(answered headResults, record cievents.Head) (differences []string, running bool) {
 	github, checks := map[resultKey]string{}, 0
+	for _, suite := range answered.suites {
+		github[resultKey{scope: oneSuite, suite: suite.DatabaseID}] = strings.ToLower(suite.Status)
+	}
 	newest := map[resultKey]gitHubResult{}
-	for _, result := range answered {
+	for _, result := range answered.results {
 		key, value := resultKey{scope: oneStatus, name: result.Context}, result.State
 		if result.Type == "CheckRun" {
 			checks++
-			key, value = resultKey{scope: oneCheck, suite: result.CheckSuite.DatabaseID, name: result.Name}, runValue(result.Status, result.Conclusion)
+			key, value = resultKey{scope: oneCheck, suite: result.CheckSuite.DatabaseID, name: result.Name}, runValue(result.DatabaseID, result.Status, result.Conclusion)
 			github[resultKey{scope: oneSuite, suite: result.CheckSuite.DatabaseID}] = strings.ToLower(result.CheckSuite.Status)
 		}
 		held, seen := newest[key]
@@ -487,7 +522,7 @@ func compareRecord(answered []gitHubResult, record cievents.Head) (differences [
 		for _, run := range record.Runs {
 			key := resultKey{scope: oneCheck, suite: run.CheckSuiteID, name: run.Name}
 			if run.ID > runs[key].ID {
-				runs[key], stored[key] = run, []string{runValue(string(run.Status), string(run.Conclusion))}
+				runs[key], stored[key] = run, []string{runValue(run.ID, string(run.Status), string(run.Conclusion))}
 			}
 		}
 		for _, status := range record.Statuses {
@@ -525,11 +560,12 @@ func compareRecord(answered []gitHubResult, record cievents.Head) (differences [
 	return differences, running
 }
 
-func runValue(status, conclusion string) string {
+func runValue(id int64, status, conclusion string) string {
+	value := fmt.Sprintf("run %d %s", id, status)
 	if conclusion == "" {
-		return status
+		return value
 	}
-	return status + "/" + conclusion
+	return value + "/" + conclusion
 }
 
 const sinceActivation = `coalesce((select max(recorded_at) from ci_lane_controls where op = 'activate'), '-infinity')`
@@ -545,7 +581,8 @@ const compareReceiptsQuery = `select r.repo, r.head_sha, r.kind || ' ' || coales
 const compareGapsQuery = `select stream_epoch, first_seq, last_seq, clock_timestamp() - gap_to from ci_event_gaps
 	where closed_at is null and gap_to >= ` + sinceActivation + ` order by gap_to`
 
-const compareReaderQuery = `select clock_timestamp() - coalesce(behind_since, last_applied_published_at) from ci_event_positions where durable = $1 and worker = 0`
+const compareReaderQuery = `select clock_timestamp() - greatest(behind_since, least(last_applied_published_at, oldest_open_published_at))
+	from ci_event_positions where durable = $1 and worker = 0`
 
 func (r *ciCompareRun) writeLosses(ctx context.Context) (bool, error) {
 	rows, err := r.pool.Query(ctx, compareReceiptsQuery)

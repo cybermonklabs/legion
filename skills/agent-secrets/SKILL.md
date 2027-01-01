@@ -40,7 +40,7 @@ See `skill://agent-secrets/references/pending-requests.md` for status lookup, gr
 
 - **Use the approval already in Dispatch.** A request awaiting a person is already in their Dispatch Inbox, with a link to the [broker's approval page](https://cybermonklabs.github.io/legion/broker/concepts/#approvals).
   Continue work that does not need the secret. Read the decision before resuming work that needs it.
-  An ask, comment or message asking for that approval would duplicate the Inbox row, so open none.
+  An ask or comment asking for that approval would duplicate the Inbox row, so open none.
 
 ## 3. Run the command with the grant
 
