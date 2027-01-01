@@ -992,10 +992,9 @@ function expectNoApprovalState(container: HTMLElement): void {
 }
 
 function expectWaitingState(item: HTMLElement, label: string, readOut = label): void {
-  const pill = within(item).getByText(label);
-  expect(pill).toHaveAttribute("data-request-awaits");
-  expect(pill).toHaveAttribute("title", readOut);
-  expect(pill.textContent).toBe(readOut);
+  const state = within(item).getByText(label).closest("[data-request-awaits]");
+  expect(state).toHaveAttribute("title", readOut);
+  expect(state?.textContent).toBe(readOut);
   expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
@@ -1263,7 +1262,7 @@ test("an approval of one document no gate line names keeps its state's room on t
     expect(line.querySelector("[data-inbox-approval-state]")).toBeNull();
     const room = line.querySelector<HTMLElement>(':scope > [aria-hidden="true"]');
     if (room === null) throw new Error("the line keeps no room for the state");
-    expect(room.className).toContain("rounded-full");
+    expect(room.textContent).toBe("Awaiting approval");
     expect(room.className).toContain("invisible");
     expect<HTMLElement | null>(requestDocumentsHost()).toBe(line);
 

@@ -22,8 +22,9 @@ import (
 var BackgroundStepNames = []string{
 	"block-index", "check-states", "deleted-room", "delivery-sweep", "deploy-fan-out", "deployed-event",
 	"edit-notices", "event-cursor", "graph-repair", "issue-ask-repair", "item-blocks", "item-windows",
-	"meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell", "parent-statuses", "project-order",
-	"pull-request-close", "pull-request-heads", "reference-excerpts", "references", "role-copies", "search-windows", "stale-excerpts",
+	"meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell", "parent-pull-request-move", "parent-statuses",
+	"project-order", "pull-request-close", "pull-request-heads", "reference-excerpts", "references", "repository-branch",
+	"role-copies", "search-windows", "stale-excerpts",
 	"stored-attribution", "tester-wait-notices",
 }
 

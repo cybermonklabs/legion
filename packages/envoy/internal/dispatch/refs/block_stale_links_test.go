@@ -72,11 +72,11 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{{
-			Kind: graphstore.KindConstraint, ID: constraint, Supertag: graphstore.KindConstraint,
+			Type: graphstore.TypeConstraint, ID: constraint,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: parentProject("STALE"),
 			MadeAt: at, MadeBy: writer, SourceEvent: graphstore.NoEvent,
 		}}, []graphstore.Tuple{{
-			FromKind: BlockNodeKind, FromID: r1, Kind: graphstore.TupleConstrainedBy,
+			FromKind: BlockNodeKind, FromID: r1, Kind: graphstore.LinkConstrainedBy,
 			ToKind: graphstore.KindConstraint, ToID: constraint,
 			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
 		}})
@@ -107,10 +107,10 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 		t.Fatal("version 3 lost the revision fence")
 	}
 	for _, tuple := range stated {
-		t.Logf("version 3 stated %s %s %s %s/%s asserted %t", tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.Asserted)
-		if !tuple.Asserted && (tuple.Kind == graphstore.TupleConstrainedBy || tuple.Kind == graphstore.TupleChangedByRun) {
+		t.Logf("version 3 stated %s %s %s %s/%s asserted %t", tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.Asserted)
+		if !tuple.Asserted && (tuple.Name() == graphstore.TupleConstrainedBy || tuple.Name() == graphstore.TupleChangedByRun) {
 			t.Errorf("the stale pass over version 3 retracted %s's %s to %s/%s, which no version decides",
-				tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID)
+				tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID)
 		}
 	}
 	requireCurrentOut(t, database.Pool, p1, "mentions", nil, "after the stale pass over version 3")
@@ -305,10 +305,10 @@ func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want
 }
 
 // Postgres expects few rows that wait for a node or a position. Where it reads the rows of the
-// document for each named link, each of these statements takes minutes at this size.
-func TestThousandsOfLinksAreWrittenInSeconds(t *testing.T) {
+// document for each named link, one of these statements handles over a hundred million rows.
+func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	t.Parallel()
-	const links = 13107
+	const links, rowsForEach = 13107, 16
 	database := storetest.Open(t)
 	ctx := context.Background()
 	setup, err := database.Pool.Begin(ctx)
@@ -331,7 +331,7 @@ func TestThousandsOfLinksAreWrittenInSeconds(t *testing.T) {
 	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2, namesSurvivingRows: true}
 	for i := 1; i <= links; i++ {
 		link := indexedLink{blockPair: blockPair{
-			blockID: fmt.Sprintf("block-%d", i), kind: "mentions", target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
+			blockID: fmt.Sprintf("block-%d", i), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
 		}, createdAt: time.Now(), sourceSeq: &position}
 		indexing.pairs, indexing.planned = append(indexing.pairs, link.blockPair), append(indexing.planned, link)
 	}
@@ -356,7 +356,19 @@ func TestThousandsOfLinksAreWrittenInSeconds(t *testing.T) {
 					t.Fatalf("store the links: %v", err)
 				}
 			}
-			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true), set_config('statement_timeout', '10s', true)`, mode); err != nil {
+			statements := explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
+				return store.RunWrite(ctx, recorded, func(b *store.WriteBatch) error {
+					indexing.queueBlockRefs(b)
+					return nil
+				})
+			})
+			for index, plan := range explaintest.ExplainEach(t, ctx, tx, statements, mode) {
+				if handled := explaintest.RowsHandled(explaintest.Nodes(t, plan)); handled > rowsForEach*links {
+					t.Errorf("statement %d handled %.0f rows for %d links, want at most %d:\n%s",
+						index+1, handled, links, rowsForEach*links, explaintest.Outline(t, plan))
+				}
+			}
+			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, mode); err != nil {
 				t.Fatal(err)
 			}
 			writePhase(t, tx, "name the nodes and copy the positions", indexing.queueBlockRefs)

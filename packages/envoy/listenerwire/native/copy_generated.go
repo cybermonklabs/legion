@@ -9,14 +9,15 @@ import (
 	"strconv"
 )
 
-// The bounds of a stored copy's text, its mention keys, the number of its protecting projects and its
-// body, of a project_removed word's body, and of a copy's and a gap entry's header block and a gap
+// The bounds of a stored copy's text, its mention keys, the number of its protecting projects and of
+// those that its text speaks of without their names, its body, of a project_removed word's body, and of a copy's and a gap entry's header block and a gap
 // entry's body, each derived in src/envoy-native-copy.ts.
 const (
 	CopyTextMaxBytes         = 1000000
 	CopyMentionKeysMaxBytes  = 16384
 	CopyProtectedProjectsMax = 1024
-	CopyBodyMaxBytes         = 1038018
+	CopySourceProjectsMax    = 128
+	CopyBodyMaxBytes         = 1039702
 	RemovalBodyMaxBytes      = 59
 	CopyHeaderBlockMaxBytes  = 4586
 	FanoutGapHeaderMaxBytes  = 415
@@ -193,9 +194,9 @@ const (
 var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList, FanoutGapRowLost, FanoutGapCopyMissing}
 
 // CopyBody is the body of a stored copy of a message or of fan-out's too_large word: the fields of
-// a page's copy that no header carries, and the list of the projects that protect the message's
-// item, which no page shows. A project_removed word's body is a RemovalBody, and a gap entry's a
-// FanoutGap (DecodeCopyBody).
+// a page's copy that no header carries, and two lists of projects that no page shows: those that
+// protect the message's item, and those that the text speaks of without their names. A
+// project_removed word's body is a RemovalBody, and a gap entry's a FanoutGap (DecodeCopyBody).
 type CopyBody struct {
 	// When the message was first published, in milliseconds since 1970.
 	FirstAt uint64
@@ -217,12 +218,19 @@ type CopyBody struct {
 	// bytes, each once, with at most 1024 keys over all of them, and there are none where nothing is
 	// asked. They stand here because the body is without them, and no session is shown them.
 	ProtectedProjects ProtectedProjects
+	// The projects of what the text speaks of without naming a project: the results of a check, and
+	// changed references whose address shows none. Public projects stand here too, sorted by their
+	// bytes, each once. The field stands only where fan-out knew the project of every such result and
+	// reference that it left in the text. A receiver who sees every project here gets them all, and
+	// any other gets none of them. Without the field nobody knows the projects, so only a receiver
+	// from whom nothing is hidden gets them.
+	SourceProjects []string
 	// The exact stored text of the message's envelope, or fan-out's word for too_large.
 	Body string
 }
 
 func readCopyBody(r *recordReader) *CopyBody {
-	r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "protected_projects", "body"})
+	r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "protected_projects", "body"}, "source_projects")
 	v := new(CopyBody)
 	v.FirstAt = r.integerWithin("first_at", 1, JSONSequenceMax)
 	v.PublicationDigest = r.digest("publication_digest")
@@ -231,6 +239,12 @@ func readCopyBody(r *recordReader) *CopyBody {
 	v.OriginSubject = r.matching("origin_subject", validOriginSubject, "a subject")
 	v.OriginProject = r.matching("origin_project", validOriginProject, "a project key or empty")
 	v.ProtectedProjects = readProtectedProjects(r, "protected_projects", 1024)
+	if r.has("source_projects") {
+		v.SourceProjects = readProjects(r, "source_projects", 128)
+		if len(v.SourceProjects) == 0 {
+			r.fail("%s is empty", "source_projects")
+		}
+	}
 	v.Body = r.envelope("body", 1000000)
 	return v
 }
@@ -244,6 +258,9 @@ func writeCopyBody(v *CopyBody) []byte {
 	o.text("origin_subject", v.OriginSubject)
 	o.text("origin_project", v.OriginProject)
 	o.texts("protected_projects", v.ProtectedProjects.entries())
+	if len(v.SourceProjects) != 0 {
+		o.texts("source_projects", v.SourceProjects)
+	}
 	o.text("body", v.Body)
 	return o.bytes()
 }

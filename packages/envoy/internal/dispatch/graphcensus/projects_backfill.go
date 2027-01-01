@@ -715,7 +715,7 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 // stated tuples), which then states no state of that node beside it.
 func stateTuple(node graphstore.Node) graphstore.Tuple {
 	return graphstore.Tuple{
-		FromKind: node.Kind, FromID: node.ID, Kind: graphstore.AttributeState,
+		FromKind: node.Type.Kind(), FromID: node.ID, Attribute: graphstore.AttributeState,
 		ToKind: graphstore.KindValue, ToID: node.State, At: node.MadeAt, Who: node.MadeBy, Asserted: true,
 	}
 }

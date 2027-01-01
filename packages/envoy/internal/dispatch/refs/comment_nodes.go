@@ -167,8 +167,8 @@ func commentWriteOf(batch []commentRow) CommentWrite {
 		write.Nodes = append(write.Nodes, node)
 		if authors, facts, named := graphstore.AuthorFacts(graphstore.KindComment, row.id, row.author, row.createdAt, row.event); named {
 			for _, author := range authors {
-				if _, made := written[[2]string{author.Kind, author.ID}]; !made {
-					written[[2]string{author.Kind, author.ID}] = struct{}{}
+				if _, made := written[[2]string{author.Type.Kind(), author.ID}]; !made {
+					written[[2]string{author.Type.Kind(), author.ID}] = struct{}{}
 					author.Restates = true
 					write.Nodes = append(write.Nodes, author)
 				}

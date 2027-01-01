@@ -693,7 +693,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 		t.Errorf("%s committed %d node(s) and %d tuple(s) for block %s at version %d, below the stored revision %d, which deleted it while the backfill waited",
 			writer, nodes, tuples, deleted, own, newer)
 	}
-	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, kept, []string{refs.TupleInDocument})
+	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, kept, []string{graphstore.TupleInDocument})
 	if err != nil {
 		t.Fatalf("read the document %s is in: %v", kept, err)
 	}

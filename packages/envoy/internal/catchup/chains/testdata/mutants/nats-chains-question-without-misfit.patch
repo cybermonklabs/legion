@@ -3,11 +3,11 @@
 # must fail: TestAQuestionSaysWhatTheReplicaSaw
 --- a/packages/envoy/internal/catchup/chains/page.go
 +++ b/packages/envoy/internal/catchup/chains/page.go
-@@ -131,6 +131,6 @@
+@@ -137,6 +137,6 @@
  	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < rowWithin:
- 		return Run{Stop: Waits, Why: ForRow}
+ 		return Run{Stop: Waits, Why: ForRow, At: listed[c.fit]}
  	}
 -	q.Whole, q.Misfit = whole, whole || ended.found != Here
 +	q.Whole = whole
- 	return w.ask(ctx, q)
+ 	return w.ask(ctx, q, listed[c.fit])
  }

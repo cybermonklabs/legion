@@ -1310,17 +1310,45 @@ func TestRequiredSetReplayRejectsDifferentRecordedInputs(t *testing.T) {
 	}{
 		{"--ruleset-id", "7463", "7462"},
 		{"--branch", "maintenance", "release/stable"},
+		{"--branch", "refs/topic", "release/stable"},
 		{"--workflow", ".github/workflows/other.yml", ".github/workflows/verify.yml"},
 		{"--ci-app-id", "901", "902"},
 		{"--merge-bot-app-id", "904", "903"},
-		{"--ci-app-id", "0", "902"},
-		{"--merge-bot-app-id", "0", "903"},
 	} {
 		t.Run(tc.flag+"="+tc.supplied, func(t *testing.T) {
 			want := fmt.Sprintf("UNKNOWN: %s=%q differs from recorded %q", tc.flag, tc.supplied, tc.recorded)
 			code, text := replayRequiredSet(t, fixture, nil, tc.flag, tc.supplied)
 			t.Logf("conflicting target exit=%d\n%s", code, text)
 			checkResult(t, fixtureCase{"conflicting replay", 3, want}, code, text)
+		})
+	}
+}
+
+func TestRequiredSetReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	for _, arg := range []string{
+		"--branch=", "--workflow=", "--ci-job=", "--ci-check=", "--merge-bot-check=", "--ref-prefix=",
+		"--ruleset-id=0", "--ci-app-id=0", "--merge-bot-app-id=0",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			code, text := replayRequiredSet(t, fixture, nil, arg)
+			checkReplayUsage(t, name, code, text)
+		})
+	}
+}
+
+func TestRequiredSetReplayEmptyLiveOnlyFlags(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	const want = "--profile, --before, --before-taken and --rollback-started apply to a live run, not to --from-file: the record names its own"
+	for _, name := range []string{"--profile", "--before", "--before-taken", "--rollback-started"} {
+		t.Run(name, func(t *testing.T) {
+			code, text := replayRequiredSet(t, fixture, nil, name+"=")
+			lines := strings.Split(strings.TrimSpace(text), "\n")
+			t.Logf("exit %d: %s", code, lines[len(lines)-1])
+			checkResult(t, fixtureCase{name, 2, want}, code, text)
 		})
 	}
 }
