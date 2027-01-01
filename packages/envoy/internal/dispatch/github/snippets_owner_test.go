@@ -8,12 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var snippetTables = []string{
-	"github_connections", "github_read_claims", "github_reader_proofs", "github_repository_generations",
+	"github_read_claims", "github_reader_proofs", "github_repository_generations",
 	"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
 }
 
@@ -26,9 +28,7 @@ func snippetsClosedToRequests(t *testing.T) (*store.Store, *store.Pool, context.
 	t.Helper()
 	database := storetest.Open(t)
 	_, reader := linkedReader(t, database)
-	for _, table := range snippetTables {
-		exec(t, database, `alter table `+table+` enable row level security`)
-	}
+	exec(t, database, `alter table github_connections enable row level security`)
 	requests := storetest.Request(t, database).Pool
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "alice"}), "GET /snippet", snippetRules)
 	return database, requests, ctx, reader
@@ -95,8 +95,10 @@ func TestARequestKeepsGitHubFilesInTablesItCannotRead(t *testing.T) {
 	if rows, want := countSnippetRows(t, t.Context(), database.Pool), (snippetRows{decisions: 1, proofs: 1, files: 1, refs: 1}); rows != want {
 		t.Errorf("the tables hold %+v, want %+v", rows, want)
 	}
-	if rows := countSnippetRows(t, ctx, requests); rows != (snippetRows{}) {
-		t.Errorf("the request's own statement reads %+v, want no row", rows)
+	for _, table := range snippetTables {
+		if _, err := requests.Exec(ctx, `select from `+table); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Errorf("the request's own statement on %s is answered %v, want SQLSTATE %s", table, err, pgerrcode.InsufficientPrivilege)
+		}
 	}
 }
 
