@@ -33,7 +33,7 @@ import (
 type V2Decoder struct {
 	requestkit.V2DecoderKey `dispatch:"private"`
 	arms                    map[string]reflect.Type
-	query                   core.QuerySchema
+	query                   routing.QuerySchema
 	orders                  []keyset.Order
 	ownPage                 routing.OwnPage
 	tooLarge                *apicode.Refused
@@ -74,7 +74,7 @@ func buildV2Decoder(key requestkit.V2DecoderKey, route core.ApiRoute) (*V2Decode
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
 	}
-	if _, pages := query.Field("limit"); pages && !key.List.Whole && key.List != (core.ListBoundsForAPI{}) &&
+	if _, pages := query.Field("limit"); pages && !key.List.Whole && key.List != (routing.ListBounds{}) &&
 		(key.List.Default < 1 || key.List.Max < key.List.Default) {
 		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", key.List)
 	}
@@ -111,8 +111,8 @@ func (s *Server) ReadV2Query(decoder *V2Decoder, handler http.HandlerFunc) http.
 
 func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	switch decoder.BodyKind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
-	case core.BodyNone:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
+	case routing.BodyNone:
 		if decoder.Case {
 			return s.refuseBodyForTheSwitch(decoder, handler)
 		}
@@ -162,7 +162,7 @@ func (s *Server) refuseBodyForTheSwitch(decoder *V2Decoder, handler http.Handler
 }
 
 func (s *Server) ReadV2Upload(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
-	if decoder.BodyKind != core.BodyUploadForAPI {
+	if decoder.BodyKind != routing.BodyUpload {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -223,17 +223,32 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	return read, nil
 }
 
+func (d *V2Decoder) DecodeAgain(r *http.Request) (*http.Request, error) {
+	read, decoded := core.DecodedV2(r)
+	again, err := d.ReadQuery(r)
+	if err != nil || !decoded {
+		return again, err
+	}
+	if read.Delegated {
+		again = requestkit.MarkedDelegated(again)
+	}
+	if !read.BodyRead {
+		return again, nil
+	}
+	return d.ReadBody(again)
+}
+
 func (d *V2Decoder) ReadBody(r *http.Request) (*http.Request, error) {
 	decoded := requestkit.HeldV2Request(r)
 	if d.Sensitive {
 		return r, nil
 	}
 	switch d.BodyKind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 		if err := d.readJSON(r, decoded); err != nil {
 			return r, err
 		}
-	case core.BodyUploadForAPI:
+	case routing.BodyUpload:
 		if err := d.readUpload(r, decoded); err != nil {
 			return r, err
 		}
@@ -307,14 +322,14 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 }
 
 func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, error) {
-	if d.BodyKind != core.BodyStateUnionForAPI && d.BodyKind != core.BodyKindUnionForAPI {
+	if d.BodyKind != routing.BodyStateUnion && d.BodyKind != routing.BodyKindUnion {
 		return d.BodyType, nil
 	}
 	if !json.Valid(data) {
 		return nil, core.Errorf(apicode.InvalidJSON, "invalid JSON body")
 	}
 	arms := slices.Sorted(maps.Keys(d.arms))
-	if d.BodyKind == core.BodyStateUnionForAPI {
+	if d.BodyKind == routing.BodyStateUnion {
 		var head struct {
 			State *string `json:"state"`
 		}
@@ -323,7 +338,7 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 		}
 		return d.arms[*head.State], nil
 	}
-	kind, named := path.PathValue("kind"), core.PatternNames(d.Pattern, "kind")
+	kind, named := path.PathValue("kind"), routing.PatternNames(d.Pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -467,7 +482,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		return fmt.Errorf("read an upload's spooled file: %w", err)
 	}
-	decoded.File = &core.UploadFile{
+	decoded.File = &routing.UploadFile{
 		Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content,
 		FilePicker: core.MarksFilePicker(form),
 	}
@@ -479,7 +494,7 @@ func UndecodableRoutes(routes []core.ApiRoute) []string {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		if (!route.Decoded() || route.Body.Sensitive ||
-			(route.Body.Kind != core.BodyJSONForAPI && route.Body.Kind != core.BodyStateUnionForAPI && route.Body.Kind != core.BodyKindUnionForAPI)) &&
+			(route.Body.Kind != routing.BodyJSON && route.Body.Kind != routing.BodyStateUnion && route.Body.Kind != routing.BodyKindUnion)) &&
 			access.AddressesSessions(route.Body) {
 			faults = append(faults, name+": its Body implements routing.SessionAddressing, which requires a non-sensitive JSON body decoded before the authority gate")
 		}

@@ -188,6 +188,18 @@ func (r *UnansweredRelay) PassThenDrop(pass, drops int) {
 	r.to = ""
 }
 
+// DropCarrying has the relay drop the next drops requests whose payload holds text. It counts, passes and holds only
+// such requests from then on, like a relay of StartUnansweredSubjectInfoRelayOn.
+func (r *UnansweredRelay) DropCarrying(text string, drops int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.carries = []byte(text)
+	r.pass = 0
+	r.drops = drops
+	r.sends = 0
+	r.to = ""
+}
+
 func (r *UnansweredRelay) Misdirect(pass, count int, target string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -256,11 +268,14 @@ func (r *UnansweredRelay) rewrites(subject string) bool {
 }
 
 func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to string, release <-chan struct{}) {
-	if subject != r.subject || !bytes.Contains(payload, r.carries) {
+	if subject != r.subject {
 		return false, "", nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !bytes.Contains(payload, r.carries) {
+		return false, "", nil
+	}
 	r.sends++
 	if r.pass > 0 {
 		r.pass--

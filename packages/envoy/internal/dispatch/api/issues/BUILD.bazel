@@ -116,7 +116,6 @@ go_library(
         "references.go",
         "references_budget.go",
         "references_counts.go",
-        "request_keys.go",
         "results.go",
         "results_as_of.go",
         "results_carry.go",
