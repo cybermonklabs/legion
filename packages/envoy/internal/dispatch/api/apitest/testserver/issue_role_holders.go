@@ -56,14 +56,14 @@ func RoleHolderIssue(t *testing.T, handler http.Handler) string {
 	return CreateAdviceIssue(t, handler, "ACME", "Role holders", nil).Key
 }
 
-func RequireStoredRoleHolders(t *testing.T, stored []apitest.StoredRoleHolder, want []issues.IssueRoleHolderForTest) {
+func RequireStoredRoleHolders(t *testing.T, stored []apitest.StoredRoleHolder, want []issues.IssueRoleHolderForTest, daemonProven bool) {
 	t.Helper()
 	matches := len(stored) == len(want)
 	for _, pair := range want {
 		index := slices.IndexFunc(stored, func(holder apitest.StoredRoleHolder) bool { return holder.Role == pair.Role })
-		matches = matches && index >= 0 && stored[index].Session == pair.Session && !stored[index].DaemonProven
+		matches = matches && index >= 0 && stored[index].Session == pair.Session && stored[index].DaemonProven == daemonProven
 	}
 	if !matches {
-		t.Errorf("the stored set is %+v, want %v with daemon_proven false on each pair", stored, want)
+		t.Errorf("the stored set is %+v, want %v with daemon_proven %t on each pair", stored, want, daemonProven)
 	}
 }
