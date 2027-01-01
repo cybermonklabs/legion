@@ -169,11 +169,12 @@ func verifyProductionBuckets(ctx context.Context, store *codegraphbases.Store, b
 	return verified, errors.Join(errs...)
 }
 
-// TestBucketRoleRefusal identifies a failed read or a role other than test.
+// TestBucketRoleRefusal identifies a failed read or a role other than test. Its text becomes the
+// pod's termination message, so the failed read appears as in a run reason (ruling 145).
 type TestBucketRoleRefusal struct{ err error }
 
 func (r *TestBucketRoleRefusal) Error() string {
-	return "test bucket role check (decision 33, v1/bucket-role.json): " + r.err.Error()
+	return "test bucket role check (decision 33, v1/bucket-role.json): " + runReason(r.err)
 }
 
 func (r *TestBucketRoleRefusal) Unwrap() error { return r.err }
