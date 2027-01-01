@@ -27,7 +27,11 @@ go_library(
 
 go_test(
     name = "testdb_test",
-    srcs = ["skip_test.go"],
+    srcs = [
+        "skip_test.go",
+        "template_test.go",
+    ],
     embed = [":testdb"],
     tags = ["no-test-services"],  # keep
+    deps = ["//packages/daemon/internal/testwait"],
 )

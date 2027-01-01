@@ -6,7 +6,7 @@ body: |-
   hears `unavailable` and asks again. A sign-in that brings `path_change_saved` of that move, a change of
   the list, and a session that never moved are served as before.
   The service also takes the end of a list that a move back wrote for a session that began on the new
-  path, whose list names no move that led there. No deployment runs the service yet.
+  path, whose list names no move that led there. No session gets its mail from the service yet.
 time: 2027-01-01T10:00:00Z
 custom:
   Issue: INFRA-8632
