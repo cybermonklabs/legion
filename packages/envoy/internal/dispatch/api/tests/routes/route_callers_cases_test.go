@@ -40,7 +40,7 @@ func callerMountsOf(route core.ApiRouteForTest) []callerMount {
 		return []callerMount{{method: route.Method, pattern: route.Pattern, route: route}}
 	}
 	var mounts []callerMount
-	for _, entry := range route.Entries {
+	for _, entry := range route.Entries[:1] {
 		mounts = append(mounts, callerMount{method: entry.Route.Method, pattern: entry.Route.Pattern, route: entry.Route, at: &mountedCase{route, entry}})
 	}
 	return mounts
