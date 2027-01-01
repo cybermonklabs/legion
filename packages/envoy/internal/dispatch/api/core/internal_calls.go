@@ -16,7 +16,6 @@ const (
 	LegionDaemon  Program = "the Legion daemon"
 	WebPage       Program = "the web page"
 	PrivacyStore  Program = "a store that holds a copy"
-	RankReaders   Program = "legion rank-readers"
 	SearchMeasure Program = "scripts/search-measure"
 	Operators     Program = "the operators"
 	LegionTool    Program = "the plugins' legion tool"

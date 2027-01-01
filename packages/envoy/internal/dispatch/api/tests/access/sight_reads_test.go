@@ -171,6 +171,9 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			if exempt && (response.Code == http.StatusForbidden || response.Code == http.StatusNotFound) {
 				continue
 			}
+			if sent, err := url.Parse(one.call.Target); err == nil && countsEveryProject(route, sent.Query()) && refusalCode(response) == apicode.NotFound.Name() {
+				continue
+			}
 			nobodys := func() *httptest.ResponseRecorder {
 				return w.read(reader, route, w.f.NobodysCall(one.call), one.headers)
 			}

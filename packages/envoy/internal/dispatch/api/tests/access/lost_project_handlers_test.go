@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -103,7 +104,7 @@ func (walk *lossTour) visit(t *testing.T, step testserver.TourStep, losses []pro
 			return walk.caller, loss.answer(walk.caller.Jkt)
 		}
 		after, before := send(token, loss.after), send(token, loss.before)
-		walk.compare(t, step, route, loss.name, before, after)
+		walk.compare(t, step, route, request.Query, loss.name, before, after)
 	}
 	if request.As.Broker == nil {
 		return
@@ -122,7 +123,7 @@ func (walk *lossTour) visit(t *testing.T, step testserver.TourStep, losses []pro
 	loss := projectLoss{listed: []string{veiledProject}, lost: []string{veiledProject}}
 	after := send(token, loss.after)
 	if route.Method == http.MethodGet || !slices.Contains(strings.Fields(own.Scope), ciphertoken.ScopeLegionStatus) {
-		walk.compare(t, step, route, "the step's own token", send(token, loss.before), after)
+		walk.compare(t, step, route, request.Query, "the step's own token", send(token, loss.before), after)
 		return
 	}
 	lostItsOwn := send(token, func(answer ciphertoken.Introspection) ciphertoken.Introspection {
@@ -136,7 +137,7 @@ func (walk *lossTour) visit(t *testing.T, step testserver.TourStep, losses []pro
 	}
 }
 
-func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core.ApiRouteForTest, token string, before, after *httptest.ResponseRecorder) {
+func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core.ApiRouteForTest, query url.Values, token string, before, after *httptest.ResponseRecorder) {
 	t.Helper()
 	tally := walk.tallies[token]
 	if tally == nil {
@@ -157,11 +158,8 @@ func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core
 	if names(before) {
 		tally.named++
 	}
-	readsEveryProject := slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
-		return refusal.Condition == apicode.SearchCoverageOutOfReach
-	})
 	switch {
-	case readsEveryProject:
+	case countsEveryProject(route, query):
 		if after.Code != http.StatusNotFound || refusalCode(after) != apicode.NotFound.Name() {
 			t.Errorf("%s by %s counts the items of every project after the loss: %d %s, want 404 %s", step.NameMethod(), token,
 				after.Code, strings.TrimSpace(after.Body.String()), apicode.NotFound.Name())
@@ -178,6 +176,12 @@ func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core
 	default:
 		t.Errorf("%s by %s names the lost project after the loss: %d %s", step.NameMethod(), token, after.Code, strings.TrimSpace(after.Body.String()))
 	}
+}
+
+func countsEveryProject(route core.ApiRouteForTest, query url.Values) bool {
+	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
+		return refusal.Condition == apicode.SearchCoverageOutOfReach
+	}) && (query.Get("include") == "coverage" || !slices.Contains(testserver.SightQueryKeys(route), "include"))
 }
 
 func walkTheHandlersAfterALoss(t *testing.T) {
