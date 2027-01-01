@@ -116,6 +116,13 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		window.require(t, rig.consumers, sessionID)
+		opened, openedSeq := rig.storeEvent(t, agent)
+		answered := standIn.receive(t, 1)
+		requireFrames(t, answered, opened)
+		for _, reply := range answerDone(answered[0]) {
+			standIn.reply(answered[0], reply)
+		}
+		awaitAcked(t, rig.consumers, sessionID, openedSeq)
 		grantRoleClaim(t, rig.mux, sessionID, nearLimitFeedRole, "", false)
 		feed := storeNearLimitFeed(t, rig, agent, limit)
 		item, stored, textBytes := feed.item, feed.stored, feed.textBytes

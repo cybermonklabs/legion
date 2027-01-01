@@ -874,8 +874,10 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder))
 			requireInOrder(t, "the lane", rig.keptCopies(t, passRole), first)
 			later.Store(int64(2 * roleKeepWindow))
+			sweep := newKeptRoleSweep()
 			testwait.Eventually(t, "the first event to end with its notice", func() bool {
 				drains.Advance(roleKeepDrainRetryPause)
+				sweepKeptRoleLanes(testwait.Context(t), delivery, sweep)
 				return len(rig.copies(t, bus.KeptExpiredSubject(passRole))) == 1
 			})
 			rig.send(t, request).require(t, "the second event again", http.StatusOK)
