@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/nats-io/nats.go"
@@ -45,6 +46,7 @@ func (e *roleHeld) Error() string {
 // role also from a live holder whom its caller may not see, and of such a one neither the read nor the refusal says
 // a word: it goes once more then, with no epoch.
 func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, claim serviceClaim) (serviceGrant, error) {
+	defer d.roleCleanup.unsettle(claim.session)
 	name, err := contracts.RoleClaimOf(claim.role)
 	if err != nil {
 		return serviceGrant{}, err
@@ -150,9 +152,13 @@ func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r
 		narrowFormerHolder(ctx, d, logger, claim.role, claim.session, granted.former)
 	}
 	if err != nil {
-		writeStoreError(ctx, w, hideClaimant(logger, "listener role claim landed at the role service, but the role's topic was not written on the claimant's interest record; its answer names no session",
-			claim.role, claim.session, "write the topic of role "+claim.role+" on the claimant's interest record", err), http.StatusServiceUnavailable)
-		return true
+		logger.Warn("listener role claim landed at the role service, but the role's topic was not written on the claimant's interest record; the claim is answered as it stands",
+			slog.String("role", claim.role), slog.String("session_id", claim.session), slog.String("error", err.Error()))
+		row, held := d.registry.Cached(claim.session)
+		if !held {
+			row = store.Interest{SessionID: claim.session, MachineID: landed.registration.MachineID}
+		}
+		landed.item = row
 	}
 	d.answerLandedClaim(ctx, w, r, logger, landed)
 	return true
