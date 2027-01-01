@@ -1063,7 +1063,7 @@ The one-time repair of the windows still uses the other two.
 **What it refuses.**
 It drops nothing until the database has switched and search upkeep is active.
 On a database that has not switched it returns `ErrOlderUpkeepOwed` while a window's text waits, or an item's failure stands, in `embeddings` alone, and names the release that must run first.
-Migration `20270101230812` refuses to drop the delivery columns of `events` while such work waits, so a migrated database has some only where a restore of single tables brought it.
+Migration `20270101230811` refuses a database where such work waits, so a migrated database has some only where a restore of single tables brought it.
 The named release cannot write on this schema, so the error asks to run it on the database that the rows came from.
 The activation returns the same error (`RequireOlderUpkeepSettled`), since the switch would leave that work behind.
 

@@ -9,7 +9,10 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-const deliveryColumnsGoneVersion = 20270101230812
+const (
+	olderSearchWorkRefusedVersion = 20270101230811
+	deliveryColumnsGoneVersion    = 20270101230812
+)
 
 const standingDeliveryColumns = `select attname::text from pg_attribute where attrelid = 'public.events'::regclass and not attisdropped
 	and attname in ('published_at', 'attempt_count', 'next_attempt_at', 'published_destinations', 'publish_error', 'refused_destinations', 'owed_keys', 'owed_seq')`
@@ -134,7 +137,7 @@ func TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			before := migrationBefore(t, deliveryColumnsGoneVersion)
+			before := migrationBefore(t, olderSearchWorkRefusedVersion)
 			database := openMigratedTestStore(t, before)
 			for _, statement := range row.before {
 				switchExec(t, database.Pool, statement)
