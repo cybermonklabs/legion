@@ -171,7 +171,7 @@ func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 		} {
 			err := readBodyAs(route, apitest.RawJSONRequest(route.Method, "/walked", row.body), row.delegated)
 			if got := refusalCodeOf(err); got != row.want {
-				t.Errorf("%s %s, %s: %q (%v), want %q", route.Method, route.Pattern, row.name, got, err, row.want)
+				t.Errorf("%s, %s: %q (%v), want %q", route.TableName(), row.name, got, err, row.want)
 			}
 		}
 	}

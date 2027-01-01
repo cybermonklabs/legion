@@ -148,8 +148,8 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 				status, code = http.StatusForbidden, apicode.BrowserSignInRequired.Name()
 			}
 			if refused.Code != status || refusal.Code != code {
-				t.Errorf("%s %s pressed by bob and sent as %s: status=%d body=%.200s, want %d %s",
-					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
+				t.Errorf("%s pressed by bob and sent as %s: status=%d body=%.200s, want %d %s",
+					route.TableName(), caller, refused.Code, refused.Body.String(), status, code)
 			}
 		}
 	}

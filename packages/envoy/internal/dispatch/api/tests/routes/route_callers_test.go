@@ -60,7 +60,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 			}
 			for _, route := range rows {
 				kinds[requestkit.CallerKindNameForTest(route.Caller.Kind)]++
-				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
+				t.Logf("%s: %s", route.TableName(), ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
 			apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerDocumentService{}})

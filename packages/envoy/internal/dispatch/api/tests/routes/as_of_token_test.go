@@ -224,20 +224,20 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 			}
 			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
 			for _, route := range rows {
-				name := route.Method + " " + route.Pattern
+				name, own := route.TableName(), route.Method+" "+route.Pattern
 				recorder := &apitest.CutRecorder{}
 				route.Handler = recorder.Handler
-				if name == access.AsOfCallerRowForTest || name == requestkit.AsOfCallerV2RowForTest {
-					own := api.ServerWhoamiFuncForTest(rig.Served)
-					if name == requestkit.AsOfCallerV2RowForTest {
-						own = api.ServerGetMeV2FuncForTest(rig.Served)
+				if own == access.AsOfCallerRowForTest || own == requestkit.AsOfCallerV2RowForTest {
+					answers := api.ServerWhoamiFuncForTest(rig.Served)
+					if own == requestkit.AsOfCallerV2RowForTest {
+						answers = api.ServerGetMeV2FuncForTest(rig.Served)
 					}
 					route.Handler = func(w http.ResponseWriter, r *http.Request) {
 						recorder.Runs = append(recorder.Runs, "")
 						if seen, carried := asof.CutFrom(r.Context()); carried {
 							recorder.Runs[len(recorder.Runs)-1] = seen.String()
 						}
-						own(w, r)
+						answers(w, r)
 					}
 				}
 				request := caller.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern)+query, token, testserver.RouteProbePayload(route))
@@ -269,7 +269,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
 					}
 					answered++
-				case pass.asOf != "" && (class == cutAnswersThePresent || class == cutReadsOfAMember || name == requestkit.AsOfCallerV2RowForTest):
+				case pass.asOf != "" && (class == cutAnswersThePresent || class == cutReadsOfAMember || own == requestkit.AsOfCallerV2RowForTest):
 					unknownKey := apicode.QueryKeyUnknown.Name()
 					if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 						t.Errorf("%s declares no as_of, and answered %d %s with %d handler runs, want 400 %s and none",

@@ -50,7 +50,7 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 			continue
 		}
 		walked++
-		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+		t.Run(route.TableName(), func(t *testing.T) {
 			operation, reached := operationOf(route)
 			if !reached {
 				t.Fatal("no operation of the fixture reaches this route")

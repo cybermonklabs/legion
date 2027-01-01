@@ -291,13 +291,13 @@ func (row AsOfRow) ReadsAt(t *testing.T, table []core.ApiRouteForTest, w *AsOfWo
 	t.Helper()
 	rows := GetRowsOf(table)
 	var reads []apitest.AsOfRead
-	for route := range core.AnsweringRoutes(table) {
-		if route.Method+" "+route.Pattern != row.Route {
+	for _, route := range AnsweringRows(table) {
+		if name := route.TableName(); name != row.Route && (route.Method+" "+route.Pattern != row.Route || asOfRowStated(name)) {
 			continue
 		}
 		method, pattern := route.CalledAddress()
 		for _, read := range row.Reads(w) {
-			read.Target = AtPublicAddress(t, table, *route, read.Target, nil).Target
+			read.Target = AtPublicAddress(t, table, route, read.Target, nil).Target
 			if _, reached := rows.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); reached != method+" "+pattern {
 				t.Fatalf("%s: the read %s reaches %q, not %s %s", row.Route, read.Target, reached, method, pattern)
 			}
@@ -308,6 +308,10 @@ func (row AsOfRow) ReadsAt(t *testing.T, table []core.ApiRouteForTest, w *AsOfWo
 		t.Fatalf("no address of the table answers %s", row.Route)
 	}
 	return reads
+}
+
+func asOfRowStated(name string) bool {
+	return slices.ContainsFunc(AsOfEqualityRows, func(row AsOfRow) bool { return row.Route == name })
 }
 
 func asOfOne(target func(w *AsOfWorld) string) func(w *AsOfWorld) []apitest.AsOfRead {

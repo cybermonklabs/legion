@@ -32,7 +32,7 @@ func eventStreamsOf(routes []core.ApiRouteForTest) []string {
 	declared := map[string]bool{}
 	for _, route := range core.RoutesAndEntries(routes) {
 		if route.Kind == core.KindStreamForTest || slices.Contains(core.ApiRouteShapeForTest(route).OpaqueContentTypes, "text/event-stream") {
-			declared[strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")] = true
+			declared[strings.NewReplacer(route.Method+" /api/v1", "", route.Method+" /api/v2", "").Replace(route.TableName())] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(declared))

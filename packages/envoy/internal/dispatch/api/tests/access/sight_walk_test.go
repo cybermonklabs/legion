@@ -245,7 +245,7 @@ func holdSightWalkPart(t *testing.T) {
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = sightRouteName(route)
-		w.routes[names[at]] = route
+		apitest.HoldOnce(t, w.routes, names[at], route)
 	}
 	mine := map[string]bool{}
 	w.mine = mine
@@ -302,7 +302,7 @@ func holdSightWalkPart(t *testing.T) {
 		}
 	}
 	for name, route := range w.routes {
-		_, listed := sightListedRoutes[name]
+		_, listed := apitest.LineFor(sightListedRoutes, route)
 		if opens := core.CallerKindFactsOfForTest(route.Caller.Kind).Services != core.ServiceListNoneForTest; opens != listed {
 			t.Errorf("a list of service accounts opens %s: %t, and sightListedRoutes names it: %t", name, opens, listed)
 		}
@@ -362,7 +362,7 @@ func holdSightWalkPart(t *testing.T) {
 			continue
 		}
 		w.reads(route)
-		switch strings.TrimPrefix(sightVersionless(name), "GET /api/v1") {
+		switch strings.TrimPrefix(sightVersionless(route.Method+" "+route.Pattern), "GET /api/v1") {
 		case "/agents/{session_id}/stream/history":
 			w.histories(route)
 		case "/projects/{key}/legion/board":

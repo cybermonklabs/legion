@@ -43,6 +43,10 @@ func (l sightLeak) asked() string {
 
 func (l sightLeak) String() string { return l.route + "\t" + l.field + "\t" + l.reader }
 
+type sightStep struct{ route, step string }
+
+func (s sightStep) String() string { return s.route + " " + s.step }
+
 type sightJudge struct {
 	t         *testing.T
 	f         *testserver.SightFixture
@@ -58,7 +62,7 @@ type sightJudge struct {
 	shown     map[string]map[string]bool
 	searching sync.Mutex
 	searched  map[string]map[string]bool
-	steps     map[string]string
+	steps     map[sightStep]string
 	own       map[string]map[string]bool
 	echoed    map[string]bool
 	strict    bool
@@ -69,7 +73,7 @@ type sightJudge struct {
 func newSightJudge(t *testing.T, f *testserver.SightFixture) *sightJudge {
 	t.Helper()
 	j := &sightJudge{t: t, f: f, markers: f.HiddenMarkers(), known: map[sightLeak]bool{}, found: map[sightLeak]string{},
-		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[string]string{},
+		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[sightStep]string{},
 		own: map[string]map[string]bool{}, echoed: map[string]bool{}, strict: sightStrict(t), decided: readSightDecided(t), let: map[sightDecided]map[string]bool{}}
 	j.witnesses = slices.DeleteFunc(slices.Clone(j.markers), func(marker string) bool { return marker == apitest.SightHidden })
 	lines, err := os.ReadFile(sightKnownLeaksFile)
@@ -165,7 +169,7 @@ func (j *sightJudge) pastDescribed(route core.ApiRouteForTest, body string) stri
 	return string(rest)
 }
 
-func sightRouteName(route core.ApiRouteForTest) string { return route.Method + " " + route.Pattern }
+func sightRouteName(route core.ApiRouteForTest) string { return route.TableName() }
 
 func noteSight(into map[string]map[string]bool, name, value string) {
 	if into[name] == nil {
@@ -459,7 +463,7 @@ func (j *sightJudge) words(part int, mine map[string]bool) {
 }
 
 func (j *sightJudge) step(name, step string, call apitest.SightCall, response *httptest.ResponseRecorder) {
-	key := name + " " + step
+	key := sightStep{name, step}
 	if refusal, tried := j.steps[key]; tried && refusal == "" {
 		return
 	}
@@ -484,15 +488,13 @@ func (j *sightJudge) finds(word string, known bool) []string {
 
 func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 	j.t.Helper()
-	for _, key := range slices.Sorted(maps.Keys(j.steps)) {
-		reason, listed := sightRefusedSteps[key]
-		method, rest, _ := strings.Cut(key, " ")
-		pattern, _, _ := strings.Cut(rest, " ")
+	for _, key := range slices.SortedFunc(maps.Keys(j.steps), func(a, b sightStep) int { return strings.Compare(a.String(), b.String()) }) {
+		reason, listed := sightRefusedSteps[key.String()]
 		refusal := j.steps[key]
 		switch {
 		case refusal == "" && listed:
 			j.t.Errorf("%q stands in sightRefusedSteps (%s), yet the member's is taken", key, reason)
-		case refusal != "" && !listed && !strings.HasPrefix(sightWriteReasons[method+" "+pattern], sightRefusesAll):
+		case refusal != "" && !listed && !strings.HasPrefix(sightWriteReasons[key.route], sightRefusesAll):
 			j.t.Errorf("%q proves nothing: it is refused to the member, and sightRefusedSteps does not name it: %s", key, refusal)
 		}
 	}

@@ -105,6 +105,25 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		t.Helper()
 		return rig.Serve(requestFor(who, method, pattern, id, fields, key))
 	}
+	table := api.ServerRoutesForTest(rig.Served)
+	type writeOfRow struct {
+		write
+		route core.ApiRouteForTest
+	}
+	var forms []writeOfRow
+	for _, route := range core.RoutesAndEntries(table) {
+		for _, w := range writes {
+			if w.method == route.Method && w.pattern == route.Pattern {
+				forms = append(forms, writeOfRow{w, route})
+			}
+		}
+	}
+	sendTo := func(who caller, route core.ApiRouteForTest, id string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		asked := testserver.AtPublicAddress(t, table, route, strings.NewReplacer("{id}", id, "{attempt}", "1", "{block_id}", "b-1").Replace(route.Pattern), body)
+		fields, _ := asked.Body.(map[string]any)
+		return send(who, asked.Method, asked.Target, id, fields, "")
+	}
 	requireSentOn := func(what, version, post string, answer *httptest.ResponseRecorder) {
 		t.Helper()
 		_, unreadable := apitest.CodeAnsweredOn("/api/"+version, apicode.RecoveryUnreadable)
@@ -140,30 +159,29 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		insert into comments (id, artifact_id, author, body) select $1, id, '{"kind":"user","id":"alice"}', 'A comment on a document.' from document
 	`, onDocument, apitest.BrokerTestProject)
 	walk := func(phase string, private bool) {
-		for _, w := range writes {
+		for _, w := range forms {
 			version := strings.Split(w.pattern, "/")[2]
 			for _, who := range callers {
-				what := phase + ": " + who.name + ", " + w.method + " " + w.pattern
-				missing := send(who, w.method, w.pattern, absent, w.body, "")
+				what := phase + ": " + who.name + ", " + w.route.TableName()
+				missing := sendTo(who, w.route, absent, w.body)
 				if missing.Code < 400 || missing.Code >= 500 {
 					t.Errorf("%s of an id no row has: status=%d body=%s, want a refusal", what, missing.Code, missing.Body.String())
 				}
 				for _, id := range []string{post, strings.ToUpper(post)} {
-					answer := send(who, w.method, w.pattern, id, w.body, "")
+					answer := sendTo(who, w.route, id, w.body)
 					if who.session && !(private && who.shared) {
 						requireSentOn(what+" of "+id, version, post, answer)
 					} else {
 						requireSame(what+" of "+id, answer, missing, post, absent)
 					}
 				}
-				requireSame(what+" of a comment on an issue", send(who, w.method, w.pattern, onIssue, w.body, ""), missing, onIssue, absent)
-				requireSame(what+" of a comment on a document", send(who, w.method, w.pattern, onDocument, w.body, ""), missing, onDocument, absent)
-				requireSame(what+" of the post's short id", send(who, w.method, w.pattern, post[:8], w.body, ""),
-					send(who, w.method, w.pattern, absent[:8], w.body, ""), post[:8], absent[:8])
+				requireSame(what+" of a comment on an issue", sendTo(who, w.route, onIssue, w.body), missing, onIssue, absent)
+				requireSame(what+" of a comment on a document", sendTo(who, w.route, onDocument, w.body), missing, onDocument, absent)
+				requireSame(what+" of the post's short id", sendTo(who, w.route, post[:8], w.body),
+					sendTo(who, w.route, absent[:8], w.body), post[:8], absent[:8])
 			}
 		}
 		walked := 0
-		table := api.ServerRoutesForTest(rig.Served)
 		for _, route := range core.RoutesAndEntries(table) {
 			if route.IDs == nil || route.IDs.Kind != "message" || slices.ContainsFunc(writes, func(w write) bool {
 				return w.method == route.Method && w.pattern == route.Pattern
@@ -175,13 +193,8 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			if route.Method != http.MethodGet {
 				body = map[string]any{}
 			}
-			answer := func(who caller, id string) *httptest.ResponseRecorder {
-				asked := testserver.AtPublicAddress(t, table, route, strings.NewReplacer("{id}", id, "{attempt}", "1", "{block_id}", "b-1").Replace(route.Pattern), body)
-				fields, _ := asked.Body.(map[string]any)
-				return send(who, asked.Method, asked.Target, id, fields, "")
-			}
 			for _, who := range callers {
-				requireSame(phase+": "+who.name+", "+route.Method+" "+route.Pattern, answer(who, post), answer(who, absent), post, absent)
+				requireSame(phase+": "+who.name+", "+route.TableName(), sendTo(who, route, post, body), sendTo(who, route, absent, body), post, absent)
 			}
 		}
 		if walked == 0 {
@@ -395,7 +408,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		}
 	}
 	renamed := 0
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
+	for _, route := range apitest.RightsRows(api.ServerRoutesForTest(rig.Served)) {
 		if !route.SendsOnLaterPost {
 			continue
 		}

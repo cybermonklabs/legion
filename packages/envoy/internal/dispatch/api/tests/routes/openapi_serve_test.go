@@ -579,7 +579,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 					continue
 				}
 				path := testserver.AtPublicAddress(t, table, route, route.Pattern, nil).Target
-				t.Run(route.Pattern+" anonymous", func(t *testing.T) {
+				t.Run(strings.TrimPrefix(route.TableName(), http.MethodGet+" ")+" anonymous", func(t *testing.T) {
 					first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "")
 					if first.Code != http.StatusOK || first.Header().Get(callerheadertest.Header) != "" {
 						t.Fatalf("anonymous read answered %d with caller %q", first.Code, first.Header().Get(callerheadertest.Header))

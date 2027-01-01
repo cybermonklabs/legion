@@ -372,7 +372,7 @@ func plainTextProblems(fields []plainTextField) []string {
 					delete(unreached, holders[name].String()+"."+member.Name)
 					for _, tree := range []string{name + "_tree", name + "_trees"} {
 						if _, beside := members[tree]; beside {
-							problems = append(problems, fmt.Sprintf("%s %s answers %s beside %s of %s, but %s", route.Method, route.Pattern, tree, name, object, entry.why))
+							problems = append(problems, fmt.Sprintf("%s answers %s beside %s of %s, but %s", route.TableName(), tree, name, object, entry.why))
 						}
 					}
 				}
@@ -401,10 +401,16 @@ func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 	for _, entry := range plainTextFields {
 		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
+	for _, problem := range textsWithNoTree(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}), judged) {
+		t.Error(problem)
+	}
+}
+
+func textsWithNoTree(table []core.ApiRouteForTest, judged map[string]bool) []string {
 	unjudged := map[string]string{}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
-		read := route.Method + " " + route.Pattern
-		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
+	for _, route := range core.RoutesAndEntries(table) {
+		read := route.TableName()
+		if _, posted := apitest.LineFor(storedTextReads, route); route.Method != http.MethodGet && !posted {
 			continue
 		}
 		shape := core.ApiRouteShapeForTest(route)
@@ -432,8 +438,24 @@ func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 			})
 		}
 	}
+	var problems []string
 	for _, field := range slices.Sorted(maps.Keys(unjudged)) {
-		t.Errorf("%s answers %s, which has no entry in storedTextRegistry and no reason in plainTextFields", unjudged[field], field)
+		problems = append(problems, fmt.Sprintf("%s answers %s, which has no entry in storedTextRegistry and no reason in plainTextFields", unjudged[field], field))
+	}
+	return problems
+}
+
+// The new form of a case stands in the walk beside the old route of its name, so a text that only the
+// new form answers needs a tree or a reason too.
+func TestATextThatOnlyTheNewFormOfACaseAnswersHasATreeOrAReason(t *testing.T) {
+	t.Parallel()
+	const field = "testserver.madeUpTitledReading.Heading"
+	problems := textsWithNoTree(testserver.MadeUpRoutes(), nil)
+	if len(problems) != 1 || !strings.HasPrefix(problems[0], testserver.MadeUpReadingOfMine+" (titled) answers "+field+",") {
+		t.Errorf("the walk over the made-up rows says %q, want the heading of the new form alone", problems)
+	}
+	if problems := textsWithNoTree(testserver.MadeUpRoutes(), map[string]bool{field: true}); len(problems) != 0 {
+		t.Errorf("the walk names %q, though the heading has its entry", problems)
 	}
 }
 
@@ -656,9 +678,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 
 	routes, reads := 0, 0
 	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
-	for answering := range core.AnsweringRoutes(table) {
-		route, name := *answering, answering.Method+" "+answering.Pattern
-		if route.AtSecondAddress() || route.Method != http.MethodGet && name != apitest.RelatedRead && name != apitest.RelatedSearchesRead {
+	for _, route := range testserver.AnsweringRows(table) {
+		name, own := route.TableName(), route.Method+" "+route.Pattern
+		if route.AtSecondAddress() || route.Method != http.MethodGet && own != apitest.RelatedRead && own != apitest.RelatedSearchesRead {
 			continue
 		}
 		paths := storedTextPathsOf(route, index)
@@ -666,9 +688,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			continue
 		}
 		routes++
-		read := storedTextReads[name]
+		read, _ := apitest.LineFor(storedTextReads, route)
 		if read.target == "" {
-			drive, held := testserver.ReadRowDrives[name]
+			drive, held := apitest.LineFor(testserver.ReadRowDrives, route)
 			if !held {
 				t.Errorf("%s answers registered stored text but has no request target", name)
 				continue
@@ -689,7 +711,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		}
 		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
 		run := name
-		if method, pattern := route.CalledAddress(); method+" "+pattern != name {
+		if method, pattern := route.CalledAddress(); !route.OtherForm && method+" "+pattern != name {
 			run += " at " + method + " " + pattern
 		}
 		t.Run(run, func(t *testing.T) {

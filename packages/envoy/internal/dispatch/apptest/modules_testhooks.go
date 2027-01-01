@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -109,19 +110,17 @@ type Visits struct {
 // check, so a route with no input counts as missed.
 func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
-	return visitsOf(t, hooks, func(route core.ApiRouteForTest) []core.ApiRouteForTest { return []core.ApiRouteForTest{route} }, inClass)
+	return visitsOf(t, hooks, func(table []core.ApiRouteForTest) []core.ApiRouteForTest { return table }, inClass)
 }
 
 // VisitsOfEntries is VisitsOf for a walk over core.RoutesAndEntries: the class judges each entry of a
 // route with cases in the place of the route, and the walk adds the entry.
 func VisitsOfEntries(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
-	return visitsOf(t, hooks, func(route core.ApiRouteForTest) []core.ApiRouteForTest {
-		return core.RoutesAndEntries([]core.ApiRouteForTest{route})
-	}, inClass)
+	return visitsOf(t, hooks, core.RoutesAndEntries, inClass)
 }
 
-func visitsOf(t *testing.T, hooks bool, judged func(core.ApiRouteForTest) []core.ApiRouteForTest, inClass func(core.ApiRouteForTest) bool) *Visits {
+func visitsOf(t *testing.T, hooks bool, judged func([]core.ApiRouteForTest) []core.ApiRouteForTest, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
 	walk := &Visits{reached: map[string]bool{}}
 	testcleanup.Add(t, func() {
@@ -134,12 +133,15 @@ func visitsOf(t *testing.T, hooks bool, judged func(core.ApiRouteForTest) []core
 		}
 		walk.mu.Lock()
 		defer walk.mu.Unlock()
-		module := map[string]string{}
-		for _, route := range composedOver(hooks) {
-			for _, one := range judged(route.Route.Route) {
-				if inClass(one) {
-					module[RouteName(one)] = route.Module
-				}
+		composed := composedOver(hooks)
+		module, serving := map[string]string{}, map[string]string{}
+		for _, route := range composed {
+			serving[route.Key()] = route.Module
+		}
+		for _, one := range judged(tableOf(composed)) {
+			if inClass(one) {
+				method, pattern := one.CalledAddress()
+				apitest.HoldOnce(t, module, RouteName(one), serving[method+" "+pattern])
 			}
 		}
 		var missed, outside, ofModules []string
@@ -187,5 +189,5 @@ func (v *Visits) AddNamed(name string) {
 // EveryRoute is the class of every composed route.
 func EveryRoute(core.ApiRouteForTest) bool { return true }
 
-// RouteName is the route's method, a space and the pattern it is served at.
-func RouteName(route core.ApiRouteForTest) string { return route.Method + " " + route.Pattern }
+// RouteName is the TableName of route, which no other row of the table has.
+func RouteName(route core.ApiRouteForTest) string { return route.TableName() }

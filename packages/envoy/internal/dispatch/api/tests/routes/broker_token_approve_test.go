@@ -58,7 +58,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		{"Dispatch sign-in", strings.Repeat("b", 64), "BCDF-2345", wire.RecordResponse{Kind: "launcher_credential", DispatchScopes: new([]string{"person"})}},
 		{wire.KindPersonSignInApprove, strings.Repeat("c", 64), "CDEF-2345", wire.RecordResponse{Kind: wire.KindPersonSignInApprove}},
 	}
-	for _, route := range core.RoutesAndEntries(routes) {
+	for _, route := range apitest.RightsRows(routes) {
 		name := route.Method + " " + route.Pattern
 		states, listed := credentialCreationRows[name]
 		if !listed {

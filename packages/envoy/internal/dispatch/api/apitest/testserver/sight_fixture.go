@@ -190,7 +190,7 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 }
 
 func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of apitest.ProjectFixture) string {
-	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" {"+wildcard+"}"]; held {
+	if set, held := f.valueOf(route, of, " {"+wildcard+"}"); held {
 		return set
 	}
 	switch wildcard {

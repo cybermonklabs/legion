@@ -486,7 +486,7 @@ func (world *accessCaseWorld) handlerReads(t *testing.T, method, pattern string,
 	t.Helper()
 	name := method + " " + pattern
 	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(world.Served)) {
-		if route.Method+" "+route.Pattern != name {
+		if route.TableName() != name {
 			continue
 		}
 		own := route.Handler

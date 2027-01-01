@@ -174,7 +174,7 @@ func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core
 	switch {
 	case !names(after):
 	case route.Sight == core.SightUntilPrivateForTest && names(before):
-		tally.open[route.Method+" "+route.Pattern] = true
+		tally.open[route.TableName()] = true
 	default:
 		t.Errorf("%s by %s names the lost project after the loss: %d %s", step.NameMethod(), token, after.Code, strings.TrimSpace(after.Body.String()))
 	}

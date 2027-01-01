@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -39,10 +40,10 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 		response := httptest.NewRecorder()
 		hidden(response, request)
 		visits.Add(route)
-		answered[route.Method+" "+route.Pattern] = strings.TrimSpace(response.Body.String())
+		apitest.HoldOnce(t, answered, route.TableName(), strings.TrimSpace(response.Body.String()))
 		if body := response.Body.String(); ran != 0 || response.Code != http.StatusNotFound {
-			t.Errorf("%s %s: an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and a 404",
-				route.Method, route.Pattern, ran, response.Code, strings.TrimSpace(body))
+			t.Errorf("%s: an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and a 404",
+				route.TableName(), ran, response.Code, strings.TrimSpace(body))
 		}
 	}
 	for route, want := range map[string]string{

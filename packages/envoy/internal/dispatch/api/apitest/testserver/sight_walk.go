@@ -12,7 +12,7 @@ import (
 
 func (f *SightFixture) ServeReadControl(t *testing.T, route core.ApiRouteForTest, call apitest.SightCall, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	if caller, ok := f.WalkReadAs[route.Method+" "+route.Pattern]; ok {
+	if caller, ok := apitest.LineFor(f.WalkReadAs, route); ok {
 		request := caller.Broker.Presenting(t, route.Method, f.At(route, call.Target, nil).Target, caller.Token, nil)
 		for name, value := range headers {
 			request.Header.Set(name, value)

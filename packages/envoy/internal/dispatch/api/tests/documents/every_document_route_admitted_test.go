@@ -68,7 +68,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	var routes []core.ApiRouteForTest
 	walked := map[string]bool{}
 	for _, route := range core.RoutesAndEntries(rig.table) {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		switch {
 		case testserver.NamesADocument(route):
 			routes = append(routes, route)
@@ -110,7 +110,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 			}
 			compared++
 			if fault := rig.deniedAnswerFault(t, route, caller, callers[0], index); fault != "" {
-				t.Errorf("%s %s, %s: %s", route.Method, route.Pattern, caller.name, fault)
+				t.Errorf("%s, %s: %s", route.TableName(), caller.name, fault)
 			}
 		}
 	}
@@ -242,7 +242,7 @@ type chainOutcome struct {
 
 func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRouteForTest, callers []admissionCaller, reached map[string]int) []string {
 	t.Helper()
-	name := route.Method + " " + route.Pattern
+	name := route.TableName()
 	wildcard := testserver.TargetWildcard(route)
 	// A route of WithinSeenTarget hides its document there, and hands its handler the same hidden read.
 	byID := requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) || api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route)
@@ -304,10 +304,10 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 
 func (rig *admittedDocumentRig) deniedAnswerFault(t *testing.T, route core.ApiRouteForTest, caller, allowed admissionCaller, index int) string {
 	t.Helper()
-	name := route.Method + " " + route.Pattern
 	body := ""
 	if route.Method != http.MethodGet {
-		body = cmp.Or(apitest.ValidBodies[name], string(testserver.RouteProbeBody(route)))
+		valid, _ := apitest.LineFor(apitest.ValidBodies, route)
+		body = cmp.Or(valid, string(testserver.RouteProbeBody(route)))
 	}
 	keyed := func(kind string) string {
 		if route.Method == http.MethodGet {

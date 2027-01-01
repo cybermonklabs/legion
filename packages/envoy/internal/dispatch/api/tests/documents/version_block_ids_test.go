@@ -131,7 +131,7 @@ func versionRoutePatterns(table []core.ApiRouteForTest) []string {
 	var patterns []string
 	for _, route := range core.RoutesAndEntries(table) {
 		if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/versions/{number}") {
-			patterns = append(patterns, route.Method+" "+route.Pattern)
+			patterns = append(patterns, route.TableName())
 		}
 	}
 	slices.Sort(patterns)

@@ -55,7 +55,8 @@ func StoredTextVariants(route core.ApiRouteForTest) []apitest.ReadVariant {
 			}
 		}
 	}
-	return append(variants, apitest.ShapeVariants[route.Method+" "+route.Pattern]...)
+	shaped, _ := apitest.LineFor(apitest.ShapeVariants, route)
+	return append(variants, shaped...)
 }
 
 type storedTextReading struct {
@@ -99,7 +100,7 @@ func answersAtACut(route core.ApiRouteForTest) bool {
 // what the case answers.
 func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, targets, atTheCut []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string) int {
 	t.Helper()
-	name := route.Method + " " + route.Pattern
+	name := route.TableName()
 	method, pattern := route.CalledAddress()
 	for _, path := range paths {
 		if path.NoReadFills(name) {
@@ -258,7 +259,7 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, method, target string, body any, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	var request *http.Request
-	if strings.Contains(route.Pattern, "{session_id}") || ReadRowDrives[route.Method+" "+route.Pattern].ProvenSession {
+	if drive, _ := apitest.LineFor(ReadRowDrives, route); strings.Contains(route.Pattern, "{session_id}") || drive.ProvenSession {
 		request = w.Caller.Presenting(t, method, target, w.Writer, body)
 	} else {
 		request = apitest.NewDispatchRequest(t, method, target, body, apitest.DrivePerson)

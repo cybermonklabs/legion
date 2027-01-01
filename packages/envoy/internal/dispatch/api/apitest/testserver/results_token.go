@@ -49,7 +49,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 		moreCases += max(0, len(route.Entries)-1)
 	}
 	for served, route := range ServedWithRows(table) {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		if route.Version == core.ApiV2ForTest && token.Listed(route) {
 			listedV2++
 		}
@@ -62,8 +62,8 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, caller.presentingProbe(t, table, route, presented))
 		if token.Listed(route) {
-			listed[name] = true
-			if _, known := token.ListAnswers[name]; !known {
+			listed[apitest.LineName(token.ListAnswers, route)] = true
+			if _, known := apitest.LineFor(token.ListAnswers, route); !known {
 				t.Errorf("%s is on the list of %s and the walk names no answer for it", name, token.Kind)
 			}
 			if ran != 1 || response.Code != http.StatusNoContent {
@@ -131,13 +131,13 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register Registe
 
 	walked := map[string]bool{}
 	for served, route := range ServedWithRows(table) {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		response := rig.Serve(caller.presentingProbe(t, table, route, presented))
 		if !token.Listed(route) {
 			if why := apitest.NotTheGatesRefusal(response, token.Refusal, ""); why != "" {
 				t.Errorf("%s %s for %s, want 403 %s", name, why, token.Kind, token.Refusal)
 			}
-		} else if want, known := token.ListAnswers[name]; !known {
+		} else if want, known := apitest.LineFor(token.ListAnswers, route); !known {
 			t.Errorf("%s is on the list of %s and the walk says nothing of what it answers", name, token.Kind)
 		} else if response.Code != want.Status || (want.Code != "" && apitest.GateRefusalOf(response).Code != want.Code) {
 			t.Errorf("%s answered %s %d %s, want its handler's %d %s", name, token.Kind, response.Code, response.Body.String(), want.Status, want.Code)

@@ -48,7 +48,7 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		t.Fatal("the table holds no route")
 	}
 	for _, route := range routes {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		var want []int
 		for row, layer := range slices.Backward(table) {
 			if api.RouteLayerAppliesForTest(&layer)(route) {
@@ -149,7 +149,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 	}
 	refused := map[core.CallerKindForTest]bool{}
 	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || !slices.Contains(writers, route.Caller.Kind) {
 			continue
 		}

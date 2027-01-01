@@ -223,7 +223,7 @@ func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 		seen++
 		var count int
 		if err := f.Database.Pool.QueryRow(context.Background(), `SELECT count(*) FROM project_privacy_preparations`).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("after %s %s: %d preparations (%v), want zero", route.Method, path, count, err)
+			t.Fatalf("after %s at %s: %d preparations (%v), want zero", route.TableName(), path, count, err)
 		}
 	}
 	if seen == 0 {

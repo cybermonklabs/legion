@@ -154,7 +154,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	table := apptest.ReadOnlyTable()
 	rows := core.RoutesAndEntries(table)
 	for _, route := range rows {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
 		chain := api.ServerRouteHandlerForTest(served, route)
@@ -185,17 +185,17 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			if len(recorder.Runs) != 0 {
 				t.Errorf("%s holds no history, and its handler ran %d times for a request with as_of, want none", name, len(recorder.Runs))
 			}
-			if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
+			if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(route.Method+" "+route.Pattern) {
 				t.Errorf("%s answered a request with as_of %d %s, want 400 %s %q",
-					name, response.Code, strings.TrimSpace(response.Body.String()), contracts.DispatchAsOfNotServed, asOfNotServedMessage(name))
+					name, response.Code, strings.TrimSpace(response.Body.String()), contracts.DispatchAsOfNotServed, asOfNotServedMessage(route.Method+" "+route.Pattern))
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
 				chain.ServeHTTP(refusedRaw, probeOf(route, raw))
 				refusal := apitest.GateRefusalOf(refusedRaw)
-				if len(recorder.Runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
+				if len(recorder.Runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(route.Method+" "+route.Pattern) {
 					t.Errorf("%s holds no history, and the query %q answered %d %s with %d handler runs, want 400 %s %q and none",
-						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.Runs), contracts.DispatchAsOfNotServed, asOfNotServedMessage(name))
+						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.Runs), contracts.DispatchAsOfNotServed, asOfNotServedMessage(route.Method+" "+route.Pattern))
 				}
 			}
 			refused++

@@ -833,7 +833,7 @@ func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T)
 				checked[member]++
 				got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", refusal.Status, []byte(body), apirefusal.V2)
 				if err != nil || strings.Contains(string(got), hidden) {
-					t.Errorf("%s %s repeats its kept %d %T as %s (%v), want no word of %s", route.Method, route.Pattern, refusal.Status, refusal.Body, got, err, hidden)
+					t.Errorf("%s repeats its kept %d %T as %s (%v), want no word of %s", route.TableName(), refusal.Status, refusal.Body, got, err, hidden)
 				}
 			}
 		}

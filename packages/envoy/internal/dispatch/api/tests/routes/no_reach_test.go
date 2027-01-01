@@ -126,18 +126,19 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 
 	owned := seedTwoProjects(t, broker)
 	reasoning := reasoningCrossProject(owned)
+	unsent := maps.Clone(reasoning)
 	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
 	var probed []string
 	refusals := map[string]string{}
 	for _, route := range core.RoutesAndEntries(table) {
-		name := route.Method + " " + route.Pattern
-		if request, ours := reasoning[name]; ours {
-			delete(reasoning, name)
+		name, own := route.TableName(), route.Method+" "+route.Pattern
+		if request, ours := apitest.LineFor(reasoning, route); ours {
+			delete(unsent, apitest.LineName(reasoning, route))
 			probed = append(probed, name)
 			probeAcrossProjects(t, handler, table, route, request, owned)
 			continue
 		}
-		waitRoute := name == workflowWaitDeclarationRoute || name == workflowWaitAcknowledgementRoute
+		waitRoute := own == workflowWaitDeclarationRoute || own == workflowWaitAcknowledgementRoute
 		if waitRoute && owned.wait.id == "" {
 			owned.wait = seedCrossProjectWait(t, broker, owned)
 		}
@@ -147,12 +148,12 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 		}
 		probed = append(probed, route.Method+" "+target)
 		if waitRoute {
-			delete(waitProbes, name)
+			delete(waitProbes, own)
 			owned.wait.Probe(t, table, route, target, owned)
 			continue
 		}
 		response := crossProjectRequest(t, handler, table, route, target, owned)
-		refusals[name] = fmt.Sprint(response.Code, " ", apitest.RefusalCode(response.Body.Bytes()))
+		apitest.HoldOnce(t, refusals, name, fmt.Sprint(response.Code, " ", apitest.RefusalCode(response.Body.Bytes())))
 		if strings.Contains(route.Pattern, "/architecture-sources/{owner}/{repo}") {
 			if code := apitest.ResponseCode(t, response); response.Code != http.StatusNotFound || code != "SOURCE_NOT_FOUND" {
 				t.Errorf("%s answers %d %s for another project's architecture source, want 404 SOURCE_NOT_FOUND: %s",
@@ -206,9 +207,9 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 		t.Errorf("GET /api/v1/projects/TEST/architecture-sources lists %q after the probe, without the source %s it sent under OTH",
 			apitest.SourceStrings(sources), owned.architectureSource)
 	}
-	if len(reasoning) > 0 {
+	if len(unsent) > 0 {
 		t.Fatalf("the table holds no row of %v, so the request about another project each was written for went to no route",
-			slices.Sorted(maps.Keys(reasoning)))
+			slices.Sorted(maps.Keys(unsent)))
 	}
 	if sources := apitest.ListSpecSources(t, handler, "TEST"); !slices.ContainsFunc(sources, func(source apitest.SpecSourceRead) bool {
 		return source.Repo == owned.specSource

@@ -29,12 +29,7 @@ type mountedCase struct {
 	entry core.CaseEntry
 }
 
-func (at *mountedCase) name() string {
-	if at.entry.DryRun {
-		return at.entry.Name + ", dry run"
-	}
-	return at.entry.Name
-}
+func (at *mountedCase) name() string { return at.entry.Title() }
 
 func callerMountsOf(route core.ApiRouteForTest) []callerMount {
 	if !route.HasCases() {

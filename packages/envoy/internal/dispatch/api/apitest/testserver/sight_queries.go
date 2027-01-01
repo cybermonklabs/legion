@@ -19,8 +19,7 @@ import (
 )
 
 func (f *SightFixture) plantedCalls(route core.ApiRouteForTest, of apitest.ProjectFixture, asked []apitest.SightCall) []apitest.SightCall {
-	name := route.Method + " " + route.Pattern
-	if _, bearer := f.WalkReadAs[name]; bearer || route.Method != http.MethodGet || len(f.Planted) == 0 {
+	if _, bearer := apitest.LineFor(f.WalkReadAs, route); bearer || route.Method != http.MethodGet || len(f.Planted) == 0 {
 		return nil
 	}
 	targets := map[string]bool{}
@@ -96,7 +95,8 @@ func (f *SightFixture) plantedCalls(route core.ApiRouteForTest, of apitest.Proje
 			}
 		}
 	}
-	for _, call := range f.WalkCalls[name] {
+	more, _ := apitest.LineFor(f.WalkCalls, route)
+	for _, call := range more {
 		add(call)
 	}
 	return calls
@@ -112,7 +112,7 @@ func (f *SightFixture) pathCall(route core.ApiRouteForTest, of apitest.ProjectFi
 }
 
 func (f *SightFixture) driveCall(route core.ApiRouteForTest, of apitest.ProjectFixture) (apitest.SightCall, bool) {
-	drive, held := ReadRowDrives[route.Method+" "+route.Pattern]
+	drive, held := apitest.LineFor(ReadRowDrives, route)
 	if !held || strings.Contains(strings.ToLower(drive.Target), "drive") {
 		return apitest.SightCall{}, false
 	}

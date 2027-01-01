@@ -545,7 +545,7 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 		if route.Delegation == "" || route.IDs == nil || route.IDs.Kind != "comment" {
 			continue
 		}
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		if at(route, ownerless).Body != nil {
 			chosenByTheBody = append(chosenByTheBody, name)
 			continue

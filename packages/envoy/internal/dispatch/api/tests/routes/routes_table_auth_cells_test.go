@@ -218,7 +218,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		target := apitest.RouteProbePath(policyPath.Replace(route.Pattern))
 		expectAnswer(t, route, caller, sendProbe(t, route, caller, target, body), status, code)
 	}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
+	for _, route := range apitest.RightsRows(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			rule := route.Caller
 			if rule.Kind == core.CallerNoneForTest {

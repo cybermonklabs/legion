@@ -215,7 +215,7 @@ func serviceTokenRefusal(t *testing.T, served *api.ServerForTest, service string
 func mountedIntrospectionRoutes(t *testing.T, served *api.ServerForTest) []core.ApiRouteForTest {
 	t.Helper()
 	var marked []core.ApiRouteForTest
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
+	for _, route := range apitest.RightsRows(api.ServerRoutesForTest(served)) {
 		if route.CallerIntrospection {
 			marked = append(marked, route)
 		}
@@ -427,7 +427,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	}
 	reads := 0
 	var admittedRoutes, introspection []string
-	for _, route := range core.RoutesAndEntries(table) {
+	for _, route := range apitest.RightsRows(table) {
 		name := route.Method + " " + route.Pattern
 		want, path := refused, testserver.ReadOnlyProbePath(route.Pattern)
 		if target, reader := own[name]; reader {

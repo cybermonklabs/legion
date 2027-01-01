@@ -161,7 +161,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 		if !slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopePerson) {
 			continue
 		}
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		probed++
 		t.Run(name, func(t *testing.T) {
 			var body any

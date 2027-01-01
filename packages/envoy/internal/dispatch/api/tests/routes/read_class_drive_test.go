@@ -38,26 +38,26 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	drives := map[string]apitest.RowDrive{}
 	table := apptest.ReadOnlyTable()
 	for _, route := range core.RoutesAndEntries(table) {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
 			continue
 		}
 		if len(only) > 0 && !only[name] {
 			continue
 		}
-		drive, ok := testserver.ReadRowDrives[name]
+		drive, ok := apitest.LineFor(testserver.ReadRowDrives, route)
 		if !ok {
-			drive, ok = apitest.GetWriteDrives[name]
+			drive, ok = apitest.LineFor(apitest.GetWriteDrives, route)
 		}
 		if !ok {
-			drive, ok = testserver.MadeUpDrives[name]
+			drive, ok = apitest.LineFor(testserver.MadeUpDrives, route)
 		}
 		if !ok {
 			missing = append(missing, name)
 			continue
 		}
 		rows = append(rows, name)
-		drives[name] = testserver.DriveAt(t, table, route, drive)
+		apitest.HoldOnce(t, drives, name, testserver.DriveAt(t, table, route, drive))
 	}
 	if len(missing) != 0 {
 		sort.Strings(missing)

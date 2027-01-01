@@ -69,7 +69,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	w.t.Helper()
 	w.f.NextNobody()
 	name := sightRouteName(route)
-	_, bearer := w.f.WalkReadAs[name]
+	_, bearer := apitest.LineFor(w.f.WalkReadAs, route)
 	_, exempt := sightBlindExempt[name]
 	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing}
 	for _, reader := range readers {
@@ -190,11 +190,11 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			w.t.Errorf("%s: no call with %s answers the member, and sightUnreadOptions does not name it: %s", name, option, unread[option])
 		}
 	}
-	if name == sightCheckInList {
+	if route.Method+" "+route.Pattern == sightCheckInList {
 		w.checkInListRefusals(route)
 	}
 	w.besideSilent(route)
-	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
+	w.covered(route, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
 }
 
 func (w *sightWalk) checkInListRefusals(route core.ApiRouteForTest) {
@@ -237,7 +237,9 @@ type sightSilent struct {
 func (w *sightWalk) besideSilent(route core.ApiRouteForTest) {
 	w.t.Helper()
 	name := sightRouteName(route)
-	for _, target := range w.routed.silent.asked[name] {
+	asked, _ := apitest.LineFor(w.routed.silent.asked, route)
+	for _, target := range asked {
+		target = w.f.At(route, target, nil).Target
 		call := apitest.SightCall{Target: target}
 		answered := w.send(sightCaller{who: sightUnseeingReader, agent: w.routed.silent.asker}, sightWrite{step: "a read of what the hidden agent answered", method: route.Method, path: target})
 		w.judge.answer(route, sightUnseeingReader, call, answered)
@@ -245,7 +247,9 @@ func (w *sightWalk) besideSilent(route core.ApiRouteForTest) {
 			w.judge.tells(route, sightUnseeingReader, call, answered, sightAnswerOf(http.StatusOK, ""))
 		}
 	}
-	for _, target := range w.routed.silent.reads[name] {
+	reads, _ := apitest.LineFor(w.routed.silent.reads, route)
+	for _, target := range reads {
+		target = w.f.At(route, target, nil).Target
 		ask := func(target string) *httptest.ResponseRecorder {
 			return w.send(w.outsider, sightWrite{step: "a read beside a hidden answer", method: route.Method, path: target})
 		}
@@ -388,8 +392,9 @@ func sightListsKinds(name string) bool {
 	return slices.ContainsFunc([]string{"/me/inbox", "/me/answers", "/events", "/search", "/reference", "/nodes", "/graph"}, func(part string) bool { return strings.Contains(name, part) })
 }
 
-func (w *sightWalk) covered(name, answers string) {
+func (w *sightWalk) covered(route core.ApiRouteForTest, answers string) {
 	w.t.Helper()
+	name := sightRouteName(route)
 	held := w.judge.seen[name]
 	reason, exempt := sightBlindExempt[name]
 	switch {
@@ -402,12 +407,13 @@ func (w *sightWalk) covered(name, answers string) {
 		return
 	}
 	got := slices.Sorted(maps.Keys(w.judge.kinds[name]))
-	for _, kind := range strings.Fields(sightKinds[name]) {
+	kinds, listed := apitest.LineFor(sightKinds, route)
+	for _, kind := range strings.Fields(kinds) {
 		if !slices.Contains(got, kind) {
 			w.t.Errorf("%s gives the member no hidden entry of the kind %s any more, but %v", name, kind, got)
 		}
 	}
-	if _, listed := sightKinds[name]; !listed && len(got) > 0 {
+	if !listed && len(got) > 0 {
 		w.t.Errorf("%s gives the member hidden entries of the kinds %q, and sightKinds does not name it", name, strings.Join(got, " "))
 	}
 }
@@ -415,7 +421,7 @@ func (w *sightWalk) covered(name, answers string) {
 func (w *sightWalk) histories(route core.ApiRouteForTest) {
 	w.t.Helper()
 	path := func(session string) string {
-		return strings.Replace(route.Pattern, "{session_id}", session, 1) + "?before=probe"
+		return w.f.At(route, strings.Replace(route.Pattern, "{session_id}", session, 1)+"?before=probe", nil).Target
 	}
 	for _, reader := range []sightCaller{w.outsider, w.agent} {
 		ask := func(session string) *httptest.ResponseRecorder {
@@ -443,7 +449,7 @@ func (w *sightWalk) histories(route core.ApiRouteForTest) {
 
 func (w *sightWalk) telemetry(route core.ApiRouteForTest) {
 	w.t.Helper()
-	path := strings.Replace(route.Pattern, "{key}", apitest.SightSeen, 1)
+	path := w.f.At(route, strings.Replace(route.Pattern, "{key}", apitest.SightSeen, 1), nil).Target
 	for _, reader := range []sightCaller{w.member, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared} {
 		w.tour.EventStore.Take()
 		w.send(reader, sightWrite{step: "the board", method: http.MethodGet, path: path})

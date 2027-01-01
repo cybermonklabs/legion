@@ -60,6 +60,15 @@ func (f *SightFixture) valuesAt(of apitest.ProjectFixture) map[string]string {
 	return nil
 }
 
+func (f *SightFixture) valueOf(route core.ApiRouteForTest, of apitest.ProjectFixture, what string) (string, bool) {
+	values := f.valuesAt(of)
+	set, held := values[route.TableName()+what]
+	if !held {
+		set, held = values[route.Method+" "+route.Pattern+what]
+	}
+	return set, held
+}
+
 func (f *SightFixture) sightQueryValue(key string, of apitest.ProjectFixture) (string, bool) {
 	if set, held := f.valuesAt(of)["?"+key]; held {
 		return set, true
@@ -186,7 +195,7 @@ func (f *SightFixture) MissingCall(route core.ApiRouteForTest, call apitest.Sigh
 }
 
 func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.ProjectFixture) []string {
-	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" ?"]; held {
+	if set, held := f.valueOf(route, of, " ?"); held {
 		return []string{set}
 	}
 	now := time.Now().UTC().Truncate(time.Second)

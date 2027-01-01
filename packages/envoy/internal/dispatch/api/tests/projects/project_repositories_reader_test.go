@@ -139,7 +139,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 			}
 			refused, admitted := 0, 0
 			table := api.ServerRoutesForTest(served)
-			for _, route := range core.RoutesAndEntries(table) {
+			for _, route := range apitest.RightsRows(table) {
 				name := route.Method + " " + route.Pattern
 				asked := testserver.AtPublicAddress(t, table, route, walkTarget(route.Pattern), nil)
 				target := asked.Target

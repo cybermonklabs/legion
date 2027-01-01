@@ -35,7 +35,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
 	table := apptest.ReadOnlyTable()
 	var mounted []string
-	for _, route := range core.RoutesAndEntries(table) {
+	for _, route := range apitest.RightsRows(table) {
 		if route.CallerIntrospection {
 			mounted = append(mounted, route.Method+" "+route.Pattern)
 		}

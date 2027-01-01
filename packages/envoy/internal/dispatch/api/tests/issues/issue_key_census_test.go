@@ -8,6 +8,7 @@ import (
 	"encoding"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"maps"
 	"net/http"
 	"os"
@@ -217,16 +218,13 @@ func issueKeyCensusPartBounds(cases, part int) (int, int) {
 
 func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase {
 	t.Helper()
-	pathRows := issueKeyPathRows()
+	pathRows := issueKeyFormsOf(tour, issueKeyPathRows())
 	twins := map[string]bool{}
 	for _, row := range pathRows {
 		twins[row.route] = true
 	}
 	var cases []issueKeyCase
-	for _, step := range testserver.TourSteps() {
-		if step.Method == http.MethodGet || !strings.HasPrefix(step.Pattern, "/issues/{key}") && step.Route() != issueKeyMarkRoute {
-			continue
-		}
+	for step, route := range issueKeySteps(t, tour) {
 		param, setup := "key", step.Setup
 		if step.Route() == issueKeyMarkRoute {
 			marks := step.Setup(t, tour)
@@ -235,14 +233,13 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			}
 			param, setup = "id", func(*testing.T, *testserver.RouteTour) testserver.TourRequest { return marks }
 		}
-		route := tour.StepRoute(t, step)
-		row := issueKeyRow{route: route.Method + " " + route.Pattern, field: "{" + param + "}", status: http.StatusNotFound}
+		row := issueKeyRow{route: route.TableName(), field: "{" + param + "}", status: http.StatusNotFound}
 		for _, missing := range step.Missing {
 			if missing.Param == param {
 				row.code = missing.Code.Name()
 			}
 		}
-		if answer, declared := issueKeyPathAnswers[row.route]; declared && row.code == "" {
+		if answer, declared := apitest.LineFor(issueKeyPathAnswers, route); declared && row.code == "" {
 			row.status, row.code = answer.status, answer.code
 		}
 		twin := row
@@ -256,6 +253,9 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			}
 		}
 		c := issueKeyCase{name: step.NameMethod(), rows: []string{row.Name()}}
+		if route.OtherForm {
+			c.name += " (" + route.CalledCase + ")"
+		}
 		if v1 != nil {
 			c.rows = append(c.rows, twin.Name())
 		}
@@ -270,7 +270,7 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			if request.As.Token != own.Token {
 				bound, scoped := request, row
 				bound.As, scoped.status, scoped.code = own, http.StatusForbidden, "PROJECT_SCOPE"
-				if route.Scope == core.ScopeNoWriteForAPI || row.route == "POST /api/v2/issues/{key}/check-in/reminders" {
+				if route.Scope == core.ScopeNoWriteForAPI || step.Route() == "POST /api/v2/issues/{key}/check-in/reminders" {
 					scoped.status, scoped.code = http.StatusNotFound, "ISSUE_NOT_FOUND"
 				}
 				issues.Run(t, issues.tour.Served, scoped, route, bound, unborn)
@@ -298,7 +298,35 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 	return cases
 }
 
-func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
+func issueKeySteps(t *testing.T, tour *testserver.RouteTour) iter.Seq2[testserver.TourStep, core.ApiRouteForTest] {
+	t.Helper()
+	others := map[string][]core.ApiRouteForTest{}
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(tour.Served)) {
+		if route.OtherForm {
+			own := route.Method + " " + route.Pattern
+			others[own] = append(others[own], route)
+		}
+	}
+	return func(yield func(testserver.TourStep, core.ApiRouteForTest) bool) {
+		for _, step := range testserver.TourSteps() {
+			if step.Method == http.MethodGet || !strings.HasPrefix(step.Pattern, "/issues/{key}") && step.Route() != issueKeyMarkRoute {
+				continue
+			}
+			for _, route := range append([]core.ApiRouteForTest{tour.StepRoute(t, step)}, others[step.Route()]...) {
+				if !yield(step, route) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func issueKeyFormsOf(tour *testserver.RouteTour, rows []issueKeyRow) []issueKeyRow {
+	table := core.RoutesAndEntries(api.ServerRoutesForTest(tour.Served))
+	return apitest.WithOtherForms(table, rows, func(row *issueKeyRow) *string { return &row.route })
+}
+
+func issueKeyBodyCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase {
 	t.Helper()
 	reviewRow := issueKeyRow{
 		route: "PUT /api/v2/going-runs/{id}/plan-review", field: "rows[].values{}",
@@ -343,7 +371,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 			t.Fatalf("the review did not approve the edited blocker: %+v, %v", reviewed, err)
 		}
 	}}}
-	for _, row := range issueKeyBodyRows() {
+	for _, row := range issueKeyFormsOf(tour, issueKeyBodyRows()) {
 		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 			issues.RunOnBase(t, row)
 		}})
@@ -551,7 +579,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	var unclassified, unread, walkable []string
 	writes := 0
 	for _, route := range issueKeyWrites(slices.DeleteFunc(api.ServerRoutesForTest(served), testserver.MadeUp)) {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		writes++
 		classify := func(typeName, path, field, opaque string) {
 			if seen[typeName] == nil {

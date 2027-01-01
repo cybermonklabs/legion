@@ -149,8 +149,8 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 			response := httptest.NewRecorder()
 			api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, hidden)(response, request)
 			if ran != 0 || response.Code != want {
-				t.Errorf("%s %s (kind %q): an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and %d",
-					route.Method, route.Pattern, kind, ran, response.Code, strings.TrimSpace(response.Body.String()), want)
+				t.Errorf("%s (kind %q): an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and %d",
+					route.TableName(), kind, ran, response.Code, strings.TrimSpace(response.Body.String()), want)
 			}
 		}
 	}
@@ -263,7 +263,7 @@ func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
 		}
 		walked++
 		if !api.ServerHeldByTheHiddenTargetCheckForTest(s, route) {
-			t.Errorf("%s %s creates an issue comment without the hidden-target check", route.Method, route.Pattern)
+			t.Errorf("%s creates an issue comment without the hidden-target check", route.TableName())
 		}
 	}
 	if walked < 3 {

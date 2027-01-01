@@ -72,7 +72,7 @@ func (w *sightWalk) accounts(route core.ApiRouteForTest) {
 	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "invalid bearer token") {
 		w.t.Errorf("%s answers a service account that is on no list %d %.300s, want the 401 of every row", name, response.Code, response.Body.String())
 	}
-	listed, opened := sightListedRoutes[name]
+	listed, opened := apitest.LineFor(sightListedRoutes, route)
 	if !opened {
 		return
 	}

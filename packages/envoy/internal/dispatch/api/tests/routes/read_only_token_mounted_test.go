@@ -110,11 +110,11 @@ func walkReadOnlyTokens(t *testing.T) {
 	for at, token := range tokens {
 		met := map[string]bool{}
 		for _, route := range core.RoutesAndEntries(table) {
-			name := route.Method + " " + route.Pattern
+			name, own := route.TableName(), route.Method+" "+route.Pattern
 			want := readOnlyAnswer(route, token)
 			class := fmt.Sprintf("%q by the caller rule %v", want, route.Caller.Kind)
-			namesTheCaller := name == access.AsOfCallerRowForTest || name == requestkit.AsOfCallerV2RowForTest
-			if met[class] && !everyRow[token.Name] && !namesTheCaller && name != apitest.IntrospectionDocument {
+			namesTheCaller := own == access.AsOfCallerRowForTest || own == requestkit.AsOfCallerV2RowForTest
+			if met[class] && !everyRow[token.Name] && !namesTheCaller && own != apitest.IntrospectionDocument {
 				continue
 			}
 			met[class] = true
@@ -149,7 +149,7 @@ func walkReadOnlyTokens(t *testing.T) {
 					t.Errorf("%s: %s %s, want 403 %s", token.Name, name, why, want)
 				}
 			}
-			if name == apitest.IntrospectionDocument && response.Code != http.StatusOK {
+			if own == apitest.IntrospectionDocument && response.Code != http.StatusOK {
 				t.Errorf("%s: %s answered %d %s, want 200", token.Name, name, response.Code, response.Body.String())
 			}
 			if namesTheCaller {

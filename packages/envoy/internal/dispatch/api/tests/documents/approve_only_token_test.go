@@ -110,7 +110,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	walking := testserver.ReadOnlyWalkToken{Name: "the approve-only token", Token: rig.ApproveOnly}
 	table := dispatchapi.ServerRoutesForTest(rig.Served)
 	for _, route := range core.RoutesAndEntries(table) {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		response := rig.Serve(walking.Probe(t, rig.Caller, table, route))
 		refused := refusedAsApproveOnly(response)
 		switch {
@@ -203,8 +203,8 @@ func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 			}
 			response := rig.Serve(request)
 			if refusedAsApproveOnly(response) == allowed {
-				t.Errorf("%s %s with state %s under the approve-only token = %d %s; refused as approve-only = %v, want %v",
-					route.Method, route.Pattern, state, response.Code, response.Body.String(), !allowed, allowed)
+				t.Errorf("%s with state %s under the approve-only token = %d %s; refused as approve-only = %v, want %v",
+					route.TableName(), state, response.Code, response.Body.String(), !allowed, allowed)
 			}
 			counted := &left
 			switch {

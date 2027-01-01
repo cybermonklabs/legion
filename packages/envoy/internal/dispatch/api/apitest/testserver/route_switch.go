@@ -82,18 +82,40 @@ func RegistriesInPlaceOf(gone []string, rows ...func(*core.Server) core.RouteRow
 	return registries
 }
 
-// ServedWithRows is each of routes with itself as its row, and a route with cases once with the
-// entry of each of its cases, which holds the rules that the route does not state.
+// ServedWithRows is each of routes with its row of AnsweringRows: itself, and for a route with cases
+// the entry of each of its cases in turn, which holds the rules that the route does not state.
 func ServedWithRows(routes []core.ApiRouteForTest) iter.Seq2[core.ApiRouteForTest, core.ApiRouteForTest] {
 	return func(yield func(served, row core.ApiRouteForTest) bool) {
-		for index, served := range routes {
-			for row := range core.AnsweringRoutes(routes[index : index+1]) {
-				if !yield(served, *row) {
+		rows := AnsweringRows(routes)
+		for _, served := range routes {
+			for range max(1, len(served.Entries)) {
+				if !yield(served, rows[0]) {
 					return
 				}
+				rows = rows[1:]
 			}
 		}
 	}
+}
+
+// AnsweringRows are core.AnsweringRoutes, with each entry that answers in another form than the old
+// route of its name marked as core.RoutesAndEntries marks it. They are for a walk that asks for a
+// route at each address that serves it.
+func AnsweringRows(table []core.ApiRouteForTest) []core.ApiRouteForTest {
+	others := map[string]bool{}
+	for _, route := range core.RoutesAndEntries(table) {
+		others[route.TableName()] = route.OtherForm
+	}
+	var rows []core.ApiRouteForTest
+	for route := range core.AnsweringRoutes(table) {
+		row := *route
+		if row.Ref.Entry {
+			row.OtherForm = true
+			row.OtherForm = others[row.TableName()]
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // RunningInstead is route with handler in place of its own, and of that of each entry of its cases.
@@ -248,7 +270,7 @@ func caseServing(t testing.TB, table []core.ApiRouteForTest, route core.ApiRoute
 			continue
 		}
 		for _, entry := range served.Entries {
-			if entry.Route.Method == route.Method && entry.Route.Pattern == route.Pattern {
+			if entry.Route.Method == route.Method && entry.Route.Pattern == route.Pattern && entry.Route.CalledCase == route.CalledCase {
 				return served, entry
 			}
 		}

@@ -13,7 +13,7 @@ func (tour *RouteTour) MountedRoute(t *testing.T, name string) core.ApiRouteForT
 	t.Helper()
 	table := ServedRoutes(tour.Served)
 	for _, route := range slices.Concat(core.RoutesAndEntries(table), table) {
-		if route.Method+" "+route.Pattern == name {
+		if route.TableName() == name {
 			return route
 		}
 	}

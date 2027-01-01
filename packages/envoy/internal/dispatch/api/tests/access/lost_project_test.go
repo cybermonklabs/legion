@@ -322,7 +322,7 @@ func walkTheRoutesAfterALoss(t *testing.T, version core.ApiVersionForTest, loss 
 		if after == before || ofTheLost && !after.reached {
 			return
 		}
-		t.Errorf("%s: %s %s at %s: %s before the loss and %s after it", loss.name, route.Method, route.Pattern, target.name, before, after)
+		t.Errorf("%s: %s at %s: %s before the loss and %s after it", loss.name, route.TableName(), target.name, before, after)
 	})
 	if reached == 0 || refused == 0 {
 		t.Fatalf("before the loss %d requests of %s reached a handler and %d were refused, so the walk proves nothing", reached, loss.name, refused)
@@ -394,7 +394,7 @@ func holdATokenWithoutAProjectToNone(t *testing.T, walk *gateWalk, token func(jk
 		}
 		answer := send(never)
 		if held(answer) {
-			t.Errorf("%s %s at %s answers a token that never named a project %s", route.Method, route.Pattern, target.name, answer)
+			t.Errorf("%s at %s answers a token that never named a project %s", route.TableName(), target.name, answer)
 		}
 		if answer.reached && route.Scope == core.ScopeDeploymentForTest {
 			deployments++

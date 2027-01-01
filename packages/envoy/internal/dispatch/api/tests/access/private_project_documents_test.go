@@ -102,7 +102,7 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 			for _, spelling := range spellings {
 				for _, input := range inputs {
 					compared++
-					name := route.Method + " " + route.Pattern + " " + input.name + ", the id in " + spelling.Name + ", " + caller.Name
+					name := route.TableName() + " " + input.name + ", the id in " + spelling.Name + ", " + caller.Name
 					private, public, missing := rig.Private, rig.Public, testserver.MissingPlace
 					private.Document, public.Document, missing.Document = spelling.Spell(rig.Private.Document), spelling.Spell(rig.Public.Document), spelling.Spell(apitest.MissingDocument)
 					private.Number, public.Number, missing.Number = input.number, input.number, input.number
@@ -196,9 +196,9 @@ func writesToAHiddenDocumentAnswerAsAMissingOne(t *testing.T) {
 			if route.Method == http.MethodGet || !testserver.NamesADocument(route) || caller.WritesByIDAlone && !requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) {
 				continue
 			}
-			name := route.Method + " " + route.Pattern
+			name := route.TableName()
 			bodies := []string{string(testserver.RouteProbeBody(route)), "{"}
-			taken, hasTaken := apitest.ValidBodies[name]
+			taken, hasTaken := apitest.LineFor(apitest.ValidBodies, route)
 			if hasTaken {
 				bodies = append(bodies, taken)
 			}

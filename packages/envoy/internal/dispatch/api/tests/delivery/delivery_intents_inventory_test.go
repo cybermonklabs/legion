@@ -99,7 +99,7 @@ func deliveryWriteRoutes() map[string]string {
 		if route.Method == http.MethodGet {
 			continue
 		}
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		var why []string
 		for _, request := range routeRequestTypes(route) {
 			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[conversations.EditCommentInputForTest]() {
@@ -112,7 +112,7 @@ func deliveryWriteRoutes() map[string]string {
 		if strings.Contains(route.Pattern, "{session_id}") && strings.HasSuffix(route.Pattern, "/messages") {
 			why = append(why, "its path names a session's messages")
 		}
-		if slices.Contains(deliveryRetryRoutes, name) {
+		if slices.Contains(deliveryRetryRoutes, route.Method+" "+route.Pattern) {
 			why = append(why, "it is a Retry")
 		}
 		if len(why) > 0 {

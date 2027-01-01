@@ -59,12 +59,12 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 
 	rooted := map[string]core.ApiRouteForTest{}
 	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(tour.Served)) {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		if route.IDs != nil && route.IDs.Kind == "comment" {
-			walk.kinded[name] = route
+			apitest.HoldOnce(t, walk.kinded, name, route)
 		}
 		if rootedAtAComment(route.RowAddress().Pattern) {
-			rooted[name] = route
+			apitest.HoldOnce(t, rooted, name, route)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(walk.kinded)) {
@@ -89,12 +89,12 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 	for _, name := range slices.Sorted(maps.Keys(walked)) {
 		route := walked[name]
 		if !core.ApiRouteColumnsForTest(&route) {
-			setup, held := v1Requests[name]
+			setup, held := apitest.LineFor(v1Requests, route)
 			if !held {
 				t.Errorf("%s addresses a comment by its {id}, and ownerlessV1Requests makes no request of it", name)
 				continue
 			}
-			sent[name] = true
+			sent[apitest.LineName(v1Requests, route)] = true
 			walk.steps = append(walk.steps, ownerlessWalkStep{route: route, name: name, setup: setup})
 			continue
 		}
@@ -673,7 +673,7 @@ func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 	tour.ServeBeside(testserver.OnlyACaseOf(t, tour.Served, http.MethodGet, "/asks/{id}"))
 	answers := map[string]string{}
 	for _, route := range core.RoutesAndEntries(tour.Table()) {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		if _, kinded := walk.kinded[name]; kinded || !strings.Contains(route.Pattern, "{id}") {
 			continue
 		}
