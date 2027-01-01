@@ -21,6 +21,7 @@ import {
 } from "../../../components/reader-acts";
 import { takeRoutePress } from "../../../lib/browser-timings";
 import { pageMutedText } from "../../../theme/shell-classes";
+import { KeptView } from "../../shell/KeptPanel";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { blurForKeptSlot } from "../focused-node";
@@ -34,6 +35,7 @@ import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot } from "./body";
 import { FailedLineLeaves, useRetryFocus } from "./failed-read-line";
 import { useFollowing } from "./following";
+import { ViewConversationSlot } from "./view-conversation";
 import { ViewDashboardSlot } from "./view-dashboard";
 import { ViewDecisionsSlot } from "./view-decisions";
 import { ViewPlanSlot } from "./view-plan";
@@ -71,7 +73,9 @@ export function StageSlot({
   const acts = useFollowingReaderActs();
   const swapped = undrawn === following;
   const [retryActs, retry] = useRetryFocus(following);
-  const outline = beside && (!filled[preset] || swapped);
+  const outline =
+    (beside && (!filled[preset] || swapped)) ||
+    (preset === "conversation" && address.document !== undefined);
   const View = outline ? undefined : views[preset];
   const follow = useFollowPress(following, press, acts);
   const { mounting, mounts, waitsToMount } = useViewMount(preset, View === undefined, follow);
@@ -82,6 +86,11 @@ export function StageSlot({
     views,
     waitsToMount,
   });
+  const Conversation = views.conversation;
+  const conversationOn = preset === "conversation" && View !== undefined;
+  const [conversationKept, setConversationKept] = useState(conversationOn);
+  if (conversationOn && !conversationKept) setConversationKept(true);
+  const conversationShown = conversationOn && !mounting;
   return (
     <DocumentStages>
       {mounting ? (
@@ -96,8 +105,15 @@ export function StageSlot({
           {PRESET_NAMES[preset]} · {ANSWER_LINES.loading_view}
         </p>
       ) : null}
+      {conversationKept && Conversation !== undefined ? (
+        <KeptView shown={conversationShown}>
+          <ViewStage acts={acts} on={conversationShown} onRetry={retry}>
+            <Conversation {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
+          </ViewStage>
+        </KeptView>
+      ) : null}
       <KeptSlot kept={mounting} key={`mount-${mounts}`}>
-        {mounting ? null : View === undefined ? (
+        {mounting || conversationOn ? null : View === undefined ? (
           <StageBox>
             <BodySlot {...props} retryActs={swapped ? retryActs : undefined} />
           </StageBox>
@@ -229,7 +245,7 @@ export interface ViewSlotProps extends SlotProps {
 export type ViewSlots = Readonly<Record<Preset, ((props: ViewSlotProps) => ReactNode) | undefined>>;
 
 export const VIEW_SLOTS: ViewSlots = {
-  conversation: undefined,
+  conversation: ViewConversationSlot,
   dashboard: ViewDashboardSlot,
   decisions: ViewDecisionsSlot,
   plan: ViewPlanSlot,
@@ -241,7 +257,7 @@ export const VIEW_SLOTS: ViewSlots = {
 export type SlotsFilled = Readonly<Record<Preset, boolean>>;
 
 export const SLOT_FILLED: SlotsFilled = {
-  conversation: true,
+  conversation: false,
   dashboard: true,
   decisions: true,
   plan: true,
@@ -256,11 +272,13 @@ export function ViewStage({
   acts: followingActs,
   box: given,
   children,
+  on = true,
   onRetry,
 }: {
   acts?: RefObject<AbortController | undefined>;
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
+  on?: boolean;
   onRetry?: () => void;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
@@ -268,7 +286,7 @@ export function ViewStage({
   const watchFocus = useDelayedFocus();
   useEffect(() => {
     const stage = box.current;
-    if (stage === null) return;
+    if (stage === null || !on) return;
     let bring = false;
     let placed: Element | null = null;
     const ending = new Set<number>();
@@ -331,7 +349,7 @@ export function ViewStage({
       stage.removeEventListener("focusin", treeFocused);
       for (const frame of ending) cancelAnimationFrame(frame);
     };
-  }, [box, followingActs, watchFocus]);
+  }, [box, followingActs, on, watchFocus]);
   return (
     <StageBox box={box} onRetry={onRetry}>
       {children}

@@ -45,7 +45,7 @@ export function IssuePresets({
   asMenu?: boolean;
   children?: ReactNode;
   issueKey: string;
-  signals?: Readonly<Record<Filter, PresetSignal>>;
+  signals?: Readonly<Partial<Record<Filter, PresetSignal>>>;
   takePress?: (preset: Preset, to: string) => boolean;
   threads?: PresetSignal;
 }): ReactNode {
