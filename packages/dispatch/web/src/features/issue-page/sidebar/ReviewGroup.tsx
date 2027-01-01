@@ -3,6 +3,7 @@ import { type ReactNode, useRef } from "react";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
 import { approvalPillClassName } from "../../../components/Pill";
+import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { ApprovalChip } from "../../doc/ApprovalChip";
 import { ApprovalSteps, StepReason } from "../../issue/ApprovalSteps";
@@ -56,7 +57,7 @@ export function ReviewGroup({
         marks={rowMarks(PROPERTY_LABELS.approval)}
       >
         <div
-          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance} ${pressClearanceAround}`}
           data-node-words=""
           data-testid="issue-review"
           ref={review}

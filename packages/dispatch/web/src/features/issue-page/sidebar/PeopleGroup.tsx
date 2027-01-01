@@ -3,7 +3,7 @@ import { type ReactNode, type RefObject, useRef } from "react";
 
 import { apiErrorMessage } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
-import { pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText, pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";
 import { UnreachableRouteMarker } from "../../issue/RouteReach";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
@@ -70,10 +70,17 @@ export function PeopleGroup({
         />
       </Property>
       <Property label={PROPERTY_LABELS.claim} marks={rowMarks(PROPERTY_LABELS.claim, "claim")}>
-        <IssueClaimControl issue={issue} writes={writes} />
+        <div
+          className={`flex min-w-0 flex-col items-start gap-1 ${pressClearance} ${pressClearanceAround}`}
+        >
+          <IssueClaimControl issue={issue} writes={writes} />
+        </div>
       </Property>
       <Property label={PROPERTY_LABELS.route} marks={rowMarks(PROPERTY_LABELS.route, "route")}>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" ref={routeValue}>
+        <div
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance} ${pressClearanceAround}`}
+          ref={routeValue}
+        >
           <IssueRouteControl
             controlRef={routeControl}
             editing={editingRoute}
