@@ -4,8 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/slackpost"
 )
 
@@ -57,7 +64,48 @@ func connectServer(t *testing.T, server *mcp.Server) *mcp.ClientSession {
 
 func open(t *testing.T, r *envoyopstest.Rig) *mcp.ClientSession {
 	t.Helper()
-	return connect(t, envoytools.Options{Config: r.Config()})
+	config := r.Config()
+	config.Transport = sessionPages{}
+	return connect(t, envoytools.Options{Config: config})
+}
+
+type sessionPages struct{}
+
+func (sessionPages) RoundTrip(req *http.Request) (*http.Response, error) {
+	answer, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil || req.Method != http.MethodGet || req.URL.Path != "/v1/sessions" || answer.StatusCode != http.StatusOK {
+		return answer, err
+	}
+	query, refused := listenerwire.ParseSessionsRawQuery(req.URL.RawQuery)
+	if refused == nil && query.Limit == 0 {
+		return answer, nil
+	}
+	body, err := io.ReadAll(answer.Body)
+	_ = answer.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	if refused != nil {
+		refusal := listenerwire.APIError{Error: refused.Error()}
+		var keyed *listenerwire.SessionsQueryError
+		if errors.As(refused, &keyed) && keyed.Key != "" {
+			refusal.Expected = []string{keyed.Key}
+		}
+		answer.StatusCode, answer.Status = http.StatusBadRequest, "400 Bad Request"
+		body, _ = json.Marshal(refusal)
+	} else if rows := []json.RawMessage{}; json.Unmarshal(body, &rows) == nil {
+		slices.SortStableFunc(rows, func(a, b json.RawMessage) int {
+			var x, y listenerwire.SessionInfo
+			_, _ = json.Unmarshal(a, &x), json.Unmarshal(b, &y)
+			return strings.Compare(x.SessionID, y.SessionID)
+		})
+		answer.Header.Set(listenerwire.SessionsTotalHeader, strconv.Itoa(len(rows)))
+		body, _ = json.Marshal(rows[:min(query.Limit, len(rows))])
+	}
+	answer.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	answer.ContentLength = int64(len(body))
+	answer.Body = io.NopCloser(bytes.NewReader(body))
+	return answer, nil
 }
 
 func call(t *testing.T, session *mcp.ClientSession, name string, args any) (string, bool) {
