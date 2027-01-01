@@ -238,7 +238,7 @@ its people sign in sets `BROKER_SIGNIN=off` instead, and that broker approves no
 ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)).
 
 A caller's **name** decides which of those routes its account reaches, so listing an account is
-not one authority but a choice between them. The broker knows five names: `dispatch`, which
+not one authority but a choice between them. The broker knows six names: `dispatch`, which
 reaches every route Dispatch's server calls — the approval, denial, revocation and listing
 routes, `POST /v1/oauth/revoke`, `POST /v1/oauth/introspect`, `POST /v1/oauth/introspect/batch`,
 and every operation of `POST /v1/github/app-operations`; `listener`, the Envoy listener, which
@@ -247,9 +247,11 @@ reaches the two introspection routes alone and may say there which session it is
 `token-reader`, which reaches the same two routes, for any other resource server that reads the
 broker's access tokens; `access-review`, which
 reaches `GET /v1/grant-log` alone, for the quarterly review that reads the broker's record of
-who asked for what and who said yes, and changes nothing in it; and `legion-daemond`, the Legion
+who asked for what and who said yes, and changes nothing in it; `legion-daemond`, the Legion
 daemons' service, which reaches the App operations that read the App and its installations alone
-([GitHub App operations](/legion/broker/concepts/#github-app-operations)). One name may be
+([GitHub App operations](/legion/broker/concepts/#github-app-operations)); and `group-sync`,
+which reaches `PUT /v1/groups` alone, for the sync that tells the broker every group's members
+([A group's secret](/legion/broker/concepts/#a-groups-secret)). One name may be
 listed for several accounts, as each project's daemon is. The grant log is no part of what any
 name but `access-review` carries. A listed caller on a route its
 name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and the route, and an
@@ -854,6 +856,44 @@ redirect. At start, the pod waits up to 15 seconds for its first group reads bef
 a group whose first read failed is read again at the next five-minute read of the namespace.
 Whoever may change a group's members in Workspace decides who decides that group's secrets, so an
 owner group moves that power from the secret's tags to the group.
+
+A sync outside the broker may also send the broker every group's members, the whole set at once,
+at `PUT /v1/groups`, with its own ServiceAccount token, as the caller `BROKER_API_ACCOUNTS` names
+`group-sync`, which may do nothing else:
+
+```sh
+BROKER_API_ACCOUNTS='group-sync=system:serviceaccount:example-ns:example-group-sync'
+```
+
+```json
+{"as_of": "2026-12-30T03:00:00Z", "groups": {"engineering@example.com": ["ada@example.com"]}}
+```
+
+`as_of` is when the sync read the set, and `groups` is every group's members, nested groups'
+members included. The body is the whole set: a group it leaves out is dropped from the set, and
+`"groups": {}` empties it. The broker keeps the set in its database, in one transaction, and
+answers `200 {"revision", "changed"}`. It refuses a body with these codes, and writes nothing:
+
+- `409 GROUPS_OUTDATED`: the set was not read after the one the broker holds. The body's
+  `held_as_of` is the `as_of` of the held set, to the microsecond. A sync that sends the same set
+  again after a write that committed, as a retry after a lost answer does, gets this refusal. When
+  `held_as_of` equals its own `as_of` to the microsecond, the sync reads the refusal as success.
+- `400 GROUPS_AS_OF_AHEAD`: `as_of` is more than a minute past the broker's clock.
+- `400 GROUP_NAMED_TWICE`: the body names one group twice, in the same spelling or in two
+  spellings that differ only in case.
+- `400 GROUPS_BODY`: the body is not one JSON object whose keys are `as_of` and `groups`, each
+  given once; a body that gives either of them twice gets this refusal, even where the two values
+  are the same.
+- `400 GROUP_ADDRESS_INVALID`: a group or a member is not an address.
+- `400 GROUP_MEMBERS_NULL`: a group's members are `null`; a group with no member is `[]`.
+- `413 REQUEST_TOO_LARGE`: the body is larger than 8 MiB.
+
+Each accepted write logs `group members set`. Only a `409` logs `group members refused`, with the
+age of the set; a `400` or `413` refusal logs nothing. Each broker process loads the set at start,
+follows every write that another process makes, and exports the set's age as
+`broker_group_members_age_seconds` ([Metrics](#metrics)). No decision reads that set yet: who is
+a member of a group is still what the reader account above reads from Workspace, and a deployment
+that sends the set changes nobody's access.
 
 The broker refuses to start, naming the variable, when one is missing, malformed or out of range,
 and also while a variable it no longer reads is still set. `BROKER_DATABASE_URL` is the only
@@ -4301,6 +4341,11 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: a pending request's record is signed for another broker address; it is ended, and its session's new request replaces it request=… record_id=… new_request=… enrollment=…` | At INFO after the broker commits the cancellation of a pending request signed for another broker address. The same session asked this broker for an overlapping name. `request` and `record_id` name the cancelled request and its record. `new_request` names the request that answered the new ask, including a reused grant's request. It is empty if the enrollment cap prevented a new request. `enrollment` names the caller's enrollment. |
 | `broker: a grant's approval chain does not verify; it releases nothing grant=… record_id=… enrollment=… at=<values, airlock or reuse> reason=…` | At WARN, each time a release finds that a grant's whole approval chain no longer verifies. `at` says where: `values`, the session's own release, answered `403 GRANT_CHAIN_INVALID`; `airlock`, the airlock proxy's read of the values it swaps in, which the proxy answers the same; or `reuse`, the broker's check of a live grant it would hand back to a new request for the same names, which passes that grant over for the next newest and, with none left, asks afresh. `grant` is the grant, `record_id` the record its chain rests on, `enrollment` the enrollment that holds it, and `reason` the refusal's text, which names the link that failed. Most often that is `aud does not match`: the grant's record was signed for another `BROKER_PUBLIC_URL`, by a broker at another address that shares this database or by this broker before its public URL changed, and the grant's session, which asks here now, still holds it. A database failure during the check writes no such line, and the line holds no secret value, no token and no request object. |
 | `group members read group=<address> members=<n> result=<result>` | At INFO with `result=ok`, and at WARN otherwise: one line for each read of a group a served secret names, when a five-minute read of the namespace first names the group and once an hour after that ([A group's secret](/legion/broker/concepts/#a-groups-secret)). `members` is how many members the broker holds for the group after the read, since a failed read keeps the last good read's members. `result` names what refused a read: `no directory account` (`BROKER_DIRECTORY_ACCOUNT` is unset), `the token mint for <account> answered <code> …` with IAM's status and reason (`IAM_PERMISSION_DENIED` where the broker's identity holds no Token Creator on the reader account), or `the Directory answered <code> …` with Google's status and reason (where the reader account holds no Groups Reader role, among other causes). A group whose last `result=ok` line is more than 2 hours old admits nobody. |
+| `group members set by=group-sync revision=<n> changed=<bool> groups=<n> members=<n> added=<n> removed=<n> as_of=<time>` | At INFO: one line for each set a sync wrote at `PUT /v1/groups` ([What to run](#what-to-run)). `revision` moves only where the set changed; `added` and `removed` count the memberships the write added and took away. No decision reads that set yet, so the line says nothing about who a group admits. |
+| `group members refused by=group-sync as_of=<time> held_as_of=<time> age=<duration>` | At WARN: a set no newer than the one the broker holds, refused `409 GROUPS_OUTDATED`, with how old it was. A `400` or `413` refusal logs no line. |
+| `group members: listening for every process's writes channel=broker_group_members revision=<n>` | At INFO, each time a broker process's listen connection is made and its catch-up has read the stored set: from then on, a write that another process makes reaches this one by its notification. `revision` is the revision this process holds. |
+| `group members: the stored set could not be read at start; the listener reads it again error=…` | At WARN, once at start, when the first read of the stored set fails. The broker starts all the same, since no decision reads the set; the listener's catch-up reads it again, and until then `broker_group_members_age_seconds` is `NaN`. |
+| `group members: a catch-up with the store failed error=…` | At WARN, when a catch-up after a listen connection or a notification cannot read the stored set. The process keeps the set it held, and the next connection or notification reads it again. |
 | `group approval lapsed grant=… record_id=… secret=<NAME>,… decider=<login> group=<address> reason="decider is not a member now" at=<values, airlock or reuse>` | At WARN, each time a release or a reuse refuses a grant that a member of a group approver decided, because the group does not admit that member now. Where the group is stale or was never read, it is a lapsed grant: the session is answered `GRANT_NOT_LIVE`, and no other line is written. Where the group was read in the last 2 hours and does not list the member, the approval chain is broken: `broker: a grant's approval chain does not verify` is written beside this line, and the session is answered `403 GRANT_CHAIN_INVALID`. `at` says where, as on that line. |
 | `broker: released a grant grant=… request=… enrollment=… names=[<NAME> …] reason=<reason> call_reason=<reason> command=[<argument> …]` | At INFO, once for each release of a grant, after its `grant.used` audit row is written: what each grant was spent on, and why. `reason` is the reason the grant's request gave. A session's release adds `call_reason`, the `--reason` its own call gave, where that differs from the grant's: a session that asks again for secrets it holds a live grant of gets that grant back, and its new reason is in no request. The broker drops the characters a request's reason may not hold and cuts it to 400 characters. A session's release also adds `command`, the argument vector the `agent-secrets NAME -- <command>` form said the release starts: its first 32 arguments, each cut to 256 bytes. What the cut of a GitHub profile's permissions left out is not in this line: each entry has a line of its own (`broker: a profile's permission was left out …`, above). In the cut command the broker replaces with `[redacted]` each secret it can name: each value of eight bytes or more that the release handed out, each string of eight bytes or more inside a stored JSON value, each token inside a document a minter made, each placeholder of a name the airlock holds back, and every GitHub token, AWS access key id, Google OAuth access token, Slack token of any `xox` prefix, Tailscale or Anthropic key or token, Dispatch agent token (`dsp_`), PEM private key and signed JWT that starts with `eyJ`, wherever it came from; an argument the cut ended loses any end that starts one of them, and with it other base64 text that starts with `eyJ` and runs to the cut. **A secret of no such kind — a value from another store, a password typed in, a value shorter than eight bytes — is logged as the session typed it, so pass secrets in the command's environment, as the exec form does, and never on its command line.** `call_reason` and `command` are the session's own word, which the broker records and does not check, and a client from before the fields names neither, which logs an empty `command`. The airlock proxy's release of a grant writes `airlock=true` in their place, since it starts no command. The `grant.used` row's `detail` holds the same fields, and `GET /v1/grant-log` answers that detail to every account with the power to read the grant log. While a client of this version meets a broker from before these fields, that broker refuses each release once with `400 INVALID_NARROWING` naming the unknown field, and the client sends it again without them: the older broker writes a `broker: answer refused … code=INVALID_NARROWING` line and counts `broker_answers_total{outcome="refused",code="INVALID_NARROWING"}` for each, which is expected until the broker is rolled. |
 | `broker: an enrollment took a session name from the account paired with its own session=<session> from=<principal> to=<principal> enrollment=<id>` | At WARN, once the enrollment has committed: a pod of an account `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the name's holder enrolled under that name while the holder's claim on it had not run out (90 days past its last lease or token), and took the name. `from` is the holder and `to` the enrolling pod's account, each a principal, `account:` and the service account. Where a login of the same account enrolled both pods, the enrollment also took what the holder's enrollments of that name held: their grants, pending requests and withheld names ([Concepts](/legion/broker/concepts/#requests-and-grants)). The line alone does not say that anything moved: where another daemon's login enrolled the new pod, the line is written and nothing moves, and the old enrollment keeps what it holds, dormant, until `BROKER_SESSION_CARRY_SECONDS` runs out or a pod its own daemon's login enrols takes it. It is expected while a deployment moves its pods to another account; outside such a move it is a pod of one account of a pair taking a session of the other's. |
@@ -5238,6 +5283,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
 | `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
+| `broker_group_members_age_seconds` | gauge | | The seconds from the `as_of` of the set of group members this process holds ([`PUT /v1/groups`](#what-to-run)) to the pod's clock, at each scrape; `NaN` while the process holds no set a sync told. No decision reads the set yet. After 15 minutes no group in the set counts as fresh, so set an alert below that age. |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, `service_ended` for a service whose pod or account the operator has ended, `hold_unknown` for a client other than the operator and the `connection-cut` login refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only), or `connection_cut_held` for the `connection-cut` login while that row reads `held`. |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits; one dropped while the auth service leaves a queue is not counted), or `too_large` (over 32 KiB as it arrived). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
@@ -5367,20 +5413,22 @@ address answers on the pod alone), every five seconds with three failures before
 the `/livez` of `envoy-dispatch` and `envoy-listener`, which answer `204` reading nothing, this one
 reads the service's own heartbeat, which a decision that never ends stops.
 
-**More Postgres connections per pod than the pool's own, and one on a session-mode path.** The
-fan-out below listens on a connection of its own, held for as long as the process runs and outside
-whatever `pool_max_conns` sizes, since a `LISTEN` ends when a pooled connection is recycled. Count
-one extra connection per pod against the database's connection limit. A broker with
+**More Postgres connections per pod than the pool's own, and two on a session-mode path.** The
+fan-out below listens on a connection of its own, and so does each process's copy of the set of
+group members (`PUT /v1/groups`), which follows every write on the channel `broker_group_members`.
+Each is held for as long as the process runs and outside whatever `pool_max_conns` sizes, since a
+`LISTEN` ends when a pooled connection is recycled. Count two extra connections per pod against
+the database's connection limit. A broker with
 `BROKER_NATS_URLS` keeps more open: a pool for the sessions' mail paths and lists of projects
 (`BROKER_NATS_PATH_POOL_SIZE`, default 8), with `BROKER_NATS_HOLD_READ=true` one for the read
 of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), and with `BROKER_NATS_SERVER_NAMES` one of
-3 for the ended pods and accounts and for the looks that cut connections. So count nine extra
+3 for the ended pods and accounts and for the looks that cut connections. So count ten extra
 connections per pod for it, two more with the hold and three more with the cut, and more where you raise
 the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
-the count here is one again. Give the broker a session-mode path to Postgres:
+the count here is two again. Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
-backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the connection still
-boots and still serves; its listener redials for as long as it runs. Every connection the broker
+backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two connections still
+boots and still serves; each listener redials for as long as the pod runs. Every connection the broker
 opens sends `default_transaction_isolation = 'read committed'` in its startup message, so a pooler on
 that path must pass that parameter: PgBouncer refuses a startup parameter it does not track unless
 `track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it, which leaves
