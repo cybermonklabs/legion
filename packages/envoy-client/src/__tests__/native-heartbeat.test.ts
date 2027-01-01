@@ -210,6 +210,34 @@ describe("the session's heartbeat", () => {
     expect(rig.wait(59 * SECOND).since()).toEqual(["110 beat regular"]);
   });
 
+  test("rule 11: a named wait of less than a second holds back the regular one for a second", () => {
+    const rig = new Rig(() => 0.5).answering(STANDS).on({ kind: "up" }).wait(89_500);
+    rig.answering({ result: "unavailable", retry_after_ms: 10 });
+    rig.on({ kind: "beat-by", at: rig.now }).answering(STANDS);
+    expect(rig.wait(2 * SECOND).since()).toEqual([
+      "0 beat regular",
+      "89.5 beat",
+      "90.5 beat regular",
+    ]);
+  });
+
+  test("rule 14: a wait that the answer to an older one names holds the repeat of the newer one", () => {
+    const rig = new Rig().on({ kind: "up" });
+    const older = rig.state.beats;
+    rig.wait(SECOND);
+    expect(rig.state.beats).toBeGreaterThan(older);
+    rig.on({
+      kind: "answer",
+      beat: older,
+      answer: { result: "unavailable", retry_after_ms: 20_000 },
+    });
+    rig.since();
+    rig.wait(19_999);
+    expect(rig.since()).toEqual([]);
+    rig.wait(1);
+    expect(rig.since()).toEqual(["21 beat"]);
+  });
+
   test("a wait that the service names outlives a new connection, on which one goes at once", () => {
     const rig = new Rig()
       .answering({ result: "unavailable", retry_after_ms: 20 * SECOND })

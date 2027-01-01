@@ -137,6 +137,19 @@ test("confirmed H8: a heartbeat sent before the newest list was answered confirm
   expect(times(rig)).toEqual([undefined, undefined]);
 });
 
+test("confirmed H28: a list that is too large changes nothing, so a heartbeat from before that answer confirms both", () => {
+  for (const isSplit of [false, true]) {
+    const rig = running();
+    const other = { id: "y", topic: "U", kind: "follow" } as const;
+    rig.event({ kind: "changes", changes: [...wish.changes, ...(isSplit ? [other] : [])] }).run();
+    const before = heartbeatFence(rig.state, 10);
+    answerTo(rig, rig.last("list"), { refusal: { code: "list_too_large" } });
+    expect(rig.calls("list").length).toBe(isSplit ? 3 : 2);
+    rig.event({ kind: "heartbeat", fence: before, mail: known() }).run();
+    expect(times(rig)).toEqual([10, 10]);
+  }
+});
+
 test("confirmed H9: after a restart mail that was handled before is nothing missing", () => {
   const rig = new Rig().start().answer("mail", page([], 5n));
   saveAll(rig);
