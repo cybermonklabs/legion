@@ -42,6 +42,7 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 Before a ruleset requires `merge-window`, read what a complete read costs in a `dispatch: merge window reconcile pass` line with `complete_reads` above 0 and `failed` 0.
 Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository's read.
 A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`, or, for the questions that name a conflict as information only, whose `information_by` equals it.
+`information_by` is 30 seconds after the pass starts its information requests, or `ask_by` where that comes first, so a pass line can show the two times equal.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 Each decision pass reads the default branch's rules from GitHub once (`GET /repos/{owner}/{repo}/rules/branches/{branch}`) and decides under that read.
 The reconcile pass reads them through the same reader, but only to time the first read of each head's required checks (`required_check_started_at`); it records no rules on the repository, and a failed read fails the repository's read.
@@ -147,6 +148,8 @@ If another bounded pass could finish after `read_at` expires, the reconciler rea
 A repair read that fails brings no complete read forward.
 A read ends a repair owed before it began only for a pull request it read whole: GitHub's answer and the head row are written, and for an approved pull request Dispatch answered its CI record of the head (a head with no record yet counts; a failed read of the record does not).
 Where the merge bot is off, the complete read passes over a pull request that GitHub reports as needing a review or with changes requested, but it reads whole such a pull request that owes a repair, as a repair pass reads it.
+The window then gives such a pull request no verdict: without the merge bot it judges only pull requests that GitHub may merge.
+In every other mode of the merge bot it gives a verdict to each open pull request, draft or not.
 It still passes over one that the same pass reads directly (a queue place, an unread queue place, or a head that GitHub's review decision admits), and one whose `event_at`, the latest GitHub update time that an event or a read gave, is later than the list's update time or where the list gives none, so that the list's older answer replaces nothing that an event wrote.
 A repair owed again during the read, one of a pull request that the read passed over, and one of a pull request that the read left part unread stay owed.
 The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
@@ -218,7 +221,9 @@ GitHub answers which rules apply to the branch, so Dispatch interprets no rulese
 To have priority outside the queue, a pull request must be ready and belong to no issue in Backlog.
 
 A queued entry on the default branch can hold a pull request outside the merge queue and outside its stack that would conflict with it, whatever the entry's rank.
-Unless the entry leaves the queue, it normally lands first, and GitHub would only take the pull request out of the queue later for the conflict.
+The entry is in GitHub's merge group, a group in test that merges, and unless it leaves the queue it normally lands first, so GitHub would only take the pull request out of the queue later for the conflict.
+A draft holds nobody, also where its queue place is confirmed: from the event that makes a queued entry a draft, the entry holds nothing at any rank, and a conflict with it where it ranks higher is information only.
+A pull request that shares its head with a queued entry keeps that head's `success` also where its own line says it is held: its commit lands with the queued entry, so its line adds that the shared check cannot hold it while the entry is queued.
 
 GitHub's merge queue takes a stack bottom layer first and queues a layer with the layers below it, so a queue cap must not free a layer before the layers below it.
 While places are short, the cap ranks a head where no pull request has priority after the heads with one that can enter: its success would let it in as soon as it turns ready, ahead of a ready one that waits.
@@ -253,10 +258,18 @@ When the window confirms that conflict but still lacks facts about a peer, it ca
 The check reports `action_required` for the unread judgment, which the queue cap and the replay of unread facts also treat as unread.
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
-A conflict with a pull request of higher rank that holds nothing, such as one that is not ready, a draft, or one the merge bot does not take at its head while its required checks run, is shown in the line as information only, and does not hold.
-The line names at most 5 such conflicts, each with the files git names, and counts the others.
-Dispatch asks the conflict worker about them after the questions that a verdict needs, in one wave of at most 4 requests of 64 questions that it waits for at most 30 seconds, and no answer to one changes a verdict, the ask budget or whether the pass is complete.
-It keeps an answer for later passes at the same base, so the information of a window of many pull requests fills in over several passes, and a line can gain it later by a patch.
+A conflict with a pull request of higher rank that holds nothing, such as one that is not ready, a draft, one the merge bot does not take at its head while its required checks run, or one that no read can make a holder, such as a fork that the merge bot does not take, is information only, and does not hold.
+A pull request in the merge queue or in a group that the merge bot tests shows no such conflict, since it lands with its group.
+In a stack, the information is of the landing run that the window judges; where the window does not judge the run, as where the layers show different stacks, the check shows none.
+The check's summary gives this information after the pull request's line, not in it: the line, and the pull requests that it names, are what the merge bot keeps as the evidence of a group, so information alone never makes a new group.
+The summary names at most 5 such conflicts for a pull request, each with at most 3 of the files git names and a count of the others, and then counts the other conflicts.
+It gives the line of each pull request at the head first, and then each one's information as far as room is left in its 60,000 bytes: in full, else in brief, with the numbers alone, else not at all.
+Dispatch asks the conflict worker about these conflicts after the questions that a verdict needs, in a wave of at most 4 requests of 64 questions that it waits for at most 30 seconds.
+No answer to one changes a verdict, the questions a verdict asks, the ask budget, or whether the pass got the answers its verdicts need.
+A change of information changes the summary, which the pass posts as any change of the summary, so a post that fails leaves the pass to be tried again.
+Dispatch keeps each answer until the base changes, and each wave starts where the last one stopped, so the information of a window of many pull requests fills in over several passes, and a question whose request failed is asked again when the waves come round to it.
+While a question lacks an answer, or where a wave could not start before the end of its 30 seconds less the worker's 5-second margin, the pass stores the time of the next pass: 5 seconds later at first, doubling to 1 minute while answers stay missing.
+The pass checks that end while it walks the window's pull requests for the wave, so a large window cannot make the walk outlast it.
 The `information_questions` and `information_answered` fields of the `dispatch: merge window pass` line count those questions sent and answered.
 
 Where a pull request is not judged because the window could not tell whether another pull request holds it, the line says so, and so does the title where the fact it shows is the one that decides it and no confirmed holder holds the pull request: the title reads `Not judged: #<it> waits for whether #<other> holds it; <the fact not read>`, and the line reads `is not judged: the window cannot tell whether #<other> holds it`.

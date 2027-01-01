@@ -140,10 +140,12 @@ type Holder struct {
 // higher rank outside its stack that holds nothing in this window (window.informs): R12 shows it
 // as information only, and it holds nobody, so it is no Holder. Number is the other pull request,
 // Layer the layer of the landing run whose change conflicts (the pull request itself outside a
-// stack), and Files the files git names. Number and Layer are pull request numbers.
+// stack), Files the files git names, and FileCount how many files conflict, which can be more
+// than Files holds (conflicts.Answer.FileCount). Number and Layer are pull request numbers.
 type InformationConflict struct {
 	Number, Layer int
 	Files         []string
+	FileCount     int
 }
 
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
@@ -153,7 +155,9 @@ type InformationConflict struct {
 // this one.
 // Information lists the conflicts with higher-ranked pull requests outside this run's stack
 // that cannot hold it (window.informs), with the conflicting layers and the files git names.
-// Line names each conflict as information only (R12).
+// Line is the verdict's own line, and it names no such conflict: the head's summary adds them
+// after Line, as information only (R12), as far as the summary has room, so information changes
+// neither Line nor Named, which the merge bot keeps as the evidence of its groups.
 // Named is each other pull request that Line may name: empty where it names none, and nil where
 // that is not known, since Line copies text that others choose or the answer of a failed read.
 type PullRequestVerdict struct {
@@ -173,6 +177,8 @@ type PullRequestVerdict struct {
 	Named               []int
 	confirmed           []Holder
 	pulls               map[string]int
+	information         string
+	informationBrief    string
 	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
@@ -277,8 +283,9 @@ type window struct {
 	running       []runningHold
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
 	// read by refreshRanks once the window's facts are set.
-	peer     []bool
-	informed Answers
+	peer          []bool
+	informed      Answers
+	informedHeads map[string]bool
 	// index is the window's completion index once read (completionIndex); refreshRanks clears it,
 	// so a world reads its own.
 	index *completionIndex
@@ -612,7 +619,7 @@ func (w *window) queued(i int) bool {
 }
 
 func (w *window) readyOnDefault(i int) bool {
-	return (!w.prs[i].Draft || w.queued(i)) && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
+	return !w.prs[i].Draft && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
 
 // mayLendRank is whether pull request i's own facts let its rank count: it is ready, only required
@@ -672,7 +679,7 @@ func (w *window) botUnread(i int) string {
 }
 
 func (w *window) inFlight(i int) bool {
-	return w.flying[i] && w.mayLandOnDefault(i) && !w.draft(i)
+	return w.flying[i] && w.mayLandOnDefault(i) && !w.prs[i].Draft
 }
 
 func (w *window) sharesHead(i int) bool {
@@ -684,7 +691,7 @@ func (w *window) unread(i int) bool {
 	if !w.mayLendRank(i) || !w.mayLandOnDefault(i) && !QueuePlaceUnread(p) {
 		return false
 	}
-	maybe := !p.Draft || p.Queued || QueuePlaceUnread(p)
+	maybe := !p.Draft
 	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
@@ -694,7 +701,7 @@ func (w *window) queueHolder(i int) bool {
 }
 
 func (w *window) queueUnread(i int) bool {
-	return w.mayLandOnDefault(i) && (queuePlaceUnread(&w.prs[i]) || w.queued(i) && !w.trunkKnown[i])
+	return !w.prs[i].Draft && w.mayLandOnDefault(i) && (queuePlaceUnread(&w.prs[i]) || w.queued(i) && !w.trunkKnown[i])
 }
 
 func (w *window) queueEntry(q int) bool {
@@ -881,9 +888,9 @@ func (w *window) eachQuestion(i int) iter.Seq[question] {
 func (w *window) informs(i, x, q int, ranks []int) bool {
 	p := &w.prs[q]
 	switch {
-	case q == i || w.peer[q] || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[x].Head:
+	case q == i || w.peer[q] && w.mayHold(q) || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[x].Head:
 		return false
-	case !w.trunkKnown[q] || w.trunk[q] != w.s.DefaultBranch || w.queued(q) || QueuePlaceUnread(*p):
+	case !w.trunkKnown[q] || w.trunk[q] != w.s.DefaultBranch || !p.Draft && (w.queued(q) || QueuePlaceUnread(*p)):
 		return false
 	case !w.outranks(q, ranks):
 		return false
@@ -894,11 +901,11 @@ func (w *window) informs(i, x, q int, ranks []int) bool {
 func (w *window) eachInformation(i int) iter.Seq[question] {
 	return func(yield func(question) bool) {
 		if w.s.Unread != "" || w.s.GiveWay || w.s.Bot != nil && w.s.Bot.Unread != "" ||
-			!w.subject(i) || w.queued(i) || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch || w.chain[i] == nil {
+			!w.subject(i) || w.queued(i) || w.inFlight(i) || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
 			return
 		}
 		below := ""
-		for _, x := range w.chain[i] {
+		for _, x := range w.stackRun(i) {
 			ranks := w.layerRanks(x, w.runSources[i])
 			for q := range w.prs {
 				if !w.informs(i, x, q, ranks) {
@@ -913,23 +920,59 @@ func (w *window) eachInformation(i int) iter.Seq[question] {
 	}
 }
 
-func (w *window) informationQuestions() []conflicts.Question {
-	var out []conflicts.Question
+type informCursor struct {
+	number, skip int
+}
+
+func (w *window) informationWave(from informCursor, known Answers, limit int, more func() bool) ([]conflicts.Question, informCursor, bool) {
+	n := len(w.prs)
+	start := slices.IndexFunc(w.prs, func(p PullRequest) bool { return p.Number >= from.number })
+	if start < 0 || w.prs[start].Number != from.number {
+		from.skip = 0
+	}
+	start = max(start, 0)
+	var needed []conflicts.Question
 	seen := map[conflicts.Question]bool{}
-	for i := range w.prs {
+	for step := range n + 1 {
+		if step == n && from.skip == 0 {
+			break
+		}
+		if !more() {
+			return needed, from, false
+		}
+		i := (start + step) % n
+		k := -1
 		for q := range w.eachInformation(i) {
+			k++
+			if step == 0 && k < from.skip {
+				continue
+			}
+			if step == n && k >= from.skip {
+				break
+			}
 			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
-			if !seen[c] {
-				seen[c] = true
-				out = append(out, c)
+			if _, ok := known[q.key]; ok || seen[c] {
+				continue
+			}
+			seen[c] = true
+			if needed = append(needed, c); len(needed) == limit {
+				return needed, informCursor{number: w.prs[i].Number, skip: k + 1}, false
 			}
 		}
 	}
-	return out
+	return needed, from, true
 }
 
 func (w *window) information(i int) []InformationConflict {
-	if len(w.informed) == 0 {
+	if w.informedHeads == nil {
+		w.informedHeads = map[string]bool{}
+		for key, a := range w.informed {
+			if a.Verdict == conflicts.VerdictConflict {
+				w.informedHeads[key.Head] = true
+			}
+		}
+	}
+	if !slices.ContainsFunc(w.stackRun(i), func(x int) bool { return w.informedHeads[w.prs[x].Head] }) {
 		return nil
 	}
 	var out []InformationConflict
@@ -939,7 +982,7 @@ func (w *window) information(i int) []InformationConflict {
 		if !ok || a.Verdict != conflicts.VerdictConflict {
 			continue
 		}
-		out = append(out, InformationConflict{Number: n, Layer: w.prs[q.x].Number, Files: slices.Clone(a.Files)})
+		out = append(out, InformationConflict{Number: n, Layer: w.prs[q.x].Number, Files: slices.Clone(a.Files), FileCount: max(a.FileCount, len(a.Files))})
 	}
 	slices.SortStableFunc(out, func(a, b InformationConflict) int { return cmp.Compare(a.Number, b.Number) })
 	return out
@@ -1774,8 +1817,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		v.Line = w.line(i, *v, topNumbers, &names)
 		if v.Kind != Queued && v.Kind != GivesWay {
 			if v.Information = w.information(i); len(v.Information) > 0 {
-				names.copied = true
-				v.Line += " " + w.informationSentences(w.prs[i], v.Information)
+				v.information, v.informationBrief = w.informationSentences(w.prs[i], v.Information), informationBrief(w.prs[i].Number, v.Information)
 			}
 		}
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {

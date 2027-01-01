@@ -237,9 +237,11 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 }
 
 type workerMemo struct {
-	base     string
-	answers  Answers
-	informed Answers
+	base         string
+	answers      Answers
+	informed     Answers
+	informFrom   informCursor
+	informMisses int
 }
 
 func (e *Evaluator) memo(repo, base string) *workerMemo {

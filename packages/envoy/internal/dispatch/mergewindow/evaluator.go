@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -618,7 +619,10 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		w = newWindow(s)
 	}
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
-	w.informed = e.inform(workerCtx, m.repo, fetch, askBy, w, &m.cost)
+	var informWake time.Time
+	if !e.ReadOnly {
+		w.informed, informWake = e.inform(workerCtx, m.repo, fetch, askBy, w, &m.cost)
+	}
 	cancel()
 	evaluation := w.evaluate(answers)
 	decisionAt := e.clock().Now()
@@ -656,7 +660,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		done := asked && peerErr == nil && decisionErr == nil
 		return nil, e.finishPass(lease, m.repo, m.fingerprint, done, peerWake, m.state.failures, resultsUnread, w.stackLending())
 	}
-	factWake := sooner(peerWake, e.waitForFacts(ctx, lease, m, s, evaluation, decisionAt))
+	factWake := sooner(sooner(peerWake, informWake), e.waitForFacts(ctx, lease, m, s, evaluation, decisionAt))
 	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
 	m.labelsSet = true
 	if e.OnEvaluation != nil {
@@ -904,35 +908,45 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	return answers, cost.failed == 0
 }
 
-func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) Answers {
+func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) (Answers, time.Time) {
 	s := w.s
-	informed := Answers{}
 	if s.Unread != "" || s.BaseSHA == "" {
-		return informed
-	}
-	questions := w.informationQuestions()
-	if len(questions) == 0 {
-		return informed
+		return nil, time.Time{}
 	}
 	memo := e.memo(repo, s.BaseSHA)
-	var needed []conflicts.Question
-	for _, q := range questions {
-		key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
-		if a, ok := memo.informed[key]; ok {
-			informed[key] = a
-		} else {
-			needed = append(needed, q)
-		}
+	if memo.informed == nil {
+		memo.informed = Answers{}
 	}
-	memo.informed = informed
-	informBy := e.clock().Now().Add(informTimeout)
+	now := e.clock().Now()
+	informBy := now.Add(informTimeout)
 	if by.Before(informBy) {
 		informBy = by
 	}
-	if len(needed) == 0 || e.Worker == nil || token == "" || ctx.Err() != nil || !e.clock().Now().Before(informBy.Add(-conflicts.DeadlineMargin)) {
-		return informed
+	stop := informBy.Add(-conflicts.DeadlineMargin)
+	more := func() bool { return ctx.Err() == nil && e.clock().Now().Before(stop) }
+	retry := func(failed bool) (Answers, time.Time) {
+		if failed {
+			memo.informMisses++
+		} else {
+			memo.informMisses = 0
+		}
+		return maps.Clone(memo.informed), e.clock().Now().Add(passRetryAfter(memo.informMisses))
 	}
-	needed = needed[:min(len(needed), requestsAtOnce*questionsPerRequest)]
+	if e.Worker == nil || token == "" {
+		return maps.Clone(memo.informed), time.Time{}
+	}
+	if !more() {
+		return retry(true)
+	}
+	needed, next, whole := w.informationWave(memo.informFrom, memo.informed, requestsAtOnce*questionsPerRequest, more)
+	switch {
+	case len(needed) == 0 && whole:
+		memo.informMisses = 0
+		return maps.Clone(memo.informed), time.Time{}
+	case len(needed) == 0 || !more():
+		return retry(true)
+	}
+	memo.informFrom = next
 	cost.informing, cost.informBy = len(needed), informBy
 	ctx, cancel := e.clock().WithDeadline(ctx, informBy)
 	defer cancel()
@@ -949,14 +963,18 @@ func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time
 			defer mu.Unlock()
 			for k, a := range response.Answers {
 				if k < len(batch) && a.Question == batch[k] && a.Method == conflicts.MethodVersion && answered(a) {
-					informed[ConflictKey{Base: s.BaseSHA, Below: a.Question.Below, Head: a.Question.Head, Protected: a.Question.Protected}] = a
+					memo.informed[ConflictKey{Base: s.BaseSHA, Below: a.Question.Below, Head: a.Question.Head, Protected: a.Question.Protected}] = a
 					cost.informed++
 				}
 			}
 		})
 	}
 	wg.Wait()
-	return informed
+	if whole && cost.informed == len(needed) {
+		memo.informMisses = 0
+		return maps.Clone(memo.informed), time.Time{}
+	}
+	return retry(cost.informed < len(needed))
 }
 
 type askState struct {

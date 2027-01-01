@@ -147,7 +147,7 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 func Inform(parent context.Context, e *Evaluator, s Snapshot, token string, by time.Time) (Answers, time.Time) {
 	ctx, cancel := e.clock().WithDeadlineCause(parent, by, errPassDeadline)
 	defer cancel()
-	return e.inform(ctx, s.Repo, token, by, newWindow(s), &passCost{}), time.Time{}
+	return e.inform(ctx, s.Repo, token, by, newWindow(s), &passCost{})
 }
 
 // EvaluateInformed is Evaluate with informed as the answers of the pass's information phase

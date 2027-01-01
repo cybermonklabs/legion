@@ -100,7 +100,10 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		n := verdicts[chosen].Number
 		switch kind {
 		case ConflictsWithBase:
-			return fmt.Sprintf("#%d conflicts with %s: GitHub holds it until %s is merged in", n, defaultBranch, defaultBranch)
+			if title := fmt.Sprintf("#%d conflicts with %s: GitHub holds it until %s is merged in", n, defaultBranch, defaultBranch); len(title) <= maxTitleBytes {
+				return title
+			}
+			return fmt.Sprintf("#%d conflicts with its base branch: GitHub holds it until that branch is merged in", n)
 		}
 		return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n)
 	}
@@ -303,12 +306,29 @@ func layerWaitText(below int) string {
 }
 
 // summary is the lines of a head's pull requests, one each, within MaxSummaryBytes: the lines
-// that fit whole, then how many were left out.
+// that fit whole, then how many were left out. Where every line fits, each pull request's
+// information (PullRequestVerdict.Information) follows its line as far as room is left: in full,
+// else in brief, else not at all, so information never pushes a line out.
 func summary(verdicts []PullRequestVerdict) string {
+	lines := make([]string, len(verdicts))
+	room := MaxSummaryBytes - len(settlementNotice)
+	for k, v := range verdicts {
+		lines[k] = v.Line
+		room -= len(v.Line) + min(k, 1)*len("\n\n")
+	}
+	for k, v := range verdicts {
+		for _, information := range []string{v.information, v.informationBrief} {
+			if information != "" && len(" ")+len(information) <= room {
+				lines[k] += " " + information
+				room -= len(" ") + len(information)
+				break
+			}
+		}
+	}
 	var b strings.Builder
 	b.WriteString(settlementNotice)
-	for k, v := range verdicts {
-		line := v.Line
+	for k := range verdicts {
+		line := lines[k]
 		if k > 0 {
 			line = "\n\n" + line
 		}
@@ -316,7 +336,7 @@ func summary(verdicts []PullRequestVerdict) string {
 		note := fmt.Sprintf("\n\nThe lines of %d more pull requests at this head are left out: a summary holds %d bytes at most.", left, MaxSummaryBytes)
 		if b.Len()+len(line) > MaxSummaryBytes-len(note) && k < len(verdicts)-1 || b.Len()+len(line) > MaxSummaryBytes {
 			if b.Len() == len(settlementNotice) {
-				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-b.Len()-len(note))
+				head, _ := text.HeadBytes(lines[k], MaxSummaryBytes-b.Len()-len(note))
 				b.WriteString(head)
 			}
 			b.WriteString(note)
@@ -575,14 +595,18 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 		basis = "in a group the merge bot tests or merges"
 	}
 	holder := w.otherName(q, basis)
-	sentence := fmt.Sprintf("%s. #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", w.conflictClause(p, h.Layer, h.Files, holder), h.Number, w.s.DefaultBranch)
+	sentence := fmt.Sprintf("%s. #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.",
+		w.conflictClause(p, h.Layer, filesText(h.Files, len(h.Files)), holder, w.headOfNumber(h.Layer) == p.Head), h.Number, w.s.DefaultBranch)
 	if w.runningHolder(q) {
 		sentence += " " + w.runningSentence(q)
 	}
 	return sentence
 }
 
-const informationNamed = 5
+const (
+	informationNamed = 5
+	informationFiles = 3
+)
 
 func (w *window) informationSentences(p PullRequest, infos []InformationConflict) string {
 	named := infos[:min(len(infos), informationNamed)]
@@ -594,8 +618,9 @@ func (w *window) informationSentences(p PullRequest, infos []InformationConflict
 			basis = "the merge bot does not take it at its head"
 		}
 		other := w.otherName(q, basis)
+		files := filesText(c.Files[:min(len(c.Files), informationFiles)], max(c.FileCount, len(c.Files)))
 		sentences[k] = fmt.Sprintf("As information only: %s. #%d does not hold #%d.",
-			w.conflictClause(p, c.Layer, c.Files, other), c.Number, p.Number)
+			w.conflictClause(p, c.Layer, files, other, c.Layer == p.Number), c.Number, p.Number)
 	}
 	if more := len(infos) - len(named); more == 1 {
 		sentences = append(sentences, fmt.Sprintf("As information only: its run would add 1 more conflict to a pull request of higher rank that does not hold #%d.", p.Number))
@@ -605,26 +630,49 @@ func (w *window) informationSentences(p PullRequest, infos []InformationConflict
 	return strings.Join(sentences, " ")
 }
 
+func informationBrief(number int, infos []InformationConflict) string {
+	var others []int
+	for _, c := range infos {
+		if !slices.Contains(others, c.Number) {
+			others = append(others, c.Number)
+		}
+	}
+	named := others[:min(len(others), informationNamed)]
+	names := strings.Join(pullNames(named, nil), ", ")
+	if more := len(others) - len(named); more > 0 {
+		names += fmt.Sprintf(" and %d more", more)
+	}
+	return fmt.Sprintf("As information only: its run would add conflicts to %s, of higher rank, which do not hold #%d. This summary has no room for their files.", names, number)
+}
+
 func (w *window) otherName(q int, basis string) string {
 	return fmt.Sprintf("#%d (%s; %s)", w.prs[q].Number, w.effectiveRankText(q, w.sources[q].holds), basis)
 }
 
-func (w *window) conflictClause(p PullRequest, layer int, files []string, other string) string {
-	named := "files git does not name"
-	if len(files) > 0 {
-		var paths strings.Builder
-		for k, path := range files {
-			if k > 0 {
-				paths.WriteString(", ")
-			}
-			paths.WriteString(pathCode(path))
+func filesText(files []string, count int) string {
+	if len(files) == 0 {
+		return "files git does not name"
+	}
+	var paths strings.Builder
+	for k, path := range files {
+		if k > 0 {
+			paths.WriteString(", ")
 		}
-		named = paths.String()
+		paths.WriteString(pathCode(path))
 	}
-	if w.headOfNumber(layer) != p.Head {
-		return fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s", layer, other, named)
+	if more := count - len(files); more == 1 {
+		paths.WriteString(" and 1 more file")
+	} else if more > 1 {
+		fmt.Fprintf(&paths, " and %d more files", more)
 	}
-	return fmt.Sprintf("#%d would add a conflict to %s in %s", p.Number, other, named)
+	return paths.String()
+}
+
+func (w *window) conflictClause(p PullRequest, layer int, files, other string, own bool) string {
+	if !own {
+		return fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s", layer, other, files)
+	}
+	return fmt.Sprintf("#%d would add a conflict to %s in %s", p.Number, other, files)
 }
 
 func (w *window) runningSentence(q int) string {
