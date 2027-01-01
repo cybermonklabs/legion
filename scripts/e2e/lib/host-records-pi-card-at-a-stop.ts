@@ -211,6 +211,8 @@ export async function piStopMeetsACard(scenarios: PiScenarios, dir: string): Pro
   if (errors.length > 0) throw new Refusal(errors.map(String).join("\n"));
 }
 
+/** The plugin's own line under a card that it writes while no turn runs. The agent's turn then starts with this line, and not with the card. */
+const NO_TURN_TO_READ_IT = "arrived with no turn to read";
 /** A Stop is over within a second or two. A person who waits longer takes it for lost. */
 const ANSWERED_WITHIN_MS = 10_000;
 
@@ -293,7 +295,7 @@ const WITH_JOBS = "async:\n  enabled: true\n";
 
 /**
  * The same card, and the agent works on it for a while. The Stop cuts off the turn that ran, and Oh My Pi starts a turn for the card. The Stop is
- * answered although that turn runs on, and a second Stop ends that turn.
+ * answered although that turn runs on, and a second Stop ends that turn. The card stands in the conversation once.
  */
 async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, storage: "file" | "sql", from: "a-person" | "an-agent", besideAJob = false): Promise<void> {
   const { door, model, relay, rig, selection } = scenarios;
@@ -331,7 +333,7 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     const rowsBefore = (await scenarios.rows(host, words)).length;
     const requestsBefore = door.requests(words).length;
     if (from === "a-person") gate.become("open");
-    model.hold(words);
+    for (const each of [words, NO_TURN_TO_READ_IT]) model.hold(each);
     const presses = async (turn: string) => {
       const pressedAt = Date.now();
       const answer = await relay.interrupt(host.id, turn).catch((error: unknown): Json => ({ unanswered: String(error).slice(0, 300) }));
@@ -349,9 +351,14 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     const second = shown === null ? null : await presses(shown);
     const running = second === null ? undefined : door.requests(words).findLast((each) => each.at <= second.pressedAt);
     const isCut = second !== null && (await soon(() => (running?.abortedAt ?? 0) >= second.pressedAt, ANSWERED_WITHIN_MS));
+    // A second copy of the card can wait behind the turn, so nothing holds the agent while the row looks for one.
+    for (const each of [words, NO_TURN_TO_READ_IT]) model.release(each);
+    await Bun.sleep(QUIET_MS);
+    const rowsAtTheEnd = (await scenarios.rows(host, words)).length;
     const seen = {
       storage,
       from,
+      rowsAtTheEnd,
       jobRuns,
       jobRunsAfterwards: job === undefined ? null : job.runs(),
       runs: (await runsOf(host)).slice(runsBefore),
@@ -377,22 +384,22 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     if (jobRuns === false) throw new Refusal(`The job did not run at the Stop: ${said}`);
     if (refusedTakes === 0) throw new Refusal(`Dispatch refused no take: ${said}`);
     if (rowsBefore > 0 || requestsBefore > 0) throw new Refusal(`The Stop came too late: ${said}`);
-    assert(
-      first.answer.outcome === "stopped" && first.answeredAfterMs <= ANSWERED_WITHIN_MS,
-      `The Stop has no answer in time: ${said}`
-    );
+    const faults: string[] = [];
+    if (first.answer.outcome !== "stopped" || first.answeredAfterMs > ANSWERED_WITHIN_MS) faults.push("The Stop has no answer in time");
+    if (rowsAtTheEnd > 1) faults.push(`The card stands in the conversation ${rowsAtTheEnd} times`);
+    const isHeld = text(ofTheCard()?.input.messages.findLast((each: Json) => each.role === "user")?.content);
+    const isDriven = seen.busyTurnCutAfterMs !== null && hasItsTurn && [words, NO_TURN_TO_READ_IT].some((each) => isHeld.includes(each));
+    if (isDriven && shown === null) faults.push("Dispatch shows no turn to stop while the agent works on the card");
+    if (isDriven && second !== null && (second.answer.outcome !== "stopped" || seen.cardTurnCutAfterMs === null || second.answeredAfterMs > ANSWERED_WITHIN_MS))
+      faults.push("A second Stop does not end the card's turn");
+    assert(faults.length === 0, `${faults.join("; ")}: ${said}`);
     if (seen.busyTurnCutAfterMs === null) throw new Refusal(`The stand-in saw no end of the turn that the Stop met: ${said}`);
     if (!hasItsTurn) throw new Refusal(`The card started no turn: ${said}`);
-    const lastUser = ofTheCard()!.input.messages.findLast((each: Json) => each.role === "user");
-    if (!text(lastUser?.content).includes(words)) throw new Refusal(`The stand-in did not hold the card's request: ${said}`);
-    assert(shown !== null, `Dispatch shows no turn to stop while the agent works on the card: ${said}`);
-    assert(
-      second!.answer.outcome === "stopped" && seen.cardTurnCutAfterMs !== null && second!.answeredAfterMs <= ANSWERED_WITHIN_MS,
-      `A second Stop does not end the card's turn: ${said}`
-    );
+    if (!isDriven) throw new Refusal(`The stand-in did not hold the card's turn: ${said}`);
+    assert.equal(rowsAtTheEnd, 1, `The card is not in the conversation: ${said}`);
   } finally {
     job?.release("late");
-    for (const each of [words, ...(held === undefined ? [] : [held])]) model.release(each);
+    for (const each of [words, NO_TURN_TO_READ_IT, ...(held === undefined ? [] : [held])]) model.release(each);
     unwatch();
     gate.close();
   }
