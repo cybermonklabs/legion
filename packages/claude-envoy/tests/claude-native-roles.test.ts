@@ -294,25 +294,41 @@ test("a lost role that the session claims again names no holder until Envoy has 
 })
 
 test("a role asked for just before a kill, which another session has now, is told in one line", async () => {
+  (globalThis as { step?: (n: string) => void }).step?.("row 1")
   const killed = await startWithRoles()
+  (globalThis as { step?: (n: string) => void }).step?.("row 2")
   const { envoy, machine, service, reach } = killed
+  (globalThis as { step?: (n: string) => void }).step?.("row 3")
   service.isSilentTo = (text) => text.startsWith("claim ")
+  (globalThis as { step?: (n: string) => void }).step?.("row 4")
   tool(killed, "envoy_role_set", { role: ROLE }).catch(() => undefined)
+  (globalThis as { step?: (n: string) => void }).step?.("row 5")
   await reach("the claim to go out", () => service.asked.some(({ verb }) => verb === "claim"))
+  (globalThis as { step?: (n: string) => void }).step?.("row 6")
   await killed.process.kill()
+  (globalThis as { step?: (n: string) => void }).step?.("row 7")
   service.give("reviewer", THIRD, OTHER_PROCESS)
+  (globalThis as { step?: (n: string) => void }).step?.("row 8")
   service.isSilentTo = () => false
 
+  (globalThis as { step?: (n: string) => void }).step?.("row 9")
   const libraries = envoy.libraries.length
+  (globalThis as { step?: (n: string) => void }).step?.("row 10")
   await startSession({ envoy, machine, client: recordingClient([]) })
+  (globalThis as { step?: (n: string) => void }).step?.("row 11")
   const told = async (): Promise<readonly string[]> =>
     (await machine.texts()).filter((text) => text.includes("reviewer"))
+  (globalThis as { step?: (n: string) => void }).step?.("row 12")
   await reach("the agent to read of the role", async () => (await told()).length > 0)
+  (globalThis as { step?: (n: string) => void }).step?.("row 13")
   expect(envoy.libraries).toHaveLength(libraries + 1)
+  (globalThis as { step?: (n: string) => void }).step?.("row 14")
   for (const name of ["later-a", "later-b"]) {
     expect(await envoy.library.give(name, agentMail(name))).toBe("handled")
   }
+  (globalThis as { step?: (n: string) => void }).step?.("row 15")
   expect(await told()).toEqual([expect.stringContaining(`Session ${THIRD} holds it now.`)])
+  (globalThis as { step?: (n: string) => void }).step?.("")
 })
 
 test("a claim that Envoy never answers holds up no other claim, and the agent hears of no grant and no loss", async () => {

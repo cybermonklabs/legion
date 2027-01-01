@@ -34,3 +34,21 @@ const watch = new Worker(
 );
 watch.unref();
 void readFileSync;
+let last = "";
+const steps: string[] = [];
+let told: ReturnType<typeof setTimeout> | undefined;
+const realSet = setTimeout;
+const realClear = clearTimeout;
+(globalThis as { step?: unknown }).step = (name: string): void => {
+  realClear(told);
+  last = name;
+  steps.push(name);
+  if (name === "") { steps.length = 0; return; }
+  told = realSet(() => {
+    writeSync(2, `\nSPIN waits after ${last}\nSPIN steps ${steps.join(" | ")}\n`);
+    const lines = (globalThis as { lines?: { told(): string }[] }).lines ?? [];
+    for (const line of lines.slice(-2)) writeSync(2, `SPIN timers\n${line.told().slice(0, 12000)}\n`);
+    writeSync(2, "SPIN END\n");
+    process.exit(98);
+  }, 15000);
+};

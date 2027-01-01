@@ -18,12 +18,17 @@ export class Timeline implements NativeClock {
 
   constructor(start: number, settleTurns = 1) {
     this.#now = start;
+    ((globalThis as { lines?: Timeline[] }).lines ??= []).push(this);
     this.#settleTurns = settleTurns;
   }
 
   now(): number {
     (globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("now", () => ({ now: this.#now }));
     return this.#now;
+  }
+
+  told(): string {
+    return this.#heap.filter(({ cancelled }) => !cancelled).map((due) => { const { at, ms, from } = due as Due & { ms: number; from: string }; return `due in ${at - this.#now} of ${ms}\n${from}`; }).join("\n");
   }
 
   get waiting(): number {
@@ -33,7 +38,7 @@ export class Timeline implements NativeClock {
   setTimer(ms: number, run: () => void): () => void {
     (globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("setTimer", () => ({ now: this.#now, ms, run: String(run).slice(0, 300) }));
     this.#order += 1;
-    const due = { at: this.#now + Math.max(ms, 0), order: this.#order, run, cancelled: false };
+    const due = { at: this.#now + Math.max(ms, 0), order: this.#order, run, cancelled: false, ms, from: new Error("timer").stack };
     this.#push(due);
     return () => {
       due.cancelled = true;
