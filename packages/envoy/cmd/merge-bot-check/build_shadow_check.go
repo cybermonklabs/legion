@@ -1209,7 +1209,8 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			reads[read.Push] = read
 		}
 	}
-	var pushes, accepted, named, unnamed, seconds, firsts []buildPush
+	// secondPushes are the pushes of the second run (isSecondRun), with or without a result.
+	var pushes, accepted, secondPushes, seconds, firsts []buildPush
 	for _, p := range s.Pushes {
 		if p.Build != nil {
 			pushes = append(pushes, p)
@@ -1217,20 +1218,17 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	}
 	slices.SortFunc(pushes, func(x, y buildPush) int { return cmp.Compare(x.N, y.N) })
 	for _, p := range pushes {
-		switch {
-		case len(p.Named) > 0:
-			named = append(named, p)
-		case p.Reason == "second_run":
-			unnamed = append(unnamed, p)
+		second := isSecondRun(p)
+		if second {
+			secondPushes = append(secondPushes, p)
 		}
 		if !acceptedBuild(p.Build) {
 			continue
 		}
 		accepted = append(accepted, p)
-		switch {
-		case len(p.Named) > 0:
+		if second {
 			seconds = append(seconds, p)
-		case p.Reason != "second_run":
+		} else {
 			firsts = append(firsts, p)
 		}
 	}
@@ -1282,7 +1280,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	}
 	first := firsts[0]
 	twice := map[string]bool{}
-	for _, p := range named {
+	for _, p := range secondPushes {
 		counts := map[string]int{}
 		for _, label := range p.Named {
 			counts[label]++
@@ -1299,12 +1297,18 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		}
 	}
 	sortedNamed := func(p buildPush) []string { return slices.Compact(slices.Sorted(slices.Values(p.Named))) }
-	if len(named) > 1 {
-		want := sortedNamed(named[0])
-		for _, p := range named[1:] {
-			if got := sortedNamed(p); !slices.Equal(got, want) || !sameNamedOf(p.NamedOf, named[0].NamedOf) {
-				out.fail("staging %s: push %d names %s of push %s, but push %d names %s of push %s", s.ID, p.N, strings.Join(got, ", "), namedOfText(p.NamedOf),
-					named[0].N, strings.Join(want, ", "), namedOfText(named[0].NamedOf))
+	namesText := func(names []string) string {
+		if len(names) == 0 {
+			return "no target"
+		}
+		return strings.Join(names, ", ")
+	}
+	if len(secondPushes) > 1 {
+		want := sortedNamed(secondPushes[0])
+		for _, p := range secondPushes[1:] {
+			if got := sortedNamed(p); !slices.Equal(got, want) || !sameNamedOf(p.NamedOf, secondPushes[0].NamedOf) {
+				out.fail("staging %s: push %d names %s of push %s, but push %d names %s of push %s", s.ID, p.N, namesText(got), namedOfText(p.NamedOf),
+					secondPushes[0].N, namesText(want), namedOfText(secondPushes[0].NamedOf))
 			}
 		}
 	}
@@ -1326,13 +1330,13 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		counted = &seconds[len(seconds)-1]
 	}
 	ref := counted
-	if ref == nil && len(named) > 0 {
-		ref = &named[0]
+	if ref == nil && len(secondPushes) > 0 {
+		ref = &secondPushes[0]
 	}
 	switch {
 	case ref == nil:
 	case ref.NamedOf == nil:
-		out.unread("staging %s: push %d names targets but no first run (named_of)", s.ID, ref.N)
+		out.unread("staging %s: push %d is a second run, but names no first run (named_of)", s.ID, ref.N)
 	case *ref.NamedOf != first.N:
 		out.fail("staging %s: the second run names push %d as its first run, not push %d", s.ID, *ref.NamedOf, first.N)
 	}
@@ -1380,11 +1384,15 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	}
 	if setKnown {
 		switch {
-		case len(named) == 0 && len(set) > 0:
+		case len(secondPushes) == 0 && len(set) > 0:
 			out.fail("the first run of staging %s failed with target set %s and has no second run", s.ID, strings.Join(set, ", "))
-		case len(named) > 0 && len(set) == 0:
-			out.fail("staging %s: push %d is a second run, but the first run left an empty target set", s.ID, named[0].N)
-		case len(named) > 0:
+		case len(secondPushes) == 0:
+		case len(set) == 0:
+			out.fail("staging %s: push %d is a second run, but the first run left an empty target set", s.ID, secondPushes[0].N)
+		case len(ref.Named) == 0:
+			out.summary = append(out.summary, fmt.Sprintf("staging %s: the second run, push %d, repeats the whole run and names no test, as the bot does when the names of "+
+				"its set %s do not fit in its command", s.ID, ref.N, strings.Join(set, ", ")))
+		default:
 			names := sortedNamed(*ref)
 			for _, label := range set {
 				if slices.Contains(names, label) {
@@ -1411,15 +1419,8 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			}
 		}
 	}
-	for _, p := range unnamed {
-		if setKnown && len(set) == 0 {
-			out.fail("staging %s: push %d is a second run, but the first run left an empty target set", s.ID, p.N)
-		} else {
-			out.unread("staging %s: push %d has reason second_run, but names no target", s.ID, p.N)
-		}
-	}
 	switch {
-	case len(named) == 0:
+	case len(secondPushes) == 0:
 		a.left, a.leftKnown = set, setKnown
 	case counted == nil:
 		out.unread("staging %s: no push of the second run has an accepted result, so its tests are unread", s.ID)
@@ -1445,8 +1446,10 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 				}
 			}
 		}
+		// A second run that names no test repeats the whole run: the run rules check that it
+		// tested each test of //... (checkShadowPush).
 		for _, label := range slices.Sorted(maps.Keys(a.secondStatus)) {
-			if !slices.Contains(counted.Named, label) {
+			if len(counted.Named) > 0 && !slices.Contains(counted.Named, label) {
 				out.fail("staging %s: the second run tested %s outside its set", s.ID, label)
 			}
 		}

@@ -416,10 +416,20 @@ func acceptedMainRuns(runs []shadowMainRun, commit string) []buildMainRead {
 	return accepted
 }
 
+// isSecondRun reports whether a push is a second run: it names targets, names its first run
+// (named_of), or has reason second_run. When the names of the set do not fit in its command, the
+// bot's second run names no target and repeats the whole run (secondRunPlan,
+// internal/dispatch/mergebot/group_outcome.go:178-198 at 524814f048df); it still has reason
+// second_run and names its first run (group_outcome.go:264), and a push that runs it again keeps
+// both (group_outcome.go:283).
+func isSecondRun(p buildPush) bool {
+	return len(p.Named) > 0 || p.NamedOf != nil || p.Reason == "second_run"
+}
+
 func shadowDecisionTime(s shadowStaging, readAt time.Time) time.Time {
 	first := -1
 	for i, p := range s.Pushes {
-		if len(p.Named) > 0 && (first < 0 || p.N < s.Pushes[first].N) {
+		if isSecondRun(p) && (first < 0 || p.N < s.Pushes[first].N) {
 			first = i
 		}
 	}
