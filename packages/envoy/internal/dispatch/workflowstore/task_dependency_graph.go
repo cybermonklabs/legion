@@ -127,7 +127,7 @@ func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool)
 		return other.ChildIssue == "" && (slices.Contains(taskNeeds(other), task.ID) ||
 			slices.ContainsFunc(other.QualifiedNeeds, func(need TaskNeed) bool {
 				return need.Issue == p.Issue && need.TaskKey == task.TaskKey()
-			})) && producesWork(other)
+			})) && (producesWork(other) || other.checksAndMerges())
 	})
 }
 

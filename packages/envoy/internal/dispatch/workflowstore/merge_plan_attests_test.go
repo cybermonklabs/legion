@@ -66,6 +66,33 @@ func TestAPlanRefusesAnAcceptanceThatWaitsForTheDeliveryOfAJoinThatAttestsItsInp
 	}
 }
 
+// Work that leaves its merge open goes with the join that needs it, also when that join attests other
+// work. Control: a check with a producer role and no merge of its own leaves the work to merge itself.
+func TestAJoinThatAttestsOtherWorkMergesTheWorkItNeeds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		merges *bool
+		want   bool
+	}{
+		{name: "the join merges", merges: new(true)},
+		{name: "control: the check has no merge", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			work := mergePlanTask("work", "implementer", nil, nil)
+			plan := &Plan{Issue: "LEG-1", Tasks: []PlanTask{
+				work,
+				mergePlanTask("other", "implementer", new(false), nil),
+				mergePlanTask("outer", "joiner", tc.merges, []string{"work"}, "other"),
+			}}
+			if got := plan.SeparatelyMerges(work); got != tc.want {
+				t.Fatalf("work merges on its own = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // A join that attests another join holds the work of both, so an acceptance of the first input's
 // review that also waits for the last join's delivery is a cycle.
 func TestTheMergeOfAJoinHoldsTheWorkOfAJoinItAttests(t *testing.T) {
