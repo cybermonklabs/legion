@@ -453,7 +453,7 @@ go_module_seed(
         "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/consumernames:consumernames_test_shard_1",
         "//packages/envoy/internal/bus:bus_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 
@@ -515,6 +515,40 @@ with_tools_test(
     test = ":forced-order-run.sh",
     tools = ["jq"],
 )
+
+_OLD_POD_LIVES_ON_NATURAL = "TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder/natural"
+
+# keep
+[
+    with_tools_test(
+        name = name,
+        size = "small",
+        args = [
+            "packages/envoy",
+            "github.com/sjawhar/envoy",
+            "$(rootpath :forced_order_dispatch_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "./cmd/listener",
+        ],
+        data = _FORCED_ORDER_DISPATCH_SOURCES + [
+            "go-test-report.sh",
+            ":forced_order_dispatch_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {
+            "FORCED_ORDER_CASE": _OLD_POD_LIVES_ON_NATURAL,
+            "FORCED_ORDER_COUNT": "20",
+            "GO_TEST_TIMEOUT": "55s",
+        },
+        tags = [
+            "cpu:2",
+            "resources:memory:3300",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for name in ["forced_order_old_pod_lives_on_test"] + ["forced_order_old_pod_lives_on_stress_%d_test" % part for part in range(10)]
+]
 
 # keep
 [
@@ -632,7 +666,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
         "//packages/envoy/cmd/listener:listener_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 
@@ -924,6 +958,18 @@ sh_binary(
 )
 
 tool_harness_test(
+    name = "release_fetch_test",
+    size = "small",
+    src = "release-fetch.test.sh",
+    data = [
+        "release-fetch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["bun"],
+)
+
+tool_harness_test(
     name = "release_source_test",
     size = "small",
     src = "release-source.test.sh",
@@ -979,7 +1025,7 @@ dispatch_release_build(
 
 dispatch_release_build(
     name = "dispatch_recipient_order_previous",
-    commit = "5833500d6183c3209b558f925f2b78cc74a2d744",
+    commit = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705",
     recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
     source = "@dispatch_recipient_order_previous_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],

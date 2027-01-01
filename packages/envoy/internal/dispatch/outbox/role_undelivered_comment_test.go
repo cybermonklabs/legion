@@ -322,7 +322,8 @@ func TestAnEndThatIsNotStoredSaysNothingInTheLog(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return commit(ctx, func(context.Context, pgx.Tx) error { return row.last })
+			_, err = commit(ctx, func(context.Context, pgx.Tx) error { return row.last })
+			return err
 		})
 		if !errors.Is(err, row.last) {
 			t.Fatalf("the end of the copy answered %v, want %v", err, row.last)
