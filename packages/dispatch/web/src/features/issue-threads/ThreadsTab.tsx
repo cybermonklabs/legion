@@ -20,6 +20,7 @@ import { api } from "../../api/client";
 import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { JumpToLatest } from "../../components/JumpToLatest";
+import { PanelShown } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
 import {
   compactInboxRowAge,
@@ -27,6 +28,7 @@ import {
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
+import { byNearness } from "../../components/list-pane/kept-rows";
 import { PaneDivider } from "../../components/list-pane/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../../components/list-pane/PhoneReadingView";
 import { openInLayout, pickEntry } from "../../components/list-pane/pane-selection";
@@ -60,6 +62,7 @@ import { focusAnswerField } from "../inbox/answer-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { useAskCardKeys } from "../inbox/ask-card-keys";
 import { InAskRowContext } from "../inbox/ask-writes";
+import { useBackToTheRow } from "../inbox/back-to-the-row";
 import { inboxEntryState } from "../inbox/entry-state";
 import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
@@ -73,7 +76,6 @@ import {
 } from "../inbox/option-digits";
 import { PANE_READER_MOVE } from "../inbox/pane-placement";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
-import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
@@ -83,11 +85,12 @@ import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
-import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveIndex } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
+import { ListedAskContext } from "../writes/read-hold";
+import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../writes/second-press";
 import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
@@ -117,7 +120,9 @@ function useBox(): [
   const [width, setWidth] = useState<number | undefined>(undefined);
   useLayoutEffect(() => {
     if (box === null) return;
-    const measure = () => setWidth(box.clientWidth);
+    const measure = () => {
+      if (box.clientWidth > 0) setWidth(box.clientWidth);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(box);
@@ -189,10 +194,7 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): st
     const id = focused.current;
     if (box === null || id === undefined || ids.includes(id) || !focusFell()) return;
     focused.current = undefined;
-    const place = was.indexOf(id);
-    const next = [...was.slice(place + 1), ...was.slice(0, Math.max(place, 0)).reverse()].find(
-      (each) => ids.includes(each)
-    );
+    const next = byNearness(was, was.indexOf(id)).find((each) => ids.includes(each));
     const row =
       next === undefined
         ? null
@@ -888,6 +890,7 @@ export default function ThreadsTab({
     if (record === undefined || openAt >= 0) stoodAt.current = openAt;
   }, [openAt, record]);
   const tabShown = use(PanelShown);
+  useBackToTheRow(() => (box === null ? null : listOf(box)), tabShown);
   const automatic = named !== undefined && mark.inboxDefaultPick === true;
   const rowsRead =
     !list.pending &&
@@ -1288,6 +1291,7 @@ export default function ThreadsTab({
     loadingLine
   ) : list.error ? (
     <QueryError
+      error={list.failure}
       message="Couldn't load this issue's threads."
       onRetry={list.retry}
       retrying={list.retrying}
@@ -1297,6 +1301,7 @@ export default function ThreadsTab({
       {list.partFailed || list.refreshFailed || list.detailFailed ? (
         <div className="mb-3">
           <QueryError
+            error={list.failure}
             message={
               list.partFailed
                 ? "Couldn't load some of this issue's threads."
@@ -1371,12 +1376,14 @@ export default function ThreadsTab({
     paneNote(opened, looped)
   ) : (
     <HeadActsContext value={headActs}>
-      <ThreadPane
-        key={openedRow.thread_id}
-        thread={openedRow}
-        turnActions={turnActions}
-        withinIssue={issueKey}
-      />
+      <ListedAskContext value={list.listed.get(openedRow.thread_id)}>
+        <ThreadPane
+          key={openedRow.thread_id}
+          thread={openedRow}
+          turnActions={turnActions}
+          withinIssue={issueKey}
+        />
+      </ListedAskContext>
     </HeadActsContext>
   );
   const readingRow: InboxListRow | ReadingItem | undefined = composing

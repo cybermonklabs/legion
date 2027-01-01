@@ -25,6 +25,7 @@ import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
+import { useReadAgainFocus } from "../../components/read-again-focus";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -560,6 +561,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     enabled: issueKey !== undefined,
   });
   const references = useQuery(issueReferenceCountsQuery(issueKey));
+  const focus = useReadAgainFocus({ holder: tab, readingAgain: references.isPending });
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -609,7 +611,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   ];
 
   return (
-    <div className="space-y-3 pt-3" ref={tab}>
+    <div {...focus} className="space-y-3 pt-3 outline-none" ref={tab} tabIndex={-1}>
       <ControlRow
         actions={actions}
         search={{
@@ -640,6 +642,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       )}
       {artifacts.isError ? (
         <QueryError
+          error={artifacts.error}
           message={ARTIFACTS_NOT_LOADED}
           onRetry={() => artifacts.refetch()}
           retrying={artifacts.isFetching}

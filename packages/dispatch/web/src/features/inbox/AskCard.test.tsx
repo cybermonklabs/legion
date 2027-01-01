@@ -50,6 +50,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
+import { ReadHoldContext } from "../writes/read-hold";
 import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
@@ -3003,6 +3004,36 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
   try {
     await user.click(view.getByRole("button", { name: "More" }));
     expect(within(document.body).getByRole("menuitem", { name: "Pin" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Pin in the head's More pins nothing while the card still reads its question, and asks the card to say so", async () => {
+  const user = userEvent.setup();
+  const toggle = jest.fn();
+  const press = jest.fn();
+  const { view } = renderCard(
+    <ReadHoldContext value={{ press, pressed: false }}>
+      <HeadActsContext value={() => ({ pinned: false, toggle })}>
+        <AskMoreMenu
+          acts="ask-1"
+          label="Ship it?"
+          namesQuestion={false}
+          openPage={undefined}
+          reference={undefined}
+          sessionAuthor={undefined}
+        />
+      </HeadActsContext>
+    </ReadHoldContext>
+  );
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    await user.click(within(document.body).getByRole("menuitem", { name: "Pin" }));
+    expect({ asked: press.mock.calls.length, pinned: toggle.mock.calls.length }).toEqual({
+      asked: 1,
+      pinned: 0,
+    });
   } finally {
     view.unmount();
   }

@@ -76,6 +76,34 @@ func OpenReader(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, 
 	return &Reader{bucket: bucket, settler: o.settler, clock: o.clock}, nil
 }
 
+// ReadCheckWaitHead reads the current record from the stream leader, including on listeners that do not write CI records.
+// Each spelling of a repository's name keeps its own record and settles on its own subject, so a head that also has
+// a record under another spelling is unknown here: the asked subject does not carry that record's verdicts.
+func ReadCheckWaitHead(ctx context.Context, client *bus.Client, owner, repo, number, sha string) (Summary, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	reader, err := OpenReader(ctx, client.Connection(), client.JS(), WithSettlerLookup())
+	if err != nil {
+		return Summary{}, false, err
+	}
+	held, found, err := reader.Head(ctx, owner, repo, number, sha)
+	if err != nil {
+		return Summary{}, false, err
+	}
+	if found && (len(held.HeadRecords) != 1 || held.HeadRecords[0].Owner != owner || held.HeadRecords[0].Repo != repo) {
+		return Summary{}, false, errors.New("the head's CI record is held under another spelling of the repository")
+	}
+	var state State
+	if found {
+		state = held.HeadRecords[0]
+	}
+	pending := waitsOnAnEnd(state)
+	if !found || stoppedAt(state, time.Now().UnixMilli()) || (!pending && !hasCheckRunID(observedRuns(state, currentRuns(state)))) {
+		return Summary{}, false, errors.New("current CI attempt is unknown")
+	}
+	return SummaryOf(state), pending, nil
+}
+
 type ClientReader struct {
 	client  *bus.Client
 	opts    []ReaderOption

@@ -362,6 +362,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound":              fact,
 		"POST /legion/v1/operator/project/p0-bound/clear":        fact,
 		"POST " + OperatorCheckRescheduleRoute:                   fact,
+		"POST " + OperatorActorDeleteRoute:                       "it deletes a rescued issue's actor, and starts or prompts no role",
 		"/":                                                      "the catch-all, which answers no route",
 	}
 

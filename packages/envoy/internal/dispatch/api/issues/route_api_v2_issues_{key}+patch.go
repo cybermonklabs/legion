@@ -14,6 +14,9 @@ import (
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	statusChange := core.RecoverableWrite[core.StatusChangeRecovery]{Write: (&Server{Server: s}).patchIssueStatusV2, Replay: (&Server{Server: s}).ReplayStatusChange, Refuse: (&Server{Server: s}).RefuseStatusChangeKey, Resumes: true}.On(s)
+	fields := core.RecoverableWrite[core.IssueAdmissionRecovery]{Write: (&Server{Server: s}).patchIssueFieldsV2, Replay: (&Server{Server: s}).replayIssueAdmission}.On(s)
+	write, keyedFor := (&Server{Server: s}).patchIssueV2(statusChange, fields)
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
@@ -44,6 +47,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
 			issuekit.LimitedAssigneeDescription+
+			issuekit.LimitedPrioritiesDescription+
 			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
@@ -113,7 +117,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
 			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
-		Handler:  (&Server{Server: s}).patchIssueV2,
+		Handler:  write,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: PatchIssueV2Input{}},
 		Shape: core.RouteShape{
@@ -136,7 +140,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		KeyedFor: (&Server{Server: s}).patchIssueKeyedFor(),
+		KeyedFor: keyedFor,
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
 			documentkit.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
@@ -153,13 +157,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
-			apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
+			core.ProjectNotCoveredRefusal,
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			RankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
 		)...)...),
-		RefusalForm: routing.RefusalProblem,
 	}
 })

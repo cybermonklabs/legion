@@ -41,11 +41,18 @@ type mailboxes interface {
 	ReadMailboxIdentity(ctx context.Context) (stores.Identity, error)
 }
 
-type text struct{ *copies.Entry }
+type text struct {
+	*copies.Entry
+	bytes int
+}
+
+func textOf(entry copies.Entry, d delivery) text { return text{&entry, len(d.msg.Data) + besideBody} }
 
 func (t text) BacklogNumber() uint64 { return t.Seq }
 
 func (t text) BacklogBefore() uint64 { return t.Header.MailboxBefore }
+
+func (t text) BacklogBytes() int { return t.bytes }
 
 type asker struct {
 	id int
@@ -81,7 +88,7 @@ type hold struct {
 func newHold(s Settings, store mailboxes, w wire, done <-chan struct{}) *hold {
 	h := &hold{Settings: s, store: store, done: done, alone: make(chan question), doubts: true, askers: map[string]asker{}}
 	h.finder = finder{clock: s.Clock, wire: w}
-	h.mail = backlog.New[text](s.Bytes/CopyBytes, ahead, within, retry, func(session, what string) {
+	h.mail = backlog.New[text](s.Bytes, CopyBytes, ahead, within, retry, func(session, what string) {
 		s.Logger.Warn("catch-up's reader of old mail has found a fault", "session", session, "fault", what)
 	})
 	return h
@@ -332,7 +339,7 @@ func (h *hold) wanted() (reads []backlog.Read[text]) {
 			continue
 		}
 		if entry, found := entryOf(session, d); found == chains.Here {
-			reads = append(reads, backlog.Read[text]{Session: who.id, Text: text{&entry}})
+			reads = append(reads, backlog.Read[text]{Session: who.id, Text: textOf(entry, d)})
 		}
 	}
 	return reads
@@ -414,7 +421,7 @@ func (h *hold) looksUp(ctx context.Context, at stores.Identity, next backlog.Loo
 func findingOf(session string, d delivery) (backlog.Finding, text) {
 	switch entry, found := entryOf(session, d); found {
 	case chains.Here:
-		return backlog.FoundCopy, text{&entry}
+		return backlog.FoundCopy, textOf(entry, d)
 	case chains.Foreign:
 		return backlog.FoundOther, text{}
 	}

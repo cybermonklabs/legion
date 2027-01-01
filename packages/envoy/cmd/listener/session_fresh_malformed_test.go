@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -99,7 +100,7 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 		outcome, refusal, unlock := delivery.consumerFor(context.Background(), nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil, sessionAsked{})
+		}, store.InterestPlan{Topics: []string{contracts.LegacyAgentSubject(sessionID)}}, nil, sessionAsked{})
 		unlock()
 		return refusal, outcome
 	}

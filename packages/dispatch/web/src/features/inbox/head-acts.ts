@@ -1,4 +1,6 @@
-import { createContext } from "react";
+import { createContext, useContext } from "react";
+
+import { useCardReadHold } from "../writes/read-hold";
 
 export interface HeadPin {
   readonly pinned: boolean;
@@ -8,3 +10,16 @@ export interface HeadPin {
 export type HeadActs = (threadId: string) => HeadPin | null;
 
 export const HeadActsContext = createContext<HeadActs>(() => null);
+
+export function useHeadPin(threadId: string | undefined): HeadPin | null {
+  const acts = useContext(HeadActsContext);
+  const readHeld = useCardReadHold();
+  const pin = threadId === undefined ? null : acts(threadId);
+  if (pin === null) return null;
+  return {
+    pinned: pin.pinned,
+    toggle: () => {
+      if (!readHeld()) pin.toggle();
+    },
+  };
+}

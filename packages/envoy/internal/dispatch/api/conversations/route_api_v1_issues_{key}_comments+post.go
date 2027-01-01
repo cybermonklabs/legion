@@ -34,10 +34,9 @@ var RoutePostV1IssuesKeyComments = core.DeclareRoute(core.RouteDecl{
 		"suggestion and its replacement. A write that exceeds either limit and increases its size returns 413 " +
 		"CAP_EXCEEDED with the bound and both sizes. A quote mark returns 413 CAP_EXCEEDED if it increases " +
 		fmt.Sprintf("mark IDs and authors past the document’s %s mark limit.", docs.MaxAnchorSizeText()),
-	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: s}).createComment(arg0, arg1)
+	Recovery: func(s *core.Server) core.RecoveryRoute {
+		return core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createComment, Replay: conversationkit.Of(s).ReplayComment}.On(s)
 	},
-	Replay:     conversationkit.CommentReplay,
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/comments"),
 	WriteClass: routing.ScopeProject,
 	Delegation: routing.DelegationIssueComment,

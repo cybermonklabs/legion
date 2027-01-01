@@ -19,7 +19,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -74,9 +75,9 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 		{id: "broker-other-key", what: "the broker token of the request's session, bound to another key than the one that signs its proof",
 			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
 				return w.says(ciphertoken.Introspection{
-					Active: true, Session: cmp.Or(target.session, w.session), Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
+					Active: true, Session: cmp.Or(target.session, w.session), Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed,
 					Projects: []string{target.project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
-					ClientID: ciphertoken.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
+					ClientID: cipheroauth.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
 				})
 			})},
 		{id: "broker-unknown", what: "a broker token the broker does not know",
@@ -137,7 +138,7 @@ func callerAnswering(answer func(w *callerWorld, target callerTarget) ciphertoke
 
 func sideBySideCaller(t *testing.T, id string) capturedCaller {
 	t.Helper()
-	for _, kind := range slices.Concat(capturedCallers, sideBySideCallers()) {
+	for _, kind := range slices.Concat(capturedCallers(), sideBySideCallers()) {
 		if kind.id == id {
 			return kind
 		}
@@ -155,7 +156,7 @@ var admittedFirst = []string{"cookie", "iap", "personal-person-approve", "person
 
 func admittedOf(answers map[string]sidebyside.Answer) (string, bool) {
 	order := slices.Clone(admittedFirst)
-	for _, kind := range capturedCallers {
+	for _, kind := range capturedCallers() {
 		if kind.id != sidebyside.CallerNone {
 			order = append(order, kind.id)
 		}
@@ -193,7 +194,6 @@ var sideBySideHeaders = map[string]map[string][]string{
 	"POST /api/v2/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
 	"PUT /api/v2/asks/{id}/rewrite":                  {graphkit.TestModelHeader: {"tour"}},
 	"POST /api/v2/asks/{id}/rewrites":                {graphkit.TestModelHeader: {"tour"}},
-	"POST /api/v1/asks/{id}/instructed-rewrites":     {graphkit.TestModelHeader: {"tour"}},
 	"POST /api/v2/asks/{id}/instructed-rewrites":     {graphkit.TestModelHeader: {"tour"}},
 	"POST /api/v1/definitions":                       {graphkit.TestModelHeader: {"tour"}},
 	"POST /api/v2/definitions":                       {graphkit.TestModelHeader: {"tour"}},
@@ -455,7 +455,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 		}
 	}
 	if slices.Contains(sideBySideSessionMounts, mount.Name()) {
-		for _, kind := range capturedCallers {
+		for _, kind := range capturedCallers() {
 			if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
 				send(generate.SessionAs(kind.id))
 			}
@@ -638,7 +638,7 @@ func TestTheRecorderSendsEachKindOfRequestADocumentEditDeclares(t *testing.T) {
 	const edits = "POST /api/v2/artifacts/{id}/edits"
 	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
 	later := sidebyside.DeclaredKinds[slices.Index(sidebyside.DeclaredKinds, sidebyside.KindSort):]
-	requireRecordedAnswers(t, recordKindsExcept(t, world, capturedCallers, append(slices.Clone(later), sidebyside.KindRefusal, sidebyside.KindGuard), edits), map[string]int{
+	requireRecordedAnswers(t, recordKindsExcept(t, world, capturedCallers(), append(slices.Clone(later), sidebyside.KindRefusal, sidebyside.KindGuard), edits), map[string]int{
 		edits + ": " + string(sidebyside.KindKeyRepeated) + ": first":         http.StatusOK,
 		edits + ": " + string(sidebyside.KindKeyRepeated) + ": again":         http.StatusOK,
 		edits + ": " + string(sidebyside.KindKeyReused) + ": ":                http.StatusUnprocessableEntity,
@@ -752,7 +752,7 @@ func TestTheRecorderSendsEachKindOfRequestAReadDeclares(t *testing.T) {
 
 func recordEachKind(t *testing.T, w *callerWorld, mounts ...string) []sidebyside.Request {
 	t.Helper()
-	return recordKindsExcept(t, w, capturedCallers, nil, mounts...)
+	return recordKindsExcept(t, w, capturedCallers(), nil, mounts...)
 }
 
 // recordKindsExcept sends each route every kind of request but those that it leaves to another test of the route.
@@ -864,7 +864,7 @@ func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
 	w := newCallerReads(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
 	lines, _ := recordMounts(t, w, []string{asks, artifacts, tree},
 		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
-			rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request, capturedCallers))
+			rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request, capturedCallers()))
 		})
 	filters := map[string]string{asks: "state=answered", artifacts: "unlinked=true", tree: "kind=issue"}
 	got := map[string]int{}

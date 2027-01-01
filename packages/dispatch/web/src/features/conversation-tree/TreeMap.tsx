@@ -39,7 +39,7 @@ export function TreeMap({
           <li key={entry.id}>
             <a
               aria-current={entry.id === current ? "true" : undefined}
-              className={`relative flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm hover:bg-page-mark ${entry.sub ? "text-page-muted" : "text-page-ink"} ${entry.id === current ? "bg-page-mark shadow-[inset_2px_0_0_var(--color-page-ink)]" : ""}`}
+              className={`relative flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm hover:bg-page-mark ${entry.sub ? "text-page-muted" : "text-page-ink"} ${entry.id === current ? "bg-page-mark" : ""}`}
               data-tree-map={entry.id}
               href={`#${rowDomId(entry.id)}`}
               onClick={(event) => {

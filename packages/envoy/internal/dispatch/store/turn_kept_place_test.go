@@ -143,6 +143,22 @@ func TestAKeptPlaceHoldsItsDocumentsAlwaysAndItsOwnerWhileNothingReadsThem(t *te
 			l.requireTurn("the later edit once the step has ended", edit, true, "one")
 			l.queue.end(edit)
 		}},
+		{"a document of another issue loads", func(l *placeLine) {
+			place, other := l.overtaken(l.write(), "one"), turnLock{owner: turnIssues(2)[1]}
+			load := l.queue.join(nil, 0, &TurnLoad{Owner: other.owner, Key: "elsewhere"})
+			if !l.queue.claimKnown(load, false) {
+				l.Fatal("the write of another issue may not load its document")
+			}
+			l.queue.startLoad(load)
+			comment := l.write()
+			l.requireTurn("a comment on the issue before the repeat", comment, false)
+			repeat := l.queue.join(nil, place.number, nil)
+			l.requireRepeat(repeat, place, "one")
+			l.queue.end(repeat)
+			l.requireTurn("the comment", comment, true)
+			l.queue.end(comment)
+			l.queue.end(load)
+		}},
 		{"a step of the server comes while the repeat loads", func(l *placeLine) {
 			place := l.overtaken(l.write(), "one")
 			repeat, step := l.repeatLoads(place, "one"), l.write()

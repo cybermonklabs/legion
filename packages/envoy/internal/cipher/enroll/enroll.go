@@ -1657,30 +1657,31 @@ func revokedBy(person, operator, what string) (actor, reason string) {
 	return record.HumanActor(person), "the person revoked " + what
 }
 
-func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, operator string) (int, error) {
+func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, operator string) (store.SignInRevoked, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return store.SignInRevoked{}, err
 	}
 	defer tx.Rollback(ctx)
 	actor, reason := revokedBy(person, operator, "this machine's sign-in")
-	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, reason)
+	revoked, err := s.endSignIn(ctx, tx, id, person, actor, reason)
 	if err != nil {
-		return 0, err
+		return store.SignInRevoked{}, err
 	}
-	return ended, tx.Commit(ctx)
+	return revoked, tx.Commit(ctx)
 }
 
-func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (bool, int, error) {
-	thumbprint, ended, err := store.RevokePersonSignInTx(ctx, tx, id, person)
-	if err != nil || thumbprint == "" {
-		return false, 0, err
+func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (store.SignInRevoked, error) {
+	revoked, err := store.RevokePersonSignInTx(ctx, tx, id, person)
+	if err != nil || !revoked.Ended {
+		return revoked, err
 	}
-	more, err := s.endKeyCredential(ctx, tx, thumbprint, nil, actor, reason)
+	more, err := s.endKeyCredential(ctx, tx, revoked.Thumbprint, nil, actor, reason)
 	if err != nil {
-		return false, 0, err
+		return store.SignInRevoked{}, err
 	}
-	return true, ended + more, nil
+	revoked.Tokens += more
+	return revoked, nil
 }
 
 const NoAccountSignInActor = "broker:sign-in-recording-no-account"

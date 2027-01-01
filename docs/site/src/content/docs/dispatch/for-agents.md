@@ -342,7 +342,7 @@ The count goes in that flag alone: `--precondition-json` holds no count, and a `
 The count is the number the read printed, never the number of blocks or deletes in your own change: a document never deleted has count 0, and a write naming a count above the document's is refused `400 DELETE_COUNT_NOT_READ`, with a message that names both counts, and nothing is written.
 A call that names no count reads the document's text just before it writes and sends that read's count.
 An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token it carries now, decide what that version says, and upload again naming that token.
-An upload that names no token is refused `400 PRECONDITION_REQUIRED` and nothing is written, and the refusal says how to read and name the token.
+An upload that names no token is refused `428 PRECONDITION_REQUIRED` (`400` under `/api/v1`) and nothing is written, and the refusal says how to read and name the token.
 An upload over a document whose content does not fit Dispatch's block schema (a read of it answers `DOC_SCHEMA`), or over a file at the issue's plan or Verification name that Markdown turns into a document, has no token to name and is taken without one.
 An upload over a document that holds content of a newer Dispatch is refused `409 DOC_NEWER_CONTENT` and nothing is written.
 An upload that replaces a file or a picture names the token of the version it replaces the same way, and one that names none is taken unchecked: `dispatch doc-read` of the file prints its latest version's `Document token: sha256:…` line in the header, before the file's text, and an upload naming any other token is refused `409 PRECONDITION_FAILED` as a document's is; a named version's read prints its hash as `Content: sha256:…` instead.
@@ -693,8 +693,8 @@ and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an 
 `GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
-no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
-`DELETE` take no `Idempotency-Key`.
+no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they do not
+declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go

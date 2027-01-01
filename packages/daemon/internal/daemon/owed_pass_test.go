@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -1079,6 +1080,61 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	}
 	if prefix := "owed-pass:LEGION:" + boot + ":1:"; len(ids) != 1 || !strings.HasPrefix(ids[0], prefix) {
 		t.Fatalf("processed_events holds the owed passes %v, want one under %s<the tick's end>", ids, prefix)
+	}
+}
+
+func TestAdmissionRecoveryDoesNotPostponeAReopenedRootsOwedPass(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-205"
+	r := &admissionStateRig{stateRig: newStateRig(t)}
+	clock := clocktest.New(owedPassStart)
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	r.admission = admit.New(r.records, engine, 1, "LEGION", quietLogger())
+	r.admission.UseClock(clock.Now)
+	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
+	timer := newOwedPassTimer()
+	timer.clock = clock
+	r.admission.UseOwedPassTimer(timer)
+	w := &workflowRuntime{pool: r.pool, records: r.records, admission: r.admission, handlers: r.handlers,
+		dispatchProject: "LEGION", bootID: "reopen", log: quietLogger(), owedPasses: timer}
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: clock.Now()}})
+	})
+	r.applyUnsettled(t, "controller", "tick-before-reopen", intake.ControllerTick{})
+	r.waiting(t, root, "A")
+	r.mirror(t, root, "todo")
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.OweMembers(ctx, tx, root)
+	})
+	hasSlot := func() bool {
+		var slotted bool
+		if err := r.pool.QueryRow(t.Context(), `select exists(select 1 from slots where issue = $1)`, root).Scan(&slotted); err != nil {
+			t.Fatal(err)
+		}
+		return slotted
+	}
+	for i := range 3 {
+		clock.Advance(500 * time.Millisecond)
+		if err := store.TransactAdmission(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := r.admission.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
+			return err
+		}); err != nil {
+			t.Fatalf("recovery %d: %v", i+1, err)
+		}
+		if hasSlot() {
+			t.Fatalf("recovery %d granted the slot while the root still needs its members", i+1)
+		}
+	}
+	clock.Set(owedPassStart.Add(owedPassRest))
+	due, owed := timer.due()
+	if at := due.ended.Add(due.rest); !owed || at.After(clock.Now()) {
+		t.Fatalf("three recoveries granted no slot, and the full pass is due at %s (owed=%t), want it due now at %s", at, owed, clock.Now())
+	}
+	if _, err := w.applyOwedAdmissionPass(t.Context(), due.eventID(w.dispatchProject, w.bootID), intake.OwedPass{Since: due.since}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasSlot() {
+		t.Fatal("the full pass did not give the reopened root its slot")
 	}
 }
 

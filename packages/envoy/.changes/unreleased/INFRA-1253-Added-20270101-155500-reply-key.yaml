@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  In an issue's conversation tree, `r` writes a new row under the row you are on, as **Write under
+  it** in the row's menu does. On a proposal that waits for an answer, `r` still rejects it.
+time: 2027-01-01T15:56:02Z
+custom:
+  Issue: INFRA-1253

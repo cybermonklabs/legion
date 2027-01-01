@@ -49,6 +49,15 @@
   initial-value: 0px;
 }
 
+/* An open question's answer field stands where the words of its answer will stand: one level
+   deeper than the question (TreeRow's answerShift), and under the choices by the room the
+   question's row keeps below and the answer's row keeps above (TreeRow's ROW_SPACE). Its
+   choices stay under the question's words. */
+[data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+  margin-top: calc(2 * var(--tree-row-space));
+  margin-left: var(--tree-answer-shift, 0px);
+}
+
 [data-foot-clearance="after"]::after {
   --foot-clearance: inherit;
   content: "";
@@ -404,7 +413,7 @@ html[data-issue-page-drawn] {
 }
 
 :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-  --bar-control-height: 28px;
+  --bar-control-height: 1.75rem;
   --bar-control-target: var(--bar-control-height);
   height: var(--bar-control-height);
   min-height: 0;
@@ -448,7 +457,7 @@ html[data-issue-page-drawn] {
 
 @media (pointer: coarse) {
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-    --bar-control-height: 36px;
+    --bar-control-height: 2.25rem;
   }
 }
 
@@ -606,8 +615,13 @@ html[data-issue-page-drawn] {
     inset: -9px -3px;
   }
 
-  [data-conversation-tree] :is([data-tree-words], [data-tree-fields]) {
+  [data-conversation-tree]
+    :is([data-tree-words], [data-tree-fields], [data-tree-label], [data-tree-label-room]) {
     margin-left: 8px;
+  }
+
+  [data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+    margin-left: calc(var(--tree-answer-shift, 0px) + 8px);
   }
 
   [data-conversation-tree] li[data-selected] {

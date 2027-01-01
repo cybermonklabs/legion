@@ -74,6 +74,14 @@ const ConnectionCutUser = "connection-cut"
 // hold row reads held, in that account.
 const OperatorUserPrefix = "operator-"
 
+// ReaderUserPrefix begins the CONNECT user of the diagnostic reader of one store account on a server with the
+// tag envoy-layout-native, jsread-<account word>. Elsewhere that reader signs in as ServiceUser.
+const ReaderUserPrefix = "jsread-"
+
+// BackupUserPrefix begins the CONNECT user that copies the stores of one store account on a server with the
+// tag envoy-layout-native, backup-<account word>.
+const BackupUserPrefix = "backup-"
+
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
@@ -260,7 +268,12 @@ func (c *serviceCredential) Failed(error) {}
 // credential read. At the moment it drew from that login and that token, it probes the token the
 // reader holds, and it reconnects nc once the hub admits the probe, a reconnect that Renewals counts
 // as a planned renewal; the reconnect reads the token again. It counts each login from the moment nc
-// reads itself connected, so a reconnect nats.go makes by itself starts the count again.
+// reads itself connected, so a reconnect nats.go makes by itself starts the count again. From the
+// drawn moment it reads the token again a second after each attempt that finds no token it may take:
+// a read that begins more than ServiceRenewBefore before the token it counts from expires takes a
+// token that expires no sooner than it, and a later read takes only a later token, such as one the
+// kubelet has written. Once the reader holds a token it may take and the hub would admit it, Keep
+// reconnects.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()

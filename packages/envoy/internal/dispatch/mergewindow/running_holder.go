@@ -95,10 +95,7 @@ func RunningHolder(pr PullRequest, base string, producer AdmissionProducer, poli
 			if name == checknames.DispatchVerificationCheck && producer.DispatchApp > 0 && !slices.Contains(pins, producer.DispatchApp) {
 				pins = append(slices.Clone(pins), producer.DispatchApp)
 			}
-			own := int64(0)
-			if producer.ownsName(name) {
-				own = producer.App
-			}
+			own := producer.ownApp(name)
 			sets := []*GitHubReadinessChecks{head}
 			if slices.ContainsFunc(merge.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
 				sets = []*GitHubReadinessChecks{merge}

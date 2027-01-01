@@ -1544,6 +1544,29 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
   }
 });
 
+test("the answers and their Agree marks that Dispatch refuses to read stand in lines without Retry", async () => {
+  const refused = new ApiError(403, { error: "You may not read this" });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]), marks: refused });
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  const lines = () => [
+    ...document.querySelectorAll<HTMLElement>(
+      "[data-done-answers-failed], [data-done-marks-failed]"
+    ),
+  ];
+  try {
+    await waitFor(() => expect(lines()).toHaveLength(1));
+    spyOn(api, "listMyAnswers").mockRejectedValue(refused);
+    await act(() => queryClient.invalidateQueries({ queryKey: myAnswersQuery().queryKey }));
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    for (const line of lines()) {
+      expect(line).toHaveTextContent("You may not read this");
+      expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
+    }
+  } finally {
+    unmount();
+  }
+});
+
 function donePages(list: "answers" | "dismissed threads") {
   const state: { first: "down" | "loads" | Promise<void> } = { first: "loads" };
   const firstRead = async () => {

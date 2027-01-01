@@ -70,10 +70,9 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		core.MaxNewArtifactNameBytes, documentkit.MaxNewArtifactKeyBytes, ArtifactUploadLimitsDescription,
 	) + "\n\n" + core.PlanDocumentWriteText("Writing new Markdown by upload to") +
 		" A replay of a successful upload under its Idempotency-Key answers the saved version without these checks." + "\n\n" + core.PointerIndexOwedDescription,
-	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: s}).uploadArtifact(arg0, arg1)
+	Recovery: func(s *core.Server) core.RecoveryRoute {
+		return core.RecoverableWrite[core.UploadRecovery]{Write: (&Server{Server: s}).uploadArtifact, Replay: Of(s).ReplayUpload(Of(s).ReplayedUploadV1), KeepsAnswer: true}.On(s)
 	},
-	Replay:             UploadReplayV1,
 	BodyLimit:          core.UploadBodyLimit,
 	RefusesClosedOwner: true,
 	Successor:          core.SuccessorIs(http.MethodPost, "/issues/{key}/artifacts"),

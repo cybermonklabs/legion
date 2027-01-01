@@ -1,0 +1,12 @@
+package apicode
+
+import "net/http"
+
+// InvalidInput is one code for every member, since the error names the member: a code for each would
+// make a caller learn a name for what it can read there.
+var InvalidInput = v2Only("INVALID_INPUT", http.StatusBadRequest, "A value in the query or the body is not one its member takes, or a member the route needs is missing; the error names the member. Nothing is written.")
+
+// ValueInvalid is a value, in a request's query or its body, that its member does not take, or a
+// member the route needs that is missing. One longer, or holding more items, than its bound is
+// ValuePastBound.
+var ValueInvalid = shared("value invalid", InvalidInput)

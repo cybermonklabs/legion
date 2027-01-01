@@ -71,11 +71,8 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		if err != nil {
 			return false, err
 		}
-		if len(blockers) == 0 {
-			return false, nil
-		}
-		if c.Reason != "" && blockers[0].code != apicode.CloseChildOpen {
-			c.Cancelled = true
+		c.Cancelled = c.Reason != "" && len(blockers) != 0 && blockers[0].code != apicode.CloseChildOpen
+		if c.Cancelled || len(blockers) == 0 {
 			return false, nil
 		}
 		record.Refuse(blockers[0].code, blockers[0].reason)
@@ -502,8 +499,7 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 		return nil, err
 	}
 	reader.Learn(ctx, checks)
-	reader.HeadCI, err = checkkit.Of(s.Server).DeriveCIResults(ctx, reader, issueKey, checks, nil)
-	if err != nil {
+	if err := reader.PrepareAnswers(ctx, issueKey, checks, nil); err != nil {
 		return nil, err
 	}
 	for i := range checks {

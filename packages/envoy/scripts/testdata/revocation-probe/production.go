@@ -213,7 +213,7 @@ func runProduction(ctx context.Context, rep *report, o options) error {
 	took := time.Since(started)
 	rep.check("production.eviction", refused.err == nil && refused.status == http.StatusProxyAuthRequired && refused.reused &&
 		slices.Equal(refused.removed, []string{"1"}) && took <= carriedBound,
-		"after successful revocation of only the test grant, the identical call and placeholder on the same established proxy connection receive 407 with Cipher-Proxy-Values-Removed: 1 within 15 s of the client's monotonic start immediately before submission",
+		"after successful revocation of only the test grant, the identical call and placeholder on the same established proxy connection receive 407 with Cipher-Proxy-Values-Removed: 1 within 10 s of the client's monotonic start immediately before submission",
 		fmt.Sprintf("revocation succeeded; repeat: %s; same connection %t; response %.3f s after submission began", refused, refused.reused, took.Seconds()),
 		map[string]any{"removal_bound_seconds": seconds(took), "same_connection": refused.reused})
 	still := w.get(ctx, unaffected, control, http.MethodGet, p.host, p.path)

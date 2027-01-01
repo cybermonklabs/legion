@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -38,6 +40,9 @@ type mailbox struct {
 	nowhere []uint64
 	old     fromOld
 	expired int
+
+	move       moveRecord
+	moveJudged bool
 }
 
 type single struct {
@@ -123,6 +128,7 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 	if got := b.single[b.from.Seq]; !b.fromKnown && got.found == chains.Here {
 		b.from = b.behind(got.entry, b.from)
 	}
+	b.judgesMove(v, now)
 	for _, number := range mailrules.UnseenLosses(b.numbers, b.at.Session, v.Reader.Session) {
 		if number <= b.from.Seq {
 			since, open := mailrules.LostGapStart(now, nil)
@@ -229,17 +235,38 @@ func (b *mailbox) behind(entry copies.Entry, last mailrules.Position) mailrules.
 
 func (b *mailbox) loses(gap mailrules.Gap, fanout *mailrules.Position) {
 	gap.Kind, gap.Session, gap.MailboxID = native.SessionMailGapKindLost, b.at.Session, b.at.Mailboxes.Name
-	b.losses = append(b.losses, mailrules.MailboxLoss{Gap: gap, Previous: gap.LastLost - 1, LostThrough: gap.LastLost, Fanout: fanout})
+	b.losses = append(b.losses, mailrules.MailboxLoss{Gap: gap, Previous: max(gap.LastLost, 1) - 1, LostThrough: gap.LastLost, Fanout: fanout})
 }
 
 func (b *mailbox) handledElsewhere(entry copies.Entry) string {
-	return cmp.Or(mailrules.HandledElsewhere(b.numbers, entry.Seq, b.own, entry.IsInput()), native.SessionHandledElsewhereNo)
+	word := cmp.Or(mailrules.HandledElsewhere(b.numbers, entry.Seq, b.own, entry.IsInput()), native.SessionHandledElsewhereNo)
+	at := mailrules.LogPosition{LogID: entry.Header.LogID, LogSeq: entry.Header.LogSeq}
+	if word == native.SessionHandledElsewhereNo && b.own && at.NotAbove(b.numbers.FormerHandled) && cameByTopic(entry, b.at.Session) {
+		return native.SessionHandledElsewhereMaybe
+	}
+	return word
+}
+
+func cameByTopic(entry copies.Entry, session string) bool {
+	if entry.Body == nil || entry.Body.MentionDedupeKeys[session] != "" {
+		return false
+	}
+	first, known := entry.FirstSubject(entry.Body.OriginSubject)
+	return known && isOpenTopic(entry.Body.OriginSubject) && isOpenTopic(first)
+}
+
+func isOpenTopic(subject string) bool {
+	name := contracts.PublicForm(subject)
+	return !strings.HasPrefix(name, contracts.AgentTopicPrefix) && !mailrules.ClosedLane(name)
 }
 
 func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.MailboxNumbers, changed, full bool) {
 	next = b.numbers
 	if told := m.toTell(next.Gaps); len(told) != len(next.Gaps) {
 		next.Gaps, changed = told, true
+	}
+	if b.moveJudged {
+		next.MoveLost, changed = 0, true
 	}
 	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.place().Seq, now)
 	noted := mailrules.NoteMailboxLoss(next, b.from, mailrules.MailboxLossFacts{

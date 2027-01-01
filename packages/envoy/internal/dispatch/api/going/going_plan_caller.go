@@ -101,6 +101,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	defer leave()
+	ctx = store.WithTurnClock(ctx)
 	for {
 		var busy time.Duration
 		answer, refusal := a.tryApprovedRow(ctx, request, admitted, final, &busy)
@@ -218,7 +219,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			if l.Answer.Status == http.StatusFailedDependency {
 				return none, GoingAgentRefusal(apicode.AgentRowSkipped, "a required change did not land")
 			}
-			return l.Answer, nil
+			return backend.landedAnswer(l.Answer), nil
 		}
 		if sameRow || sameKey {
 			return denied("the row or the call key has already run")
@@ -308,7 +309,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 		mutation.Sequence = &issue.LastSeq
 	}
-	mutation.Keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
+	mutation.Keep = func(ctx context.Context, tx pgx.Tx, kept core.GoingKept) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
@@ -332,13 +333,12 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		kept := landing
-		kept.Answer = goingLandedAnswer(status, effect)
-		if mutation.AnswerBody != nil {
-			kept.Answer.Body = mutation.AnswerBody
+		landed := landing
+		landed.Answer, landed.Effect = goingLandedAnswer(kept.Status, kept.Effect), kept.Effect
+		if kept.Body != nil {
+			landed.Answer.Body = kept.Body
 		}
-		kept.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, kept, "done")
+		return goingplan.KeepLanding(ctx, tx, request.Run, landed, "done")
 	}
 	answer, code, wait := Of(a.S).ServeGoingWrite(core.WithoutAuthTime(ctx), caller, calls[0], mutation)
 	if wait > 0 {

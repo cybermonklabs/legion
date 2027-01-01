@@ -405,13 +405,13 @@ total. Under -allow-foreign without -metrics, every sample is skipped.
   pool in use max: Per pool, the highest dispatch_db_pool_in_use_conns. [count;
       metrics.pools.<pool>.in_use_max]
   pool acquire p99 ms: Per pool, the 99th percentile of the acquires in the window, from the deltas
-      of the dispatch_db_pool_acquire_seconds buckets: the upper bound of the bucket that holds it
-      (the lower nearest rank, as every percentile here). ">30,000" when it is in the +Inf bucket,
-      past the last bound. "-" with no acquire. [ms; metrics.pools.<pool>.acquire_p99_ms,
+      of the envoy_dispatch_db_pool_acquire_seconds buckets: the upper bound of the bucket that
+      holds it (the lower nearest rank, as every percentile here). ">60,000" when it is in the +Inf
+      bucket, past the last bound. "-" with no acquire. [ms; metrics.pools.<pool>.acquire_p99_ms,
       .acquire_p99_above_ms]
   checkouts per request: The requests pool's checkouts (the delta of
-      dispatch_db_pool_acquire_seconds_count) divided by the in-window requests and offered writes
-      that got an HTTP status, whatever it was. [ratio; metrics.checkouts_per_request,
+      envoy_dispatch_db_pool_acquire_seconds_count) divided by the in-window requests and offered
+      writes that got an HTTP status, whatever it was. [ratio; metrics.checkouts_per_request,
       metrics.pools.requests.checkouts, requests.answered, events.answered]
   HTTP queued max read / write: The highest dispatch_http_queued of each class: requests waiting for
       admission. [count; metrics.http_queued_max]

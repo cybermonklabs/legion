@@ -1161,7 +1161,7 @@ describe("codex queue", () => {
 })
 
 test.each([false, true])(
-  "a side question keeps its read-only profile (managed=%j)",
+  "a side question keeps its read-only profile and has no question tool (managed=%j)",
   async (managed) => {
     const calls = join(directory, `side-calls-${managed}`)
     const executable = join(directory, `side-codex-${managed}`)
@@ -1188,6 +1188,7 @@ printf '%s\\n' '{"id":3,"result":{"turn":{"id":"answer"}}}' \\
       await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question"),
     ).toBe("fixture answer")
     const [argv, fork] = readFileSync(calls, "utf8").split("\n")
+    expect(argv).toContain("--config tools.experimental_request_user_input.enabled=false")
     expect(argv?.includes("--strict-config")).toBe(managed)
     expect(argv?.includes('default_permissions="legion_side"')).toBe(managed)
     expect(JSON.parse(fork ?? "").params.sandbox).toBe(managed ? undefined : "read-only")

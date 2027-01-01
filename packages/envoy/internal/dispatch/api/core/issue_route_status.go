@@ -258,7 +258,7 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 		ahead:         ahead,
 		answered:      make(chan struct{}),
 	}
-	if s.GoReadWorker(func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
+	if s.GoReadWorker(s.Lifetime, func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
 		s.Rosters.fetch = fetch
 		return fetch
 	}

@@ -39,6 +39,7 @@ import {
   useCommentActionQueue,
 } from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
+import { useCardReadHold } from "../writes/read-hold";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { MESSAGE_WORDS } from "./message-words";
 import { NewMessageThread } from "./NewMessageThread";
@@ -96,7 +97,11 @@ export function ConversationPin({
   readonly issueKey: string;
   readonly kind: ConversationPinKind;
 }): ReactNode {
-  const [pinned, toggle] = usePin(issueKey, conversationItemId(kind, id));
+  const [pinned, togglePin] = usePin(issueKey, conversationItemId(kind, id));
+  const readHeld = useCardReadHold();
+  const toggle = () => {
+    if (!readHeld()) togglePin();
+  };
   return <CardPin onPin={toggle} pinned={pinned} />;
 }
 

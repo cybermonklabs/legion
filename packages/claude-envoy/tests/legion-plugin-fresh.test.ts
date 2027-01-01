@@ -3,7 +3,13 @@ import { exists, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
-import { buildLegionPlugin, claudeAgent, shippedSkills, writeRoleAgents } from "../scripts/build"
+import {
+  buildLegionPlugin,
+  claudeAgent,
+  personSkills,
+  shippedSkills,
+  writeRoleAgents,
+} from "../scripts/build"
 
 let scratch = resolve(import.meta.dir, "..", "legion")
 let builtHere = false
@@ -85,13 +91,6 @@ test("each generated role plugin carries its row but does not duplicate skills i
   }
   const dogfood = join(scratch, "roles", "tester", "compound-engineering", "skills", "ce-dogfood")
   expect(await exists(join(dogfood, "references", "phases.md"))).toBe(true)
-  for (const agent of ["thermonuclear-deep-review", "thermonuclear-code-quality"]) {
-    const text = await readFile(
-      join(scratch, "roles", "reviewer", "legion", "agents", `${agent}.md`),
-      "utf8",
-    )
-    expect(text).toContain(`skills: [claude-envoy:${agent}]`)
-  }
 }, 60_000)
 
 test("a role's agents for its configuration directory name no plugin of the role", async () => {
@@ -102,7 +101,9 @@ test("a role's agents for its configuration directory name no plugin of the role
     expect(names, row).toEqual((await readdir(inPlugin)).sort())
     for (const name of names) {
       const text = await readFile(join(linked, name), "utf8")
-      expect(text, `${row}/${name}`).not.toMatch(/^skills:.*\b(legion|superpowers|compound-engineering):/m)
+      expect(text, `${row}/${name}`).not.toMatch(
+        /^skills:.*\b(legion|superpowers|compound-engineering):/m,
+      )
       expect(text, `${row}/${name}`).toBe(
         (await readFile(join(inPlugin, name), "utf8")).replace(/^skills:.*$/m, (line) =>
           line.replaceAll("legion:", ""),
@@ -223,6 +224,45 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
       "",
     ].join("\n"),
   )
+})
+
+test("an agent that lists a skill which only a person may start holds the skill's text instead", () => {
+  const source =
+    "---\nname: auditor\nautoloadSkills: [deep-audit, legion-retro]\n---\nApply `skill://deep-audit`.\n"
+  const rubric = new Map([["deep-audit", "\n# The rubric\n"]])
+  expect(claudeAgent("auditor.md", source, undefined, undefined, rubric)).toBe(
+    "---\nname: auditor\nskills: [legion:legion-retro]\n---\nApply `skill://deep-audit`.\n" +
+      "\n---\n\nThis is `skill://deep-audit`, whole:\n\n# The rubric\n",
+  )
+  const only = source.replace(", legion-retro", "")
+  expect(claudeAgent("auditor.md", only, undefined, undefined, rubric)).not.toContain("skills:")
+})
+
+test("the two thermonuclear reviewers of every role hold their rubric", async () => {
+  const names = ["thermonuclear-code-quality", "thermonuclear-deep-review"]
+  expect([...(await personSkills()).keys()]).toEqual(names)
+  const skills = resolve(import.meta.dir, "..", "..", "..", "skills")
+  for (const row of ROLE_SKILL_ROWS) {
+    for (const directory of ["agents", join("legion", "agents")]) {
+      const built = join(scratch, "roles", row, directory)
+      for (const file of await readdir(built)) {
+        const text = await readFile(join(built, file), "utf8")
+        expect(text, `${row}/${file}`).not.toMatch(/^skills:.*thermonuclear/m)
+        if (!names.includes(file.slice(0, -3)))
+          expect(text, `${row}/${file}`).not.toContain("This is `skill://")
+      }
+      for (const name of names) {
+        const source = await readFile(join(skills, name, "SKILL.md"), "utf8")
+        const rubric = source.slice(source.indexOf("\n---\n") + "\n---\n".length)
+        expect(rubric, name).toStartWith("\n# ")
+        const text = await readFile(join(built, `${name}.md`), "utf8")
+        expect(
+          text.endsWith(`This is \`skill://${name}\`, whole:\n${rubric}`),
+          `${row}/${name}`,
+        ).toBe(true)
+      }
+    }
+  }
 })
 
 // If this test fails because it is brittle, delete it.

@@ -32,7 +32,8 @@ On a deployment with one set of NATS servers, run it with `--set one`: without t
 With two sets, `--set native` on the native servers makes these two, and a run without the flag on the others makes `envoy_private_projects`.
 Run no older one on that hub afterwards: it removes the identity, and with it what a recovery wrote beside it, and the mail stays shut until a newer one has run again.
 Nothing in this release makes `ENVOY_MAILBOXES` or `envoy_transfers`, or gives one of them an identity.
-A session that never moved is served while `envoy_transfers` is missing; one that a move has led here hears `unavailable` at each sign-in until its record can be read.
+A session that never moved is served while `envoy_transfers` is missing.
+One that a move has led here hears `unavailable` until the record of its move can be read: at its first list after the move, and at each later sign-in without the `path_change_saved` of that move.
 
 While a store that a call needs is missing or cannot be read, the call is `unavailable`, and a heartbeat with mail hears `unknown`. The presences are written all the same, and the replica is ready.
 
@@ -291,6 +292,12 @@ Its texts are judged on the connections that read the stores and on the one that
 If any of them is lost or made anew before the page is sent, the page does not go out: the call gets no answer, is counted as `not_sent`, and the session asks again.
 Nothing is lost by that, since only a receipt moves a place.
 
+A session that has moved here can have had mail that ended unread on the old path. The record of its move names that mail in `lost`.
+The first page after the move tells the session of it as one gap, with the earliest time of what the session may know of. If it may know of none, or the record names a later move by then, it hears nothing.
+If the record is gone by then, nobody can tell what was lost, and the gap begins 72 hours before the page, or earlier.
+Where the record or the list of private projects cannot be read then, or the record holds a fact that this release does not know, a later page tells it. Until one has, one heartbeat of the session about every 10 minutes is answered with `given_again`, so that it asks for its mail also where it gets no other.
+So each replica needs this release before any program writes `lost` into such a record: a replica of an earlier release signs a moved session in without a note of it, and the session never hears of that mail.
+
 Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list`, `mail`, `receipt` and `refuse` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
 It writes `catch-up cannot tell who holds a duty` once, and goes on with the mail as soon as the store is made, without a restart.
 
@@ -330,12 +337,15 @@ A replica that does not read hands such a `mail` on to the one that does, on `en
 That one judges the call by the rights in its subject, as if the session had asked it, and sends the page to the session itself.
 One word comes back: `answered`, or the milliseconds after which to ask again. No text goes from one replica to another.
 Without a word within 5 seconds the page says when to ask again, and so it does at once where no replica reads, and the case is `reader_silent`.
+The one that reads ends its reading 1 second before that, so that a `mail` whose mailboxes all wait for old mail still gets its page.
 A `mail` that has a copy to give is not handed on. A loss or a copy given again stands on each page until the session confirms it, so neither keeps old mail back.
 Nor is one whose session's record is full, since nothing can be added to it until the session confirms its losses.
+A `refuse` of an old copy is not handed on either. A replica that does not read old mail answers it with `unavailable`, and the session asks again until its call reaches the one that reads.
 
 A copy counts as lost at once where each of the three servers has led the consumer and shown that it lacks the copy.
 Where one of them cannot be asked the mail waits, for at most 10 minutes, and the case is `server_not_asked`.
 The session then hears of the loss, and the service goes on asking for the copy when that session asks for mail, at most once a minute, until its 72 hours are over.
+Meanwhile one heartbeat of the session about every 10 minutes is answered with `given_again`. The session then asks for its mail, also where it gets no other. Not all sessions hear this in the same minute.
 If a server brings it back, the session gets it after all, marked as given again.
 Mail that an operator gives again waits for such a copy too, and longer than 10 minutes: the service passes it only once all three servers have shown that none has it to read, or once its 72 hours are over.
 
@@ -356,7 +366,7 @@ One process with 8 processors held only the reader and its connection, with a se
 Three servers on the same machine had 900,000 copies of 900 sessions, with a text of 6,779 bytes each. All sessions asked at once, and each got its 1,000 copies.
 
 - **The calls and duties of the service come on top.** They were not measured together with old mail. The [calls of `list` that wait](#memory-of-the-pod) can take about 595 MiB, by the sum. The GiB between the setting and `GOMEMLIMIT` is for them and for what Go has not yet given back.
-- **The setting counts copies, not bytes.** It allows one copy for each 7,567 bytes, which is what a copy takes on average. With longer texts the same number of copies takes more.
+- **The setting counts the bytes of the copies.** Each counts with its stored body and 512 bytes for what the reader keeps beside it, which is 7,567 bytes for the measured text. The reader asks for up to 1,000 copies at a time, as many as fit at that size. So it can go over the setting by what larger copies of that one request take more. Go rounds a text up to one of its own sizes, which the count leaves out: by an eighth at most, and by up to a quarter just above 32 KiB.
 - **A `GOMEMLIMIT` near the setting costs processor time**, since Go then collects more often. It does not hold back the copies themselves.
 
 ### Order of the rollout

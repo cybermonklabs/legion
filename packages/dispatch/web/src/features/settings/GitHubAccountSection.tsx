@@ -60,6 +60,7 @@ export function GitHubAccountSection(): ReactNode {
         </a>
       ) : account.isError ? (
         <QueryError
+          error={account.error}
           message={apiErrorMessage(account.error, "Couldn't read the GitHub account.")}
           onRetry={() => account.refetch()}
           retrying={account.isFetching}

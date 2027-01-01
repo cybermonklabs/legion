@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { type ReactNode, useContext, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { MoreRowProps } from "../../components/BarAction";
@@ -12,7 +12,7 @@ import { ReviewsDialog } from "../doc/ApprovalChip";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, useAssignRow } from "./AssignToMe";
-import { HeadActsContext } from "./head-acts";
+import { useHeadPin } from "./head-acts";
 
 const GIVES_WAY = ["assign", "pin"] as const;
 
@@ -73,8 +73,7 @@ export function AskMoreMenu({
   const { copy, status } = useCopyFeedback();
   const box = useRef<HTMLSpanElement>(null);
   const menu = useRef<MoreMenuActions>(null);
-  const headActs = useContext(HeadActsContext);
-  const pin = acts === undefined ? null : headActs(acts);
+  const pin = useHeadPin(acts);
   const close = () => menu.current?.close();
   const assignRow = useAssignRow(assign, open ? close : undefined);
   const copyRow = (words: string, what: string, text: string): MoreRowProps => ({
