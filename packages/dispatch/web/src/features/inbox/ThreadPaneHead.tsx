@@ -1,9 +1,8 @@
+import type { Ask, MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask, MyReplyRow } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 import { blockFragment } from "../refs/block-reference";
 import { ThreadHead, type ThreadHeadProps } from "../threads/ThreadHead";

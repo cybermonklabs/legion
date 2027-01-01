@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -88,7 +89,7 @@ type startupState struct {
 	natsAccess       natsAccesses
 	roleSender       rolesend.Sender
 
-	database                  *store.Store
+	database, requests        *store.Store
 	mergeWindow               []string
 	attributor                *delivery.Attributor
 	webDistDir                string
@@ -106,6 +107,7 @@ type startupState struct {
 	identityCache          *identity.Cache
 	broker                 *events.Broker
 	stopCount              func()
+	sendLastStamps         func(by time.Time)
 	documentService        *docs.Service
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
@@ -184,6 +186,7 @@ type startupWakes struct {
 	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsQueue, outboxEvents                    <-chan struct{}
 	fileText                                          documents.FileTextWakes
+	versionWords                                      [search.VersionWordsBuilders]<-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

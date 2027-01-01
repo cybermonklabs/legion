@@ -53,8 +53,10 @@ func (m fullScanMail) work(now time.Time) (work Work[fullText]) {
 	if m.most != 0 {
 		m.makesRoom(Batch)
 		if room = min(room, m.most-m.held); room <= 0 {
+			m.givesBack(now)
 			return work
 		}
+		m.hadRoom = now
 	}
 	if next-way.position > m.ahead {
 		way.position = next

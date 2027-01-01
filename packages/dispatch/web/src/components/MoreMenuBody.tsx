@@ -6,7 +6,6 @@ import {
   MenuPopup,
   type MenuPopupProps,
   type MenuProps,
-  useFocusShown,
 } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -110,7 +109,6 @@ export function MoreMenuBody({
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const { hold, inner } = usePanelNesting(popup, anchorRef, onClose);
   useRoomToOpen(popup, anchorRef);
-  useFocusShown(popup);
   const focusedAt = useRef(0);
   const noteFocus = useFocusPlace(
     () => popup,

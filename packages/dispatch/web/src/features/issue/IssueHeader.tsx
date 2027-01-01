@@ -1,5 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { Button, CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
@@ -10,6 +10,7 @@ import {
   apiErrorMessage,
   claimReleaseRequest,
   issuePatchRequest,
+  subscribersIn,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
@@ -152,7 +153,7 @@ export function IssueHeader({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
+  const subscriberList = subscribers.isError ? [] : subscribersIn(subscribers.data);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
@@ -483,7 +484,7 @@ export function IssueHeader({
           className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 md:w-auto"
           data-testid="issue-state-actions"
         >
-          <div className={`${headerGroup} ${CLEARANCE_FOR_28}`} data-testid="issue-state">
+          <div className={`${headerGroup} ${XL_CLEARANCE_FOR_28}`} data-testid="issue-state">
             {}
             <StatusSelectPill status={shownStatus}>
               {(label) => (

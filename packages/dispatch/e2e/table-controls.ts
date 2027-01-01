@@ -93,13 +93,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.dataTable,
   ],
   "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
-  "Agents page": [
-    CONTROL.controlRow,
-    CONTROL.searchBox,
-    CONTROL.panelTrigger,
-    CONTROL.chip,
-    CONTROL.displayMenu,
-  ],
+  "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.displayMenu],
   "search bar": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "Artifacts tab": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.barAction, CONTROL.moreMenu],
   "priorities page": [

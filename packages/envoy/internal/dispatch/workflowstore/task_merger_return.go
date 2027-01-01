@@ -22,7 +22,7 @@ func GeneratedMerger(key string) bool {
 // as when the task takes a new attempt after it is opened again, also under a later plan version.
 // Each attempt on that walk is a merger of a pull request, so a merger that a plan names keeps the
 // rules of an ordinary task, whatever its id, also where it follows an imported attempt of another
-// role.
+// role. The count bounds the walk, whatever previous attempts are stored.
 func (w *TaskWorkflow) ConvertedMerger(a *TaskAttempt) bool {
 	for walked := 0; a != nil && walked <= len(w.Attempts); walked++ {
 		if a.Definition.Role != "merger" || a.Definition.PullRequest <= 0 {
@@ -261,7 +261,7 @@ func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *T
 // hands the report to the checker's next attempt and records no CI fix (R7a).
 func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger *TaskAttempt, failed []string) error {
 	source, pull, checks := w.mergerReturnChecks(merger)
-	if len(checks) == 0 || !slices.Contains(failed, source.ID) || !PlanTask(source.Definition).ProducesWork() {
+	if len(checks) == 0 || !slices.Contains(failed, source.ID) || !w.TaskForAttempt(source).ProducesWork() {
 		return nil
 	}
 	slot := w.Slot(source.TaskKey)

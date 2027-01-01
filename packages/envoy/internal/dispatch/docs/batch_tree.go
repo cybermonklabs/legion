@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,12 +8,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -25,35 +22,6 @@ type batchRemoval struct {
 }
 
 type operationValidator func(*batchTree, model.EditOp) error
-
-type stillWorking func() error
-
-const stillWorkingEvery = time.Second
-
-func notInTransaction() error { return nil }
-
-func (s *Service) stillWorkingIn(ctx context.Context) stillWorking {
-	tx, joined := txFromContext(ctx)
-	if !joined {
-		return notInTransaction
-	}
-	var said time.Time
-	var lost error
-	return func() error {
-		if said.IsZero() {
-			said = time.Now()
-		}
-		s.serviceSeams.runWhileComputing()
-		if lost != nil || time.Since(said) < stillWorkingEvery {
-			return lost
-		}
-		if err := store.AllowIdle(ctx, tx, coldReadTimeout); err != nil {
-			lost = fmt.Errorf("keep the session of a write that computes: %w", err)
-		}
-		said = time.Now()
-		return lost
-	}
-}
 
 func removedBlockError(blockID string, removal batchRemoval) error {
 	reason := fmt.Sprintf(`block %q was removed by operation %d with delete {block:%q}`, blockID, removal.operation, removal.parent)
@@ -516,6 +484,7 @@ type batchTree struct {
 	deferredReadBack string
 	wrote            map[string]struct{}
 	asRead           *pmdoc.Node
+	rendered         *pmdoc.RenderedDocument
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -676,7 +645,9 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		batch, err := runBatch(newBatchTree(start.node), retry, nil, blockReadBacks{}, working)
+		again := newBatchTree(start.node)
+		again.rendered = start.rendered
+		batch, err := runBatch(again, retry, nil, blockReadBacks{}, working)
 		if err != nil {
 			return nil, err
 		}
@@ -750,7 +721,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	}
 	var kept *pmdoc.WrittenReadBack
 	if backs != nil {
-		kept = &pmdoc.WrittenReadBack{}
+		kept = pmdoc.ReadBacksOf(start.node, start.rendered)
 	}
 	return runBatchWithFootnotes(start, ops, validate, backs, kept, labels, nil, working)
 }

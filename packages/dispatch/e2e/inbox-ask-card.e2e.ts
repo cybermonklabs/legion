@@ -905,7 +905,7 @@ test("the question and its options stay where they are first drawn while the car
   const { id, key } = await seedQuestion();
   const gate = Promise.withResolvers<void>();
   const held: string[] = [];
-  const ownReads = new RegExp(`^/api/v1/(asks/${id}|issues/${key})(/|$)`, "u");
+  const ownReads = new RegExp(`^/api/v[12]/(asks/${id}|issues/${key})(/|$)`, "u");
   await page.route(
     (url) => ownReads.test(url.pathname),
     async (route) => {
@@ -2657,6 +2657,46 @@ for (const type of CARD_TYPES) {
       await expect(foot.getByText("Reply sent")).toHaveCount(0);
     });
   }
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): one decision with six replies seeded, then read while its document still changes.
+  test(`a control the reader tabs to from a decision's foot at ${width} px stays in sight while the document still changes`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const plain = window.setTimeout;
+      window.setTimeout = ((run: TimerHandler, ms?: number, ...rest: unknown[]) =>
+        plain(run, ms === 3_000 ? 60_000 : ms, ...rest)) as typeof window.setTimeout;
+      let changes = 0;
+      window.setInterval(() => {
+        const heading = document.querySelector("[data-ask-documents] h1");
+        if (heading === null) return;
+        changes += 1;
+        heading.setAttribute("data-test-change", String(changes));
+      }, 50);
+      Object.assign(window, { documentChanges: () => changes });
+    });
+    const changes = () => page.evaluate<number>("documentChanges()");
+    const card = await openType(page, width, await seedType("decision"));
+    await expect(
+      card
+        .locator("[data-ask-documents]")
+        .getByText(/^Step 24:/)
+        .first(),
+      "the document drawn"
+    ).toBeVisible();
+    await heldFoot(card).getByRole("textbox").first().focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect
+      .poll(() => scroller(page).evaluate((column) => column.contains(document.activeElement)), {
+        message: "the focus moved from the foot into the column",
+      })
+      .toBe(true);
+    const seen = await changes();
+    await expect.poll(changes, { message: "later changes" }).toBeGreaterThan(seen + 4);
+    await expect(page.locator(":focus"), "the control with the focus").toBeInViewport();
+  });
 }
 
 for (const width of [1440, 390]) {

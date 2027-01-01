@@ -68,7 +68,9 @@ test.each(["Unfollow", "Unsubscribe"] as const)(
     };
     const reads = [
       spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([subscriber(WATCHER, "Watcher")]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({
+        rows: [subscriber(WATCHER, "Watcher")],
+      }),
     ];
     const client = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },

@@ -106,9 +106,11 @@ func (startup *startupState) startStoreLoops() {
 			platform.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, platform.OwedIndexBuildRetry), startup.serving)
 		})
 	}
-	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database, boot.SearchOneKeywordList) })
+	upkeep := search.SearchIndexUpkeep{OneList: boot.SearchOneKeywordList, JoinsInSteps: boot.SearchIndexJoinsInSteps}
+	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database, upkeep) })
+	runner.startJob(jobSearchIndexWriteOut, func() { search.RunSearchIndexWriteOut(ctx, database, upkeep) })
 	if boot.SearchOneKeywordList {
-		runner.startJob(jobSearchPagesWarm, func() { search.RunSearchPagesWarm(ctx, database) })
+		runner.startJob(jobSearchPagesWarm, func() { search.RunSearchPagesWarm(ctx, database, boot.SearchPagesWarmBytes) })
 	}
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
@@ -142,6 +144,7 @@ func (startup *startupState) startStoreLoops() {
 		}
 	}
 	startup.startVersionPass()
+	runner.startJob(jobVersionWords, func() { search.RunVersionWords(ctx, database, wakes.versionWords) })
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 			Every: boot.HNSWFreezeInterval, LockWait: boot.HNSWFreezeLockTimeout}).Run(ctx, leases.jobs[jobHNSWFreeze])
@@ -153,6 +156,9 @@ func (startup *startupState) startStoreLoops() {
 		if !wakes.blockIndexTest.run(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
 			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.leftBlockIndexes, boot.LeaseInterval)
 		}
+	})
+	runner.startJob(jobObjectNodes, func() {
+		documentService.RunObjectNodes(ctx, leases.jobs[jobObjectNodes], boot.LeaseInterval)
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)

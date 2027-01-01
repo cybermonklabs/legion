@@ -113,7 +113,7 @@ var decisionEntriesOnSpec = `
 	where exists (
 		select 1 from (` + graphstore.CurrentTupleRead(
 	`t.to_kind, t.to_id`, `t.asserted`,
-	`t.from_kind = m.kind and t.from_id = m.id and t.kind = '`+refs.TupleShaped+`'
+	`t.from_kind = m.kind and t.from_id = m.id and t.kind = '`+graphstore.TupleShaped+`'
 				and t.to_kind = '`+refs.BlockNodeKind+`' and split_part(t.to_id, '#', 1) = $5`,
 ) + `) links where links.asserted
 	)`

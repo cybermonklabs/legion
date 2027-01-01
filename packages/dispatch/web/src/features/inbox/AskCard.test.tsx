@@ -1,13 +1,23 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type {
+  AnswerAskInput,
+  Artifact,
+  ArtifactVersionContent,
+  Ask,
+  AskAnswer,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  InboxRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
@@ -32,17 +42,6 @@ import { ApiError, answerAskRequest, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  AnswerAskInput,
-  Artifact,
-  ArtifactVersionContent,
-  Ask,
-  AskAnswer,
-  AskRead,
-  Comment,
-  CreateCommentInput,
-  InboxRow,
-} from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -51,7 +50,7 @@ import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
 import { ReadHoldContext } from "../writes/read-hold";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
@@ -2417,7 +2416,8 @@ test("an approval sent with a note leaves no unsent copy of the note once the ca
       text: APPROVAL_NOTE,
     });
     drawn.rerender(approvalNoteCard(answered, () => {}));
-    expect(await scope.findByText("Answered by", { exact: false })).toBeInTheDocument();
+    expect(await scope.findByText(APPROVAL_NOTE)).toBeInTheDocument();
+    expect(drawn.view.container.querySelector('[data-ask-result="approved"]')).not.toBeNull();
     expect(answerDraft(open.id)).toBe("");
     expect(scope.queryByTestId("ask-unsent-answer")).not.toBeInTheDocument();
   } finally {

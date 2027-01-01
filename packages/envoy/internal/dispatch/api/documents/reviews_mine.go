@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -63,7 +62,7 @@ func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var reviews MyReviewsRead
 	ctx := r.Context()
-	err = legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var viewer model.Viewer
 		if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 			return err
