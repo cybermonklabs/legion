@@ -846,18 +846,19 @@ function CommentThreadBody({
   const root = read?.comment;
   const known = root ?? (shown.kind === "refused" ? undefined : rootOfRow(thread));
   const checkInQuery = issueCheckInQuery(issueKey ?? "");
-  const checkInAnswer = useQuery({
-    ...checkInQuery,
-    enabled: issueKey !== undefined && thread.check_in !== undefined,
-  });
+  const marked = issueKey !== undefined && thread.check_in !== undefined;
+  const checkInAnswer = useQuery({ ...checkInQuery, enabled: marked });
   const checkInRead = usePageRead(checkInQuery.queryKey, checkInAnswer);
   const checkIn =
     shown.kind === "refused" || checkInRead.replaced ? undefined : checkInAnswer.data?.check_in;
   const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
-  const reminders = useQuery({
-    ...threadRemindersQuery(issueKey ?? "", thread.thread_id),
+  const remindersQuery = threadRemindersQuery(issueKey ?? "", thread.thread_id);
+  const remindersAnswer = useQuery({
+    ...remindersQuery,
     enabled: issueKey !== undefined && hereCheckIn !== undefined,
-  }).data;
+  });
+  const remindersRead = usePageRead(remindersQuery.queryKey, remindersAnswer);
+  const reminders = remindersRead.replaced ? undefined : remindersAnswer.data;
   const checkInLines = useMemo(
     () =>
       root === undefined || hereCheckIn === undefined || reminders === undefined
@@ -879,7 +880,14 @@ function CommentThreadBody({
       replies={replies}
       root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
       sending={sending}
-      stale={{ reads: [shown], what: "this thread" }}
+      stale={{
+        reads: [
+          shown,
+          ...(marked ? [checkInRead] : []),
+          ...(hereCheckIn === undefined ? [] : [remindersRead]),
+        ],
+        what: "this thread",
+      }}
       thread={thread}
       turnActions={turnActions}
     >

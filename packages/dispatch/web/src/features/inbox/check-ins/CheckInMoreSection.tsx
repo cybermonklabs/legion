@@ -116,8 +116,12 @@ export function CheckInMoreSection({
   const agents = useAgentText(thread);
   const write = useCheckInWrite(issueKey, close);
   const pending = write.isPending || write.keptPending;
+  const kept = write.keptPendingRequest?.body as
+    | { readonly check_in: CheckInInput | null }
+    | undefined;
+  const sent = write.isPending ? write.variables?.change : kept?.check_in;
   const [pressedOn, setPressedOn] = useState(read);
-  const drawn = write.isPending ? pressedOn : read;
+  const drawn = pending ? (pressedOn ?? read) : read;
   if (drawn === undefined || viewer?.kind !== "user") return null;
   const press = (act: CheckInAct) => {
     setPressedOn(read);
@@ -140,7 +144,7 @@ export function CheckInMoreSection({
           onPress={() => press({ change: { thread_id: threadId }, kind: "move" })}
           pending={pending}
         >
-          {pending ? "Moving it here…" : "Move it here"}
+          {pending && sent?.thread_id === threadId ? "Moving it here…" : "Move it here"}
         </MenuRow>
         {failure}
       </MenuGroup>
@@ -161,9 +165,6 @@ export function CheckInMoreSection({
       </MenuGroup>
     );
   }
-  const sent = (write.variables?.change ?? write.keptPendingRequest?.body) as
-    | CheckInInput
-    | undefined;
   const name = agents.sessionText(newest.id, newest.origin?.session_title || undefined);
   const label = `Get a check-in from ${name}`;
   return (

@@ -28,7 +28,7 @@ import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerIssueComments, answerThreadReads } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
-import { issueCheckInQuery } from "../../api/check-ins";
+import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
 import { ApiError, api, type MyInboxRead } from "../../api/client";
 import {
   agentMessagesQuery,
@@ -2854,32 +2854,41 @@ const CHECK_IN = {
 test.each([
   ["stays with the focus", "thread", "gets no answer"],
   ["stays with the focus", "check-in", "gets no answer"],
+  ["stays with the focus", "check-in's reminders", "gets no answer"],
   ["goes and hands the focus to the thread", "thread", "is refused"],
   ["goes and hands the focus to the thread", "check-in", "is refused"],
 ] as const)(
   "the check-in's line of an open thread %s where a later read of the %s %s",
   async (_outcome, reread, ending) => {
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueCheckInReminders", { reminders: [] });
+    const reminders = spyOn(api, "getIssueCheckInReminders").mockResolvedValue({ reminders: [] });
     const thread = serveCommentThread([comment("comment-1", "The retry budget is too small.")]);
     const checkIn = spyOn(api, "getIssueCheckIn").mockResolvedValue({ check_in: CHECK_IN });
-    restores.push(checkIn);
+    restores.push(checkIn, reminders);
     const client = renderCard(commentRow({ check_in: CHECK_IN } as Partial<MyReplyThreadRow>));
     const line = await screen.findByRole("button", { name: /^(Next check-in|Check-in due)/ });
     act(() => line.focus());
 
     const stays = ending === "gets no answer";
-    (reread === "thread" ? thread : checkIn).mockRejectedValue(stays ? noAnswer() : refusal());
-    const key =
-      reread === "thread"
-        ? commentQuery("comment-1").queryKey
-        : issueCheckInQuery("CORE-1").queryKey;
+    const [read, key] = {
+      "check-in": [checkIn, issueCheckInQuery("CORE-1").queryKey] as const,
+      "check-in's reminders": [
+        reminders,
+        threadRemindersQuery("CORE-1", "comment-1").queryKey,
+      ] as const,
+      thread: [thread, commentQuery("comment-1").queryKey] as const,
+    }[reread];
+    read.mockRejectedValue(stays ? noAnswer() : refusal());
     await act(() => client.refetchQueries({ exact: true, queryKey: key }));
     await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
 
     if (stays) {
-      expect(line).toHaveFocus();
+      expectKept("this thread", line, "the check-in's line");
+      const sent = read.mock.calls.length;
+      await userEvent.click(screen.getByRole("button", { name: "Retry loading this thread" }));
+      await waitFor(() => expect(read.mock.calls.length).toBe(sent + 1));
     } else {
+      expect(screen.queryByText(/^Could not refresh this thread/)).toBeNull();
       expect(line).not.toBeInTheDocument();
       expect(document.activeElement?.matches("[data-inbox-thread-card]")).toBe(true);
     }
