@@ -15,11 +15,13 @@ const (
 	ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
 	ciReadyName      = "${{ (" + ciReadyCondition + ") && 'ci' || 'ci (not run)' }}"
 
-	ciPrepareJob       = "prepare-packages"
-	ciPartJob          = "package-part"
-	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]' || vars.LEGION_PLAN_PULL_REQUESTS == 'true')"
-	ciPartCondition    = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
-	ciJoinCondition    = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciReadyCondition + ")"
+	ciPrepareJob            = "prepare-packages"
+	ciPartJob               = "package-part"
+	ciPlannedReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true')"
+	ciPlannedName           = "${{ (" + ciPlannedReadyCondition + ") && 'ci' || 'ci (not run)' }}"
+	ciPrepareCondition      = "github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.draft || github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]' || vars.LEGION_PLAN_PULL_REQUESTS == 'true')"
+	ciPartCondition         = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
+	ciJoinCondition         = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciPlannedReadyCondition + ")"
 )
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
@@ -156,8 +158,8 @@ func (target requiredSetTarget) checkPackageJob(out *result, job string, fields 
 		}
 	case mergebot.CICheck:
 		wantCondition = ciJoinCondition
-		if name.OptionalText() != ciReadyName {
-			out.fail("%s job %q must use the name %s", target.Workflow, job, ciReadyName)
+		if name.OptionalText() != ciPlannedName {
+			out.fail("%s job %q must use the name %s", target.Workflow, job, ciPlannedName)
 		}
 		if !needs.IsList() || !slices.Equal(needs.TextList(true, "is not a dependency list"), []string{ciPrepareJob, ciPartJob}) {
 			out.fail("%s job %q must have needs: [%s, %s]", target.Workflow, job, ciPrepareJob, ciPartJob)

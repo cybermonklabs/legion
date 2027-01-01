@@ -95,7 +95,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An entry in `DEMOTION_EXCEPTIONS` does not exempt either label from that check.
   To rename one of these tests on purpose, use two merges: the first adds the new test beside the old one and changes `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`, and the second removes the old one.
 
-- A pull request from a branch of this repository, other than Dependabot's, runs its whole selection in `ci` alone: its Build and test runs on the build service, so `prepare-packages` and `package-part` skip, and the run waits for one runner.
+- A pull request from a branch of this repository, other than Dependabot's, runs its whole selection in `ci` alone when its event is not a draft's: its Build and test runs on the build service, so `prepare-packages` and `package-part` skip, and the run waits for one runner.
   Without the build service, as when the `BUILD_SERVICE` secret is gone, `ci` runs all of those tests on its runner.
   To divide them among `package-part` jobs instead, set the repository variable `LEGION_PLAN_PULL_REQUESTS` to `true` and rerun all jobs: a job's `if` cannot read a secret, so only that variable makes `prepare-packages` plan such a pull request.
   A rerun of all jobs then tests the head merged into the target branch's current tip, on the same terms as below; `ci`'s log names the merge.
@@ -121,6 +121,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   GitHub does not promise to deliver two pushes in order.
   If a push's cancel arrives after a later push has restored the head it replaced, it cancels that head's new `ci` run, and the head shows only a cancelled `ci`: rerun all jobs.
   If it arrives before the old run starts, or GitHub sends no push event for it, the old run goes on to its end.
+
+- A draft's event (it opens, takes a push or reopens as a draft) starts `prepare-packages`, which first reads whether the pull request is now open and ready at the run's head.
+  GitHub can start that run after the run of a "ready for review" of the same head, and a required check counts only the newest run of its workflow at a head.
+  The draft's run shares the head's group, so when it starts it cancels the ready run if that run is still going.
+  When the read says the pull request is ready at that head, the run plans and `ci` tests the head; when it is a draft, closed or at another head, nothing else runs and no job posts `ci`.
+  If `prepare-packages` cannot read the pull request, it fails, and the head gets no `ci` from that run, even when the ready run passed: rerun all jobs.
 
 - A draft that is marked ready runs `ci` on the merge that GitHub stored at its last push or reopening, which can stand on an older `main`.
   If that `main` does not build and no push is due, close the draft and reopen it, read the first parent of `refs/pull/<n>/merge`, and mark it ready once that parent is the `main` you need.
