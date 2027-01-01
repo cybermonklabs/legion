@@ -3,6 +3,8 @@
 package conversations_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,10 +27,21 @@ const twoSetsTurn = "turn"
 
 type twoSetsRig struct {
 	sets    [2]*agentstreamtest.Set
-	source  agentstream.Source
+	source  askedSource
 	fake    *clocktest.Fake
 	handler http.Handler
 	served  *api.ServerForTest
+}
+
+type askedSource struct {
+	agentstream.Source
+	ended chan error
+}
+
+func (s askedSource) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
+	frame, err := s.Source.Replay(ctx, sessionID)
+	s.ended <- err
+	return frame, err
 }
 
 func newTwoSetsRig(t *testing.T, down ...int) *twoSetsRig {
@@ -45,7 +59,10 @@ func newTwoSetsRig(t *testing.T, down ...int) *twoSetsRig {
 			agentstreamtest.AwaitConnected(t, conn)
 		}
 	}
-	rig.source = agentstream.NewPair(rig.fake, agentstream.NewNATS(conns[0]), agentstream.NewNATS(conns[1]))
+	rig.source = askedSource{
+		Source: agentstream.NewPair(rig.fake, agentstream.NewNATS(conns[0]), agentstream.NewNATS(conns[1])),
+		ended:  make(chan error, 64),
+	}
 	rig.handler, _, _, rig.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: rig.source, Clock: rig.fake})
 	return rig
 }
@@ -58,19 +75,31 @@ func (r *twoSetsRig) openPage(t *testing.T) *testserver.GatedStream {
 	return page
 }
 
+func (r *twoSetsRig) pass(t *testing.T, wait time.Duration) {
+	t.Helper()
+	at := r.fake.Now().Add(wait)
+	r.fake.AwaitArmedAt(t, "the page's next word to the agent", at)
+	r.fake.Set(at)
+}
+
 func (r *twoSetsRig) lose(t *testing.T, set int) {
+	t.Helper()
+	r.change(t, r.sets[set].Stop)
+}
+
+func (r *twoSetsRig) change(t *testing.T, change func(testing.TB)) {
 	t.Helper()
 	stop, err := r.source.Subscribe("unheard", func(agentstream.Frame) {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stop()
-	if _, err := r.source.Replay(testwait.Context(t), "unheard"); err == nil {
+	if _, err := r.source.Source.Replay(testwait.Context(t), "unheard"); err == nil {
 		t.Fatal("a session that nobody serves answered a replay")
 	}
-	lost := r.source.Disconnected("unheard")
-	r.sets[set].Stop(t)
-	testwait.Receive(t, "a view that has heard nothing to end at the loss", lost)
+	ends := r.source.Disconnected("unheard")
+	change(t)
+	testwait.Receive(t, "a view that has heard nothing to end at the change", ends)
 }
 
 func (r *twoSetsRig) history(t *testing.T) (code int, body string) {
@@ -103,9 +132,7 @@ func TestThePageOfAnAgentOnEitherSetWorksWhateverBecomesOfTheOther(t *testing.T)
 				if fate == "lost while the page is open" {
 					rig.lose(t, other)
 				}
-				rearm := rig.fake.Now().Add(access.AgentStreamWatchIntervalForTest)
-				rig.fake.AwaitArmedAt(t, "the page's next re-arm of the agent", rearm)
-				rig.fake.Set(rearm)
+				rig.pass(t, access.AgentStreamWatchIntervalForTest)
 				agentFrameOf(t, page, access.AgentEventFrameForTest)
 
 				again := rig.openPage(t)
@@ -116,6 +143,75 @@ func TestThePageOfAnAgentOnEitherSetWorksWhateverBecomesOfTheOther(t *testing.T)
 				}
 				expectInterrupt(t, testserver.PostInterrupt(t, rig.handler, twoSetsTurn), twoSetsTurn, agentstream.Stopped, []string{}, "")
 			})
+		}
+	}
+}
+
+func TestThePageOfAnAgentThatMovesGoesOnFromTheSetItMovedTo(t *testing.T) {
+	t.Parallel()
+	const first, second = 0, 1
+	for name, losesTheLeftSet := range map[string]bool{"both sets stay up": false, "the set that the agent has left is lost": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTwoSetsRig(t)
+			leave := rig.sets[first].StandIn(t, apitest.InterruptTestSession, twoSetsTurn)
+			page := rig.openPage(t)
+			agentFrameOf(t, page, access.AgentEventResponderForTest)
+			agentFrameOf(t, page, access.AgentEventReplayForTest)
+			agentFrameOf(t, page, access.AgentEventFrameForTest)
+			testwait.Receive(t, "the page's first question to end", rig.source.ended)
+
+			for _, move := range [][2]int{{first, second}, {second, first}} {
+				from, to := move[0], move[1]
+				leave()
+				if losesTheLeftSet {
+					rig.sets[from].Stop(t)
+					awaitAgentViewEnd(t, page)
+					page = rig.openPage(t)
+					rig.awaitUnanswered(t)
+					rig.pass(t, access.AgentStreamReplayTimeoutForTest)
+					if data := agentFrameOf(t, page, access.AgentEventResponderForTest); data != `{"v":1,"responding":true}` {
+						t.Errorf("with the agent between two sets and one of them lost, the page hears %s, want that it waits", data)
+					}
+					rig.awaitUnanswered(t)
+				}
+				leave = rig.sets[to].StandIn(t, apitest.InterruptTestSession, twoSetsTurn)
+				if losesTheLeftSet {
+					rig.pass(t, access.AgentStreamReplayTimeoutForTest)
+					agentFrameOf(t, page, access.AgentEventReplayForTest)
+					testwait.Receive(t, "the page's question to be answered", rig.source.ended)
+				} else {
+					rig.pass(t, access.AgentStreamWatchIntervalForTest)
+				}
+				agentFrameOf(t, page, access.AgentEventFrameForTest)
+				if losesTheLeftSet {
+					rig.change(t, rig.sets[from].Start)
+				}
+			}
+			expectInterrupt(t, testserver.PostInterrupt(t, rig.handler, twoSetsTurn), twoSetsTurn, agentstream.Stopped, []string{}, "")
+		})
+	}
+}
+
+func (r *twoSetsRig) awaitUnanswered(t *testing.T) {
+	t.Helper()
+	if err := testwait.Receive(t, "the page's question to end", r.source.ended); err == nil || errors.Is(err, agentstream.ErrNoResponder) {
+		t.Errorf("a question with one set lost ends with %v, want an error that does not say that nobody serves the session", err)
+	}
+}
+
+func awaitAgentViewEnd(t *testing.T, page *testserver.GatedStream) {
+	t.Helper()
+	for {
+		switch frame := page.Next(t, "the end of the page's view").(type) {
+		case access.LiveEnded:
+			return
+		case core.LiveAgentFrame:
+			if frame.Event != access.AgentEventFrameForTest {
+				t.Fatalf("frame = %+v, want the view to end", frame)
+			}
+		default:
+			t.Fatalf("frame = %+v, want the view to end", frame)
 		}
 	}
 }
@@ -137,9 +233,7 @@ func TestAPageLearnsThatNobodyServesItsSessionOnlyFromBothSets(t *testing.T) {
 			rig := newTwoSetsRig(t, row.down...)
 			page := rig.openPage(t)
 			if row.down != nil {
-				again := rig.fake.Now().Add(access.AgentStreamReplayTimeoutForTest)
-				rig.fake.AwaitArmedAt(t, "the page's next request to the agent", again)
-				rig.fake.Set(again)
+				rig.pass(t, access.AgentStreamReplayTimeoutForTest)
 			}
 			if data := agentFrameOf(t, page, access.AgentEventResponderForTest); data != `{"v":1,"responding":`+row.responding+`}` {
 				t.Errorf("the page's first frame has data %s, want responding %s", data, row.responding)

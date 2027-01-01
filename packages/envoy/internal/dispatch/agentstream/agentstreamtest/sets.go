@@ -77,9 +77,9 @@ func (s *Set) TakeDispatchsLogin(t *testing.T) {
 }
 
 // StandIn runs an agent of the session on the set, as StandIn does.
-func (s *Set) StandIn(t *testing.T, sessionID, running string) {
+func (s *Set) StandIn(t *testing.T, sessionID, running string) (leave func()) {
 	t.Helper()
-	StandIn(t, s.URL(), s.sessionSeeds[sessionID], sessionID, running)
+	return StandIn(t, s.URL(), s.sessionSeeds[sessionID], sessionID, running)
 }
 
 // Session connects as the session.

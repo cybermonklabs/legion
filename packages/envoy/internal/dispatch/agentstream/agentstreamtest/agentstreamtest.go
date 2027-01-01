@@ -61,7 +61,8 @@ func Hub(t *testing.T, sessions ...string) (string, *nats.Conn, map[string]strin
 	return uri, dispatch, seeds
 }
 
-func StandIn(t *testing.T, uri, seed, sessionID, running string) {
+// StandIn runs an agent of the session until the test ends or leave is called.
+func StandIn(t *testing.T, uri, seed, sessionID, running string) (leave func()) {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, uri, seed)
 	if err != nil {
@@ -139,6 +140,7 @@ func StandIn(t *testing.T, uri, seed, sessionID, running string) {
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush %s's subscription: %v", sessionID, err)
 	}
+	return conn.Close
 }
 
 type StopCase struct {
