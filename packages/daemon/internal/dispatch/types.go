@@ -567,6 +567,15 @@ func Missing(err error) bool {
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound
 }
 
+const reportMissing = "RUN_REPORT_NOT_FOUND"
+
+// ReportMissing reports Dispatch's answer that it holds no such launch or report. Missing also holds for the
+// 404 of a route, a proxy or a resource of another kind.
+func ReportMissing(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == reportMissing
+}
+
 func Claimed(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == IssueClaimed
