@@ -237,7 +237,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		const bound = time.Millisecond
 		testserver.EndSearchStatementsAt(t, rig.served, bound)
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != apicode.SearchTimeout.V1Name() {
 			t.Errorf("a live search past its statement's bound answered %s, want SEARCH_TIMEOUT", answer.Body.String())
 		}
 		apitest.RequireSearchTimedOut(t, answer, bound, issue.Key)
