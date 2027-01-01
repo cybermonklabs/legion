@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { errorWorthRetry } from "../../api/client";
 import {
   artifactQueryOptions,
   issueQuery,
@@ -171,6 +172,7 @@ export interface DocumentAtBlock {
   readonly artifact: Artifact | undefined;
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
+  readonly error: unknown;
   readonly failed: boolean;
   readonly isClosed: boolean;
   readonly onBusy: () => void;
@@ -343,6 +345,12 @@ function useDocumentAtBlock({
     artifact,
     blockFound,
     content,
+    error:
+      busy === artifactId
+        ? undefined
+        : errorWorthRetry(
+            [artifactQuery, textQuery].filter((read) => read.isError).map((read) => read.error)
+          ),
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onBusy: () => setBusy(artifactId),
@@ -467,6 +475,7 @@ export function DocumentPane({
     }
     const drawn = saysUnread ? (
       <QueryError
+        error={document.error}
         message={`Could not open ${artifact?.name ?? loadingName}.`}
         onRetry={document.retry}
         retrying={document.retrying}

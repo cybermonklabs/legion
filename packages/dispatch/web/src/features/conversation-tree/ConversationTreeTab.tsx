@@ -1351,7 +1351,7 @@ function ReadersTree({
                     />
                   )}
                   <TreeRefreshLine
-                    failed={read.refreshFailed}
+                    error={read.refreshError}
                     onRetry={read.retry}
                     retrying={read.retrying}
                   />
