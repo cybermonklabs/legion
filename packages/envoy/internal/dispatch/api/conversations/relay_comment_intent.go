@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,7 +20,7 @@ import (
 )
 
 type CommentRelay struct {
-	S          *apiMoveCore.Server  `json:"-" dispatch:"private"`
+	S          *core.Server         `json:"-" dispatch:"private"`
 	Intent     model.DeliveryIntent `json:"-" dispatch:"private"`
 	Comment    model.Comment        `json:"-" dispatch:"private"`
 	read       model.CommentDelivery
@@ -83,16 +82,29 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	var deliveredLater, mentionGone, documentGone, commentDeleted, anyPrivate bool
+	var protected access.ProtectedProjects
 	if err := tx.QueryRow(ctx, `
+		with `+access.HiddenProjectsCTE+`
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
 		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
-		       `+access.AnyPrivateProjectSQL+`
+		       `+access.AnyPrivateProjectSQL+`,
+		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`
 		from comment_deliveries d
+		join comments c on c.id = d.comment_id
+		cross join lateral (
+			select e.seq, e.subject_project, e.owner, e.target_project_keys, e.copied_project_keys
+			from events e
+			where exists (select from hidden_projects) and e.type = 'comment.created' and e.payload ->> 'id' = c.id::text
+			  and (e.issue_key = c.issue_key or e.artifact_id = c.artifact_id)
+			union all
+			select 0, c.project_key, null, '{}', '{}'
+			order by seq desc limit 1
+		) item (seq, project, owner, targets, copied)
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt).Scan(
-		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate,
+		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate, &protected.Keys, &protected.Undecided,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -120,7 +132,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, lastError: lastError,
-		holderAtSend: holderAtSend, holderEpochAtSend: holderEpochAtSend, anyPrivate: anyPrivate,
+		holderAtSend: holderAtSend, holderEpochAtSend: holderEpochAtSend, anyPrivate: anyPrivate, protected: protected,
 	}
 	switch {
 	case commentDeleted:
@@ -198,7 +210,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
-		anyPrivate: state.anyPrivate, throughRoleService: c.throughRoleService,
+		anyPrivate: state.anyPrivate, protected: state.protected, throughRoleService: c.throughRoleService,
 	}, nil, nil
 }
 

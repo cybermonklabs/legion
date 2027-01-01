@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -347,6 +348,7 @@ type relayAttemptState struct {
 	holderEpochAtSend *int64
 	connectedOnly     bool
 	anyPrivate        bool
+	protected         access.ProtectedProjects
 }
 
 // mayHaveArrived is whether a session may have intent's post by a try before this one.
