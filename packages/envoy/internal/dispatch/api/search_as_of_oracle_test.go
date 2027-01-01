@@ -858,11 +858,15 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase) {
 
 func cutReadsChangeEvery(t *testing.T, database *store.Store, every int) {
 	t.Helper()
+	done := searchWindowPhase(t, fmt.Sprintf("change-text-1-in-%d", every))
 	if _, err := database.Pool.Exec(t.Context(), `
 		update public.search_text_versions set body = body || ' (then)'
 		where hashtext(id) % $1 = 0 and body not like '% (then)'`, every); err != nil {
 		t.Fatal(err)
 	}
+	done()
+	done = searchWindowPhase(t, fmt.Sprintf("vacuum-text-1-in-%d", every))
+	defer done()
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
 		t.Fatal(err)
 	}
@@ -871,9 +875,11 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int) {
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
 	if !few {
+		done := searchWindowPhase(t, "delete-restricted-graph-nodes")
 		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
 			t.Fatal(err)
 		}
+		done()
 	} else {
 		for _, part := range []struct{ kind, from string }{
 			{"issue", "select key as id from public.issues"},
@@ -882,14 +888,18 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 			{"ask", "select id::text from public.asks"},
 			{"message", "select id::text from public.messages"},
 		} {
+			done := searchWindowPhase(t, "insert-restricted-"+part.kind+"-nodes")
 			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				select $1, s.id, $1, case when hashtext('visibility:' || s.id) % 10 = 0 then 'project' else 'author' end,
 				       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
 				  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind); err != nil {
 				t.Fatal(err)
 			}
+			done()
 		}
 	}
+	done := searchWindowPhase(t, fmt.Sprintf("vacuum-restricted-graph-%t", few))
+	defer done()
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
 		t.Fatal(err)
 	}
