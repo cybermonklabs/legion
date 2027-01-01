@@ -190,7 +190,7 @@ import {
 } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
-import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
+import { openedThread, threadsBox, threadTurn } from "./issue-threads-pages";
 import { viewButton } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
@@ -3684,13 +3684,13 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       [betweenAgents.id, "a message between agents"],
     ] as const) {
       await gotoIssue(page, `/issues/${seeded.key}/messages/${id}`);
-      await expect(threadsView(page), `the address of ${what} did not open Threads`).toBeVisible();
+      await expect(threadsBox(page), `the address of ${what} did not open Threads`).toBeVisible();
       await expect(
-        openedRecord(page),
+        openedThread(page, id),
         `the address of ${what} opened another record`
-      ).toHaveAttribute("data-thread-record", id);
+      ).toBeVisible();
       await expect
-        .poll(() => focusInside(recordEntry(page, id)), {
+        .poll(() => focusInside(threadTurn(page, id)), {
           message: `the address of ${what} does not focus its message`,
         })
         .toBe(true);

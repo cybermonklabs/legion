@@ -111,3 +111,19 @@ export async function showSidebar(context: BrowserContext, login: string): Promi
     `dispatch.shell.sidebar:${login}`
   );
 }
+
+export const AGENT_CHOOSER = "Agent";
+
+export const AGENT_FILTER = "Filter agents";
+
+export function agentChooser(page: Page): Locator {
+  return newThreadPane(page).getByRole("listbox", { exact: true, name: AGENT_CHOOSER });
+}
+
+export function agentFilter(page: Page): Locator {
+  return newThreadPane(page).getByRole("combobox", { exact: true, name: AGENT_FILTER });
+}
+
+export function threadTurn(page: Page, id: string): Locator {
+  return threadPane(page).locator(`[data-inbox-reply="${id}"]`);
+}

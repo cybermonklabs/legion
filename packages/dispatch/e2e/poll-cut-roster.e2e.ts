@@ -17,13 +17,7 @@ import {
   patchIssue,
 } from "./api";
 import { withIssuePage } from "./issue-page-option";
-import {
-  CHOOSER,
-  NEW_THREAD,
-  newThreadPanel,
-  threadsList,
-  threadsPath,
-} from "./issue-page-threads";
+import { agentChooser, newThreadButton, threadKind, threadsAt } from "./issue-threads-pages";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 import {
@@ -207,11 +201,10 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
 
     await withIssuePage(alice, "alice");
     await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(threadsPath(issue.key));
-    await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
-    const options = newThreadPanel(page)
-      .getByRole("listbox", { exact: true, name: CHOOSER })
-      .getByRole("option");
+    await page.goto(threadsAt(issue.key));
+    await newThreadButton(page).click();
+    await threadKind(page, "Message").click();
+    const options = agentChooser(page).getByRole("option");
     const expected = [joining, reviewer, builder];
     await expect(options).toHaveCount(expected.length);
     expect(

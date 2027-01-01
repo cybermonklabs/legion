@@ -51,15 +51,15 @@ import { focusedRowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import {
-  backToList,
-  CHOOSER_FILTER,
-  loadThreads,
-  NEW_THREAD,
-  newThreadPanel,
-  openRow,
-  recordEntry,
-  threadsList,
-} from "./issue-page-threads";
+  agentChooser,
+  agentFilter,
+  backToThreads,
+  newThreadButton,
+  openedThread,
+  threadKind,
+  threadRow,
+  threadsAt,
+} from "./issue-threads-pages";
 import { runClockUntil } from "./keyed-writes";
 import { expect, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
@@ -303,29 +303,35 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       await crumbs.last().tap();
       await expect(crumbs, `a press on the thread's crumb ${at} zoomed nowhere`).toHaveCount(1);
 
-      await loadThreads(page, key);
-      const around = "[data-thread-entry], [data-thread-box], a, button";
-      await openRow(page, key, thread);
-      const entry = recordEntry(page, thread);
+      await page.goto(threadsAt(key));
+      const around = "[data-inbox-thread-turn], textarea, a, button";
+      await threadRow(page, thread).locator("time").first().click();
+      const turn = openedThread(page, thread);
+      await expect(turn, `the row of the thread ${at} opened no thread`).toBeVisible();
       await expectSharedSquare(
-        entry.locator("[data-entry-reply]"),
-        `an entry's Reply ${at}`,
+        turn.locator(`[data-comment-edit="${thread}"]`),
+        `a turn's Edit ${at}`,
         around
       );
-      await expectSharedSquare(entry.locator("[data-entry-edit]"), `an entry's Edit ${at}`, around);
-      if (phone) await backToList(page).tap();
+      const acts = turn.locator("[data-inbox-turn-actions] button:not([data-comment-edit])");
+      await expect(acts.first(), `the thread's turn ${at} draws no act beside Edit`).toBeVisible();
+      for (const act of await acts.all()) {
+        const name = (await act.getAttribute("aria-label")) ?? (await act.textContent()) ?? "";
+        await expectSharedSquare(act, `the turn's act ${name} ${at}`, around);
+      }
+      if (phone) await backToThreads(page).tap();
 
-      await openRow(page, key, ask.id);
-      await expectSharedSquare(
-        recordEntry(page, ask.id).locator("[data-entry-reply]"),
-        `an answered ask's Reply ${at}`,
-        around
-      );
+      await threadRow(page, ask.id, { ask: ask.id }).locator("time").first().click();
+      await expect(
+        openedThread(page, ask.id),
+        `the row of the answered ask ${at} opened no thread`
+      ).toBeVisible();
       await assertPageFits(page);
-      if (phone) await backToList(page).tap();
+      if (phone) await backToThreads(page).tap();
 
-      await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).tap();
-      const options = newThreadPanel(page).getByRole("option");
+      await newThreadButton(page).tap();
+      await threadKind(page, "Message").tap();
+      const options = agentChooser(page).getByRole("option");
       await expect(options.nth(1), `New thread ${at} lists fewer than two agents`).toBeVisible();
       for (const index of [0, 1]) {
         await expectSharedSquare(
@@ -775,9 +781,10 @@ test("New thread's list of agents scrolls, presses none of its two-line rows tog
   try {
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
-    await loadThreads(page, key);
-    await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
-    const list = newThreadPanel(page).getByRole("listbox");
+    await page.goto(threadsAt(key));
+    await newThreadButton(page).click();
+    await threadKind(page, "Message").click();
+    const list = agentChooser(page);
     await expect
       .poll(() => list.getByRole("option").count(), { message: "New thread's agents" })
       .toBeGreaterThanOrEqual(sessions.length);
@@ -800,10 +807,7 @@ test("New thread's list of agents scrolls, presses none of its two-line rows tog
     expect(scrolls, "UNKNOWN: the list has room for every agent").toBe(true);
 
     const options = list.getByRole("option");
-    const filter = newThreadPanel(page).getByRole("combobox", {
-      exact: true,
-      name: CHOOSER_FILTER,
-    });
+    const filter = agentFilter(page);
     const cuts: string[] = [];
     await filter.focus();
     for (const option of await options.all()) {

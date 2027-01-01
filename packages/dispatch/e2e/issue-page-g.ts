@@ -35,7 +35,7 @@ import {
   userHeaders,
 } from "./api";
 import { withIssuePage } from "./issue-page-option";
-import { threadsView } from "./issue-page-threads";
+import { threadsBox } from "./issue-threads-pages";
 import type { Box } from "./layout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { asUser } from "./users";
@@ -103,7 +103,7 @@ export async function expectViewDrawn(page: Page, preset: Preset): Promise<void>
     preset === "dashboard"
       ? issuePage(page).locator("[data-dashboard]").getByTestId("dashboard-waiting-count")
       : preset === "threads"
-        ? threadsView(page)
+        ? threadsBox(page)
         : issuePage(page).locator(`[data-${preset}-body]`);
   await expect(own, `the ${preset} view drew nothing of its own`).toBeVisible();
 }

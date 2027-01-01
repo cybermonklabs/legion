@@ -17,14 +17,13 @@ import {
 import { contentsPane, viewportAt } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import {
-  backToList,
-  CHOOSER,
-  NEW_THREAD,
-  newThreadPanel,
-  SELECTORS,
-  threadsList,
-  threadsPath,
-} from "./issue-page-threads";
+  agentChooser,
+  backToThreads,
+  newThreadButton,
+  newThreadPane,
+  threadKind,
+  threadsAt,
+} from "./issue-threads-pages";
 import { navigateInApp } from "./sends";
 import { settledState } from "./settled";
 import { expect, type Page, test } from "./test";
@@ -85,7 +84,7 @@ declare global {
   }
 }
 
-const CANDIDATES = `${SELECTORS.newThread} [role="listbox"]`;
+const CANDIDATES = "[data-thread-party]";
 
 async function watchDrawn(page: Page, seeded: readonly Seeded[]): Promise<void> {
   await page.addInitScript(
@@ -411,9 +410,11 @@ test("each states read after a step names every session the page draws and none 
     );
 
     const toThreads = reads.mark();
-    await navigateInApp(page, threadsPath(seeded.p));
-    const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
-    await expect(newThread, "step 5: P's Threads view draws no New thread").toBeVisible();
+    await navigateInApp(page, threadsAt(seeded.p));
+    await expect(
+      newThreadButton(page),
+      "step 5: P's Threads view draws no New thread"
+    ).toBeVisible();
     await moveClockUntilAnswers(page, reads, {
       after: toThreads,
       count: 1,
@@ -422,14 +423,16 @@ test("each states read after a step names every session the page draws and none 
       what: "step 5: a states read on P's Threads view",
       withinMs: READS_MS,
     });
+    await newThreadButton(page).click();
+    await expect(threadKind(page, "Message"), "step 5: New thread offers no Message").toBeVisible();
     const opened = reads.mark();
-    await newThread.click();
+    await threadKind(page, "Message").click();
     await expect(
-      newThreadPanel(page).getByRole("listbox", { exact: true, name: CHOOSER }).getByRole("option"),
+      agentChooser(page).getByRole("option"),
       "step 5: the mention options do not list every session"
     ).toHaveCount(live(RENAMED).length);
     await expect(
-      newThreadPanel(page).locator(`[data-thread-party="session:${u.session_id}"]`),
+      agentChooser(page).locator(`[data-thread-party="session:${u.session_id}"]`),
       "step 5: U is no candidate of the mention options"
     ).toHaveCount(1);
     const [{ seq: listed }] = await reads.waitForAnswers(
@@ -458,9 +461,13 @@ test("each states read after a step names every session the page draws and none 
 
     await judgedStep(6, async () => {
       await page.setViewportSize(viewportAt(900));
-      await backToList(page).click();
-      await expect(newThreadPanel(page), "step 6: New thread stays open").toHaveCount(0);
-      await expect(page).toHaveURL(new RegExp(`${threadsPath(seeded.p)}$`));
+      await backToThreads(page).click();
+      await expect(newThreadPane(page), "step 6: New thread stays open").toHaveCount(0);
+      await expect
+        .poll(() => new URL(page.url()).pathname + new URL(page.url()).search, {
+          message: "step 6: Back left P's Threads address",
+        })
+        .toBe(threadsAt(seeded.p));
       await page.setViewportSize(viewportAt(1440));
       await expect(page.getByText(u.title), "step 6: U stays drawn").toHaveCount(0);
     });
