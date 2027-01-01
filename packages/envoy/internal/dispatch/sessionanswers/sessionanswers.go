@@ -631,29 +631,35 @@ const directCommandThread = `exists (
 
 func issueOwnerJoin(post string, atCut bool) string {
 	key := post + ".issue_key"
-	join := "\n\tleft join issues i on i.key = " + key
-	if atCut {
-		// The issue's project does not change. If no state event supplies an issue at the cut,
-		// read only its project from the current row, not the issue's present title.
-		join += `
+	if !atCut {
+		return ownerOf("issues", "i", "key", key)
+	}
+	// The issue's project does not change. If no state event supplies an issue at the cut,
+	// read only its project from the current row, not the issue's present title.
+	return "\n\tleft join issues i on i.key = " + key + `
 	left join lateral (
 		select project_key from public.issues where i.key is null and key = ` + key + ` offset 0
 	) current_issue on true`
-	}
-	return join
+}
+
+// ownerOf joins to each post the row of table whose key column holds id, as one lookup for each post by the same offset as
+// commentOf, and for its reason.
+func ownerOf(table, alias, column, id string) string {
+	return `
+	left join lateral (select * from ` + table + ` where ` + table + `.` + column + ` = ` + id + ` offset 0) ` + alias + ` on true`
 }
 
 func postOwnerJoins(post, viewer string, atCut bool) string {
 	id := post + ".artifact_id"
-	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
+	artifact := ownerOf("artifacts", "ar", "id", id)
 	if atCut {
-		join += `
+		artifact = "\n\tleft join artifacts ar on ar.id = " + id + `
 	left join lateral (
 		select project_key, session_id from public.artifacts where ar.id is null and id = ` + id + ` offset 0
 	) current_artifact on true`
 	}
 	project, session := postOwner(atCut)
-	return join + outOfSightJoin(project, session, viewer)
+	return issueOwnerJoin(post, atCut) + artifact + outOfSightJoin(project, session, viewer)
 }
 
 func outOfSightJoin(project, session, viewer string) string {
@@ -681,6 +687,17 @@ func readablePost(viewer string, atCut bool) string {
 func readableComment(viewer string, atCut bool) string {
 	return `((c.issue_key is null and c.artifact_id is null or ` + readablePost(viewer, atCut) + `)
 	  and (c.issue_key is not null or c.artifact_id is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.CommentClause("c", "true", viewer) + `))`
+}
+
+// commentOf joins to each item the comment c whose id is the text expression id. The offset makes that one lookup of
+// comments_id_text for each item: as a plain join the planner reads the whole index where it prices the table as small or the
+// items as many, and every session asks for its answers all the time. At a cut comments is the shadow of that moment, which
+// has no index to look an id up in.
+func commentOf(id string, atCut bool) string {
+	if atCut {
+		return `join comments c on c.id::text = ` + id
+	}
+	return `cross join lateral (select * from comments where comments.id::text = ` + id + ` offset 0) c`
 }
 
 func deliveredAsMessage(bound string) string {
@@ -766,7 +783,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       ` + targeted + `
 	from comment_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	join comments c on c.id::text = coalesce(x.id, s.id)
+	` + commentOf("coalesce(x.id, s.id)", atCut) + `
 	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", viewer, atCut) + `
 	-- offset 0 keeps the planner from repeating the receipt's read at each use of the kind.
 	cross join lateral (select ` + postKind(reader, bound) + ` as kind offset 0) post

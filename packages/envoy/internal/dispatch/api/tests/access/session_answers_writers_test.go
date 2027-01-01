@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -616,35 +617,25 @@ func (rig *writersRig) requireRemovedBy(t *testing.T, reader answersReader, post
 }
 
 // fullReadAround takes reader's full read, as rebase does, with write committed between the read's
-// position and its list: the read runs on a server of one connection, and a transaction holds
-// comment_deliveries, which the list reads and the position does not, until the read's backend
-// queues behind it.
+// position and its list: the read runs on a server of one connection, which stands still after the
+// statement between the two. It holds no lock that write could wait for.
 func (rig *writersRig) fullReadAround(t *testing.T, reader answersReader, write func()) {
 	t.Helper()
-	ctx := t.Context()
-	handler, pid := testserver.OneConnectionHandler(t, rig.Deps)
-	holder, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds comment_deliveries: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, `lock table comment_deliveries in access exclusive mode`); err != nil {
-		t.Fatalf("hold comment_deliveries: %v", err)
-	}
+	positioned := apitest.NewHeldStatement(t, "set local plan_cache_mode = force_generic_plan")
+	config := rig.Deps.Store.Pool.Config()
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, positioned)
+	_, handler, _ := testserver.OneConnectionServerOn(t, rig.Deps, config)
 	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/agents/"+reader.session+"/answers"+reader.fullReadQuery(rig.clock.Now()), nil, "alice")
+	positioned.Armed.Store(true)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		answered <- recorder
 	}()
-	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredEarly {
-		t.Fatalf("the full read of %s answered %d %s before its list queued behind comment_deliveries", reader, early.Code, early.Body.String())
-	}
+	testwait.Receive(t, "the position of the full read of "+reader.String(), positioned.Reached)
 	write()
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("let go of comment_deliveries: %v", err)
-	}
+	positioned.Let()
 	full := decodeFullRead(t, reader, testwait.Receive(t, "the full read of "+reader.String(), answered))
 	if full.cursor == "" {
 		t.Fatalf("the full read of %s carries no cursor", reader)
@@ -1347,9 +1338,12 @@ func otherWriterRows() []answersWriterRow {
 			rig.runOutbox(t, "the relay to try the command and back off", everyIntentTried)
 			rig.checkListing(t, "the relay's retryable failure, which leaves the attempt pending", command, true)
 			rig.requireOutcome(t, command, model.SessionAnswerCommandNotKnown)
+			rig.listener.answerSends(rig.session, sendTaken)
 			rig.retry(t, command, "btw")
 			rig.requireAttempts(t, command.id, model.DeliveryStatePending, model.DeliveryStatePending)
-			rig.checkListing(t, "the Retry as a btw", command, true)
+			rig.requireOutcome(t, command, "")
+			rig.runOutbox(t, "the relay to send the Retry as a btw", rig.settled(t, command.id))
+			rig.checkListing(t, "the relay's settlement of both attempts", command, true)
 			rig.requireOutcome(t, command, "")
 		}},
 		{name: "a Retry that changes the mode of an attempt the relay has not tried", run: func(t *testing.T) {

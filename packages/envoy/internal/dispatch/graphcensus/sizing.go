@@ -76,8 +76,15 @@ type SizingReport struct {
 	Backlog BlockIndexBacklog
 }
 
-var errNoBlockHistory = errors.New("the database holds no view document_block_history, which the growth report reads, so this build has not migrated it: " +
-	"migrate it, or take the report with the release that did")
+var (
+	errNoBlockHistory = errNotMigrated("no view document_block_history")
+	errNoMovedPosts   = errNotMigrated("no column comments.moved")
+)
+
+func errNotMigrated(lacks string) error {
+	return errors.New("the database holds " + lacks + ", which the growth report reads, so this build has not migrated it: " +
+		"migrate it, or take the report with the release that did")
+}
 
 func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 	report := &SizingReport{}
@@ -100,12 +107,18 @@ func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 		sizes[table.name] = size
 		report.Tables = append(report.Tables, size)
 	}
-	var history bool
-	if err := tx.QueryRow(ctx, `select to_regclass('document_block_history') is not null`).Scan(&history); err != nil {
-		return nil, fmt.Errorf("look up the view document_block_history: %w", err)
+	var history, moved bool
+	if err := tx.QueryRow(ctx, `
+		select to_regclass('document_block_history') is not null,
+		       exists (select from pg_attribute where attrelid = to_regclass('comments') and attname = 'moved' and not attisdropped)
+	`).Scan(&history, &moved); err != nil {
+		return nil, fmt.Errorf("look up what the growth report reads: %w", err)
 	}
-	if !history {
+	switch {
+	case !history:
 		return nil, errNoBlockHistory
+	case !moved:
+		return nil, errNoMovedPosts
 	}
 	kinds, err := readStoreKinds(ctx, tx, form)
 	if err != nil {
