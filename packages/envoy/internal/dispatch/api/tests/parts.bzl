@@ -335,6 +335,10 @@ _PARTS = {
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
     # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
+    "one_list_common_words_test": _part(
+        ["one_list_common_words"],
+        check = _SKIPS_CHECK,
+    ),
     "one_list_counted_test": _part(
         ["one_list_counted"],
         check = _SKIPS_CHECK,

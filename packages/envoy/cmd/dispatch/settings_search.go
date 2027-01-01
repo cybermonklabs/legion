@@ -16,6 +16,7 @@ const (
 	meaningSlotsSetting                = "DISPATCH_MEANING_SLOTS"
 	searchKeywordListSetting           = "DISPATCH_SEARCH_KEYWORD_LIST"
 	searchKeywordListRestrictedSetting = "DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED"
+	searchCommonWordsSetting           = "DISPATCH_SEARCH_COMMON_WORDS"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -54,6 +55,9 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: searchKeywordListRestrictedSetting, Default: "`kinds`", Required: "no",
 			Description: "Which keyword list Dispatch ranks for one kind of search, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: the search of a restricted member that names no project. A restricted member is a person whose member kind is `restricted`: they see only the projects that they own and those whose access list names them or one of their groups, and no other project, not even a public one. `kinds` keeps for that search the lists of `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, `one` gives it the one list. " +
 				"A restricted member who names projects gets the one list like everybody else, and so does everybody who is not a restricted member, also where some project is private to others. So no project that is added or made private changes the list of anybody. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot; any other value stops the boot."},
+		{Name: searchCommonWordsSetting, Default: "`read`", Required: "no",
+			Description: fmt.Sprintf("Which words of a search find its items in the one keyword list, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. `read`: each word. `skip`: the rarer words alone, where the others together weigh at most %[1]s of what those weigh. Each item that they find is then scored by all words. A word is left out only where more than %[2]d items that the reader may read hold it, and a word that stays stands in at least %[3]d of them. Every other search is read as with `read`: one with quotes, a minus or `OR`, with a kind or another filter, or over projects of few items. The numbers come from the projects that the reader may read alone, so no other project changes an answer. Read once at boot; any other value stops the boot.",
+				"an eighth", contracts.SearchTotalCap, core.SearchKeywordListRows)},
 	},
 })
 
@@ -65,6 +69,17 @@ func searchOneKeywordList(env settingValues, name string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s=%q (expected one or kinds)", name, value)
+	}
+}
+
+func searchSkipsCommonWords(env settingValues) (bool, error) {
+	switch value := env.get(searchCommonWordsSetting); value {
+	case "", searchkit.SearchCommonWordsRead:
+		return false, nil
+	case searchkit.SearchCommonWordsSkip:
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected %s or %s)", searchCommonWordsSetting, value, searchkit.SearchCommonWordsRead, searchkit.SearchCommonWordsSkip)
 	}
 }
 

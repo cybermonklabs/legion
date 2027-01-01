@@ -22,6 +22,7 @@ go_library(
         "search_bm25.go",
         "search_bm25_author.go",
         "search_builtin.go",
+        "search_common_words.go",
         "search_exact_key.go",
         "search_exact_number.go",
         "search_items.go",

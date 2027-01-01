@@ -18,6 +18,7 @@ func NewSearchDeps(input SearchDepsInput) core.SearchDeps {
 		SearchAddedIssues:       input.SearchAddedIssues,
 		SearchOneKeywordList:    input.SearchOneKeywordList,
 		SearchOneListRestricted: input.SearchOneListRestricted,
+		SearchSkipsCommonWords:  input.SearchSkipsCommonWords,
 		SearchItemsWorkerRuns:   input.SearchItemsWorkerRuns,
 	}
 }
@@ -43,6 +44,8 @@ type SearchDepsInput struct {
 	// SearchOneListRestricted is DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one. See
 	// Deps.SearchOneListRestricted.
 	SearchOneListRestricted bool
+	// SearchSkipsCommonWords is DISPATCH_SEARCH_COMMON_WORDS=skip. See Deps.SearchSkipsCommonWords.
+	SearchSkipsCommonWords bool
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }
