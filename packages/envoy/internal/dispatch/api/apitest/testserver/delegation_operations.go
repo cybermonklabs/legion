@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime/pprof"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,7 +86,23 @@ func (rig *DelegationAPIRig) RequireRecordedOperation(t *testing.T, operation ap
 
 func (rig *DelegationAPIRig) RequireOperationEvent(t *testing.T, operation apitest.DelegationOperation, id string) json.RawMessage {
 	t.Helper()
+	const profiledCase = "TestDelegationForbiddenOperations/strict_primary_and_secondary_project_targets"
+	profile := strings.HasPrefix(t.Name(), profiledCase+"/")
+	var started time.Time
+	if profile {
+		pprof.SetGoroutineLabels(pprof.WithLabels(t.Context(), pprof.Labels("dispatch_case", profiledCase, "delegation_phase", "read event log")))
+		started = time.Now()
+	}
 	read := rig.AsPerson(t, http.MethodGet, "/api/v1/events/log?limit=1000", nil)
+	if profile {
+		httpTime := time.Since(started)
+		pprof.SetGoroutineLabels(pprof.WithLabels(t.Context(), pprof.Labels("dispatch_case", profiledCase, "delegation_phase", "decode and match event")))
+		started := time.Now()
+		defer func() {
+			t.Logf("strict delegation event verification: HTTP=%d decode_match=%d bytes=%d", httpTime.Nanoseconds(), time.Since(started).Nanoseconds(), read.Body.Len())
+			pprof.SetGoroutineLabels(pprof.WithLabels(t.Context(), pprof.Labels("dispatch_case", profiledCase)))
+		}()
+	}
 	apitest.RequireDelegationStatus(t, operation.Name+" event log", read, http.StatusOK)
 	logged := apitest.DecodeBody[[]struct {
 		Type    string          `json:"type"`

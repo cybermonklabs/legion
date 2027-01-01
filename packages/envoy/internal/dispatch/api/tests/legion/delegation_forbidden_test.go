@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -347,6 +350,26 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 
 	t.Run("strict primary and secondary project targets", func(t *testing.T) {
 		t.Parallel()
+		out := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+		if out == "" {
+			t.Fatal("missing delegation CPU profile output directory")
+		}
+		file, err := os.Create(filepath.Join(out, "strict-delegation.cpu.pprof"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pprof.StartCPUProfile(file); err != nil {
+			_ = file.Close()
+			t.Fatal(err)
+		}
+		pprof.SetGoroutineLabels(pprof.WithLabels(t.Context(), pprof.Labels("dispatch_case", t.Name())))
+		defer func() {
+			pprof.StopCPUProfile()
+			pprof.SetGoroutineLabels(t.Context())
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}()
 		elapsed := make(map[string]time.Duration)
 		counts := make(map[string]int)
 		begin := func(phase string) func() {
