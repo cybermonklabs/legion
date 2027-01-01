@@ -45,18 +45,18 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 		testserver.WriteReasoningAs(t, fixture.Database, issue, author, nodes...)
 	}
 	writeReasoning(fixture.Issue,
-		*issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: graphstore.KindLens, Id: lens, ParentKind: refs.BlockNodeKind, ParentID: fixture.First,
-			Tuples: []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: lens, Kind: graphstore.TupleHasKind,
+		*issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Type: graphstore.TypeLens, Id: lens, ParentKind: refs.BlockNodeKind, ParentID: fixture.First,
+			Tuples: []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: lens, Kind: graphstore.LinkHasKind,
 				ToKind: graphstore.KindLensKind, ToID: graphstore.LensKindPreMortem}}}),
-		*issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: refs.BlockNodeKind, Id: finding, ParentKind: graphstore.KindLens, ParentID: lens,
-			Tuples: []graphstore.Tuple{{FromKind: refs.BlockNodeKind, FromID: finding, Kind: graphstore.AttributeText,
+		*issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Type: graphstore.TypeBlock, Id: finding, ParentKind: graphstore.KindLens, ParentID: lens,
+			Tuples: []graphstore.Tuple{{FromKind: refs.BlockNodeKind, FromID: finding, Attribute: graphstore.AttributeText,
 				ToKind: graphstore.KindValue, ToID: "A finding of the pre-mortem."}}}),
-		*issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: graphstore.KindRisk, Id: risk, ParentKind: graphstore.KindLens, ParentID: lens,
+		*issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Type: graphstore.TypeRisk, Id: risk, ParentKind: graphstore.KindLens, ParentID: lens,
 			Attributes: graphstore.RiskAttributes{Heading: "A risk everyone reads."}}),
-		*issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: graphstore.KindRisk, Id: privateRisk, Visibility: graphstore.VisibilityAuthor,
+		*issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Type: graphstore.TypeRisk, Id: privateRisk, Visibility: graphstore.VisibilityAuthor,
 			ParentKind: graphstore.KindLens, ParentID: lens, Attributes: graphstore.RiskAttributes{Heading: "A risk she keeps."}}),
 	)
-	writeReasoning(other.Key, *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: graphstore.KindLens, Id: otherLens, ParentKind: graphstore.KindIssue, ParentID: other.Key}))
+	writeReasoning(other.Key, *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Type: graphstore.TypeLens, Id: otherLens, ParentKind: graphstore.KindIssue, ParentID: other.Key}))
 	run, err := api.ServerRecordGoingRequestForTest(testserver.DirectServer(core.Deps{Store: fixture.Database}), ctx, reader, "PRIV", "What stands under this issue?")
 	if err != nil {
 		t.Fatalf("record the reader's run: %v", err)

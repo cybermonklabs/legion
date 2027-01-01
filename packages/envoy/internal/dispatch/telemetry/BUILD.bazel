@@ -782,7 +782,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_spec_plan_versions_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_segments_open_visit_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_stage_segments_test": ("clickhouse_migrated_held", 1500),
     "telemetry_containers_state_spans_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_step_run_launch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stored_visit_phase_mark_test": ("clickhouse_before_phase_session_end", 1500),
