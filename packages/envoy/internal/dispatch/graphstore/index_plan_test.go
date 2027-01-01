@@ -703,11 +703,11 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 			event: 9000001,
 			nodes: []Node{probeNode("the probe as first written", start, alice, 9000001)},
 			tuples: []Tuple{
-				{FromKind: probeKind, FromID: probeID, Kind: probeAttribute, ToKind: KindValue,
+				{FromKind: probeKind, FromID: probeID, Attribute: probeAttribute, ToKind: KindValue,
 					ToID: "the probe as first written", At: start, Who: alice, SourceEvent: 9000001, Asserted: true},
-				{FromKind: probeKind, FromID: probeID, Kind: "part_of", ToKind: "artifact", ToID: "GRAPH/plan",
+				{FromKind: probeKind, FromID: probeID, Kind: LinkPartOf, ToKind: "artifact", ToID: "GRAPH/plan",
 					At: start, Who: alice, SourceEvent: 9000001, Asserted: true},
-				{FromKind: probeKind, FromID: probeID, Kind: probeRelation, ToKind: "issue", ToID: "GRAPH-9",
+				{FromKind: probeKind, FromID: probeID, Kind: LinkMentions, ToKind: "issue", ToID: "GRAPH-9",
 					At: start, Who: alice, SourceEvent: 9000001, Asserted: true},
 			},
 		},
@@ -715,10 +715,10 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 			event: 9000002,
 			nodes: []Node{probeNode("the probe after Bob rewrote it", start.Add(2*time.Hour), bob, 9000002)},
 			tuples: []Tuple{
-				{FromKind: probeKind, FromID: probeID, Kind: probeAttribute, ToKind: KindValue,
+				{FromKind: probeKind, FromID: probeID, Attribute: probeAttribute, ToKind: KindValue,
 					ToID: "the probe after Bob rewrote it", At: start.Add(2 * time.Hour), Who: bob,
 					SourceEvent: 9000002, Asserted: true},
-				{FromKind: probeKind, FromID: probeID, Kind: probeRelation, ToKind: "issue", ToID: "GRAPH-9",
+				{FromKind: probeKind, FromID: probeID, Kind: LinkMentions, ToKind: "issue", ToID: "GRAPH-9",
 					At: start.Add(2 * time.Hour), Who: bob, SourceEvent: 9000002, Asserted: false},
 			},
 		},
@@ -726,7 +726,7 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 			// Written after the two above and timed before them.
 			event: 9000003,
 			tuples: []Tuple{
-				{FromKind: probeKind, FromID: probeID, Kind: probeRelation, ToKind: "issue", ToID: "GRAPH-8",
+				{FromKind: probeKind, FromID: probeID, Kind: LinkMentions, ToKind: "issue", ToID: "GRAPH-8",
 					At: start.Add(-time.Hour), Who: alice, SourceEvent: 9000003, Asserted: true},
 			},
 		},
@@ -734,9 +734,9 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 			// Two inbound relations, one of which the next write retracts.
 			event: 9000004,
 			tuples: []Tuple{
-				{FromKind: "comment", FromID: "GRAPH/cp1", Kind: "replies_to", ToKind: probeKind, ToID: probeID,
+				{FromKind: "comment", FromID: "GRAPH/cp1", Kind: LinkKind{name: "replies_to"}, ToKind: probeKind, ToID: probeID,
 					At: start.Add(time.Hour), Who: bob, SourceEvent: 9000004, Asserted: true},
-				{FromKind: "comment", FromID: "GRAPH/cp2", Kind: probeRelation, ToKind: probeKind, ToID: probeID,
+				{FromKind: "comment", FromID: "GRAPH/cp2", Kind: LinkMentions, ToKind: probeKind, ToID: probeID,
 					At: start.Add(3 * time.Hour), Who: bob, SourceEvent: 9000004, Asserted: true},
 			},
 		},
@@ -745,7 +745,7 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 			// word by log order and the newest by time are two different tuples here.
 			event: 9000005,
 			tuples: []Tuple{
-				{FromKind: "comment", FromID: "GRAPH/cp2", Kind: probeRelation, ToKind: probeKind, ToID: probeID,
+				{FromKind: "comment", FromID: "GRAPH/cp2", Kind: LinkMentions, ToKind: probeKind, ToID: probeID,
 					At: start.Add(2 * time.Hour), Who: bob, SourceEvent: 9000005, Asserted: false},
 			},
 		},
@@ -758,7 +758,7 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 // probeNode is the probe's row as one write leaves it.
 func probeNode(value string, at time.Time, who model.Actor, event int64) Node {
 	return Node{
-		Kind: probeKind, ID: probeID, Supertag: "block",
+		Type: TypeBlock, ID: probeID,
 		Visibility: VisibilityProject, State: StateLive,
 		Attributes: testBlockAttributes{Text: value},
 		MadeAt:     at, MadeBy: who, SourceEvent: event,
@@ -786,13 +786,13 @@ func writeOneLongValue(t *testing.T, ctx context.Context, pool *store.Pool) stri
 	at := probeStart()
 	who := model.Actor{Kind: "user", ID: "alice"}
 	node := Node{
-		Kind: longValueKind, ID: longValueID, Supertag: "block",
+		Type: TypeBlock, ID: longValueID,
 		Visibility: VisibilityProject, State: StateLive,
 		Attributes: testBlockAttributes{Text: value},
 		MadeAt:     at, MadeBy: who, SourceEvent: 9100001,
 	}
 	tuple := Tuple{
-		FromKind: longValueKind, FromID: longValueID, Kind: longValueAttribute, ToKind: KindValue,
+		FromKind: longValueKind, FromID: longValueID, Attribute: longValueAttribute, ToKind: KindValue,
 		ToID: value, At: at, Who: who, SourceEvent: 9100001, Asserted: true,
 	}
 	writeInOneTransaction(t, ctx, pool, []Node{node}, []Tuple{tuple},
@@ -843,13 +843,13 @@ func writeSubtree(t *testing.T, ctx context.Context, pool *store.Pool) {
 	const placed, moved = 9300001, 9300002
 	node := func(kind, id, state string) Node {
 		return Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: VisibilityProject, State: state,
+			Type: NodeType{kind: kind, supertag: kind}, ID: id, Visibility: VisibilityProject, State: state,
 			MadeAt: at, MadeBy: who, SourceEvent: placed,
 		}
 	}
 	partOf := func(fromKind, fromID, toKind, toID string, event int64, asserted bool) Tuple {
 		return Tuple{
-			FromKind: fromKind, FromID: fromID, Kind: TuplePartOf, ToKind: toKind, ToID: toID,
+			FromKind: fromKind, FromID: fromID, Kind: LinkPartOf, ToKind: toKind, ToID: toID,
 			At: at, Who: who, SourceEvent: event, Asserted: asserted,
 		}
 	}
@@ -1060,7 +1060,7 @@ func requireLinksOf(t *testing.T, name string, answered []Link, tuples []Tuple) 
 	t.Helper()
 	want := make([]Link, len(tuples))
 	for index, tuple := range tuples {
-		want[index] = Link{FromKind: tuple.FromKind, FromID: tuple.FromID, Kind: tuple.Kind, ToKind: tuple.ToKind, ToID: tuple.ToID}
+		want[index] = Link{FromKind: tuple.FromKind, FromID: tuple.FromID, Kind: tuple.Kind.String(), ToKind: tuple.ToKind, ToID: tuple.ToID}
 	}
 	if !slices.Equal(answered, want) {
 		t.Errorf("%s answers %v, and the read with the writers answers the links %v", name, answered, want)
@@ -1126,7 +1126,7 @@ func requireSameNodes(t *testing.T, name string, answered []Node, want []string)
 	t.Helper()
 	got := make([]string, len(answered))
 	for index, node := range answered {
-		got[index] = node.Kind + "/" + node.ID
+		got[index] = node.Type.Kind() + "/" + node.ID
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
@@ -1279,7 +1279,7 @@ type laterGraphTuplesIndex struct {
 // block's address starts with its owner's, and no other index keys that part of it. No read of this
 // package compares that part, and the predicate's test of it for null keeps them off the index.
 // graph_tuples_placed_in is the index through which the read of what ends inside an issue finds its
-// risks, lenses and constraints (refs.EdgesWithin). It orders addresses by their bytes, so the
+// risks, lenses and constraints (refs.Query.Within). It orders addresses by their bytes, so the
 // blocks of a document are one range of it.
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{

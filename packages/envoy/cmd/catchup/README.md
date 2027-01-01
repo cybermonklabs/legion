@@ -223,7 +223,10 @@ A session that gets no answer asks again, so a lost heartbeat costs a few second
 
 A session that takes its mail this way sends `mail` with its heartbeat: for each mailbox that it reads, the newest copy that its host has.
 That part stands in the process's presence, so every replica can read it.
-The answer then has a part `mail` too: whether the list of the session stands and fan-out has read it, the number of its newest copy, and whether a loss waits to be told.
+The answer then has a part `mail` too: whether the list of the session stands and fan-out has read it, the number of its newest copy, whether a loss waits to be told, and the flag `given_again`.
+That flag says that a copy given again, or one that came late, is not confirmed yet.
+In one heartbeat of the session about every 10 minutes it also says that a copy which the session was told is missing can still come, or that nobody has judged yet what a move lost.
+The session then asks for its mail.
 
 The presence is written first. Whatever is wrong with the mail, the answer says `stands` once the presence does:
 
@@ -314,7 +317,7 @@ Three more calls answer `envoy-admin session`, on `envoy.catchup.v1.<call>.opera
 | `set_place` | Sets a place that lies above each copy of its mailbox back below the first one that is stored, and notes a loss |
 
 - An answer goes only to an address below `natsgrant.CatchupOperatorInbox`. A call that names another one is dropped, counted as `no_reply_address` and logged.
-- An answer comes within 10 seconds. On a build that is not known to be right, a `report` comes all the same and has the reason `build_refused`; the two others are `unavailable`.
+- An answer comes within 10 seconds, also to a call that waits for its place. At most 1,024 calls and 2 MiB of them are held, and one more is `unavailable` at once. On a build that is not known to be right, a `report` comes all the same and has the reason `build_refused`; the two others are `unavailable`.
 - Each list in a report that can grow long has at most 256 entries, with the number of the others beside it. So the longest report has less than three quarters of the 1 MiB that the server takes as one message.
 
 ## The end by a move
@@ -331,7 +334,7 @@ The tool that moves a session back to the old path ends its list by `envoy.catch
 
 - `ended` and `counted` say how many messages wait unread and do not go back with the session, and whose they are. `known` is `false` as long as fan-out has not passed the end, or where something cannot be read now. The same request again brings the count and writes nothing.
 - An answer goes only to an address below `natsgrant.CatchupSessionMoveInbox`. For a request that names another one, or none, the service reads and stores nothing; it counts it as `no_reply_address` and logs it.
-- An answer comes within 10 seconds, so the tool waits for 15. No answer counts as `unavailable`.
+- An answer comes within 10 seconds, also to a call that waits for its place, so the tool waits for 15. At most 1,024 calls and 2 MiB of them are held, and one more is `unavailable` at once. No answer counts as `unavailable`.
 - Update the auth service (`envoy-broker`) before this program and the tool: until then the hub refuses the service its subscription and the tool its request.
 
 ## What one replica does for all sessions
@@ -399,7 +402,16 @@ One process with 8 processors held only the reader and its connection, with a se
 Three servers on the same machine had 900,000 copies of 900 sessions, with a text of 6,779 bytes each. All sessions asked at once, and each got its 1,000 copies.
 
 - **The calls and duties of the service come on top.** They were not measured together with old mail. The [calls of `list` that wait](#memory-of-the-pod) can take about 595 MiB, by the sum. The GiB between the setting and `GOMEMLIMIT` is for them and for what Go has not yet given back.
-- **The setting counts the bytes of the copies.** Each counts with its stored body and 512 bytes for what the reader keeps beside it, which is 7,567 bytes for the measured text. The reader asks for up to 1,000 copies at a time, as many as fit at that size. So it can go over the setting by what larger copies of that one request take more. Go rounds a text up to one of its own sizes, which the count leaves out: by an eighth at most, and by up to a quarter just above 32 KiB.
+- **The setting counts the bytes of the copies.** Each counts with its stored body and 512 bytes for what the reader keeps beside it, which is 7,567 bytes for the measured text, those 512 among them.
+  The reader asks for up to 1,000 copies at a time, as many as fit at that size.
+  So it can go over the setting by what larger copies of that one request take more.
+  It can also go over it by the copies that it looks up one by one at the leader, since those ask for no room.
+  Go rounds a text up to one of its own sizes, which the count leaves out: by an eighth at most, and by up to a quarter just above 32 KiB.
+- **Copies that wait give their room back.** The reader keeps the newest copy that it has of a session until it has the next one too, unless that copy is the session's last.
+  Where such copies fill the setting, it can read nothing more.
+  So after 15 seconds without room it drops the copies of sessions that can get no page, and tells these sessions when to ask again.
+  It begins with the session that came last and ends once half of the setting is free.
+  It reads the dropped copies anew later.
 - **A `GOMEMLIMIT` near the setting costs processor time**, since Go then collects more often. It does not hold back the copies themselves.
 
 ### Order of the rollout

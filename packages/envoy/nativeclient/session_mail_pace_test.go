@@ -124,12 +124,6 @@ func roundsWithoutAPause() map[string]mailRound {
 			}
 		},
 		"a new mailbox with every answer": aNewMailboxWithEveryAnswer,
-		"another removal with every changed, and a new log with every stored": func(r *mailRig) func(q mailRequest, n int) *mailTreatment {
-			time.AfterFunc(lag, func() { r.wishes("notifications.acme.wished", false) })
-			return changedAndStored(
-				func(n int) []string { return []string{another(n)} },
-				func(_ *readService, n int, r *native.SessionListResult) { r.List.LogID = fmt.Sprint("log-", n) })(r)
-		},
 		"a removal with every changed, and a new topic in later with every stored": changedAndStored(
 			func(int) []string { return []string{topicThree} },
 			func(_ *readService, n int, r *native.SessionListResult) {
@@ -262,6 +256,7 @@ func TestSessionMail_HB4_StoredAndRemovalsThatNoCallHasConfirmedInTurn(t *testin
 	oneLog := func(int) (string, uint64) { return "l1", 200 }
 	rising := func(turn int) (string, uint64) { return "l1", 200 + uint64(turn) }
 	twoLogs := func(turn int) (string, uint64) { return []string{"l1", "l2"}[turn%2], 200 }
+	newLogs := func(turn int) (string, uint64) { return fmt.Sprint("log-", turn), 200 }
 	for name, run := range map[string]struct {
 		answers     mailRound
 		save        time.Duration
@@ -272,8 +267,9 @@ func TestSessionMail_HB4_StoredAndRemovalsThatNoCallHasConfirmedInTurn(t *testin
 		"rising numbers, stored first":               {storedAndRemovalsInTurn(stored, rising), 3 * time.Second, 1, 1},
 		"rising numbers, changed first":              {storedAndRemovalsInTurn(changed, rising), 3 * time.Second, 2, 2},
 		"two logs, stored first":                     {storedAndRemovalsInTurn(stored, twoLogs), 3 * time.Second, 10, 30},
-		"two logs, changed first, and saves of 3s":   {storedAndRemovalsInTurn(changed, twoLogs), 3 * time.Second, 200, callsInARow + minutes*callsAMinute},
-		"two logs, changed first, and saves of 0.3s": {storedAndRemovalsInTurn(changed, twoLogs), 300 * time.Millisecond, callsInARow, callsInARow + callsAMinute},
+		"two logs, changed first, and saves of 3s":   {storedAndRemovalsInTurn(changed, twoLogs), 3 * time.Second, 10, 30},
+		"two logs, changed first, and saves of 0.3s": {storedAndRemovalsInTurn(changed, twoLogs), 300 * time.Millisecond, 10, 30},
+		"a new log each time, changed first":         {storedAndRemovalsInTurn(changed, newLogs), 3 * time.Second, 10, 6 + 2*minutes*2},
 	} {
 		playsMail(t, name, func(t *testing.T, r *mailRig) {
 			r.signedIn(topicOne)
