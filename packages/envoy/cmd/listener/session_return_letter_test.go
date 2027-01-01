@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -71,6 +72,53 @@ func TestTheLetterAboutAReturnWaitsForTheComparisonAndComesOnce(t *testing.T) {
 	if letters[0].EventID == letters[1].EventID || strings.Contains(letters[0].Payload, back.WentTo.SessionID) || !strings.Contains(letters[1].Payload, back.WentTo.SessionID) {
 		t.Fatalf("the letters are %+v, want a second one of its own that names %s", letters, back.WentTo.SessionID)
 	}
+}
+
+func TestALossThatIsNamedWhileASessionSleepsIsToldOnceItWakes(t *testing.T) {
+	t.Parallel()
+	const session, another = "ses_asleep", "ses_took_its_place"
+	rig, records := newReturnRig(t, session)
+	start, lost := rig.store(t, otherTopic), time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)
+	names := func(back *native.TransferBack) {
+		t.Helper()
+		records.putReturned(t, session, rig.streamID(t), start, func(s *native.TransferStart) {
+			s.Lost, s.Back = []native.TransferLoss{{Since: lost}}, back
+		})
+		records.delivery.askSide(testwait.Context(t), session, nil)
+		records.delivery.pathMoved(session)
+		records.delivery.returned.work.Wait()
+	}
+	wakes := func(epoch string, letters int) []contracts.Envelope {
+		t.Helper()
+		rig.subscribe(t, consumerRegistration(session, epoch))
+		records.delivery.returned.work.Wait()
+		stored := rig.storedLetters(t)
+		if len(stored) != letters {
+			t.Fatalf("after the registration in %s the letters are %+v, want %d", epoch, stored, letters)
+		}
+		return stored
+	}
+	sleeps := func() {
+		t.Helper()
+		rig.deregister(t, session, "")
+		rig.requireNoConsumer(t, session)
+	}
+	names(nil)
+	wakes("epoch-1", 1)
+
+	sleeps()
+	earlier := lost.Add(-time.Hour)
+	names(&native.TransferBack{Places: &native.TransferPlaces{Since: earlier, Until: time.Now().Add(time.Hour).UTC().Truncate(time.Second)}})
+	names(nil)
+	wakes("epoch-2", 1)
+
+	sleeps()
+	names(&native.TransferBack{WentTo: &native.TransferWentTo{SessionID: another, Since: earlier}})
+	if letters := wakes("epoch-3", 2); letters[0].EventID == letters[1].EventID || !strings.Contains(letters[1].Payload, another) {
+		t.Fatalf("the letters are %+v, want a second one of its own that names %s", letters, another)
+	}
+	sleeps()
+	wakes("epoch-4", 2)
 }
 
 func TestAReturnThatLeavesNothingBehindHasNoLetter(t *testing.T) {

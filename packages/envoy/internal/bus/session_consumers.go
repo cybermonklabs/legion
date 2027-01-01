@@ -1978,8 +1978,7 @@ func subjectCoveredByFilters(subject []string, filters [][]string) bool {
 
 func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []string) (jetstream.ConsumerConfig, bool) {
 	if s.fresh != nil {
-		create := s.freshConfig(current.Durable, current.Metadata[SessionIDMetadataKey], current.OptStartSeq, filters)
-		create.Metadata = withStay(sessionConsumerMetadata(current.Metadata[SessionIDMetadataKey]), stayIn(current.Metadata))
+		create := s.freshConfig(current.Durable, current.Metadata[SessionIDMetadataKey], current.OptStartSeq, filters, stayIn(current.Metadata))
 		if strings.HasPrefix(current.Description, filterUpdateMark) {
 			create.Description = current.Description
 		}
@@ -2158,7 +2157,8 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 			return nil, err
 		}
 	}
-	startSeq = s.returnOf(sessionID).NotBefore(state.id, startSeq)
+	back := s.returnOf(sessionID)
+	startSeq = back.NotBefore(state.id, startSeq)
 	unclamped := startSeq
 	bound, clamped := state, true
 	if !start.pastEnd && (start.judged == nil || start.judged.seq != startSeq) {
@@ -2184,7 +2184,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		answer.HandedOut = through
 		config.Metadata = map[string]string{handedOutMetadataKey: strconv.FormatUint(through, 10)}
 	}
-	config.Metadata = withStay(config.Metadata, s.returnOf(sessionID).Stay)
+	config.Metadata = withStay(config.Metadata, back.Stay)
 	made := answer
 	made.Created = true
 	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: made}, s: s, sessionID: sessionID, config: config}

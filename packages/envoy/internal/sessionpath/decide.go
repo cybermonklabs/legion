@@ -18,12 +18,14 @@ const (
 	NotOld
 )
 
-// Lack is what an answer of NotKnown lacks.
+// Lack is what an answer lacks: one of NotKnown, or one of NotOld that stands from an earlier read.
 type Lack int
 
 const (
+	// LacksNothing is an answer that what was read and told now gives.
+	LacksNothing Lack = iota
 	// LacksRead is a record that cannot be read.
-	LacksRead Lack = iota
+	LacksRead
 	// LacksSide is a record whose state is unknown.
 	LacksSide
 	// LacksMove is a record of the newest move that the sign-in service has counted.
