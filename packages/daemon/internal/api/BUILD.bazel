@@ -8,7 +8,7 @@ SETTINGS_TLS_TESTS = [
 
 # keep
 REVIEW_PUBLIC_WRITE_TESTS = [
-    "TestReviewPublicWritePrivateNames",
+    "TestReviewPublicWriteSharedCheck",
     "TestReviewPublicWriteKeepsDestinationAndReplay",
     "TestReviewPublicWriteSetupFailure",
     "TestReviewPublicWriteUsesServingRepository",
@@ -19,7 +19,6 @@ REVIEW_PUBLIC_WRITE_TESTS = [
     "TestReviewPublicWriteCheckerHasNoDaemonCredentials",
     "TestReviewPublicWriteLogsOnlySetupFailures",
     "TestReviewPublicWriteAttemptStartsAfterChecks",
-    "TestReviewPublicWritePrivateAnswerEndsAtItsBound",
 ]
 
 # keep
@@ -200,7 +199,6 @@ go_test_part(
     services = ["postgres"],
     tags = ["x86_64"],
     tools = ["jj"],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/leakguard.roleStateBase": "review-role-state"},
 )
 
 # keep

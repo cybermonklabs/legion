@@ -81,7 +81,7 @@ note "the worker image $image; the proof's evidence goes to $evidence"
 # command. The proof builds the listener from this checkout, so LEGION_E2E_ENVOY_LISTENER only marks the
 # rig's inputs as present.
 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
-  --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
+  --cpus 4 --memory 12g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
   -e HOME="$work" -e TMPDIR="$work/tmp" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
   -e LEGION_TEST_PG_DSN='postgres://postgres:pw@127.0.0.1:5432/postgres?sslmode=disable' \
