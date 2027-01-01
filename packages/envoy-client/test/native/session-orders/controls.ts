@@ -75,8 +75,8 @@ export const CONTROLS: readonly Control[] = [
       ],
       [
         "session-delivery.ts",
-        "    ingest(turn, [copy.copy], copy.mailbox_id);\n",
-        '    ingest(turn, [copy.copy], copy.mailbox_id);\n    const mine = turn.state.row.entries.at(-1);\n    const first = turn.state.row.entries.findIndex(({ place }) => place.kind !== "open");\n    if (mine !== undefined && first !== -1)\n      update(turn, { row: { ...turn.state.row, entries: turn.state.row.entries.toSpliced(-1, 1).toSpliced(first, 0, mine) } });\n',
+        "    ingest(turn, [copy.copy], copy.mailbox_id, turn.state.capabilities);\n",
+        '    ingest(turn, [copy.copy], copy.mailbox_id, turn.state.capabilities);\n    const mine = turn.state.row.entries.at(-1);\n    const first = turn.state.row.entries.findIndex(({ place }) => place.kind !== "open");\n    if (mine !== undefined && first !== -1)\n      update(turn, { row: { ...turn.state.row, entries: turn.state.row.entries.toSpliced(-1, 1).toSpliced(first, 0, mine) } });\n',
       ],
     ],
     expects: /^2: the host gets a copy before an older/,

@@ -168,8 +168,8 @@ export const REFUSED_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "const observed = isGap ? state : drop(state, store, [copy]);",
-        'const observed = isGap || !("message_id" in copy) ? state : drop(state, store, [copy]);',
+        "const observed = drop(state, store, [copy]);",
+        'const observed = "message_id" in copy ? drop(state, store, [copy]) : state;',
       ],
     ],
     expects: /^calls: no read goes over a message that only a dropped copy has shown/,

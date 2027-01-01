@@ -113,7 +113,9 @@ export class Rig {
     this.state = result.state;
     this.at = result.at;
     this.acts.push(...result.acts);
-    return this;
+    return input.kind === "end" || input.kind === "close"
+      ? this.event({ kind: "roles-ended" })
+      : this;
   }
   run(): this {
     for (let n = 0; this.at !== undefined && this.at <= this.now; n++) {

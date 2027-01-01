@@ -73,8 +73,8 @@ export const REVIEW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "const observed = isGap ? state : drop(state, store, [copy]);",
-        'const observed =\n    isGap || ("message_id" in copy && isComplete(state, copy.message_id))\n      ? state\n      : drop(state, store, [copy]);',
+        "const observed = drop(state, store, [copy]);",
+        'const observed =\n    "message_id" in copy && isComplete(state, copy.message_id)\n      ? state\n      : drop(state, store, [copy]);',
       ],
     ],
     expects: /^3: a handled copy above the place is given again/,
