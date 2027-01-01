@@ -29,12 +29,15 @@ question: delivered; kept (the listener kept the copy, which is no receipt, or a
 send of a question whose copy it kept, with or without a duplicate mark, which is no delivery either; the question
 stays owed, the next run lists it again, and the line names the recipient and the question's deadline,
 its creation plus 24 hours in RFC 3339 UTC); expired (a kept question whose deadline passed with no
-take proven, settled unsent as this release's forward path expires an untaken kept copy, listed once);
+take proven, where the earlier listener's record of the writer session, read past the deadline, is not
+live and last saw it more than 15 minutes before its copy was first kept; settled unsent as this
+release's forward path expires an untaken kept copy, listed once, and the line prints that proof);
 gone (the listener knows no registration of the writer session)
 or controller (the writer session holds a controller role), each settled unsent as this release's
 forward path settles it, with that rule's file and line; unproven (the listener took it, and the
 roles read after the send show or cannot rule out a controller role; the next run lists it again
-until a run proves it delivered, controller or gone, or its intent day ends); or owed (any other failed
+until a run proves it delivered, controller or gone, or its intent day ends; and a kept question past
+its deadline with no such proof, which stays unproven in every later run); or owed (any other failed
 send, whatever the earlier release's listener answered, or no answer route; the question stays
 owed). A line "definition <id>: answer route: <route>" follows each question that has a route, and a
 line "definition <id>: envelope <id>, duplicate <true|false>" follows each listener answer that names
@@ -94,7 +97,7 @@ func carrySideQuestions(ctx context.Context, args []string, env settingValues, o
 		if one.Rule != "" {
 			line += "; rule: " + one.Rule
 		}
-		if one.Answer == "kept" || one.Answer == "expired" {
+		if one.Answer == "kept" || one.Answer == "expired" || one.Answer == "unproven" {
 			line += "; deadline " + one.Deadline.UTC().Format(time.RFC3339)
 		}
 		fmt.Fprintln(out, line)

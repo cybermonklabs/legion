@@ -319,10 +319,12 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 // stays owed. Error is that send's failure. Route is the route on which the earlier release takes the
 // answer: the comment route of the definition's document, or of the ask's issue where the ask has no
 // document. Kept is also the answer where the listener answered 200 to a later send of a question whose
-// copy it kept, with or without a duplicate mark, and expired where a kept question's deadline passed with no take
-// proven, which settles it unsent, as this release's forward path expires an untaken kept copy.
-// EnvelopeID and Duplicate are the listener's answer to the send; Deadline is the question's deadline,
-// its creation plus its intent day.
+// copy it kept, with or without a duplicate mark. Expired is the answer where a kept question's deadline
+// passed with no take proven and the earlier listener's record of its writer proves the writer had no
+// live session after the copy was first kept; it settles the question unsent, as this release's forward
+// path expires an untaken kept copy. Past the deadline with no such proof, the answer is unproven and
+// the question stays listed. EnvelopeID and Duplicate are the listener's answer to the send; Deadline
+// is the question's deadline, its creation plus its intent day.
 type CarriedSideQuestion struct {
 	Definition, Session, Answer, Error, Rule, Route string
 	EnvelopeID                                      string
@@ -332,7 +334,31 @@ type CarriedSideQuestion struct {
 
 type carriedState struct {
 	unproven, kept, expired bool
-	deadline                time.Time
+	deadline, keptAt        time.Time
+}
+
+const earlierListenerSeenMargin = 15 * time.Minute
+
+func keptExpiryProof(writer string, holder dispatchenvoy.Session, err error, keptAt time.Time) (proof, missing string) {
+	switch {
+	case errors.Is(err, dispatchenvoy.ErrNotFound):
+		return "", "the earlier listener holds no record of the session, so nothing shows when it was last live"
+	case err != nil:
+		return "", "its record cannot be read: " + err.Error()
+	case holder.SessionID != writer:
+		return "", fmt.Sprintf("the earlier listener answered for session %q", holder.SessionID)
+	case holder.State == dispatchenvoy.StateLive:
+		return "", "the earlier listener reads it live"
+	case holder.LastSeen <= 0:
+		return "", "its record names no last-seen time"
+	}
+	seen := time.UnixMilli(holder.LastSeen).UTC()
+	if !seen.Add(earlierListenerSeenMargin).Before(keptAt) {
+		return "", fmt.Sprintf("the earlier listener last saw it at %s (state %s), not more than %s before the keep",
+			seen.Format(time.RFC3339), holder.State, earlierListenerSeenMargin)
+	}
+	return fmt.Sprintf("the earlier listener last saw session %s at %s (state %s), more than %s before its copy was first kept at %s",
+		writer, seen.Format(time.RFC3339), holder.State, earlierListenerSeenMargin, keptAt.UTC().Format(time.RFC3339)), ""
 }
 
 type answerRoute struct {
@@ -388,7 +414,7 @@ func (s *Server) leaveSideQuestionKept(claim SideQuestionClaim) error {
 	_, err := s.Deps.Store.Pool.Exec(ctx, `
 		update definitions set question_owed = true, side_question_claimed_at = null,
 			side_question_unavailable_at = coalesce(side_question_unavailable_at, now()),
-			side_question_kept_at = coalesce(side_question_kept_at, now()),
+			side_question_kept_at = coalesce(side_question_kept_at, $2),
 			side_question_writer = writer, side_question_text = agent_question
 		where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
 	return err
@@ -454,6 +480,7 @@ func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQ
 	claim := SideQuestionClaim{id: id}
 	var route answerRoute
 	var state carriedState
+	var keptAt *time.Time
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp(),
 			writer = side_question_writer, agent_question = side_question_text
@@ -461,9 +488,12 @@ func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQ
 		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
 			coalesce(artifact_id::text, (select a.artifact_id::text from asks a where a.id = definitions.ask_id), ''),
 			coalesce((select a.issue_key from asks a where a.id = definitions.ask_id), ''), side_question_sent_at is not null,
-			side_question_kept_at is not null, `+carriedExpired+`, created_at + `+sideQuestionIntentDay,
+			side_question_kept_at, `+carriedExpired+`, created_at + `+sideQuestionIntentDay,
 		id, IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at, &route.artifact, &route.issue,
-		&state.unproven, &state.kept, &state.expired, &state.deadline)
+		&state.unproven, &keptAt, &state.expired, &state.deadline)
+	if keptAt != nil {
+		state.kept, state.keptAt = true, *keptAt
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CarriedSideQuestion{}, nil
 	}
@@ -480,10 +510,22 @@ func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQ
 func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestionClaim, route answerRoute, state carriedState) (CarriedSideQuestion, error) {
 	carried := CarriedSideQuestion{Definition: claim.id, Session: claim.writer, Route: route.String(), Deadline: state.deadline}
 	if state.expired {
-		carried.Answer, carried.Error = "expired", "its deadline passed while the earlier release's listener kept its copy, with no take of it proven"
-		slog.Warn("dispatch: a carried side question expired kept", "definition", claim.id, "session", claim.writer,
-			"deadline", state.deadline)
-		return carried, s.SettleSideQuestion(claim, false)
+		read, cancel := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
+		holder, err := s.Deps.Envoy.SessionIncludingStopped(read, claim.writer)
+		cancel()
+		proof, missing := keptExpiryProof(claim.writer, holder, err, state.keptAt)
+		if proof != "" {
+			carried.Answer, carried.Error = "expired", "its deadline passed with its copy kept and no take proven; proof: "+proof
+			slog.Warn("dispatch: a carried side question expired kept", "definition", claim.id, "session", claim.writer,
+				"deadline", state.deadline, "proof", proof)
+			return carried, s.SettleSideQuestion(claim, false)
+		}
+		carried.Answer = "unproven"
+		carried.Error = "its deadline passed with its copy kept and no take proven, and nothing proves that session " + claim.writer +
+			" had no live session after its copy was first kept at " + state.keptAt.UTC().Format(time.RFC3339) + ": " + missing
+		slog.Warn("dispatch: a carried side question's deadline passed with no proof that its writer stayed away", "definition", claim.id,
+			"session", claim.writer, "deadline", state.deadline, "error", carried.Error)
+		return carried, s.leaveSideQuestionKept(claim)
 	}
 	if carried.Route == "" {
 		carried.Answer, carried.Error = "owed", "no answer route: the definition names no document, and its ask names neither a document nor an issue"
