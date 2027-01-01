@@ -3,8 +3,11 @@ import importlib.util
 import io
 import json
 import os
+import posixpath
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -113,9 +116,10 @@ class PlanTest(InRepository):
         edited = "alter table claims add column boot_relaunch_owed boolean not null default false check (boot_relaunch_owed);\n"
         self.assertEqual((True, True), self.plan({MIGRATION: edited}))
 
-    def test_a_change_to_test_setup_alone_needs_no_check(self):
-        # Selecting the template replay by the test code that migrates a template is not in this script: a
-        # test-setup change with no migration and no change to the check selects nothing.
+    def test_a_go_change_whose_closure_is_unknown_needs_the_template_replay_alone(self):
+        # This repository holds no go.work, go.mod or checker source, so the Go closure of the template
+        # replay cannot be listed, and a change in a Go package runs that replay (ReplayClosureTest). The
+        # migration jobs run only for a migration or the check.
         for files in ({TEMPLATE: "package testdb\n\n// changed\n"},
                       {STORE_TEST: "package store\n\nvar stoppedAt testdb.Template\n"},
                       {"packages/daemon/internal/record/main_test.go": "package record\n\nfunc TestMain(m *testing.M) { testpg.Main(\"record\", m.Run) }\n"},
@@ -123,7 +127,7 @@ class PlanTest(InRepository):
                       {"packages/daemon/internal/platform/pg/open.go": "package pg\n\nfunc Open() {}\n"}):
             with self.subTest(files=list(files)):
                 self.repo.git("reset", "-q", "--hard", self.base)
-                self.assertEqual((False, False), self.plan(files))
+                self.assertEqual((False, True), self.plan(files))
 
     def test_a_change_to_the_check_runs_every_job(self):
         for path in (CHECKER, COPY, WORKFLOW_PATH, IMAGES):
@@ -1274,6 +1278,359 @@ class WrapperTest(InRepository):
         self.assertEqual(1, status, out)
         self.assert_no_verdict(out, "did not receive the selected image commit")
         self.assertEqual([], calls)
+
+
+
+# A Go workspace in the daemon's layout, whose packages import only the standard library, so go lists
+# and dry-runs its builds without a network. The checker's replayPackages are store and record; its
+# go_library depends on pg and migrations. TESTPG holds only testdb, with no Go file above it.
+DAEMON_MODULE = "github.com/sjawhar/legion/daemon"
+CLOSURE_CHECKER = "packages/daemon/cmd/migration-rollback-check/"
+REPLAY_GO = CLOSURE_CHECKER + "replay.go"
+CHECKER_BUILD = CLOSURE_CHECKER + "BUILD.bazel"
+CLOSURE_MAIN = CLOSURE_CHECKER + "main.go"
+GO_MOD_PATH = "packages/daemon/go.mod"
+STORE = "packages/daemon/internal/store/"
+PG = "packages/daemon/internal/platform/pg/"
+UNRELATED = "packages/daemon/internal/unrelated/unrelated.go"
+REPLAY_SOURCE = f"""package main
+
+const replayModule = "{DAEMON_MODULE}/"
+
+var replayPackages = []string{{
+\treplayModule + "internal/store",
+\treplayModule + "internal/record",
+}}
+"""
+CHECKER_BUILD_SOURCE = """load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "migration-rollback-check_lib",
+    srcs = ["main.go", "replay.go"],
+    importpath = "github.com/sjawhar/legion/daemon/cmd/migration-rollback-check",
+    deps = [
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/store/migrations",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_binary(
+    name = "migration-rollback-check",
+    embed = [":migration-rollback-check_lib"],
+)
+
+go_test(
+    name = "migration-rollback-check_test",
+    srcs = ["rollback_test.go"],
+    embed = [":migration-rollback-check_lib"],
+    deps = ["//packages/daemon/internal/checkertest"],
+)
+"""
+GO_TREE = {
+    "README.md": "readme\n",
+    "go.work": "go 1.24\n\nuse ./packages/daemon\n",
+    GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n",
+    CLOSURE_MAIN: f'package main\n\nimport (\n\t"{DAEMON_MODULE}/internal/platform/pg"\n\t"{DAEMON_MODULE}/internal/store/migrations"\n)\n\n'
+                  'const daemon = "packages/daemon"\n\nfunc main() { pg.Open(daemon); migrations.All() }\n',
+    REPLAY_GO: REPLAY_SOURCE,
+    CHECKER_BUILD: CHECKER_BUILD_SOURCE,
+    CLOSURE_CHECKER + "rollback_test.go": f'package main\n\nimport _ "{DAEMON_MODULE}/internal/checkertest"\n',
+    "packages/daemon/internal/checkertest/checkertest.go": "package checkertest\n",
+    PG + "open.go": "package pg\n\nfunc Open(dsn string) {}\n",
+    PG + "migrate.go": "package pg\n\nfunc Migrate() {}\n",
+    PG + "tx.go": "package pg\n\nfunc begin() {}\n",
+    STORE + "migrations/migrations.go": 'package migrations\n\nimport "embed"\n\n//go:embed *.sql\nvar files embed.FS\n\nfunc All() embed.FS { return files }\n',
+    MIGRATION: "alter table claims add column boot_relaunch_owed boolean not null default false;\n",
+    STORE + "store.go": f'package store\n\nimport (\n\t"{DAEMON_MODULE}/internal/platform/pg"\n\t"{DAEMON_MODULE}/internal/store/migrations"\n)\n\n'
+                        "type Store struct{}\n\nfunc Migrations() { migrations.All() }\n\nfunc (s *Store) Migrate() { Migrations(); pg.Migrate() }\n",
+    STORE + "claim_indexes.go": "package store\n\nfunc (s *Store) BuildClaimIndexes() {}\n",
+    STORE + "main_test.go": f'package store\n\nimport "{DAEMON_MODULE}/internal/testpg/testdb"\n\nvar migratedStoreTemplate testdb.Template\n',
+    STORE + "store_test.go": 'package store\n\nimport "testing"\n\nfunc TestMigrateAppliesNothingASecondTime(t *testing.T) {}\n',
+    STORE + "testdata/golden.txt": "golden\n",
+    "packages/daemon/internal/record/record.go": "package record\n",
+    "packages/daemon/internal/record/record_test.go": f'package record\n\nimport "{DAEMON_MODULE}/internal/testpg/testdb"\n\nvar template testdb.Template\n',
+    "packages/daemon/internal/testpg/testdb/template.go": "package testdb\n\ntype Template struct{}\n",
+    UNRELATED: "package unrelated\n\nfunc Unrelated() {}\n",
+    "packages/daemon/internal/unrelated/testdata/golden.txt": "golden\n",
+}
+
+
+def go_dry_run(module, *args):
+    """The files go's dry run (-n) of `go *args` in module compiles or embeds, as absolute paths."""
+    with tempfile.TemporaryDirectory() as out:
+        args = [arg.replace("{out}", out) for arg in args]
+        result = subprocess.run(["go", *args], cwd=module, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env=os.environ | {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1"})
+    if result.returncode:
+        raise AssertionError(f"go {' '.join(args)}: {result.stdout[-2000:]}")
+    files, here, embedcfg = set(), module, None
+    for line in result.stdout.splitlines():
+        if embedcfg is not None:
+            embedcfg.append(line)
+            if line.endswith("}EOF"):
+                embedcfg[-1] = line[:-3]
+                files.update(json.loads("\n".join(embedcfg))["Files"].values())
+                embedcfg = None
+        elif line.startswith("cd "):
+            here = line[3:]
+        elif re.match(r"cat >\S*/embedcfg << 'EOF'", line):
+            embedcfg = []
+        elif line.split(" ", 1)[0].endswith("/compile"):
+            files.update(os.path.normpath(os.path.join(here, word)) for word in line.split() if word.endswith(".go"))
+    return files
+
+
+class ReplayClosureTest(unittest.TestCase):
+    """plan selects the template replay by the Go closure of what the replay builds. The expected
+    selection comes from the fixture's Go side: what go's dry run of the replay's build compiles, or a
+    fixture edit that makes a replayed test reach a file; never from the script's own reading."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name, "repository")
+        root.mkdir()
+        self.repo = Repository(str(root))
+        cwd = os.getcwd()
+        os.chdir(root)
+        self.addCleanup(os.chdir, cwd)
+        caches = Path(scratch.name, "go")
+        go_env = {"GOCACHE": str(caches / "build"), "GOMODCACHE": str(caches / "mod"), "GOPATH": str(caches),
+                  "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": ""}
+        patcher = patch.dict(os.environ, go_env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.real_go = shutil.which("go")
+        self.assertIsNotNone(self.real_go, "these tests need go on PATH")
+        self.base = self.repo.commit(GO_TREE, "base")
+        self.scratch = scratch.name
+
+    def templates(self, base, files=None, removed=()):
+        """The merge of base and the change (files written, removed deleted): whether plan selects the
+        template replay, and its reasons. plan must not select the migration jobs."""
+        self.repo.git("checkout", "-q", "--detach", base)
+        for path in removed:
+            self.repo.git("rm", "-q", "-r", path)
+        merge = self.repo.commit(files or {}, "later")
+        migrations, templates, reasons = rollback.plan(base, merge)
+        self.assertFalse(migrations, reasons)
+        return templates, reasons
+
+    def tree_edit(self, files, removed=()):
+        """A new base: the fixture with an earlier change merged."""
+        self.repo.git("checkout", "-q", "--detach", self.base)
+        for path in removed:
+            self.repo.git("rm", "-q", "-r", path)
+        return self.repo.commit(files, "earlier")
+
+    def assertSelects(self, base, files=None, removed=()):
+        templates, reasons = self.templates(base, files, removed)
+        self.assertTrue(templates, reasons)
+        return reasons
+
+    def assertSelectsNothing(self, base, files=None, removed=()):
+        templates, reasons = self.templates(base, files, removed)
+        self.assertFalse(templates, reasons)
+
+    # Gaps found in #18617's lists (StalledPass18617, items 1, 3 and 4); each selected nothing at c860fe19.
+
+    def test_renaming_a_test_the_replay_names_selects_the_template_replay(self):
+        test = GO_TREE[STORE + "store_test.go"]
+        self.assertSelects(self.base, {STORE + "store_test.go": test.replace("ASecondTime", "Twice")})
+
+    def test_a_function_moved_out_of_its_file_and_changed_later_selects_the_template_replay(self):
+        moved = self.tree_edit({
+            STORE + "store.go": GO_TREE[STORE + "store.go"].replace("func Migrations() { migrations.All() }\n\n", ""),
+            STORE + "migration_list.go": f'package store\n\nimport "{DAEMON_MODULE}/internal/store/migrations"\n\n'
+                                         "func Migrations() { migrations.All() }\n",
+        })
+        self.assertSelects(moved, {STORE + "migration_list.go": f'package store\n\nimport "{DAEMON_MODULE}/internal/store/migrations"\n\n'
+                                                                "func Migrations() { _ = migrations.All() }\n"})
+
+    def test_code_the_template_setup_and_the_applier_call_selects_the_template_replay(self):
+        for path, text in ((STORE + "claim_indexes.go", "package store\n\nfunc (s *Store) BuildClaimIndexes() { _ = 1 }\n"),
+                           (PG + "tx.go", "package pg\n\nfunc begin() { _ = 1 }\n")):
+            with self.subTest(path=path):
+                self.assertSelects(self.base, {path: text})
+
+    def test_a_template_made_through_an_alias_in_another_file_selects_the_template_replay(self):
+        aliased = self.tree_edit({STORE + "helpers_test.go": f'package store\n\nimport "{DAEMON_MODULE}/internal/testpg/testdb"\n\n'
+                                                             "type storeTemplate = testdb.Template\n"})
+        self.assertSelects(aliased, {STORE + "claims_test.go": "package store\n\nvar stoppedAt storeTemplate\n"})
+
+    # Terms of the ruling: test-only dependencies, the base's closure, and failed discovery.
+
+    def test_a_helper_package_only_a_replayed_test_imports_selects_the_template_replay(self):
+        helper = "packages/daemon/internal/storehelp/storehelp.go"
+        used = self.tree_edit({helper: "package storehelp\n\nfunc Seed() {}\n",
+                               STORE + "seed_test.go": f'package store_test\n\nimport "{DAEMON_MODULE}/internal/storehelp"\n\n'
+                                                       "var _ = storehelp.Seed\n"})
+        self.assertSelects(used, {helper: "package storehelp\n\nfunc Seed() { _ = 1 }\n"})
+        # Control: before a replayed test imports it, the same package selects nothing.
+        self.assertSelectsNothing(self.base, {helper: "package storehelp\n\nfunc Seed() { _ = 1 }\n"})
+
+    def test_a_file_deleted_from_the_base_closure_selects_the_template_replay(self):
+        # TESTPG's extra package reaches a helper; the merge deletes both, so the merge's closure holds neither.
+        helper = "packages/daemon/internal/extrahelp/extrahelp.go"
+        extra = "packages/daemon/internal/testpg/extra/extra.go"
+        held = self.tree_edit({helper: "package extrahelp\n\nfunc Help() {}\n",
+                               extra: f'package extra\n\nimport "{DAEMON_MODULE}/internal/extrahelp"\n\nvar _ = extrahelp.Help\n'})
+        reasons = self.assertSelects(held, removed=[extra, helper])
+        self.assertIn(helper, reasons[-1])
+        # Control: the merge's own closure holds neither deleted file.
+        merge = self.repo.git("rev-parse", "HEAD")
+        with tempfile.TemporaryDirectory() as scratch:
+            tree = os.path.join(scratch, "tree")
+            rollback.extract(merge, tree, self.repo.git("hash-object", "-t", "tree", "/dev/null"))
+            directories, files = rollback.replay_closure(tree)
+        listing = rollback.go_directories(merge)
+        for path in (extra, helper):
+            self.assertNotIn(rollback.package_directory(path, *listing, directories), directories)
+            self.assertNotIn(path, files)
+
+    def test_a_closure_go_cannot_list_runs_the_template_replay(self):
+        later = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
+        # Control: with a closure go can list, the same change selects nothing.
+        self.assertSelectsNothing(self.base, later)
+        broken = {
+            "a go.mod go cannot read": {GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n\nrequire (\n"},
+            "a BUILD.bazel that is not Starlark": {CHECKER_BUILD: CHECKER_BUILD_SOURCE.replace("go_binary(", "go_binary((", 1)},
+            "deps that are not a list of labels": {CHECKER_BUILD: CHECKER_BUILD_SOURCE.replace(
+                'deps = [\n        "//packages/daemon/internal/platform/pg",', 'deps = DEPS + [\n        "//packages/daemon/internal/platform/pg",', 1)},
+            "replayPackages from a function": {REPLAY_GO: f'package main\n\nconst replayModule = "{DAEMON_MODULE}/"\n\n'
+                                                          'var replayPackages = packages()\n\nfunc packages() []string { return nil }\n'},
+            "replayPackages set again in another file": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + '\nfunc init() { replayPackages = append(replayPackages, "x") }\n'},
+            "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
+            "no daemon directory": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN].replace("const daemon", "var daemon")},
+        }
+        for case, files in broken.items():
+            with self.subTest(case=case):
+                reasons = self.assertSelects(self.tree_edit(files), later)
+                self.assertIn("is unknown, so it runs", reasons[-1])
+
+    def test_go_list_output_that_is_not_all_of_it_runs_the_template_replay(self):
+        later = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
+        tools = Path(self.scratch, "tools")
+        tools.mkdir()
+        fake = tools / "go"
+        fake.write_text(f"#!{sys.executable} -I\n" + FAKE_GO)
+        fake.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "REAL_GO": self.real_go}):
+            for mode in ("real", "truncated", "record dropped", "empty", "failed"):
+                with self.subTest(mode=mode), patch.dict(os.environ, {"FAKE_GO": mode}):
+                    if mode == "real":
+                        # Control: the stand-in passes go's output through unchanged.
+                        self.assertSelectsNothing(self.base, later)
+                    else:
+                        reasons = self.assertSelects(self.base, later)
+                        self.assertIn("is unknown, so it runs", reasons[-1])
+
+    # Controls: what the closure does not hold selects nothing, and an import brings a package in.
+
+    def test_a_change_outside_the_closure_selects_nothing(self):
+        for path, text in ((UNRELATED, "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"),
+                           ("packages/daemon/internal/unrelated/testdata/golden.txt", "changed\n"),
+                           ("packages/daemon/internal/checkertest/checkertest.go", "package checkertest\n\nvar _ = 1\n"),
+                           ("README.md", "changed\n")):
+            with self.subTest(path=path):
+                self.assertSelectsNothing(self.base, {path: text})
+
+    def test_a_change_in_no_go_package_runs_no_go(self):
+        tools = Path(self.scratch, "nogo")
+        tools.mkdir()
+        fake = tools / "go"
+        fake.write_text("#!/bin/sh\nexit 97\n")
+        fake.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
+            self.assertSelectsNothing(self.base, {"README.md": "changed\n", "docs/notes.md": "notes\n"})
+            # Control: the stand-in fails a plan that lists the closure.
+            self.assertSelects(self.base, {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"})
+
+    def test_data_of_a_replayed_package_and_the_files_it_builds_with_select_the_template_replay(self):
+        for path, text in ((STORE + "testdata/golden.txt", "changed\n"),
+                           (STORE + "fixtures/notes.json", "{}\n"),
+                           (GO_MOD_PATH, GO_TREE[GO_MOD_PATH] + "\n// edited\n"),
+                           ("go.work", GO_TREE["go.work"] + "\n// edited\n")):
+            with self.subTest(path=path):
+                self.assertSelects(self.base, {path: text})
+
+    def test_each_go_file_the_replays_build_compiles_selects_and_no_other_does(self):
+        """Perturbation: after each earlier tree edit, a later edit of each Go file and each embedded file
+        selects the template replay exactly when go's dry run of the builds the closure covers compiles a
+        file of that file's directory, or embeds the file. The builds: the replay's `go test -c` of
+        replayPackages and of the other roots (TESTPG, the checker's library deps), and the checker's."""
+        helper = "packages/daemon/internal/storehelp/storehelp.go"
+        edits = {
+            "none": {},
+            "a test the replay names renamed": {STORE + "store_test.go": GO_TREE[STORE + "store_test.go"].replace("ASecondTime", "Twice")},
+            "Migrations moved to another file": {
+                STORE + "store.go": GO_TREE[STORE + "store.go"].replace("func Migrations() { migrations.All() }\n\n", ""),
+                STORE + "migration_list.go": f'package store\n\nimport "{DAEMON_MODULE}/internal/store/migrations"\n\nfunc Migrations() {{ migrations.All() }}\n'},
+            "a template type aliased": {STORE + "helpers_test.go": f'package store\n\nimport "{DAEMON_MODULE}/internal/testpg/testdb"\n\ntype storeTemplate = testdb.Template\n'},
+            "a template embedded in a struct of another package": {
+                "packages/daemon/internal/fixtures/fixtures.go": f'package fixtures\n\nimport "{DAEMON_MODULE}/internal/testpg/testdb"\n\ntype Fixture struct{{ testdb.Template }}\n',
+                "packages/daemon/internal/record/fixture_test.go": f'package record\n\nimport "{DAEMON_MODULE}/internal/fixtures"\n\nvar _ fixtures.Fixture\n'},
+            "a helper package a replayed test imports": {helper: "package storehelp\n\nfunc Seed() {}\n",
+                                                         STORE + "seed_test.go": f'package store_test\n\nimport "{DAEMON_MODULE}/internal/storehelp"\n\nvar _ = storehelp.Seed\n'},
+            "pg.Open moved into another package": {
+                PG + "open.go": f'package pg\n\nimport "{DAEMON_MODULE}/internal/platform/pgopen"\n\nfunc Open(dsn string) {{ pgopen.Open(dsn) }}\n',
+                "packages/daemon/internal/platform/pgopen/open.go": "package pgopen\n\nfunc Open(dsn string) {}\n"},
+            "the unrelated package imported by a replayed test": {
+                STORE + "unrelated_test.go": f'package store\n\nimport "{DAEMON_MODULE}/internal/unrelated"\n\nvar _ = unrelated.Unrelated\n'},
+        }
+        module = "packages/daemon"
+        selected_unrelated = {}
+        for edit, files in edits.items():
+            base = self.tree_edit(files)
+            self.repo.git("checkout", "-q", "--detach", base)
+            root = os.path.realpath(self.repo.root)
+            built = go_dry_run(os.path.join(root, module), "test", "-c", "-n", "-o", "{out}", "./internal/store", "./internal/record",
+                               "./internal/platform/pg", "./internal/store/migrations", "./internal/testpg/...")
+            built |= go_dry_run(os.path.join(root, module), "build", "-n", "-o", "{out}/checker", "./cmd/migration-rollback-check")
+            built = {os.path.relpath(path, root) for path in built if path.startswith(root + os.sep)}
+            directories = {posixpath.dirname(path) for path in built if path.endswith(".go")}
+            tracked = self.repo.git("ls-files").splitlines()
+            self.assertIn(STORE + "store.go", built, "the dry run names no file the replay compiles")
+            self.assertIn(MIGRATION, built, "the dry run names no file the replay embeds")
+            for path in tracked:
+                # The checker is CHECK, and a migration file selects the migration jobs: both select every job.
+                if not (path.endswith(".go") or path in built) or path.startswith((CLOSURE_CHECKER, rollback.MIGRATIONS)):
+                    continue
+                want = path in built or posixpath.dirname(path) in directories
+                with self.subTest(edit=edit, path=path, want=want):
+                    text = Path(self.repo.root, path).read_text()
+                    templates, reasons = self.templates(base, {path: text + ("\n// edited\n" if path.endswith(".go") else "-- edited\n")})
+                    self.assertEqual(want, templates, reasons)
+                if path == UNRELATED:
+                    selected_unrelated[edit] = templates
+        # Control: the instrument fires. The unrelated package selects only after a replayed test imports it.
+        self.assertEqual({"none": False, "the unrelated package imported by a replayed test": True},
+                         {edit: selected_unrelated[edit] for edit in ("none", "the unrelated package imported by a replayed test")})
+
+
+# A stand-in for go: it runs the real go (REAL_GO) and hands its list output on whole or in part (FAKE_GO).
+FAKE_GO = """import json, os, subprocess, sys
+result = subprocess.run([os.environ["REAL_GO"], *sys.argv[1:]], stdout=subprocess.PIPE)
+out, mode = result.stdout, os.environ.get("FAKE_GO", "real")
+if sys.argv[1:2] == ["list"] and mode != "real":
+    if mode == "failed":
+        sys.exit(1)
+    if mode == "empty":
+        out = b""
+    elif mode == "truncated":
+        out = out[: len(out) // 2]
+    elif mode == "record dropped":
+        decoder, text, kept, position = json.JSONDecoder(), out.decode(), [], 0
+        while position < len(text.rstrip()):
+            package, end = decoder.raw_decode(text, position + len(text[position:]) - len(text[position:].lstrip()))
+            if "/internal/record" not in package["ImportPath"]:
+                kept.append(json.dumps(package))
+            position = end
+        out = "\\n".join(kept).encode()
+sys.stdout.buffer.write(out)
+sys.exit(result.returncode)
+"""
 
 
 if __name__ == "__main__":

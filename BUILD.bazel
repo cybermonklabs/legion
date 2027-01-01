@@ -456,7 +456,10 @@ tool_harness_test(
     tags = ["block-network"],
     tools = [
         "git",
+        # ReplayClosureTest lists and dry-runs the builds of a Go workspace; plan extracts trees with tar.
+        "go_sdk",
         "pyyaml",
+        "tar",
     ],
 )
 
