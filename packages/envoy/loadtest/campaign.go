@@ -807,6 +807,7 @@ type campaignCopy struct {
 	Recall      *campaignCopyRecall      `json:"recall,omitempty"`
 	OwnCheck    bool                     `json:"own_check,omitempty"`
 	SearchIndex *campaignSearchIndexHold `json:"search_index,omitempty"`
+	WalkDepth   *campaignWalkDepth       `json:"walk_depth,omitempty"`
 }
 
 type campaignSearchIndexHold struct {
@@ -2170,6 +2171,7 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 				Instance string `json:"instance"`
 			} `json:"mark"`
 			campaignSearchIndexRead
+			campaignGraphReads
 		}](filepath.Join(j.Dir, campaignLastFile[j.Role]), "copy record", "a copy's record", false)
 		if err != nil {
 			return err
@@ -2213,6 +2215,15 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 			c.say("FOR INFRA-7302'S ARCHITECT AND INFRA-7170'S ARCHITECT: dump %d's copy %s on %s makes no clone: %s. Its read before the freeze: %s. Its runs wait for INFRA-7302's fix, -resume -search-index-fix %s@%s=REFERENCE, and a run that wait makes late counts toward no stop and no hold",
 				d.Index, cp.Key, inst.Name, why, cp.SearchIndex.Read, inst.Name, stampUTC(d.Snapshot))
 		}
+		if cp.Role == campaignRolePrepare {
+			cp.WalkDepth = c.walkDepthRead(rec.campaignGraphReads)
+		}
+		if h := cp.WalkDepth; h != nil && h.Breaks != "" {
+			c.say("FOR INFRA-7302'S ARCHITECT AND INFRA-7170'S ARCHITECT: dump %d's copy %s on %s makes no run: %s. Its runs wait for the word on the depth, -resume %s",
+				d.Index, cp.Key, inst.Name, h.Breaks, walkDepthWait(d, cp))
+		} else if h != nil {
+			c.say("dump %d: the runs on the copy %s walk its graphs with %s (%s)", d.Index, cp.Key, h.text(), h.Result)
+		}
 		if err := c.save(); err != nil {
 			return err
 		}
@@ -2252,7 +2263,7 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	var store *campaignRunStore
 	var asks campaignAsk
 	placed := false
-	if !c.loadWaits() && !c.searchIndexHolds(d, cp) {
+	if !c.loadWaits() && !c.searchIndexHolds(d, cp) && !c.walkDepthHolds(d, cp) {
 		var err error
 		var short *campaignShort
 		if store, asks, short, err = c.roomFor(ctx, j, room); err != nil {
@@ -2326,10 +2337,17 @@ func (c *campaign) lateness(d *campaignDump, j *campaignJob) (string, string, bo
 	if late == "" {
 		return "", "", false
 	}
-	if g := c.searchIndexCopy(d, cp); g.SearchIndex != nil && g.Ready != nil && !maxTime(*g.Ready, j.CreatedAt).Add(clone).After(startBy) &&
-		(g.SearchIndex.FixedAt == nil || g.SearchIndex.FixedAt.Add(clone).After(startBy)) {
+	g := c.searchIndexCopy(d, cp)
+	waitedFor := func(came *time.Time) bool {
+		return g.Ready != nil && !maxTime(*g.Ready, j.CreatedAt).Add(clone).After(startBy) && (came == nil || came.Add(clone).After(startBy))
+	}
+	if g.SearchIndex != nil && waitedFor(g.SearchIndex.FixedAt) {
 		return runLateForSearchIndexFix, fmt.Sprintf("late for INFRA-7302's fix of its copy %s's search index build: the copy made no clone until it came, and it had not come by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready; it counts toward no stop and no hold",
 			g.Key, stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key), false
+	}
+	if g.WalkDepth != nil && g.WalkDepth.Breaks != "" && waitedFor(g.WalkDepth.WordAt) {
+		return runLateForWalkDepth, fmt.Sprintf("late for the word on how deep its copy %s's graphs are walked: no run was made until it came, and it had not come by %s, in time for a clone by the start at %s",
+			g.Key, stampUTC(startBy.Add(-clone)), stampUTC(startBy)), false
 	}
 	if !own.Add(clone).After(startBy) {
 		switch c.loadLateness(startBy.Add(-clone)) {
@@ -6817,7 +6835,7 @@ func markPlanUnfit(path string, idx []int, cause string, recallWait bool) error 
 		switch cause {
 		case runLateOwnSteps:
 			runs[k]["copy_fits"] = json.RawMessage("false")
-		case runLateForLoadRuling, runLateForSearchIndexFix:
+		case runLateForLoadRuling, runLateForSearchIndexFix, runLateForWalkDepth:
 			runs[k]["late_cause"] = json.RawMessage(strconv.Quote(cause))
 		}
 		if recallWait {
@@ -7335,8 +7353,12 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		args = append(args, "--base-build", "--dispatch-commit", cfg.BaseCommit, "--dispatch-image", c.st.Checks.BaseImage)
 	} else {
 		args = append(args, "--dispatch-commit", cfg.ServerCommit, "--dispatch-image", cfg.DispatchImage, "--after-hour-bound", clusterSeconds(cfg.AfterHourBound))
-		for _, name := range slices.Sorted(maps.Keys(shape.DispatchEnv)) {
-			args = append(args, "--dispatch-env", name+"="+shape.DispatchEnv[name])
+		env := maps.Clone(shape.DispatchEnv)
+		if h := prepared.WalkDepth; h != nil {
+			maps.Copy(env, h.DispatchEnv)
+		}
+		for _, name := range slices.Sorted(maps.Keys(env)) {
+			args = append(args, "--dispatch-env", name+"="+env[name])
 		}
 	}
 	for _, s := range c.runSettings(r.Kind, shape) {
@@ -7630,6 +7652,24 @@ func (c *campaign) writeResults() error {
 	if len(held) > 0 {
 		fmt.Fprintf(&b, "\n## Copies whose search index build breaks the rule, for INFRA-7302's architect and INFRA-7170's architect\n\nA prepared copy makes no clone where dispatch-fill's search index build failed, where search_items_search is not the head's `%s`, or where search_items_search_next or search_items_search_old is left; its runs wait for INFRA-7302's fix, and a run that wait makes late counts toward no stop and no hold.\n\n%s",
 			campaignSearchIndexDefinition, strings.Join(held, ""))
+	}
+	var depths []string
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			h := cp.WalkDepth
+			switch {
+			case h == nil:
+			case h.Breaks == "":
+				depths = append(depths, fmt.Sprintf("- Dump %d's copy %s: %s (%s).\n", d.Index, cp.Key, h.text(), h.Result))
+			case h.Word == "":
+				depths = append(depths, fmt.Sprintf("- Dump %d's copy %s on %s makes no run: %s. Its runs wait for the word on the depth, -resume %s\n", d.Index, cp.Key, cp.Instance, h.Breaks, walkDepthWait(d, cp)))
+			default:
+				depths = append(depths, fmt.Sprintf("- Dump %d's copy %s: %s, by the word of %s (%s), since %s.\n", d.Index, cp.Key, h.text(), stampUTC(*h.WordAt), h.Word, h.Breaks))
+			}
+		}
+	}
+	if len(depths) > 0 {
+		fmt.Fprintf(&b, "\n## How deep the runs' server walks the meaning graphs\n\n%s", strings.Join(depths, ""))
 	}
 	if len(c.st.WindowQuestions) > 0 {
 		b.WriteString("\n## For the window's ruling\n\nEach question, with its basis: each step's start and end, the dry run's at multiple 1 and a copy's at ten times.\n")
@@ -8019,7 +8059,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-claim", "dump-manifest-sha256", "dump-prefix", "dump-snapshot", "accept-dump-reason", "public-projects", "title-check-accept", "second-run", "taken", "held-ruling",
 	"keep-copy", "window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
-	"load-ruling", "neighbour-releases", "search-index-fix", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review",
+	"load-ruling", "neighbour-releases", "search-index-fix", "walk-depth", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review",
 	"hand-over", "google-later"}
 
 var campaignVersionFlagNames = []string{"recall-version-command", "recall-version-input", "recall-version-commit", "recall-version-time",
@@ -8146,7 +8186,10 @@ In order:
      in its output and its result, and holds its derives and its runs, unplaced, until -resume
      -search-index-fix brings INFRA-7302's fix; a run that wait makes late goes to the next dump
      late for that fix (late_cause for_search_index_fix in the plan), counting toward no stop and
-     no hold. Each derive and shape is given the prepare.json of the copy it clones from (a derived
+     no hold. Where its prepare.json holds graph_reads, the depth of the graph walk that it chose goes
+     into each of its runs at the server's commit as --dispatch-env; where it chose none, the campaign
+     holds its runs until -resume -walk-depth brings the word (late_cause for_walk_depth, the same
+     way). Each derive and shape is given the prepare.json of the copy it clones from (a derived
      copy's runs, its prepared copy's) as --prepare-record, and once the fix came
      --search-index-fix. Each Job that makes an instance (a prepare, a derive or a run) carries
      production's database flags, read from the Admin API for its create (production-flags.json in
@@ -8474,7 +8517,7 @@ the campaign goes on only with a reading at Google (resume where one can be made
 once it waits for the cluster alone (resume with -google-later), 1 on an error
 (resume once it is fixed), 2 for a flag it refused. -resume takes only -state, -namespace with
 -campaign, -hand-over or -google-later, the next dump's flags, -second-run, -taken, -held-ruling, -window-ruling, -stop-resolution, -case-none,
--degraded-ruling, -copy-ruling, -load-ruling, -neighbour-releases, -search-index-fix, -recall-fix with its
+-degraded-ruling, -copy-ruling, -load-ruling, -neighbour-releases, -search-index-fix, -walk-depth, -recall-fix with its
 version's -recall-version-command, -recall-version-input, -recall-version-commit,
 -recall-version-time, -recall-version-takes, -recall-value and -recall-version-dry-run,
 -recall-version-dry-run alone, -recall-decision, a corrected -depth-constant or -dry-run-stand-in,
@@ -8645,6 +8688,8 @@ A common defect stays held until -first-passed.`)
 	fs.Var(&copyRulings, "copy-ruling", "with -resume, the architect's ruling on a copy that was deleted on two dumps in a row (before it was ready, or before a run of it could clone it), as KEY@SNAPSHOT=REFERENCE, the copy's key (prepared, aprime, derive-N or restore-DISK) and the second dump's snapshot: the next dump waits for it (repeated)")
 	var searchIndexFixes repeatedValues
 	fs.Var(&searchIndexFixes, "search-index-fix", "with -resume, INFRA-7302's fix of a copy whose search index build broke the rule, as COPY@SNAPSHOT=REFERENCE, the copy's instance and its dump's snapshot: its derives and the runs still queued on it clone it from then on, each given --prepare-record and --search-index-fix REFERENCE (repeated)")
+	var walkDepths repeatedValues
+	fs.Var(&walkDepths, "walk-depth", "with -resume, the word on how deep the server walks the meaning graphs of a copy whose prepare chose no depth, as COPY@SNAPSHOT=REFERENCE[,NAME=VALUE]..., the copy's instance, its dump's snapshot and the server's settings (none: its own depth): each run queued on the copy gets those settings as --dispatch-env, a control run of the base build none (repeated)")
 	recallVersionCommand := fs.String("recall-version-command", "", "with -resume and the one -recall-fix it is, the fix's own version of the check's script, which runs from then on beside its -recall-version-input files, each kept under its own name in inputs/recall/<the version's hash>/")
 	var versionInputs repeatedValues
 	fs.Var(&versionInputs, "recall-version-input", "with -recall-version-command, a file the fix's script reads beside it (repeated)")
@@ -8773,7 +8818,7 @@ A common defect stays held until -first-passed.`)
 		return fmt.Errorf("-keep-copy %q is not d<dump>-c<copy>, the end of the name of a copy's Job", *keepCopy)
 	}
 	if !*resume {
-		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "load-ruling", "search-index-fix", "swap-again", "first-passed", "first-pause", "first-defect", "first-review"} {
+		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "load-ruling", "search-index-fix", "walk-depth", "swap-again", "first-passed", "first-pause", "first-defect", "first-review"} {
 			if given[name] {
 				return fmt.Errorf("-%s comes with -resume, once a ruling came on a campaign under way", name)
 			}
@@ -8896,6 +8941,15 @@ A common defect stays held until -first-passed.`)
 			at := c.now()
 			cp.SearchIndex.Fix, cp.SearchIndex.FixedAt = ref, &at
 			c.say("INFRA-7302's fix of dump %d's copy %s's search index build (%s): its derives and its queued runs clone it from now on", d.Index, cp.Key, ref)
+		}
+		for _, v := range walkDepths {
+			d, cp, ref, env, err := c.walkDepthOf(v)
+			if err != nil {
+				return err
+			}
+			at := c.now()
+			cp.WalkDepth.Word, cp.WalkDepth.WordAt, cp.WalkDepth.DispatchEnv = ref, &at, env
+			c.say("the word on the depth for dump %d's copy %s (%s): its queued runs walk its graphs with %s", d.Index, cp.Key, ref, cp.WalkDepth.text())
 		}
 		if newDump {
 			if newHead && !serverFix && st.Outcome != nil {

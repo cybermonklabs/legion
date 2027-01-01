@@ -740,6 +740,12 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, from, to tim
 		case "search-index-old":
 			prepared["search_items_search_old"] = true
 		}
+		switch j.outcome {
+		case "walk-depth-missed":
+			prepared["graph_reads"] = map[string]any{"depth": map[string]any{"result": "missed", "exit": 0}}
+		case "walk-depth-chosen":
+			prepared["graph_reads"] = map[string]any{"depth": map[string]any{"result": "chosen", "exit": 0, "dispatch_env": map[string]string{"DISPATCH_WALK_DEPTH": "100"}}}
+		}
 		write("prepare.json", prepared)
 		kind := copySourceDump
 		if argAfter(a, "--seed-manifest") != "" {

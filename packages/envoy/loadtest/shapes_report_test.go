@@ -1744,6 +1744,16 @@ func TestShapesReportCountsNoStopOrHoldForARunLateForTheSearchIndexFix(t *testin
 	}
 }
 
+func TestShapesReportCountsNoStopOrHoldForARunLateForTheWordOnItsWalkDepth(t *testing.T) {
+	late := campaignRun{Name: "a", LateCause: "for_walk_depth"}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, []string{"-plan", writePlan(t, root, testDump2, late), "-plan", writePlan(t, root, testDump3, late)},
+		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1))
+	if a := shapeNamed(t, sum, "a"); a.Held || a.Stopped != "" {
+		t.Errorf("a: held=%v stopped=%q, want no hold and no stop: each of its late runs waited for the word on how deep its copy's graphs are walked", a.Held, a.Stopped)
+	}
+}
+
 func TestShapesReportHoldsAShapeWhoseMoveDiedOnTwoDumpsInARow(t *testing.T) {
 	root := t.TempDir()
 	var flags []string

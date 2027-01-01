@@ -364,6 +364,7 @@ go_library(
         "campaign_table.go",
         "campaign_title_columns.go",
         "campaign_topup.go",
+        "campaign_walk_depth.go",
         "campaign_warmup.go",
         "catalog_price.go",
         "catalog_snapshot.go",
@@ -4607,6 +4608,7 @@ go_test(
 # gazelle:exclude campaign_table_test.go
 # gazelle:exclude campaign_test.go
 # gazelle:exclude campaign_topup_test.go
+# gazelle:exclude campaign_walk_depth_test.go
 # gazelle:exclude campaign_warmup_test.go
 # gazelle:exclude campaign_window_times_test.go
 # keep
@@ -4710,6 +4712,7 @@ go_test(
         "campaign_records_fixture_test.go",
         "campaign_rulings_test.go",
         "campaign_search_index_test.go",
+        "campaign_walk_depth_test.go",
         "campaign_window_times_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",

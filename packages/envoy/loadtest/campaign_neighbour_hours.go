@@ -84,11 +84,11 @@ func (c *campaign) heldForNeighbourHours(j *campaignJob) bool {
 }
 
 func (c *campaign) heldForInput(j *campaignJob) bool {
-	return c.heldForSearchIndex(j) || c.heldForNeighbourHours(j)
+	return c.heldForSearchIndex(j) || c.heldForWalkDepth(j) || c.heldForNeighbourHours(j)
 }
 
 func (c *campaign) inputWaits() []string {
-	waits := c.searchIndexWaits()
+	waits := append(c.searchIndexWaits(), c.walkDepthWaits()...)
 	for _, j := range c.st.Jobs {
 		if c.heldForNeighbourHours(j) {
 			waits = append(waits, fmt.Sprintf("%s's %s run %s is not made, since the calibrated hour does not stand for the other databases' load (%s): -resume reads the hours again, with -neighbour-releases FILE where a release came; a new calibration needs a new campaign",

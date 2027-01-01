@@ -138,22 +138,22 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 	ready := testCampaignSnapshot.Add(3 * time.Hour)
 	after := func(d time.Duration) *time.Duration { return &d }
 	for _, tc := range []struct {
-		name                string
-		shape               string
-		kind                shapeRunKind
-		now, life, moveLife time.Duration
-		move, place, queued *time.Duration
-		held                bool
-		read                time.Duration
-		unread              bool
-		ruled               *time.Duration
-		indexHeld           bool
-		fixed               *time.Duration
-		noHoldWait          bool
-		late                bool
-		copyFits, cloneFits bool
-		dead, recallWait    bool
-		lateCause           string
+		name                 string
+		shape                string
+		kind                 shapeRunKind
+		now, life, moveLife  time.Duration
+		move, place, queued  *time.Duration
+		held                 bool
+		read                 time.Duration
+		unread               bool
+		ruled                *time.Duration
+		indexHeld, depthHeld bool
+		fixed                *time.Duration
+		noHoldWait           bool
+		late                 bool
+		copyFits, cloneFits  bool
+		dead, recallWait     bool
+		lateCause            string
 	}{
 		{name: "no place freed in time", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, late: true, copyFits: true},
 		{name: "its move still under way in time", shape: "n4-48", now: 23*time.Hour + 40*time.Minute, copyFits: true, cloneFits: true},
@@ -186,6 +186,8 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 			late: true, copyFits: true},
 		{name: "its move held past its window with its prepared copy for INFRA-7302's fix", shape: "n4-48", now: 23*time.Hour + 55*time.Minute, place: after(time.Hour),
 			indexHeld: true, late: true, copyFits: true, lateCause: "for_search_index_fix"},
+		{name: "held past its window for the word on the depth of its copy's graph walk", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, depthHeld: true, late: true,
+			copyFits: true, lateCause: "for_walk_depth"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testStoreCampaign(t, testShapeTable())
@@ -202,6 +204,9 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 				move.Ready, move.Instance = &at, "example-scratch-m"
 			}
 			prepared.Recall = &campaignCopyRecall{WaitedNoHold: tc.noHoldWait}
+			if tc.depthHeld {
+				prepared.WalkDepth = &campaignWalkDepth{Result: "missed", Breaks: "no depth finds enough"}
+			}
 			if tc.indexHeld {
 				prepared.SearchIndex = &campaignSearchIndexHold{Read: "search_items_search " + testMainSearchIndex, Breaks: "search_items_search is not the head's definition"}
 				if tc.fixed != nil {
