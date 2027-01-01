@@ -79,6 +79,9 @@ type standInServed struct {
 	Abandoned       int64 `json:"abandoned"`
 	FailedPublishes int64 `json:"failed_publishes"`
 	Published       int64 `json:"published,omitempty"`
+	// FromBeforeWarmup is what it served from before the warm-up to the replay's end, where its count as
+	// the window opened is missing.
+	FromBeforeWarmup *standInServed `json:"from_before_warmup,omitempty"`
 }
 
 func standInSampled(sample stubSample, delays []time.Duration) (standIn, error) {

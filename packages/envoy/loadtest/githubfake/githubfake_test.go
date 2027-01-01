@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1201,6 +1202,81 @@ func TestTheFakeDelaysByItsSample(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Each request the fake counts leaves a line in its log that ties it to its caller and holds no text
+// of the copy: a repository and a commit are numbers, in the order in which each first comes.
+func TestTheFakeLogsEachRequestItCountsAndNoNameOfTheCopy(t *testing.T) {
+	t.Parallel()
+	const first, second = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	var log bytes.Buffer
+	fake, err := githubfake.New(githubfake.Options{Repositories: repositories, Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 1), Log: &log})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	token := mint(t, server.URL, "acme/widgets")
+	log.Reset()
+	response, _ := call(t, http.MethodGet, server.URL+"/repos/globex/plant", token, nil, nil)
+	unchanged := http.Header{"If-None-Match": {response.Header.Get("ETag")}}
+	began := time.Now()
+	for _, request := range []struct {
+		path, token string
+		header      http.Header
+	}{
+		{"/repos/globex/plant", token, unchanged},
+		{"/repos/ACME/Widgets/installation", appJWT, nil},
+		{"/repos/stranger/things/installation", appJWT, nil},
+		{"/repos/acme/unlisted", token, nil},
+		{"/repos/acme/widgets/commits/" + first + "/pulls?per_page=100", token, nil},
+		{"/repos/acme/widgets/compare/main..." + second + "?per_page=1&page=2", token, nil},
+		{"/repos/acme/widgets/compare/release%2Fnext..." + first, token, nil},
+		{"/repos/acme/widgets/compare/" + second + "..." + first, token, nil},
+		{"/repos/acme/widgets/commits/release", token, nil},
+		{"/repos/acme/widgets/git/ref/heads/release/next", token, nil},
+		{"/rate_limit", token, nil},
+	} {
+		call(t, http.MethodGet, server.URL+request.path, request.token, nil, request.header)
+	}
+	ended := time.Now()
+	counts := countsOf(t, server.URL)
+	want := []string{
+		"GET /repos/{owner}/{repo} 200 installation repository=2 held=true commit=0",
+		"GET /repos/{owner}/{repo} 304 installation repository=2 held=true commit=0",
+		"GET /repos/{owner}/{repo}/installation 200 app_jwt repository=1 held=true commit=0",
+		"GET /repos/{owner}/{repo}/installation 404 app_jwt repository=3 held=false commit=0",
+		"GET /repos/{owner}/{repo} 200 installation repository=4 held=false commit=0",
+		"GET /repos/{owner}/{repo}/commits/{sha}/pulls 200 installation repository=1 held=true commit=1",
+		"GET /repos/{owner}/{repo}/compare/{default_branch}...{sha} 200 installation repository=1 held=true commit=2",
+		"GET /repos/{owner}/{repo}/compare/{branch}...{sha} 200 installation repository=1 held=true commit=1",
+		"GET /repos/{owner}/{repo}/compare/{sha}...{sha} 200 installation repository=1 held=true commit=1",
+		"GET /repos/{owner}/{repo}/commits/{ref} 200 installation repository=1 held=true commit=0",
+		"GET /repos/{owner}/{repo}/git/ref/heads/{branch} 200 installation repository=1 held=true commit=0",
+		"GET /rate_limit 200 installation repository=0 held=false commit=0",
+	}
+	var got []string
+	for index, line := range strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n") {
+		rest, logged := strings.CutPrefix(line, "githubfake: request ")
+		fields := strings.SplitN(rest, " ", 3)
+		if !logged || len(fields) != 3 {
+			t.Fatalf("the fake logged %q; want its time, its caller's address and the request", line)
+		}
+		at, err := time.Parse(time.RFC3339Nano, fields[0])
+		if err != nil || at.Location() != time.UTC || index > 0 && (at.Before(began) || at.After(ended)) {
+			t.Errorf("the line %q names the time %s (%v); want one in UTC from %s to %s", line, fields[0], err, began.UTC(), ended.UTC())
+		}
+		if host, port, err := net.SplitHostPort(fields[1]); err != nil || host != "127.0.0.1" || port == "" {
+			t.Errorf("the line %q names the caller %q; want its address and port", line, fields[1])
+		}
+		got = append(got, fields[2])
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the fake logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if counted := total(counts); counted != len(want)+2 {
+		t.Errorf("the fake counted %d requests; want the %d it logged and the 2 of the mint before them", counted, len(want))
+	}
 }
 
 // A request no route names, and a GraphQL query of a field the fake does not hold, are answered

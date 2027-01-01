@@ -96,6 +96,7 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 	}
 	copied["ready_at"], copied["source"] = stampUTC(now.Add(-10*time.Minute)), map[string]any{"kind": "dump",
 		"snapshot_time": stampUTC(now.Add(-3 * time.Hour)), "build_started_at": stampUTC(now.Add(-2 * time.Hour))}
+	copied["file_search"] = copyFileSearchAll
 	reuse := file("copy.json", 0o600, copied)
 	var public []string
 	for _, span := range copied["project_spans"].([]any) {

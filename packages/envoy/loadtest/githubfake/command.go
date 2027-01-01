@@ -51,6 +51,12 @@ commits answers from where the heads and those merges put them. A path no route 
 GraphQL query of a field or a fragment's type the fake does not hold, is answered 501 and counted
 unhandled, so a call the fake misses shows as a count.
 
+It logs one line for each request it counts: the time, the caller's address, the method, the route's
+pattern, the answer's status, the kind of token, a number for the repository, whether -repos lists
+that repository, and a number for the commit. The numbers follow the order in which each first came,
+and 0 is none. The line holds no name, no commit, no query and no token. A comparison's pattern says
+what each side is: {default_branch}, {branch} or {sha}, and its commit is the second side.
+
 With -graphql-costs FILE, it reads a JSON array of GraphQL point costs once at start.
 Each entry holds kind, query_sha256, optional variables, cost (a whole number of at least 1), and
 source. The query_sha256 is the lowercase hex SHA-256 of the exact request query string.
@@ -189,7 +195,8 @@ func ParseCommand(ctx context.Context, args []string) (Command, error) {
 }
 
 // Serve is `loadgen github-fake`: it serves the fake on command.Listen until ctx ends, and writes
-// to log the address it listens on, then a line for each request it has no route for.
+// to log the address it listens on, then a line for each request it counts and one for each request
+// it has no route for.
 func Serve(ctx context.Context, command Command, log io.Writer) error {
 	command.Options.Log = log
 	fake, err := New(command.Options)

@@ -67,6 +67,8 @@ const (
 	campaignRoleRecall  = "recall"
 	campaignRoleDelete  = "delete"
 
+	campaignFileSearchEnv = "DISPATCH_FILE_SEARCH"
+
 	jobCreating  = "creating"
 	jobQueued    = "queued"
 	jobRunning   = "running"
@@ -1021,6 +1023,25 @@ type campaignSetting struct {
 	Why   string `json:"why,omitempty"`
 }
 
+func (t shapeTable) checkFileSearch() error {
+	var names []string
+	for _, s := range t.Shapes {
+		if s.DispatchEnv[campaignFileSearchEnv] != copyFileSearchAll || slices.ContainsFunc(s.Restarts, func(restart string) bool {
+			_, setting, _ := strings.Cut(restart, ":")
+			name, value, _ := strings.Cut(setting, "=")
+			return name == campaignFileSearchEnv && value != copyFileSearchAll
+		}) {
+			names = append(names, s.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the shape table's %s do not set %s to %s, in dispatch_env and in each restart that names it: the record of every copy a campaign prepares has file_search %[3]s, "+
+		"and at off, its default, a server takes the row of each file that changes out of search_items, so the copy is no longer what its record says",
+		strings.Join(names, ", "), campaignFileSearchEnv, copyFileSearchAll)
+}
+
 func (c *campaign) versionPass() campaignSetting {
 	return campaignSetting{Name: tableVersionPassEnv, Value: c.st.Config.VersionPass, Rule: "production's value on the day of the calibration (-version-pass)"}
 }
@@ -1029,7 +1050,8 @@ func (c *campaign) versionPass() campaignSetting {
 // and would then write other versions than the runs it is compared with.
 func (c *campaign) runSettings(kind shapeRunKind, shape tableShape) []campaignSetting {
 	if kind == shapeKindControl {
-		return []campaignSetting{c.versionPass()}
+		return []campaignSetting{c.versionPass(), {Name: campaignFileSearchEnv, Value: copyFileSearchAll,
+			Rule: "all, as the copy's record has file_search all: at off a server takes the row of each file that changes out of search_items"}}
 	}
 	return append(c.productionSettings(shape), c.versionPass())
 }
@@ -7957,7 +7979,10 @@ In order:
      DISPATCH_MEANING_GRAPH_BUILD_WORKERS 0, DISPATCH_MEANING_PREWARM_SCOPE the shape's scope and
      DISPATCH_MEANING_PREWARM_SESSIONS the session count below at that scope. Every run, the base's
      control too, and every prepared copy also take DISPATCH_VERSION_PASS at -version-pass,
-     production's value on the day of the calibration. run.json's
+     production's value on the day of the calibration. The base's control also takes
+     DISPATCH_FILE_SEARCH all, as every shape's dispatch_env must give it: the record of each prepared
+     copy has file_search all, and a new campaign refuses a table with a shape that gives another
+     value or none. run.json's
      production_settings keeps each with its value, its rule and whether the build took it, and why
      not (shape.json's production_env). The
      table's restarts and stops run in order, each carrying DISPATCH_MEANING_PREWARM_SESSIONS at its
@@ -9005,6 +9030,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return fmt.Errorf("%s holds a campaign already: take it up with -resume, or give a new -state", dir)
 	}
 	table, err := readShapeTable(in.table)
+	if err == nil {
+		err = table.checkFileSearch()
+	}
 	if err != nil {
 		return err
 	}
