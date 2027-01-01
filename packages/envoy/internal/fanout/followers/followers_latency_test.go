@@ -165,7 +165,7 @@ func TestEachSliceAnswersFortyQuestionsASecondWithinHalfASecond(t *testing.T) {
 	first.private, second.private = private, private
 	r := newRig(t, first, second)
 	questions := latencyQuestions(t)
-	if first := r.askRaw(questions[0]); len(Missing(first)) != 0 || len(followersOf(first)) == 0 {
+	if first := r.askRaw(questions[0]); len(native.MissingFanoutSlices(first)) != 0 || len(followersOf(first)) == 0 {
 		t.Fatalf("a question before the sample got %d followers from %d slices", len(followersOf(first)), len(first))
 	}
 	count := int(sampleLength.Seconds() * askedASecond)

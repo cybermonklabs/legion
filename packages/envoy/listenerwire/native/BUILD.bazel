@@ -79,6 +79,7 @@ go_test(
         "digest_vectors_test.go",
         "envelope_number_test.go",
         "envelope_vectors_test.go",
+        "fanout_answers_test.go",
         "fanout_marker_vectors_test.go",
         "fanout_vectors_test.go",
         "follow_test.go",

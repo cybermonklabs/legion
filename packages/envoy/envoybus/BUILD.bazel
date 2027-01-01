@@ -8,6 +8,7 @@ go_library(
         "connect.go",
         "connection.go",
         "doc.go",
+        "fanout.go",
         "private_projects.go",
         "publish.go",
         "requests.go",
@@ -26,6 +27,7 @@ go_library(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/presence",
     ],
 )
@@ -34,6 +36,7 @@ go_test(
     name = "envoybus_test",
     size = "small",
     srcs = [
+        "fanout_test.go",
         "private_projects_test.go",
         "prompt_reconnect_test.go",
         "publish_test.go",

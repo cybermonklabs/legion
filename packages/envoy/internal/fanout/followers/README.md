@@ -9,7 +9,7 @@ The question and the answer are generated forms, `native.FanoutQuestion` and `na
 
 The package keeps no list, reads no store and matches no topic: its caller gives it a `Memory`, whose followers come from the same index that decides copies, together with the topics that matched.
 It checks no login: the grants let only Dispatch publish a question, and fan-out takes its word for the requester.
-It does not gather answers: the asker does, and `Missing` tells it which slices its result lacks.
+It does not gather answers: the asker does, and `native.MissingFanoutSlices` tells it which slices its result lacks.
 
 ## Invariants
 
