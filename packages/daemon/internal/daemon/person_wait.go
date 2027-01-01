@@ -115,7 +115,7 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 				}
 				at, source, identity = *p.Deadline, "person-wait-deadline", p.ID
 				payload = record.WaitDue{ID: p.ID, DeclarationEvent: p.Declared.EventID}
-			} else if stopped {
+			} else if false && stopped {
 				continue
 			} else {
 				text := fmt.Sprintf("Your wait %s on %s revision %d ended by %s. Read the ask. "+
