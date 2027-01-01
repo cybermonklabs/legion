@@ -110,7 +110,7 @@ func deferObservedItemRead(ctx context.Context, pool *store.Pool, pull PullReque
 }
 
 func refuseObservedItemRead(ctx context.Context, pool *store.Pool, pull PullRequestKey, now time.Time) error {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return err
 	}
