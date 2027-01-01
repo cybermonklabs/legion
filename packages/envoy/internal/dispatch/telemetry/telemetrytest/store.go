@@ -121,7 +121,8 @@ type Store struct {
 	managedReplicas bool
 	streams         testnatsstream.Settings
 	// reset holds whether Start dropped the store and no migration has run on it since.
-	reset bool
+	reset    bool
+	restored bool
 	// migrations is Options.Migrations.
 	migrations int
 	ownDDLWait bool
@@ -197,7 +198,9 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
 	reset := false
-	if first := !prebuiltLeased.Swap(true); options.prebuilt && first {
+	first := !prebuiltLeased.Swap(true)
+	restored := options.prebuilt && first
+	if restored {
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
 			if err != nil {
@@ -227,7 +230,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait, streams: streams}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, restored: restored, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait, streams: streams}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -235,6 +238,9 @@ func Start(t testing.TB, options Options) *Store {
 }
 
 var prebuiltLeased atomic.Bool
+
+// Restored reports whether Start took the prebuilt store as its services restored it.
+func (s *Store) Restored() bool { return s.restored }
 
 // liveMigrated holds whether, since this process last reset a store, a Start reset the two replicas
 // and its first migration applied Options.Migrations migrations while each replica ran: MigrateSchema

@@ -11,6 +11,24 @@ export CLICKHOUSE_KEEPER_LOG="$runtime/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$runtime/keeper/snapshots"
 export CLICKHOUSE_WATCHDOG_ENABLE=0
 mkdir -p "$dir/config.d" "$dir/users.d"
+if [[ -n ${CLICKHOUSE_REPLICA_STATE:-} && ! -e $CLICKHOUSE_DATA ]]; then
+  # Bazel's sandbox can give each file of the state as a link. The server ignores a link in
+  # metadata/, so a copied link to events.sql starts the server without its events database: -L
+  # copies the file that each link names.
+  cp -RL -- "$runfiles/$CLICKHOUSE_REPLICA_STATE/data" "${CLICKHOUSE_DATA%/}"
+  chmod -R u+w -- "$CLICKHOUSE_DATA"
+  link=$(find "$CLICKHOUSE_DATA" -type l -print -quit)
+  if [[ -n $link ]]; then
+    echo "ClickHouse: the copy of $CLICKHOUSE_REPLICA_STATE holds the link $link" >&2
+    exit 1
+  fi
+  for file in uuid metadata/events.sql; do
+    if [[ ! -f $CLICKHOUSE_DATA$file ]]; then
+      echo "ClickHouse: the copy of $CLICKHOUSE_REPLICA_STATE has no $file, so the server would start without its events database" >&2
+      exit 1
+    fi
+  done
+fi
 restore=
 if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
   export CLICKHOUSE_BACKUP_ROOT="$runfiles/$CLICKHOUSE_STATE"
