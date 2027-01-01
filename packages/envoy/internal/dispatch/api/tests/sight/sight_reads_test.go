@@ -175,7 +175,13 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			}
 		}
 	}
+	observe := w.t.Name() == sightProfileCase
+	started := time.Now()
 	sideBySide(requests)
+	if observe {
+		w.t.Logf("sight-profile route=%q calls=%d requests_ns=%d", name, len(requests), time.Since(started).Nanoseconds())
+		started = time.Now()
+	}
 	w.sound(name)
 	answered, last := 0, ""
 	unread := map[string]string{}
@@ -249,6 +255,9 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		w.besideSilent(route)
 	}
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
+	if observe {
+		w.t.Logf("sight-profile route=%q calls=%d verdicts_ns=%d", name, len(asked), time.Since(started).Nanoseconds())
+	}
 }
 
 func (w *sightWalk) checkInListRefusals(route core.ApiRouteForTest) {

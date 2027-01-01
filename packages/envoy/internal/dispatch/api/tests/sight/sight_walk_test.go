@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -204,15 +207,49 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 
 func holdSightWalkPart(t *testing.T) { holdSightWalkIn(t, sightWhilePrivate) }
 
+const sightProfileCase = "TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart10"
+
 func holdSightWalkIn(t *testing.T, world sightWorld) {
 	t.Parallel()
+	observe := t.Name() == sightProfileCase
+	phaseStarted := time.Now()
+	phase := func(name string) {
+		if observe {
+			now := time.Now()
+			t.Logf("sight-profile phase=%s elapsed_ns=%d", name, now.Sub(phaseStarted).Nanoseconds())
+			phaseStarted = now
+		}
+	}
+	if observe {
+		output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+		if output == "" {
+			t.Fatal("the sight profile needs TEST_UNDECLARED_OUTPUTS_DIR")
+		}
+		profile, err := os.Create(filepath.Join(output, "sight-walk-10.cpu.pprof"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := profile.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := pprof.StartCPUProfile(profile); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pprof.StopCPUProfile)
+		phaseStarted = time.Now()
+	}
 	part, began := testPartOf(t, sightWalkParts, world.tests()), time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	phase("server")
 	planSightOnce(t, tour)
+	phase("statement_plans")
 	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
 	f := world.fixture(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
+	phase("fixture")
 	seenChild, seenHub := seeds.seenChild, seeds.hub
 	w.routed = seeds.routed
 	const privateReportText = "private-report-body-for-the-sight-walk"
@@ -228,7 +265,9 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", apitest.SightControl, searched.Code, searched.Body.String())
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
+	phase("report_search_and_background_writes")
 	embedSightMeaning(t, tour)
+	phase("embed_sight_meaning")
 	storetest.TakeKeysAway(t, tour.Database)
 	t.Logf("part %d of %d seeded in %.1f s, its server's start included", part+1, sightWalkParts, time.Since(began).Seconds())
 	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {
@@ -239,6 +278,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.admit()
 	w.listSessions()
 	logRowSecurity(t, tour)
+	phase("keys_admission_and_roster")
 	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := api.ServerMountedRoutesForTest(f.Rig.Served)
 	if len(routes) != mounted {
