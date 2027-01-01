@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightDeploymentForAPI,
 	Description: "Test hook: disarm the conflict that POST /api/v1/writes/_test/conflicts answered id for. Answers 204, also for an id that is armed no longer.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).disarmWriteConflict(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: s}).disarmWriteConflict(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeDeploymentForAPI,

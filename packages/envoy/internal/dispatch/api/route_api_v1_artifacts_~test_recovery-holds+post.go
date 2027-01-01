@@ -15,8 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Sight:   core.SightDeploymentForAPI,
 	Description: "Test hook: {artifact_id, delay_ms} has the document's room, the next time it fails on this process, come back only after delay_ms. " +
 		"delay_ms: 0 disarms it and ends a hold that runs. Answers 204.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).holdRoomRecovery(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: s}).holdRoomRecovery(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeDeploymentForAPI,

@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightDeploymentForAPI,
 	Description: "Test hook: the ended runs of a write's handler on this process, oldest first, for one method and one exact request path: each run's answer, what Postgres refused it, what it made durable and which document rooms it failed.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).readWriteAttempts(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: s}).readWriteAttempts(arg0, arg1)
 	},
 	TestHook: true,
 	Read:     core.ReadNoHistory,
