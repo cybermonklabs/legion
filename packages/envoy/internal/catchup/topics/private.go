@@ -23,8 +23,8 @@ type Private struct {
 	said    string
 }
 
-// NewPrivate follows no connection yet. Where the stored header of synced or of a delete does not show that Dispatch wrote it,
-// logger gets one line, and another only for another fault or after a whole list in between.
+// NewPrivate follows no connection yet. Where synced or a delete is none that Dispatch writes, as privatelist.ErrProvenance
+// says, logger gets one line, and another only for another fault or after a whole list in between.
 func NewPrivate(logger *slog.Logger) *Private {
 	return &Private{logger: logger, readers: map[stores.Conns]*privatelist.Reader{}}
 }

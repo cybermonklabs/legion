@@ -148,6 +148,7 @@ func TestAReadingNamesTheKeyOfEachFault(t *testing.T) {
 		{"no_proof", []entry{{"OLD", plainDelete, ""}, {"PRJ", "", "123 committed"}, {"synced", conditional, writtenAt}}, partial, []error{ErrProvenance}, []string{"OLD"}},
 		{"no_synced", []entry{{"PRJ", "", "by hand"}}, partial, []error{ErrUnsynced}, nil},
 		{"no_synced_and_no_proof", []entry{{"OLD", plainDelete, ""}}, partial, []error{ErrUnsynced, ErrProvenance}, []string{"OLD"}},
+		{"synced_that_is_no_time", []entry{{"PRJ", "", "123 committed"}, {"synced", conditional, "by hand"}}, partial, []error{ErrProvenance}, []string{"synced"}},
 		{"no_proof_of_two", []entry{{"OLD", plainDelete, ""}, {"PRJ", "", "by hand"}, {"synced", "", "by hand"}}, partial, []error{ErrProvenance}, []string{"OLD", "synced"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

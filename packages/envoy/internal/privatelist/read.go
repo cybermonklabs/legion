@@ -20,8 +20,9 @@ const (
 // ErrUnsynced means that the list has no key synced, so it may be short.
 var ErrUnsynced = errors.New("privatelist: the private projects have no synced key")
 
-// ErrProvenance means that the stored header of synced or of a delete does not show that Dispatch wrote it.
-var ErrProvenance = errors.New("privatelist: a private project's completion or deletion has no valid conditional-write proof")
+// ErrProvenance means that synced or a delete is none that Dispatch writes: its stored header does not show the condition of
+// Dispatch's writes, or synced is no time, as bus.PrivateProjectsMarkerCounts says.
+var ErrProvenance = errors.New("privatelist: a private project's completion or deletion is none that Dispatch writes")
 
 type version struct {
 	store   string
@@ -102,6 +103,9 @@ func checkProvenance(value bus.StreamValue) error {
 	}
 	if err := check(value.Header); err != nil {
 		return fmt.Errorf("%w: %w", ErrProvenance, err)
+	}
+	if !value.Marker && !bus.PrivateProjectsMarkerCounts(string(value.Data), value.FromServer) {
+		return fmt.Errorf("%w: its value is no time, or the NATS server wrote it", ErrProvenance)
 	}
 	return nil
 }
