@@ -3,19 +3,15 @@
 # must fail: TestEachVerbHasItsOwnBound
 --- a/packages/envoy/internal/catchup/list.go
 +++ b/packages/envoy/internal/catchup/list.go
-@@ -42,11 +42,12 @@
+@@ -49,8 +49,9 @@
  }
  
  func (s *Service) servedCalls() []servedCall {
+-	ofSession := func(verb string, atOnce int, serve serves) servedCall {
+-		return s.inTurn(verb, callPrefix(verb)+"*.*", make(chan struct{}, atOnce), serve)
 +	places := make(chan struct{}, 2048)
- 	return []servedCall{
- 		{native.SessionCallVerbList, s.takeList},
--		s.inTurn(native.SessionCallVerbMail, make(chan struct{}, 2048), s.serveMail),
--		s.inTurn(native.SessionCallVerbReceipt, make(chan struct{}, 2048), s.serveReceipt),
--		s.inTurn(native.SessionCallVerbRefuse, make(chan struct{}, 256), s.serveRefuse),
-+		s.inTurn(native.SessionCallVerbMail, places, s.serveMail),
-+		s.inTurn(native.SessionCallVerbReceipt, places, s.serveReceipt),
-+		s.inTurn(native.SessionCallVerbRefuse, places, s.serveRefuse),
++	ofSession := func(verb string, _ int, serve serves) servedCall {
++		return s.inTurn(verb, callPrefix(verb)+"*.*", places, serve)
  	}
- }
- 
+ 	return append([]servedCall{
+ 		{verb: native.SessionCallVerbList, subject: callPrefix(native.SessionCallVerbList) + "*.*", take: s.takeList},

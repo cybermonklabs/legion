@@ -481,7 +481,7 @@ func (tour *RouteTour) goingRun(t *testing.T) string {
 func CommandTourRun(ended bool) func(*testing.T, RegisterServer) (*RouteTour, TourRequest) {
 	return func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest) {
 		t.Helper()
-		w := NewCookieCommandWitnessOn(t, TestServerOptions{Store: storetest.Open(t), Register: register})
+		w := NewCookieCommandWitnessOn(t, TestServerOptions{Store: storetest.Open(t), TestHooks: true, Register: register})
 		issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tour title")
 		path, client := w.Propose(t, "Rename the issue on the tour", apitest.E4Rename(t, issue, "Approved tour title"))
 		plan := w.ReadPlan(t, path)

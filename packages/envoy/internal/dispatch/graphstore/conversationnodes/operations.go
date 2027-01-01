@@ -401,9 +401,16 @@ func (b *batch) lock(ctx context.Context, key nodeKey) (graphstore.ConversationH
 	return held, nil
 }
 
-func (b *batch) tuple(key nodeKey, kind, toKind, toID string, asserted bool) graphstore.Tuple {
+func (b *batch) link(key nodeKey, kind graphstore.LinkKind, toKind, toID string, asserted bool) graphstore.Tuple {
 	return graphstore.Tuple{
 		FromKind: key.kind, FromID: key.id, Kind: kind, ToKind: toKind, ToID: toID,
+		At: b.at, Who: b.writer, SourceEvent: graphstore.NoEvent, Asserted: asserted,
+	}
+}
+
+func (b *batch) value(key nodeKey, attribute, value string, asserted bool) graphstore.Tuple {
+	return graphstore.Tuple{
+		FromKind: key.kind, FromID: key.id, Attribute: attribute, ToKind: graphstore.KindValue, ToID: value,
 		At: b.at, Who: b.writer, SourceEvent: graphstore.NoEvent, Asserted: asserted,
 	}
 }
@@ -460,40 +467,44 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	if graphstore.MaySettleConversationNode(b.writer) {
 		state = graphstore.StateSettled
 	}
-	tuples := []graphstore.Tuple{b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true)}
+	tuples := []graphstore.Tuple{b.value(key, graphstore.AttributeText, words, true)}
 	if op.After != "" || b.placed[parent] {
 		position, err := b.place(ctx, key, parent, under, op.After)
 		if err != nil {
 			return key, err
 		}
-		tuples = append(tuples, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
+		tuples = append(tuples, b.value(key, graphstore.AttributePlace, position, true))
 	}
 	b.placed[parent] = true
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
-		tuples = append(tuples, b.tuple(key, name, graphstore.KindValue, fields[name], true))
+		tuples = append(tuples, b.value(key, name, fields[name], true))
 	}
 	for _, requirement := range serves {
-		tuples = append(tuples, b.tuple(key, graphstore.TupleServes, graphstore.KindRequirement, requirement, true))
+		tuples = append(tuples, b.link(key, graphstore.LinkServes, graphstore.KindRequirement, requirement, true))
 	}
 	for _, source := range informed {
-		tuples = append(tuples, b.tuple(key, graphstore.TupleInformedBy, source.kind, source.id, true))
+		tuples = append(tuples, b.link(key, graphstore.LinkInformedBy, source.kind, source.id, true))
 	}
-	return key, b.writeNew(key, parent, state, tuples)
+	nodeType, declared := graphstore.DeclaredType(op.Kind, op.Kind)
+	if !declared {
+		return key, fmt.Errorf("create a node of the kind %q, which has no type of its own name", op.Kind)
+	}
+	return key, b.writeNew(nodeType, key, parent, state, tuples)
 }
 
-func (b *batch) writeNew(key, parent nodeKey, state string, values []graphstore.Tuple) error {
+func (b *batch) writeNew(nodeType graphstore.NodeType, key, parent nodeKey, state string, values []graphstore.Tuple) error {
 	nodes, facts, named := graphstore.AuthorFacts(key.kind, key.id, b.writer, b.at, graphstore.NoEvent)
 	for index := range nodes {
 		nodes[index].Restates = true
 	}
 	nodes = append(nodes, graphstore.Node{
-		Kind: key.kind, ID: key.id, Supertag: key.kind, Visibility: graphstore.VisibilityProject, State: state,
+		Type: nodeType, ID: key.id, Visibility: graphstore.VisibilityProject, State: state,
 		Project: b.project, Attributes: graphstore.NoAttributes{}, MadeAt: b.at, MadeBy: b.writer,
 		SourceEvent: graphstore.NoEvent, Changed: true,
 	})
 	tuples := append([]graphstore.Tuple{
-		b.tuple(key, graphstore.TupleOfIssue, graphstore.KindIssue, b.issue, true),
-		b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true),
+		b.link(key, graphstore.LinkOfIssue, graphstore.KindIssue, b.issue, true),
+		b.link(key, graphstore.LinkPartOf, parent.kind, parent.id, true),
 	}, values...)
 	if named {
 		tuples = append(tuples, facts...)
@@ -517,7 +528,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			return err
 		}
 		if words != values[graphstore.AttributeText] {
-			changes = append(changes, b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true))
+			changes = append(changes, b.value(key, graphstore.AttributeText, words, true))
 		}
 	case OpSet:
 		if op.Under != "" || op.After != "" || op.Text != "" || op.Serves == nil && op.InformedBy == nil && op.Fields == nil {
@@ -530,9 +541,9 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		for _, name := range slices.Sorted(maps.Keys(fields)) {
 			switch was, value := values[name], fields[name]; {
 			case value == "" && was != "":
-				changes = append(changes, b.tuple(key, name, graphstore.KindValue, was, false))
+				changes = append(changes, b.value(key, name, was, false))
 			case value != "" && value != was:
-				changes = append(changes, b.tuple(key, name, graphstore.KindValue, value, true))
+				changes = append(changes, b.value(key, name, value, true))
 			}
 		}
 		if op.Serves != nil {
@@ -574,7 +585,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 				stays = true
 				continue
 			}
-			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))
+			changes = append(changes, b.link(key, graphstore.LinkPartOf, was.ToKind, was.ToID, false))
 		}
 		if stays {
 			if there, err := b.standsThere(ctx, key, parent, op.Under, op.After); err != nil || there {
@@ -586,9 +597,9 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			return err
 		}
 		if !stays {
-			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true))
+			changes = append(changes, b.link(key, graphstore.LinkPartOf, parent.kind, parent.id, true))
 		}
-		changes = append(changes, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
+		changes = append(changes, b.value(key, graphstore.AttributePlace, position, true))
 		b.placed[parent] = true
 	}
 	if len(changes) == 0 && len(notes) == 0 {
@@ -614,7 +625,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			return err
 		}
 		nodes = []graphstore.Node{node}
-		changes = append(changes, b.tuple(key, graphstore.AttributeState, graphstore.KindValue, graphstore.StateSettled, true))
+		changes = append(changes, b.value(key, graphstore.AttributeState, graphstore.StateSettled, true))
 	}
 	return b.write(nodes, append(changes, notes...))
 }
@@ -622,8 +633,8 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphstore.Tuple) error {
 	var kinds []string
 	for _, change := range changes {
-		if !slices.Contains(kinds, change.Kind) {
-			kinds = append(kinds, change.Kind)
+		if !slices.Contains(kinds, change.Name()) {
+			kinds = append(kinds, change.Name())
 		}
 	}
 	rows, err := b.tx.Query(ctx, graphstore.NewestWritersSQL, key.kind, key.id, kinds)

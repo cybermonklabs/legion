@@ -3,12 +3,9 @@
 package core
 
 import (
-	"context"
 	"crypto/cipher"
 
 	"net/http"
-
-	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,10 +25,6 @@ func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }
 var ApiRouteTagsItsAnswersForTest = ApiRoute.TagsItsAnswers
 
 var AttachEventTreesForTest = AttachEventTrees
-
-func BindRequestKeyRecoveryForTest[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
-	return BindRequestKeyRecovery[T](ctx, tx, point)
-}
 
 func CallerKindFactsAuthForTest(v *CallerKindFacts) string { return v.Auth }
 
@@ -116,6 +109,10 @@ func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { retur
 
 const KeyedBookkeepingForTest = KeyedBookkeeping
 
+var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
+
+type LegionOutageInputForTest = LegionOutageInput
+
 const MaxEventIDsForTest = MaxEventIDs
 
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
@@ -148,7 +145,13 @@ type ReceivingBodiesForTest = ReceivingBodies
 
 var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
 
+var RecoveryHandleBindForTest = RecoveryHandle[RunReportRecovery].Bind
+
+func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
+
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
+
+func RequestKeyClaimKeyForTest2(v *RequestKeyClaim) string { return v.Key }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
 
@@ -163,10 +166,6 @@ type RouteIndexV2EntryForTest = RouteIndexV2Entry
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 
 type RunReportRecoveryForTest = RunReportRecovery
-
-type CommentRecoveryForTest = CommentRecovery
-
-type UploadRecoveryForTest = UploadRecovery
 
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 

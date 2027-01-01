@@ -64,29 +64,10 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 	pair.a.createProject(t, project, "Bus outage")
 	_, artifactID := pair.a.createIssueIn(t, project, "Rooms while the bus is down", outageText)
 	waitForSettlementOwed(t, pair.database, artifactID, false)
-	listener, err := pair.database.Pool.Listener(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("connect the Postgres awareness observer: %v", err)
-	}
-	defer listener.Close(context.Background())
-	if _, err := listener.Exec(testwait.Context(t), "listen dispatch_doc_awareness"); err != nil {
-		t.Fatalf("listen for Postgres awareness: %v", err)
-	}
-	postgresBefore := func(marker string) (payloads []string) {
+	listener := observePostgresAwareness(t, pair)
+	postgresBefore := func(marker string) []string {
 		t.Helper()
-		if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_doc_awareness', $1)`, marker); err != nil {
-			t.Fatalf("send the Postgres awareness observer's barrier: %v", err)
-		}
-		for {
-			notification, err := listener.WaitForNotification(testwait.Context(t))
-			if err != nil {
-				t.Fatalf("read Postgres awareness before %q: %v", marker, err)
-			}
-			if notification.Payload == marker {
-				return payloads
-			}
-			payloads = append(payloads, notification.Payload)
-		}
+		return postgresAwarenessBefore(t, pair, listener, marker)
 	}
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
 		awaitOnTheRoomBus(t, pair, process, multiprocessSigningKey)
@@ -233,6 +214,36 @@ func TestAnIdleBrowserReceivesAnEditWhileTheBusIsDown(t *testing.T) {
 	roomProofCountMarkers(t, []string{marker}, storedText(t, pair, artifactID), "stored while Bob sent no edit")
 	requireProcessRoomsEqual(t, artifactID, pair.a, pair.b)
 	t.Logf("idle receiver during outage: acknowledged=1 missing=0 duplicate=0 elapsed=%s swept-head=%d->%d settlement-delay=%s", took, before.SweptHead, after.SweptHead, time.Hour)
+}
+
+func observePostgresAwareness(t *testing.T, pair *dispatchPair) *pgx.Conn {
+	t.Helper()
+	listener, err := pair.database.Pool.Listener(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("connect the Postgres awareness observer: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close(context.Background()) })
+	if _, err := listener.Exec(testwait.Context(t), "listen dispatch_doc_awareness"); err != nil {
+		t.Fatalf("listen for Postgres awareness: %v", err)
+	}
+	return listener
+}
+
+func postgresAwarenessBefore(t *testing.T, pair *dispatchPair, listener *pgx.Conn, marker string) (payloads []string) {
+	t.Helper()
+	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_doc_awareness', $1)`, marker); err != nil {
+		t.Fatalf("send the Postgres awareness observer's barrier: %v", err)
+	}
+	for {
+		notification, err := listener.WaitForNotification(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read Postgres awareness before %q: %v", marker, err)
+		}
+		if notification.Payload == marker {
+			return payloads
+		}
+		payloads = append(payloads, notification.Payload)
+	}
 }
 
 func awaitOutagePostgresAwareness(t *testing.T, listener *pgx.Conn, artifactID, sender string, client uint64, state any) {

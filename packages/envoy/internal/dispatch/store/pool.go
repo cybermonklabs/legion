@@ -234,20 +234,14 @@ func queryOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (
 		conn.Release()
 		return failedRows(err), err
 	}
+	attempt := AttemptFrom(ctx)
 	rows, err := conn.Query(ctx, sql, args...)
 	if err != nil {
 		conn.Release()
+		attempt.refused(err, AtStatement)
 		return failedRows(err), err
 	}
-	return &heldRows{trackedRows{Rows: rows, release: conn.Release}}, nil
-}
-
-type heldRows struct{ trackedRows }
-
-func (*heldRows) Conn() *pgx.Conn { panic(&RefusedMethodError{Method: "Rows.Conn"}) }
-
-func (r *heldRows) Scan(dest ...any) error {
-	return r.trackedRows.Scan(scanOver(dest, refusingRows)...)
+	return &trackedRows{Rows: attempt.rows(rows), release: conn.Release}, nil
 }
 
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -270,7 +264,7 @@ func queryRowOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any
 		conn.Release()
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	return heldRow{row: conn.QueryRow(ctx, sql, args...), release: conn.Release}
+	return heldRow{row: AttemptFrom(ctx).row(conn.QueryRow(ctx, sql, args...)), release: conn.Release}
 }
 
 func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -289,7 +283,9 @@ func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 	if err := refuseWrittenArguments(conn.Conn(), args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return conn.Exec(ctx, sql, args...)
+	tag, err := conn.Exec(ctx, sql, args...)
+	AttemptFrom(ctx).refused(err, AtStatement)
+	return tag, err
 }
 
 func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -308,7 +304,8 @@ func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 		conn.Release()
 		return pgx.FailedBatchResults(batch, err)
 	}
-	return heldResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), release: conn.Release}
+	attempt := AttemptFrom(ctx)
+	return heldResults{BatchResults: attempt.results(conn.SendBatch(ctx, attempt.batch(batch))), release: conn.Release}
 }
 
 type heldRow struct {
@@ -318,7 +315,7 @@ type heldRow struct {
 
 func (r heldRow) Scan(dest ...any) error {
 	defer r.release()
-	return r.row.Scan(scanOver(dest, refusingRows)...)
+	return r.row.Scan(dest...)
 }
 
 type heldResults struct {
@@ -423,7 +420,7 @@ func beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions, sta
 		return nil, err
 	}
 	state.releaseConn = conn.Release
-	return newClassedTx(inner, state), nil
+	return newClassedTx(ctx, inner, state), nil
 }
 
 func beginText(options pgx.TxOptions) string {
@@ -480,29 +477,32 @@ const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - Document
 
 const workerSharedPoolSize = sharedPoolSize - IndexBuildConnections
 
-// defaultSystemPoolSize is what divideShared leaves the owner's pool of a shared pool of
-// sharedPoolSize, for what runs as the tables' owner: the background loops, the document service and
-// the grant read of each request's caller. A process of every role divides workerSharedPoolSize in
-// the same proportion, since its background index builds have a pool of their own.
-const defaultSystemPoolSize = 13
+// requestPartSize is the most connections that the request pool takes of the shared pool of a process
+// that serves callers. Few reads of a request run there: the system pool keeps the rest, for every
+// other statement of a request and for the server's own work.
+const requestPartSize = 4
 
-// sharedPartFloor is the fewest connections of each part of a shared pool of at least twice as many.
+// sharedPartFloor is the fewest connections of each part of a shared pool.
 const sharedPartFloor = 2
+
+// systemPartFloor is the fewest connections of the system pool: the meaning graphs build there, and a
+// pass of them leaves graphPassReserve connections to all other callers.
+const systemPartFloor = graphPassReserve + 1
 
 // divideShared divides the shared pool of a process that runs set into the request pool and the
 // system pool. A process that serves no caller keeps the request pool at its floor: it does its own
 // work on the system pool, and a statement that reaches its request pool still runs under row
-// security. Other processes divide any size as they divide the default.
+// security.
 func divideShared(set roles.Set, shared int) (request, system int) {
-	if !set.Has(roles.API) && !set.Has(roles.Rooms) {
-		return sharedPartFloor, shared - sharedPartFloor
+	request = sharedPartFloor
+	if set.Has(roles.API) || set.Has(roles.Rooms) {
+		request = max(sharedPartFloor, min(requestPartSize, shared-systemPartFloor))
 	}
-	system = max(sharedPartFloor, shared*defaultSystemPoolSize/sharedPoolSize)
-	return shared - system, system
+	return request, shared - request
 }
 
 // SharedParts is how many connections of p's shared pool a request pool and the owner's pool beside
-// it would each take. Open does not divide the shared pool: it gives the owner's pool the whole size.
+// it each take. Open gives the owner's pool its part under WithSystemPart, and else the whole size.
 func (p *Pool) SharedParts() (request, system int) {
 	return divideShared(p.roles, p.poolSizes[sharedPool])
 }
@@ -998,7 +998,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
 // compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
 // search-index-compaction in the same way (CompactSearchIndex), nor the count of the lengths of the
-// search items, each of which holds search-item-lengths so (CountSearchItemLengths). Nor is the suggestion
+// search items, each of which holds search-item-lengths so (CountSearchItemLengths), nor the builders
+// of the search words of document versions (search.RunVersionWords), each of whose transactions holds
+// a lease of one version's own (version-words:<id>) in the same way (FillVersionWords). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/asks/suggestion_outcomes.go).
@@ -1033,7 +1035,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // here - a leased loop, or another hold - takes a connection of its own in this count. They
 // cannot come from the shared pool: a lease is held for the whole pass, which is minutes for the
 // compaction, and the shared pool's sharedPoolSize connections are what every request reads
-// through. The document compaction holds only its lease here: each document it compacts reads and
+// through. The pass over the search pages (search.RunSearchPagesWarm) is the exception: one process
+// of all holds its lease search-pages-warm on a connection of the shared pool, for the minutes that
+// it reads, once after each start of the database. The document compaction holds only its lease here: each document it compacts reads and
 // writes on the compaction pool (Pool.Compaction).
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
@@ -2070,8 +2074,8 @@ type PoolStats struct {
 
 // Stats reports the connection counts of p, of each request pool beside it and of every opened
 // separate pool, in one fixed order. An unopened separate pool is omitted and never opened by
-// reading Stats, so scraping it opens no connection. A pool that serves the requests itself is named
-// "requests"; beside a request pool, which then has that name, p is "system".
+// reading Stats, so scraping it opens no connection. p is "requests", also beside a request pool,
+// which is "request-role".
 func (p *Pool) Stats() []PoolStats {
 	p.mu.Lock()
 	type entry struct {
@@ -2079,12 +2083,12 @@ func (p *Pool) Stats() []PoolStats {
 		configured string
 		pool       *pgxpool.Pool
 	}
-	entries, own := make([]entry, 0, 17), "requests"
+	entries := make([]entry, 0, 17)
 	for _, request := range p.requests {
-		entries, own = append(entries, entry{"requests", requestPoolName, request.pool}), "system"
+		entries = append(entries, entry{"request-role", requestPoolName, request.pool})
 	}
 	entries = append(entries, []entry{
-		{own, poolTable[sharedPool].Name, p.pool},
+		{"requests", poolTable[sharedPool].Name, p.pool},
 		{"rooms", poolTable[roomsPool].Name, p.rooms},
 		{"document-checks", poolTable[documentChecksPool].Name, p.documentChecks},
 		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
@@ -2182,6 +2186,7 @@ func (p *Pool) query(ctx context.Context, sql string, args []any) (pgx.Rows, err
 	if _, err := admittedClass(sql, args); err != nil {
 		return nil, err
 	}
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	rows, err := p.conn.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -2242,6 +2247,7 @@ func (p *Pool) queryRow(ctx context.Context, sql string, args []any) pgx.Row {
 	if _, err := admittedClass(sql, args); err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	return p.conn.QueryRow(ctx, sql, args...)
 }
 
@@ -2253,6 +2259,7 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	if _, err := admittedClass(sql, args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	return p.conn.Exec(ctx, sql, args...)
 }
 
@@ -2303,7 +2310,11 @@ func (p *Pool) CopyFrom(
 		return 0, err
 	}
 	defer conn.Release()
-	return conn.CopyFrom(ctx, table, columns, source)
+	attempt := AttemptFrom(ctx)
+	attempt.RecordDurable("a copy on the pool itself wrote")
+	count, err := conn.CopyFrom(ctx, table, columns, source)
+	attempt.refused(err, AtStatement)
+	return count, err
 }
 
 // SendBatch runs a batch on a pooled connection. It refuses a statement that begins or ends a
@@ -2316,7 +2327,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if err := refuseBareBatch(batch); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	return p.conn.SendBatch(ctx, batchOver(batch, refusingResults))
+	return p.conn.SendBatch(ctx, AttemptFrom(ctx).bareBatch(batch))
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
