@@ -60,7 +60,7 @@ const DRAFT = "Half a reply";
 const THREADS_WIDTHS = [
   [1440, "columns"],
   [1024, "columns"],
-  [1023, "columns"],
+  [1023, "single"],
   [800, "single"],
 ] as const;
 const INBOX_LIST = "[data-testid='inbox-list']";
@@ -776,7 +776,7 @@ for (const under of PAGES) {
 
   for (const [width, drawn] of THREADS_WIDTHS) {
     // SLOW(>=2s): it seeds a document and twenty threads, waits out a read mark's dwell beside the list, and follows o out of the list and back.
-    test(`on ${under.name} with Details open from the first paint at ${width} px the Threads tab draws ${drawn === "columns" ? "two columns" : "one column"}, and Back after o puts the row the reader left where it stood with the focus on it${drawn === "columns" ? " and the words in its reply box, r reaches those words," : ""} and j goes on from it`, async ({
+    test(`on ${under.name} with Details open from the first paint at ${width} px the Threads tab draws ${drawn === "columns" ? "two columns" : "one column"}, and Back after o puts the row the reader left where it stood with the focus on it${drawn === "columns" ? " and the words in its reply box, r reaches those words," : ", the words typed in its reading view stay,"} and j goes on from it`, async ({
       page,
     }) => {
       test.slow();
@@ -841,11 +841,30 @@ for (const under of PAGES) {
           0
         );
         await focusOn(page, later);
+        await page.keyboard.press("Enter");
+        await expect(readingViewOf(page, later), "Enter opened the row's thread").toBeVisible();
+        await readingView(page).locator(REPLY_BOX).first().fill(words);
+        await readingView(page)
+          .getByRole("button", { exact: true, name: "Back to the issue's threads" })
+          .click();
+        await expect(readingView(page)).toHaveCount(0);
+        await expect(threadsRow(page, later), "the list gave the row the focus").toBeFocused();
         const next = await expectBackAtTheRow(page, LIST, threadsRow(page, later), async () => {
           await expectCommentLanded(page, seeded);
         });
         await page.keyboard.press("j");
         await expect(threadsRow(page, next), "j went on from the row").toBeFocused();
+        await page.keyboard.press("k");
+        await expect(threadsRow(page, later), "k went back to the row").toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(
+          readingViewOf(page, later),
+          "Enter opened the row's thread again"
+        ).toBeVisible();
+        await expect(
+          readingView(page).locator(REPLY_BOX).first(),
+          "the words typed before o stayed in the reply box"
+        ).toHaveValue(words);
       }
       console.log(`at ${width} px in ${drawn} Back after o reached the list and put the row back`);
     });
