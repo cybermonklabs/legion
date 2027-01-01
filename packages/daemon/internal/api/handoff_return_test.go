@@ -38,7 +38,7 @@ func TestACheckReportNamesNoStepToReturnTo(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 	tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 	want := returnToNeedsFail("this report on look 2 of LEGION-208's production check")
 	for _, verdict := range []string{"pass", "fail"} {

@@ -253,8 +253,8 @@ function detailsModel(): MarginSheetModel {
       onEditingChange: () => {},
       onRetryAction: () => {},
       onRetryAnsweredAsk: undefined,
-      onRetryComments: () => {},
-      onRetryIssue: () => {},
+      onRetryComments: async () => {},
+      onRetryIssue: async () => {},
       onToggleResolved: () => {},
       onToggleThread: () => {},
       onUnpin: () => {},
@@ -284,6 +284,7 @@ function detailsModel(): MarginSheetModel {
       owner: { key: KEY, kind: "issue" },
       pendingActionIds: new Set<string>(),
       pinned: [],
+      pinnedLoading: false,
       pinnedConversations: [],
       pinnedIds: [],
       resolvedThreads: [],
@@ -316,6 +317,7 @@ function detailsModel(): MarginSheetModel {
       closedByReader: () => false,
       closeThread: () => {},
       expanded: true,
+      reply: undefined,
       replySending: false,
       thread: undefined,
       toggle: () => {},
@@ -329,7 +331,7 @@ const HOLDS_NO_PANEL = () => {};
 function DetailsFill(): null {
   const fill = useCallback(
     (conversation: ReactNode) => (
-      <IssueMarginCards conversation={conversation} panelHost={HOLDS_NO_PANEL} />
+      <IssueMarginCards panelHost={HOLDS_NO_PANEL}>{conversation}</IssueMarginCards>
     ),
     []
   );

@@ -6,10 +6,11 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 // TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing: a publication naming the set an issue
@@ -29,13 +30,13 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
 	}
-	if answer := apitest.DecodeBody[api.IssueRoleHoldersForTest](t, again); !testserver.SameRoleHolderAnswer(answer, stored) {
+	if answer := apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, again); !testserver.SameRoleHolderAnswer(answer, stored) {
 		t.Fatalf("the stored set again answered %+v, want the set as it was stored, %+v", answer, stored)
 	}
 
-	moved := tour.PublishRoleHolders(t, issue, []api.IssueRoleHolderForTest{testserver.TourHolders[0], {Role: "tester", Session: "ses-tour-tester-2"}})
-	kept := api.IssueRoleHoldersForTest{Issue: stored.Issue, Holders: stored.Holders[:1]}
-	if len(moved.Holders) != 2 || !testserver.SameRoleHolderAnswer(api.IssueRoleHoldersForTest{Issue: moved.Issue, Holders: moved.Holders[:1]}, kept) ||
+	moved := tour.PublishRoleHolders(t, issue, []issues.IssueRoleHolderForTest{testserver.TourHolders[0], {Role: "tester", Session: "ses-tour-tester-2"}})
+	kept := issues.IssueRoleHoldersForTest{Issue: stored.Issue, Holders: stored.Holders[:1]}
+	if len(moved.Holders) != 2 || !testserver.SameRoleHolderAnswer(issues.IssueRoleHoldersForTest{Issue: moved.Issue, Holders: moved.Holders[:1]}, kept) ||
 		moved.Holders[1].Session != "ses-tour-tester-2" || !moved.Holders[1].RecordedAt.After(stored.Holders[1].RecordedAt) {
 		t.Fatalf("the tester moved to another session answered %+v, want the implementer kept as stored (%+v) and the tester's new session recorded anew",
 			moved.Holders, stored.Holders[0])
@@ -53,7 +54,7 @@ func TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing(t *testi
 	tour := testserver.NewRouteTour(t)
 	route := tour.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"})
 	issue := tour.Issue(t)
-	holders := []api.IssueRoleHolderForTest{
+	holders := []issues.IssueRoleHolderForTest{
 		{Role: "zeta-fan", Session: "ses-tour-zeta"},
 		{Role: "tester", Session: "ses-tour-tester"},
 		{Role: "audit", Session: "ses-tour-audit"},
@@ -66,7 +67,7 @@ func TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing(t *testi
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
 	}
-	if answer := apitest.DecodeBody[api.IssueRoleHoldersForTest](t, again); !testserver.SameRoleHolderAnswer(answer, stored) {
+	if answer := apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, again); !testserver.SameRoleHolderAnswer(answer, stored) {
 		t.Fatalf("the stored set again answered %+v, want the set as it was stored, %+v", answer, stored)
 	}
 }
@@ -93,7 +94,7 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored by-session set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
 	}
-	if answer := apitest.DecodeBody[core.IssueRoleHolderSetForTest](t, again); !testserver.SameRoleHolderSetAnswer(answer, stored) {
+	if answer := apitest.DecodeBody[legionkit.IssueRoleHolderSetForTest](t, again); !testserver.SameRoleHolderSetAnswer(answer, stored) {
 		t.Fatalf("the stored by-session set again answered %+v, want the set as it was stored, %+v", answer, stored)
 	}
 }

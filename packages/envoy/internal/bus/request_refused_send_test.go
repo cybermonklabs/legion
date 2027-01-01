@@ -1,9 +1,12 @@
+//go:build testhooks
+
 package bus
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -209,6 +212,143 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 	}
 }
 
+type endedUnderTheAnswer struct {
+	context.Context
+	ended atomic.Bool
+}
+
+func (c *endedUnderTheAnswer) Err() error {
+	if c.ended.Load() {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
+func TestARequestTellsWhetherItsPublishWasTaken(t *testing.T) {
+	t.Parallel()
+	const subject = "unsent.request"
+	is := func(target error) func(error) bool { return func(err error) bool { return errors.Is(err, target) } }
+	tooLarge := func(err error) bool { return errors.As(err, new(*MessageTooLargeError)) }
+	held := func(t *testing.T, client *Client, data []byte) error {
+		_, err := client.requestGated(WithLockHeld(testwait.Context(t)), &nats.Msg{Subject: subject, Data: data})
+		return err
+	}
+	for _, row := range []struct {
+		name   string
+		unsent bool
+		ends   func(error) bool
+		plays  func(*testing.T, *Client, *testnats.Proxy) error
+	}{
+		{name: "its window ended before it", unsent: true, ends: is(context.DeadlineExceeded), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			ctx, cancel := context.WithDeadline(testwait.Context(t), time.Now().Add(-time.Second))
+			defer cancel()
+			_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: subject})
+			return err
+		}},
+		{name: "its connection is down", unsent: true, ends: is(ErrRequestLostWithConnection), plays: func(t *testing.T, client *Client, proxy *testnats.Proxy) error {
+			proxy.Cut()
+			testwait.Until(t, "the client to see its connection down", func() (bool, bool) {
+				down := !client.Connection().IsConnected()
+				return down, down
+			})
+			return held(t, client, nil)
+		}},
+		{name: "its message is past the server's limit", unsent: true, ends: tooLarge, plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			return held(t, client, make([]byte, client.Connection().MaxPayload()+1))
+		}},
+		{name: "the cutover marker is unread", unsent: true, ends: is(ErrMarkerUnread), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			client.marker.Store(&markerGate{})
+			return held(t, client, nil)
+		}},
+		{name: "nobody serves its subject, and its connection goes with that answer", unsent: true, ends: is(nats.ErrNoResponders), plays: func(t *testing.T, client *Client, proxy *testnats.Proxy) error {
+			conn := client.Connection()
+			life := watchUnowned(conn).life
+			drops := func() {
+				if err := conn.Flush(); err != nil {
+					t.Errorf("the plant did not take: the answer that nobody serves the subject = %v", err)
+				}
+				proxy.Cut()
+				testwait.Until(t, "the request's connection to end", func() (bool, bool) {
+					ended := !lifeCurrent(life)
+					return ended, ended
+				})
+			}
+			client.replyWaitBegins.Store(&drops)
+			_, err := client.requestGated(WithLockHeld(testwait.Context(t)), &nats.Msg{Subject: "unsent.nobody"})
+			return err
+		}},
+		{name: "nobody serves its subject, and its time ends with that answer", unsent: true, ends: is(nats.ErrNoResponders), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			ctx := &endedUnderTheAnswer{Context: testwait.Context(t)}
+			ends := func() {
+				if err := client.Connection().Flush(); err != nil {
+					t.Errorf("the plant did not take: the answer that nobody serves the subject = %v", err)
+				}
+				ctx.ended.Store(true)
+			}
+			client.replyWaitBegins.Store(&ends)
+			_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: "unsent.nobody"})
+			return err
+		}},
+		{name: "its second try is past the server's limit, after a first that went unanswered", ends: tooLarge, plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			type ownRequest struct{}
+			ctx := context.WithValue(testwait.Context(t), ownRequest{}, true)
+			request := &nats.Msg{Subject: subject, Header: nats.Header{}}
+			sends := 0
+			grows := func(requestCtx context.Context) {
+				if requestCtx.Value(ownRequest{}) == nil {
+					return
+				}
+				if sends++; sends == 2 {
+					request.Header.Set("Envoy-Probe", strings.Repeat("x", int(client.Connection().MaxPayload())))
+				}
+			}
+			client.beforeConfirmedPublish.Store(&grows)
+			_, err := client.request(ctx, request, false, 50*time.Millisecond)
+			return err
+		}},
+		{name: "its window ends with no answer", ends: is(context.DeadlineExceeded), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 500*time.Millisecond)
+			defer cancel()
+			_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: subject})
+			return err
+		}},
+		{name: "its connection drops before the answer", ends: is(ErrRequestLostWithConnection), plays: func(t *testing.T, client *Client, proxy *testnats.Proxy) error {
+			cut := proxy.Cut
+			client.replyWaitBegins.Store(&cut)
+			return held(t, client, nil)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			proxy := testnats.StartProxy(t, uri)
+			client, err := Connect([]string{proxy.URL()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			responder, err := nats.Connect(uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(responder.Close)
+			if _, err := responder.SubscribeSync(subject); err != nil {
+				t.Fatal(err)
+			}
+			if err := responder.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			err = row.plays(t, client, proxy)
+			if !row.ends(err) {
+				t.Fatalf("the plant did not take: the request = %v", err)
+			}
+			if unsent := neverServed(err); unsent != row.unsent {
+				t.Errorf("the request that ended with %q was never sent: %t, want %t", err, unsent, row.unsent)
+			}
+		})
+	}
+}
+
 func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError(t *testing.T) {
 	t.Parallel()
 	const subject = "$JS.API.CONSUMER.LIST.envoy"
@@ -218,10 +358,13 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 		atFlush bool
 		atReply bool
 		ack     string
+		inTurn  bool
 	}{
 		{name: "own refusal before another subject at flush", atFlush: true},
 		{name: "unrelated refusal alone with an answered request", ack: "answer"},
 		{name: "own refusal during the reply wait after another subject", atReply: true},
+		{name: "own refusal of a search in turn before another subject at flush", atFlush: true, inTurn: true},
+		{name: "own refusal of a search in turn during the reply wait after another subject", atReply: true, inTurn: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -267,8 +410,12 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 				err   error
 			}
 			answers := make(chan answer, 1)
+			var try readTry
+			if row.inTurn {
+				try.turn = make(chan struct{}, 1)
+			}
 			go func() {
-				reply, err := client.requestConfirmed(ctx, subject, nil)
+				reply, err := client.requestRead(ctx, subject, nil, try)
 				answers <- answer{reply, err}
 			}()
 			got := testwait.Receive(t, "the request's answer without its caller ending", answers)
@@ -290,6 +437,84 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 			if err := client.deniedPublish(other, time.Time{}); !errors.Is(err, ErrPublishDenied) {
 				t.Fatalf("the other subject's recorded refusal = %v, want it left for its own request", err)
 			}
+			if row.inTurn {
+				testwait.Eventually(t, "the refused search to give its turn back", func() bool { return len(try.turn) == 0 })
+			}
 		})
+	}
+}
+
+func TestARequestIsSentWhileTheRefusalOfTheRequestBeforeItIsStillBeingReported(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	conn := answeringServer(t, subject, "")
+	client := &Client{Conn: conn}
+	reports := make(chan error, 2)
+	conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { reports <- err })
+	ctx, cancel := clock.WithShownDeadline(t.Context())
+	defer cancel()
+	refused := func(which string) uint64 {
+		t.Helper()
+		before := conn.Stats().OutMsgs
+		if _, err := client.requestConfirmed(ctx, subject, nil); !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("the %s request answered %v, want the server's refusal", which, err)
+		}
+		return conn.Stats().OutMsgs - before
+	}
+	if sent := refused("first"); sent != 1 {
+		t.Fatalf("the first request sent %d messages, want 1", sent)
+	}
+	first := testwait.Receive(t, "nats.go to report the first request's refusal", reports)
+	reportFirst := func(requestCtx context.Context) {
+		begun := time.Now()
+		client.onAsyncError(conn, first)
+		client.mu.Lock()
+		older := slices.ContainsFunc(client.deniedPublishes[subject], func(denial publishViolation) bool { return denial.at.Before(begun) })
+		client.mu.Unlock()
+		if !older {
+			<-requestCtx.Done()
+		}
+	}
+	client.beforeConfirmedPublish.Store(&reportFirst)
+	if sent := refused("second"); sent != 1 {
+		t.Fatalf("the second request sent %d messages, want 1: it took the refusal of the first, which that request had already answered with, as its own", sent)
+	}
+}
+
+func TestARequestIsSentWhenTheRefusalBeforeItIsNotedAfterItsStart(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	conn := answeringServer(t, subject, "")
+	client := &Client{Conn: conn}
+	reports := make(chan error, 2)
+	conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { reports <- err })
+	ctx, cancel := clock.WithShownDeadline(t.Context())
+	defer cancel()
+	if err := conn.Publish(subject, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	earlier := testwait.Receive(t, "nats.go to report the refusal of the earlier send", reports)
+	heardAt := client.heard.hear(conn, earlier)
+	noteAndRecord := func(requestCtx context.Context) {
+		begun := time.Now()
+		client.noteDenialReadBeforeItsReport(&publishDenied{subject: subject, violation: earlier})
+		client.recordPublishDenial(conn, earlier, heardAt)
+		client.mu.Lock()
+		older := slices.ContainsFunc(client.deniedPublishes[subject], func(denial publishViolation) bool { return denial.at.Before(begun) })
+		client.mu.Unlock()
+		if !older {
+			<-requestCtx.Done()
+		}
+	}
+	client.beforeConfirmedPublish.Store(&noteAndRecord)
+	before := conn.Stats().OutMsgs
+	if _, err := client.requestConfirmed(ctx, subject, nil); !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the request answered %v, want the server's refusal", err)
+	}
+	if sent := conn.Stats().OutMsgs - before; sent != 1 {
+		t.Fatalf("the request sent %d messages, want 1: it took a refusal that the connection reported before its start as its own", sent)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -59,7 +60,11 @@ type Deps struct {
 	// token, the one every machine of the deployment already holds a token for for a Google one.
 	// Empty is a broker that trusts no issuer for its API callers, where no caller reaches an
 	// accountAuth route at all (ACCOUNT_TOKENS_OFF).
-	Callers      []identity.CallerVerifier
+	Callers []identity.CallerVerifier
+	// Groups is the set of group members the broker keeps in its store, which PUT /v1/groups
+	// replaces (groups.Directory.Replace). Nil answers that route 503 GROUPS_OFF. No admission
+	// check reads it.
+	Groups       *groups.Directory
 	Enroll       *enroll.Service
 	Machine      *requests.Machine
 	MachineLogin *machine.Service
@@ -215,6 +220,9 @@ type Deps struct {
 	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
 	// neither.
 	NATSHold NATSHold
+	// NATSEnds is the operator's route that ends a pod of a service or a Google account's tokens at the NATS
+	// hub. Every Deps mounts it, and NATSHold's operator is its one caller.
+	NATSEnds NATSEnds
 	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
 	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
 	// refuses every caller 403 not_operator, as the zero NATSHold does.
@@ -237,6 +245,8 @@ type Deps struct {
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
 	AppOperations *appops.Executor
+	// OrdinaryGrades is the optional broker-owned ordinary grade service.
+	OrdinaryGrades *OrdinaryGrades
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
@@ -329,6 +339,9 @@ func Register(mux *http.ServeMux, deps Deps) {
 		(deps.NATSHold.Store.Pool == nil || deps.NATSHold.Store.Schema == "") {
 		panic("api: Deps.NATSHold needs Store.Pool and Store.Schema of the hold's tables")
 	}
+	if deps.NATSEnds.On && (deps.NATSEnds.Store.Pool == nil || deps.NATSEnds.Store.Schema == "" || deps.NATSEnds.Account == nil) {
+		panic("api: Deps.NATSEnds needs Store.Pool, Store.Schema and Account where the cut is on")
+	}
 	if deps.SessionPaths.Token != nil && deps.SessionPaths.Store == nil {
 		panic("api: Deps.SessionPaths.Token needs the Store of the sessions' paths")
 	}
@@ -391,7 +404,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
 	for _, route := range routes() {
-		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
+		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath) {
 			continue
 		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
@@ -730,8 +743,8 @@ func issuerNamed(w http.ResponseWriter, verified identity.Caller, issuers []stri
 // the token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE
 // with Retry-After. Without it the wait runs to the read's own timeout, 10 seconds for either read
 // (oidc.DefaultKeysFetchTimeout, and the bound of one discovery attempt), longer than the bound of
-// every bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
-// wire.OAuthDeadline's 8): the bound ends the request first, and a check whose request has ended
+// each bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
+// wire.OAuthDeadline's 8) but POST /v1/access-losses (wire.LossesDeadline's 15): the bound ends the request first, and a check whose request has ended
 // is oidc.ErrCancelled, a 401 refusal of a token that may be sound. The 503 needs only to be
 // written, which takes milliseconds of the reserve even on a loaded pod. The rest is for a wait the
 // cached set answered, whose route goes on to its own work: 2 seconds is what the token exchange
@@ -755,8 +768,9 @@ const identityKeysReserve = 2 * time.Second
 // handle arms a route's bound before the check, so a request reaches its check with a little
 // less than its bound left. Under wire.RelayedDeadline's 4 seconds that is less than twice the
 // reserve: the request keeps a little under 2 seconds, and its wait ends halfway from its check to
-// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route with no bound of
-// its own runs under wire.RequestDeadline, 45 seconds, and keeps the whole 2 seconds too, but its
+// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route under
+// wire.LossesDeadline's 15, or one with no bound of its own, which runs under
+// wire.RequestDeadline, 45 seconds, keeps the whole 2 seconds too, but its
 // wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first. A ctx
 // with no deadline is answered as it is, as ReadContext answers one: the wait then ends with the
 // request or at the read's own timeout.
@@ -893,7 +907,7 @@ func bearer(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
+// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own core.DecodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) error {

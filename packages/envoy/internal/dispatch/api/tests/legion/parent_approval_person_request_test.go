@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -129,7 +129,7 @@ func TestDocumentShowsOpenPersonRequestAlongsideParentApproval(t *testing.T) {
 	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "include_verification": true})
 	apitest.RequireTaken(t, "open a person approval request for both documents", requested, http.StatusCreated)
-	reply := apitest.DecodeBody[api.ApprovalRequestResponseForTest](t, requested)
+	reply := apitest.DecodeBody[apidocuments.ApprovalRequestResponseForTest](t, requested)
 	if reply.Ask == nil || reply.Ask.ID == "" {
 		t.Fatalf("approval request opened no ask: %s", requested.Body)
 	}

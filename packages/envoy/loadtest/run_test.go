@@ -180,7 +180,7 @@ func TestRunLoadChecksStepNameBeforeLoadingInputs(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/explicit=%t/%s", source, explicit, tc.name), func(t *testing.T) {
 					if tc.sequence != "" {
 						agent := "loadgen/1 " + tc.step + " " + tc.sequence + " " + conditionalUnvalidatedAgent
-						clipped := accesslog.Clip(agent)
+						clipped := accesslog.ClipShown(agent)
 						_, _, tag, ok := requestAgentParts(clipped)
 						if len(agent) != 268 || len(clipped) != 256 || !ok || tag != conditionalAgent {
 							t.Fatalf("collision fixture: %d-byte agent clipped to %q, parsed tag %q valid %t", len(agent), clipped, tag, ok)
@@ -219,10 +219,10 @@ func TestRunLoadChecksStepNameBeforeLoadingInputs(t *testing.T) {
 }
 
 const (
-	ungroupedReads    = "1 cli agent GET /api/v1/projects"
-	equalGroupReads   = "1 loop agent GET /api/v1/projects group=1\n1 loop agent GET /api/v1/issues/{key} group=2"
-	unequalGroupReads = "2 loop agent GET /api/v1/issues/{key}/comments\n2 loop agent GET /api/v1/projects group=1\n6 loop agent GET /api/v1/issues/{key} group=2"
-	sharedGroupReads  = "2 loop agent GET /api/v1/issues/{key}/comments\n4 loop agent GET /api/v1/projects group=1\n4 loop agent GET /api/v1/issues/{key} group=2"
+	ungroupedReads    = "1 cli agent GET /api/v2/projects"
+	equalGroupReads   = "1 loop agent GET /api/v2/projects group=1\n1 loop agent GET /api/v2/issues/{key} group=2"
+	unequalGroupReads = "2 loop agent GET /api/v2/issues/{key}/comments\n2 loop agent GET /api/v2/projects group=1\n6 loop agent GET /api/v2/issues/{key} group=2"
+	sharedGroupReads  = "2 loop agent GET /api/v2/issues/{key}/comments\n4 loop agent GET /api/v2/projects group=1\n4 loop agent GET /api/v2/issues/{key} group=2"
 )
 
 func tenMinuteReadStep(t *testing.T, baselinePerS float64, factors, loopReads string) *step {
@@ -296,7 +296,7 @@ func TestAStepShortOfItsJudgedTargetIsBelowTarget(t *testing.T) {
 			t.Parallel()
 			st := tenMinuteReadStep(t, 100, "1x:4m,0.1x:2m,1x:4m", equalGroupReads)
 			for i, perS := range []int{tc.baseline, tc.loop} {
-				st.pops[i].rs = slices.Repeat([]reqRec{{route: "GET /api/v1/projects", status: 200}}, perS*600)
+				st.pops[i].rs = slices.Repeat([]reqRec{{route: "GET /api/v2/projects", status: 200}}, perS*600)
 			}
 			step := summarizeRequests(slices.Concat(st.pops[0].rs, st.pops[1].rs), 0, nil, st.requestTarget(), 600)
 			if step.BelowTarget != tc.below {

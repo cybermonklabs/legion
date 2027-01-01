@@ -19,21 +19,29 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsproof"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
-	hubFileProvider  = "envoy-nats-file-kubernetes"
-	hubFileResource  = "envoy-nats-file"
-	kubeProviderType = "pulumi:providers:kubernetes"
-	configMapLimit   = 1048576
+	hubFileProvider = "envoy-nats-file-kubernetes"
+	hubFileResource = "envoy-nats-file"
+	configMapLimit  = 1048576
 )
 
 func hubWithAccounts() *gcp.ClusteredNatsHubArgs {
 	args := accountLayoutArgs()
 	args.AccountLayout = string(natslayout.StepFirstHold)
+	return args
+}
+
+func onGkeCluster(args *gcp.ClusteredNatsHubArgs, endpoint, ca string) *gcp.ClusteredNatsHubArgs {
+	args.Kubeconfig = nil
+	args.GkeCluster = &gcp.ClusteredHubGkeClusterArgs{
+		Endpoint: pulumi.String(endpoint), ClusterCaCertificate: pulumi.ToSecret(pulumi.String(ca)).(pulumi.StringOutput), Name: pulumi.String(exampleGkeName),
+	}
 	return args
 }
 
@@ -67,8 +75,8 @@ func TestHubFileWithAccountsStandsInAConfigMapOfItsOwn(t *testing.T) {
 	}, inputsOf(file))
 	require.True(t, file.RPC.GetRetainOnDelete())
 	require.Contains(t, file.RPC.GetProvider(), "::"+hubFileProvider+"::")
-	require.Equal(t, true, m.Named(t, kubeProviderType, hubFileProvider).Inputs.Mappable()["upsertExistingObjects"])
-	require.NotContains(t, m.Named(t, kubeProviderType, "envoy-nats-kubernetes").Inputs.Mappable(), "upsertExistingObjects")
+	require.Equal(t, true, m.Named(t, kubernetesProviderType, hubFileProvider).Inputs.Mappable()["upsertExistingObjects"])
+	require.NotContains(t, m.Named(t, kubernetesProviderType, "envoy-nats-kubernetes").Inputs.Mappable(), "upsertExistingObjects")
 
 	chart := m.One(t, chartType)
 	require.True(t, strings.Contains(strings.Join(chart.RPC.GetDependencies(), "\n"), "::"+hubFileResource),
@@ -80,6 +88,35 @@ func TestHubFileWithAccountsStandsInAConfigMapOfItsOwn(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(encoded), name), "the pod template names the ConfigMap once")
 }
 
+// The provider of the file reaches the cluster of the hub's other objects, so both take one kubeconfig: a
+// caller's as a secret, and the one that the hub renders from gkeCluster plain, so that a preview can use it.
+func TestHubFileIsAppliedWithTheKubeconfigOfTheHub(t *testing.T) {
+	t.Parallel()
+	ca := pemBase64(newGkeCA(t).cert)
+	callers := hubWithAccounts()
+	callers.Kubeconfig = pulumi.String(tokenKubeconfig)
+	for _, row := range []struct {
+		name   string
+		args   *gcp.ClusteredNatsHubArgs
+		want   string
+		secret bool
+	}{
+		{"a caller's kubeconfig", callers, tokenKubeconfig, true},
+		{"gkeCluster", onGkeCluster(hubWithAccounts(), exampleGkeEndpoint, ca), gcp.DispatchKubeconfig(exampleGkeEndpoint, ca, exampleGkeName), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := runClustered(t, "envoy-nats", row.args, nil)
+			require.NoError(t, err)
+			for _, provider := range []string{"envoy-nats-kubernetes", hubFileProvider} {
+				value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, provider).Inputs["kubeconfig"])
+				require.Equal(t, row.want, value.StringValue(), provider)
+				require.Equal(t, row.secret, secret, provider)
+			}
+		})
+	}
+}
+
 // A hub without accounts has no object more, and its file stays in the chart's own ConfigMap.
 func TestHubFileWithoutAccountsStaysInTheChartsConfigMap(t *testing.T) {
 	t.Parallel()
@@ -89,7 +126,7 @@ func TestHubFileWithoutAccountsStaysInTheChartsConfigMap(t *testing.T) {
 	m, err := runClustered(t, "envoy-nats", args, nil)
 	require.NoError(t, err)
 	require.NotContains(t, m.Types(), configMapType)
-	m.One(t, kubeProviderType)
+	m.One(t, kubernetesProviderType)
 	values := chartValues(t, m)
 	require.Equal(t, map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": resolvedAuthConf(t, args)}}}, values["configMap"])
 	require.NotContains(t, values["podTemplate"], "patch")
@@ -270,7 +307,13 @@ func (h hubObjects) kubeconfig(t *testing.T) string {
 		switch status := h.status[r.URL.Path]; status {
 		case 0:
 		case noAnswer:
-			panic(http.ErrAbortHandler)
+			connection, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				panic(err)
+			}
+			_, _ = connection.Write([]byte("no answer\r\n\r\n"))
+			_ = connection.Close()
+			return
 		default:
 			http.Error(w, "example refusal", status)
 			return
@@ -288,6 +331,26 @@ func (h hubObjects) kubeconfig(t *testing.T) string {
 	t.Cleanup(api.Close)
 	return fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
 		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, api.URL)
+}
+
+func TestHubFileStaysWhereTheCommandOfGkeClusterIsNotInstalled(t *testing.T) {
+	// Not parallel: t.Setenv.
+	t.Setenv("PATH", t.TempDir())
+	for _, preview := range []bool{true, false} {
+		t.Run(fmt.Sprintf("preview-%t", preview), func(t *testing.T) {
+			args := onGkeCluster(hubWithAccounts(), "127.0.0.1", pemBase64(newGkeCA(t).cert))
+			args.DropSharedAuthConf = true
+			m := newMocks()
+			m.Preview = preview
+			err := m.Run(func(ctx *pulumi.Context) error {
+				_, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", args)
+				return err
+			})
+			require.ErrorContains(t, err, "dropSharedAuthConf: auth.conf stays in the ConfigMap envoy/envoy-nats-config: it could not be read")
+			require.ErrorContains(t, err, "gke-gcloud-auth-plugin")
+			require.NotContains(t, m.Types(), kubernetesProviderType)
+		})
+	}
 }
 
 // The setting takes auth.conf out of the chart's own ConfigMap, where a server whose pod was made before

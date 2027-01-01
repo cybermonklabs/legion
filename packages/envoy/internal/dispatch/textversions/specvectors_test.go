@@ -378,7 +378,7 @@ const (
 // (Config.Clock), so a batch's rest takes no time and no timer of the fill fires: after the first,
 // each pass runs when the test wakes the fill (Fill.Wake), and the hold, renewed on no clock that
 // moves, is planted to last a day. In each batch of the pass, once it has written and before it
-// commits (Config.sweepWritten), so while it holds every lock it takes: pg_locks shows it holding
+// commits (fillHooks.beforeSweepCommit), so while it holds every lock it takes: pg_locks shows it holding
 // no lock stronger than ROW EXCLUSIVE, ROW EXCLUSIVE on search_text_versions for its update, and the
 // cursor row's lock as ROW SHARE on search_text_versions_fill; and an insert into the table and a read of the relation at the cut
 // (store.TextVersions), each on a connection of its own whose lock_timeout is 1 s, both end without
@@ -550,7 +550,8 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 		parent.Cleanup(func() { report(parent) })
 		fill = startFillFor(t, parent, database, nil, true, func(config *Config) {
 			config.Horizon, config.Clock = horizon, clocktest.New(fakeStart)
-			config.sweepRows, config.sweepBytes, config.sweepWritten = passRows, passBytes, hook
+			config.sweepRows, config.sweepBytes = passRows, passBytes
+			setBeforeSweepCommit(t, config, hook)
 		})
 
 		writer = besideThePass(t, parent, database, "spec vector pass test writer")
@@ -1089,7 +1090,7 @@ func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 	if !t.Run("a batch under the live hold narrows the replaced rows of one issue", func(t *testing.T) {
 		fill.holder = uuid.New()
 		var err error
-		if hold, err = duty.TryHold(t.Context(), database.Pool, fillHoldName, fill.holder, holdOptions); err != nil || hold == nil {
+		if hold, err = duty.TryHold(t.Context(), database.Pool, HoldName, fill.holder, holdOptions); err != nil || hold == nil {
 			t.Fatalf("take the fill's hold: %v, %v", hold, err)
 		}
 		parent.Cleanup(func() { _ = hold.Release(context.Background()) })
@@ -1106,7 +1107,7 @@ func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 		if err := hold.Lapse(ctx); err != nil {
 			t.Fatalf("let the fill's hold lapse: %v", err)
 		}
-		taken, err := duty.TryHold(ctx, database.Pool, fillHoldName, uuid.New(), holdOptions)
+		taken, err := duty.TryHold(ctx, database.Pool, HoldName, uuid.New(), holdOptions)
 		if err != nil || taken == nil {
 			t.Fatalf("another holder takes the lapsed hold: %v, %v", taken, err)
 		}
@@ -1216,11 +1217,11 @@ func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
 		fill := startFillWith(t, database, nil, true, func(config *Config) {
 			config.Clock = clocktest.New(fakeStart)
 			config.staleMarks = staleBound
-			config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
+			setBeforeSweepCommit(t, config, func(_ context.Context, _ pgx.Tx, result sweepResult) {
 				mu.Lock()
 				defer mu.Unlock()
 				batches = append(batches, result)
-			}
+			})
 		})
 		// The fake never moves to the hold's renewals, so the hold is kept live on the database's
 		// clock however long the test takes.
@@ -1371,18 +1372,18 @@ func TestTheSpecVectorSweepNamesAVectorThatChanged(t *testing.T) {
 	t.Run("the first sweep of a new hold logs at ERROR each row that names a changed vector", func(t *testing.T) {
 		// The fill logs sweptMessage and only then the line that names the changed rows
 		// (runner.sweptBatch), so a read of the log once the swept line is in it can come before
-		// that line. The leaf waits instead until the fill waits for its next pass (Config.waiting)
-		// after a batch of the first sweep has read the last issue row (Config.sweepWritten, which
+		// that line. The leaf waits instead until the fill waits for its next pass (fillHooks.beforeWait)
+		// after a batch of the first sweep has read the last issue row (fillHooks.beforeSweepCommit, which
 		// sets sweptAll). Both hooks run on the fill's goroutine, which logs both lines after that
-		// batch's sweepWritten and before its next await, so once waited is set both lines are in
+		// batch's beforeSweepCommit and before its next await, so once waited is set both lines are in
 		// the log. Only the hooks read sweptAll; the test reads waited.
 		var waited atomic.Bool
 		sweptAll := false
 		fill := startFillWith(t, database, nil, true, func(config *Config) {
-			config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
+			setBeforeSweepCommit(t, config, func(_ context.Context, _ pgx.Tx, result sweepResult) {
 				sweptAll = sweptAll || result.done
-			}
-			config.waiting = func(time.Duration) { waited.Store(sweptAll) }
+			})
+			setBeforeWait(t, config, func(time.Duration) { waited.Store(sweptAll) })
 		})
 		testwait.Until(t, "the keyword fill to wait for its next pass once its first sweep has read the last issue row (the fill's log)", func() (string, bool) {
 			if waited.Load() {

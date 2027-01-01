@@ -105,7 +105,7 @@ async function settled(): Promise<void> {
   await promise;
 }
 
-function harness() {
+function harness(scheduleHandBack?: (run: () => void) => () => void) {
   const state = {
     session: "s1",
     hostSession: undefined as string | undefined,
@@ -137,6 +137,7 @@ function harness() {
     sessionID: () => state.session,
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
     settled: () => state.settled,
+    ...(scheduleHandBack === undefined ? {} : { scheduleHandBack }),
     recordsAnswer: () => state.answers,
     handCard: (content, deliverAs, identity, dispatchMessageId) => {
       if (state.refuseHand) throw new Error("the host refused the card");
@@ -278,6 +279,30 @@ describe("a card handed to the host", () => {
 });
 
 describe("a card the host withdrew unwritten", () => {
+  test("schedules handback only while a card is owed and clears it once written", async () => {
+    let handBack: (() => void) | undefined;
+    const { frames, handed } = harness((run) => {
+      handBack = run;
+      return () => {
+        handBack = undefined;
+      };
+    });
+    expect(handBack).toBeUndefined();
+
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+    frames.sendCard("s1", "card", "aside", frame, claim);
+    expect(handBack).toBeDefined();
+    frames.runAborted();
+    handBack?.();
+    expect(handed.map(({ deliverAs }) => deliverAs)).toEqual(["aside", "aside"]);
+    expect(became).toEqual([]);
+
+    await frames.written({ card: frame });
+    expect(became).toEqual(["conversation"]);
+    expect(handBack).toBeUndefined();
+  });
+
   test("is handed again, as it was and under its claim, only once a host moment passed", () => {
     const { frames, state, handed } = harness();
     const frame = frameOf(1);
@@ -887,6 +912,37 @@ describe("a person's turn withdrawn by Stop", () => {
     expect(became).toEqual(["stop-not-known"]);
   });
 
+  for (const ownTimer of [false, true]) {
+    test(`a Stop's notice that Dispatch did not take is sent again, ${ownTimer ? "on the hand-back's own timer" : "at the caller's hand-back"}`, async () => {
+      let handBack: (() => void) | undefined;
+      const { frames, state, told, failures } = harness(
+        ownTimer
+          ? (run) => {
+              handBack = run;
+              return () => {
+                handBack = undefined;
+              };
+            }
+          : undefined
+      );
+      frames.awaitTurn("m-1", { ...turnOf(frameOf(1), notingClaim().claim), mayBeRepeat: true });
+      frames.turnSubmitted("m-1");
+      state.refuseTell = true;
+      await frames.turnWithdrawn("m-1", REASON, saveStop);
+      expect(failures).toEqual(["m-1: Dispatch did not answer"]);
+      expect(told).toEqual([]);
+
+      state.refuseTell = false;
+      for (let beat = 0; beat < 5; beat += 1) {
+        if (ownTimer) handBack?.();
+        else frames.handBackWithdrawn();
+        await settled();
+      }
+      expect(told).toEqual(["event-1"]);
+      expect(handBack).toBeUndefined();
+    });
+  }
+
   test("a withdrawal the records do not hold is not confirmed", async () => {
     const { frames } = harness();
     const unsaved = notingClaim(false);
@@ -1095,6 +1151,30 @@ describe("a person's turn a Stop found neither queued nor written", () => {
     expect(became).toEqual([]);
     frames.handBackWithdrawn();
     await settled();
+    expect(told).toEqual(["event-1"]);
+    expect(became).toEqual(["stop-not-known"]);
+  });
+});
+
+describe("a person's card that waits at a Stop", () => {
+  test("is told as not known once, is handed again and keeps the message's typed Retry", async () => {
+    const { frames, handed, told, toldAsWithdrawn, withdrawn } = harness();
+    const { claim, became } = notingClaim();
+    const delivery = delivering("m-1", { resource: "message" });
+    frames.sendCard("s1", "card", "card", frameOf(1), claim, delivery, true);
+    frames.sendCard("s1", "mention", "card", frameOf(2), notingClaim().claim, delivery);
+
+    await Promise.all(frames.cardsStopped("s1", saveStop));
+    expect(told).toEqual(["event-1"]);
+    expect(toldAsWithdrawn).toEqual([false]);
+    expect(withdrawn).toEqual([]);
+    expect(became).toEqual(["stop-not-known"]);
+
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    expect(handed.map(({ content }) => content)).toEqual(["card", "mention", "card", "mention"]);
+    expect(frames.cardsStopped("s1", saveStop)).toEqual([]);
+    await frames.written({ card: frameOf(1) });
     expect(told).toEqual(["event-1"]);
     expect(became).toEqual(["stop-not-known"]);
   });

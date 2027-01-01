@@ -8,10 +8,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestTheAuditReaderSubscribesTheAuditSubjectAloneAndPublishesOnlyToItsOwnInbox(t *testing.T) {
+func TestTheAuditReaderSubscribesTheAuditSubjectAloneAndMayAskForItsAccountsUsageAlone(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX_envoy._audit_read.>"},
+		Publish:   []string{"$JS.API.INFO", "_INBOX_envoy._audit_read.>"},
 		Subscribe: []string{"$JS.EVENT.ADVISORY.API"},
 	}, natsgrant.AuditRead())
 	_, open := natsgrant.OpenDirection(natsgrant.AuditRead())
@@ -52,7 +52,7 @@ func TestTheAuthServicesAnswerKeepsEachAuditDrillsOneDeleteAndNoOtherStreamCall(
 
 func TestNoOtherGrantMaySubscribeTheAuditSubject(t *testing.T) {
 	t.Parallel()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	require.True(t, admits(grants["AuditRead()"].Subscribe, natsgrant.AuditSubject), "Grants lists no AuditRead()")
 	delete(grants, "AuditRead()")

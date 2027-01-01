@@ -39,13 +39,13 @@ func AllowIdle(ctx context.Context, tx pgx.Tx, limit time.Duration) error {
 }
 
 // AllowIdleSetting is AllowIdle's statement, for a transaction whose begin sends it along (pgx.TxOptions.BeginQuery) and so
-// pays no round trip for it.
+// pays no round trip for it. A limit that has passed counts as 0, because Postgres takes a bound of 0 for none.
 func AllowIdleSetting(limit time.Duration) string {
 	return "set local " + idleTransactionSetting + " = " + idleBound(limit)
 }
 
 func idleBound(limit time.Duration) string {
-	return strconv.FormatInt((limit + IdleTransactionTimeout).Milliseconds(), 10)
+	return strconv.FormatInt((max(limit, 0) + IdleTransactionTimeout).Milliseconds(), 10)
 }
 
 // OpenTransaction is a transaction that has begun: a pgx.Tx, or a connection whose holder began one on it.

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -115,7 +116,7 @@ func TestMailAnUnkeptNoSuchProjectEndsEveryonesOlderAllow(t *testing.T) {
 	for _, person := range people {
 		if err := st.KeepProjectStanding(t.Context(), person, "ACME", store.ProjectStanding{
 			Visibility: projectaccess.VisibilityPrivate, Visible: true, AskedAt: r.clock.read(),
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,7 +231,7 @@ func TestMailAnswersFromMemoryWithoutAKeptReadOnceItsTimeIsSpent(t *testing.T) {
 	allowedAt := refusedAt.Add(time.Second)
 	if err := st.KeepProjectStanding(t.Context(), keptAda, "PRIV", store.ProjectStanding{
 		Visibility: projectaccess.VisibilityPrivate, Visible: true, AskedAt: allowedAt,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	spent, cancel := context.WithCancel(t.Context())
@@ -255,7 +256,7 @@ type mailKeepAfterCancel struct {
 	seen   error
 }
 
-func (k *mailKeepAfterCancel) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding) error {
+func (k *mailKeepAfterCancel) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding, _ accesscount.Counts) error {
 	k.cancel()
 	k.seen = ctx.Err()
 	return k.seen
@@ -274,5 +275,30 @@ func TestMailProjectPersistenceEndsWithItsLookup(t *testing.T) {
 	}
 	if !errors.Is(keeper.seen, context.Canceled) {
 		t.Errorf("the kept answer's write saw %v after its lookup ended, want context.Canceled", keeper.seen)
+	}
+}
+
+// timedCounts keeps how long the last read of the counts of losses could take.
+type timedCounts struct {
+	projectaccess.Keeper
+	left time.Duration
+}
+
+func (k *timedCounts) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
+	if until, limited := ctx.Deadline(); limited {
+		k.left = time.Until(until)
+	}
+	return k.Keeper.AccessCounts(ctx, names)
+}
+
+func TestALiveMailAnswerReadsTheCountsWithinItsOwnTime(t *testing.T) {
+	t.Parallel()
+	keeper := &timedCounts{Keeper: storetest.Open(t)}
+	r := keepingClientOf(projectaccesstest.NewServer(t, keptProjects(), keptKinds()), keeper)
+	if answer, asked, err := projectaccess.LiveMailAccess(t.Context(), r.client, "PRIV", keptAda); err != nil || !asked || !answer.Visible {
+		t.Fatalf("LiveMailAccess(PRIV, ada) = %+v, asked %t, %v; want the yes of Dispatch", answer, asked, err)
+	}
+	if keeper.left <= 0 || keeper.left > projectaccess.MailAnswerWait {
+		t.Errorf("the read of the counts had %s; want a limit within the %s of the whole answer", keeper.left, projectaccess.MailAnswerWait)
 	}
 }

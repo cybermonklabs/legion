@@ -597,13 +597,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
-func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, cause string) error {
+func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -636,13 +636,13 @@ func TestEachRunningSweepRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	runningSweep(sweeper)
 	got := reads.take()
 	if len(got) != 1 || got[0].read != githubreads.WebhookRedelivery || got[0].succeeded ||
-		!strings.Contains(got[0].cause, "/app/hook/deliveries") || !strings.Contains(got[0].cause, "status 503") {
+		!strings.Contains(got[0].failure.Cause, "/app/hook/deliveries") || !strings.Contains(got[0].failure.Cause, "status 503") {
 		t.Fatalf("the sweep GitHub answered 503 recorded %+v, want one failed %s attempt whose cause is the listing's 503:\n%s", got, githubreads.WebhookRedelivery, h.logs)
 	}
 
 	h.webhook.Limit(http.MethodGet, 0, nil)
 	runningSweep(sweeper)
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.WebhookRedelivery || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.WebhookRedelivery || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the sweep GitHub answered recorded %+v, want one succeeded %s attempt with no cause:\n%s", got, githubreads.WebhookRedelivery, h.logs)
 	}
 
@@ -667,12 +667,14 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 		arrange   func(h *harness)
 		succeeded bool
 		causeHas  []string
+		kind      githubreads.Kind
 	}{{
 		name: "a listing GitHub refuses",
 		arrange: func(h *harness) {
 			h.webhook.Limit(http.MethodGet, http.StatusUnprocessableEntity, nil)
 		},
 		causeHas: []string{"list webhook deliveries since", "status 422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a redelivery request GitHub refuses",
 		arrange: func(h *harness) {
@@ -680,6 +682,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 			h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
 		},
 		causeHas: []string{"/attempts", "status 422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a sweep a recorded rate limit stops",
 		arrange: func(h *harness) {
@@ -689,6 +692,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 			h.fail("guid-held", http.StatusServiceUnavailable, time.Minute)
 		},
 		causeHas: []string{"rate limit stopped the webhook redelivery sweep"},
+		kind:     githubreads.RateLimited,
 	}, {
 		name: "a redelivery GitHub no longer has",
 		arrange: func(h *harness) {
@@ -711,7 +715,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 				t.Fatalf("the sweep recorded %+v, want one %s attempt:\n%s", got, githubreads.WebhookRedelivery, h.logs)
 			}
 			if row.succeeded {
-				if !got[0].succeeded || got[0].cause != "" {
+				if !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 					t.Fatalf("the sweep recorded %+v, want succeeded with no cause:\n%s", got[0], h.logs)
 				}
 				return
@@ -719,9 +723,12 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 			if got[0].succeeded {
 				t.Fatalf("the sweep recorded succeeded, want failed:\n%s", h.logs)
 			}
+			if got[0].failure.Kind != row.kind {
+				t.Errorf("the failure %q is recorded as %q, want %q", got[0].failure.Cause, got[0].failure.Kind, row.kind)
+			}
 			for _, text := range row.causeHas {
-				if !strings.Contains(got[0].cause, text) {
-					t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+				if !strings.Contains(got[0].failure.Cause, text) {
+					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
 			}
 		})
@@ -922,7 +929,10 @@ type pausedClaim struct {
 
 func (p *pausedClaim) Update(key string, value []byte, last uint64) (uint64, error) {
 	revision, err := p.KeyValue.Update(key, value, last)
-	if err == nil && strings.Contains(string(value), `"in_flight":true`) {
+	var claim struct {
+		InFlight bool `json:"in_flight"`
+	}
+	if err == nil && json.Unmarshal(value, &claim) == nil && claim.InFlight {
 		p.once.Do(func() {
 			close(p.entered)
 			<-p.release
@@ -1373,7 +1383,7 @@ func TestDryRunReportsWithoutActing(t *testing.T) {
 	}
 	due := h.clock.Now().Add(duty.LeasePeriod(2 * time.Minute))
 	want := []string{
-		"cursor", "index",
+		"cursor", "index", "finished",
 		"guid.guid-expiring", "guid.guid-backlog", "guid.guid-refused",
 		redeliver.PendingKey(due, "guid-backlog"), redeliver.PendingKey(due, "guid-refused"),
 	}

@@ -120,7 +120,7 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	}
 	defer conn.Close(ctx)
 	aged, err := conn.Exec(ctx, `update request_keys set created_at = now() - interval '25 hours'
-		where login = $1 and idempotency_key = $2 and committed_at is not null`, scratchBrokerOperator, key)
+		where login = $1 and idempotency_key = $2 and committed_at is not null`, scratchBrokerOperator, key+":v2")
 	if err != nil || aged.RowsAffected() != 1 {
 		t.Fatalf("age the signed daemon's committed status key = %v, %v, want one row", aged, err)
 	}
@@ -348,7 +348,7 @@ func TestTheOutboxFenceRejectsAStaleStatusWriteAgainstScratchDispatch(t *testing
 	if len(markers) != 1 || markers[0].Actor.Kind != "session" || markers[0].Actor.ID != dispatch.DaemonSession(issue) {
 		t.Fatalf("the outbox fence events = %+v, want one comment by the daemon", markers)
 	}
-	comment := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
+	comment := http.MethodPost + " /api/v2/issues/" + issue + "/comments"
 	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{comment}) {
 		t.Fatalf("the outbox fence posted %q, want only the ordinary comment", posts)
 	}

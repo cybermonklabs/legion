@@ -190,9 +190,9 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
-	architect := supervise.Claim{Token: "legion-legion-legion-207-architect", Project: "legion", Tree: rootKey, TreeEpoch: 1, Issue: rootKey,
+	architect := supervise.Claim{Token: "legion-legion-legion-207-architect", Project: "legion", Tree: rootKey, Issue: rootKey,
 		Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1}
-	implementer := supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Tree: rootKey, TreeEpoch: 1, Issue: childKey,
+	implementer := supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Tree: rootKey, Issue: childKey,
 		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 		Session: "saved-implementer", SessionFile: "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-acme-widgets-legion-208--/implementer.jsonl"}
 	for _, c := range []supervise.Claim{architect, implementer} {

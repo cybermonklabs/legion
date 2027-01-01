@@ -210,7 +210,8 @@ export function EventBody({
             message ? "message" : "comment",
             event.payload.id,
             event.issue_key,
-            event.question_document
+            event.question_document,
+            event.actor.kind
           )}
           surface="activity-event-body"
           tree={payloadTree(event, "payload.body")}

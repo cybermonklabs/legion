@@ -14,7 +14,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -186,7 +185,6 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 	})
 	natsClient := intakeTestClient(t)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.mergedHeadRecords = recordsOfOneSuccess()
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
@@ -459,7 +457,7 @@ func TestReviewIntakeRecordsTheSameDeliveryOnlyForAnEnrolledRepository(t *testin
 			if err != nil || ack.Sequence == 0 || ack.Duplicate {
 				t.Fatalf("the fresh stream did not store the review: %+v, %v", ack, err)
 			}
-			stored, err := client.JS().GetMsg(bus.Stream, ack.Sequence)
+			stored, err := client.JS().GetMsg(testnatsstream.NotificationsStream, ack.Sequence)
 			if err != nil {
 				t.Fatal(err)
 			}

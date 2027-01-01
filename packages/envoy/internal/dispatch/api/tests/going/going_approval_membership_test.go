@@ -13,17 +13,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -160,7 +160,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			const original, revised = "Original ferry timetable", "Approved ferry timetable"
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, original)
 			before := w.Issues(t)
-			input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+			input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 			var started string
 			wantGrant := "sign_in"
 			var token apitest.AgentTokenResponse
@@ -318,20 +318,8 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 	}
 }
 
-// restingFault fails nothing until it is armed. A server whose agent listener runs must hold it from
-// before the listener starts, since the listener reads the server's store on goroutines of its own.
-type restingFault struct {
-	apitest.FailingStatement
-	armed atomic.Bool
-}
-
-func (f *restingFault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !f.armed.Load() {
-		return ctx
-	}
-	return f.FailingStatement.TraceQueryStart(ctx, conn, data)
-}
-
+// TestAKeyedPlanReviewWhoseCredentialReadFailsLandsOnceThroughARetry installs the dormant
+// fault before startup because background readers can use the store before the request.
 func TestAKeyedPlanReviewWhoseCredentialReadFailsLandsOnceThroughARetry(t *testing.T) {
 	t.Parallel()
 	const runCredential, session = "from going_run_grants", "select generation from user_sessions"
@@ -345,9 +333,8 @@ func TestAKeyedPlanReviewWhoseCredentialReadFailsLandsOnceThroughARetry(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := testserver.NewCommandWitness(t)
-			fault := &restingFault{FailingStatement: apitest.FailingStatement{Marker: tc.marker, Passes: tc.passes}}
-			api.ServerDepsForTest(w.Server).Store = storetest.TracedStore(t, w.Db, fault)
+			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: tc.marker, Passes: tc.passes}}
+			w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Tracer: fault})
 			path, plan, client := w.ProposeByToken(t)
 			records := func() (reviews, frames int64) {
 				t.Helper()
@@ -356,9 +343,9 @@ func TestAKeyedPlanReviewWhoseCredentialReadFailsLandsOnceThroughARetry(t *testi
 			}
 			reviews, frames := records()
 
-			fault.armed.Store(true)
+			fault.Armed.Store(true)
 			broken := w.ApproveUnderKey(t, path, plan, "approve-after-a-failed-read")
-			fault.armed.Store(false)
+			fault.Armed.Store(false)
 			if got := fault.Failed.Load(); got != 1 {
 				t.Fatalf("the review met %d failed reads, want 1: HTTP %d %s", got, broken.Code, broken.Body)
 			}
@@ -419,18 +406,17 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 	}{{"before_the_write", 2}, {"in_the_write", 4}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := testserver.NewCommandWitness(t)
-			fault := &restingFault{FailingStatement: apitest.FailingStatement{Marker: "select generation from user_sessions", Passes: tc.passes}}
-			api.ServerDepsForTest(w.Server).Store = storetest.TracedStore(t, w.Db, fault)
+			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select generation from user_sessions", Passes: tc.passes}}
+			w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Tracer: fault})
 			path, plan, client := w.ProposeByToken(t)
 			apitest.RequireCommandStatus(t, "approve the row", w.ApproveUnderKey(t, path, plan, "approve"), http.StatusOK)
 			run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
 			row := run.Rows[0]
 			call := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
-			fault.armed.Store(true)
+			fault.Armed.Store(true)
 			answer, err := client.Call(t.Context(), call)
-			fault.armed.Store(false)
+			fault.Armed.Store(false)
 			if got := fault.Failed.Load(); got != 1 {
 				t.Fatalf("the call met %d failed reads, want 1: HTTP %d %s, %v", got, answer.Status, answer.Body, err)
 			}
@@ -456,7 +442,7 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
 			before := w.Issues(t)
 			token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
-			input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+			input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 			created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, input, token.Token)
 			apitest.RequireCommandStatus(t, "start token-origin run", created, http.StatusCreated)
 			id := apitest.DecodeBody[struct{ ID string }](t, created).ID
@@ -512,9 +498,8 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 			apitest.SeedExec(t, w.Db, "hide the approval generation column",
 				`alter table going_plans rename column approver_generation to approver_generation_unreadable`)
 			var generation int64
-			var pgErr *pgconn.PgError
 			if err := w.Db.Pool.QueryRow(ctx, `select approver_generation from going_plans where run_id = $1`, id).
-				Scan(&generation); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UndefinedColumn {
+				Scan(&generation); !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
 				t.Fatalf("planted approval read did not return a PostgreSQL undefined-column error: %v", err)
 			}
 			var fault error

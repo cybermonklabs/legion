@@ -4,6 +4,7 @@ packages/dispatch/e2e/**    quality-class=text
 bazel/**                    quality-class=config
 packages/envoy/internal/dispatch/api/tests/*/no_database_tests/* quality-class=config
 packages/envoy/internal/dispatch/api/tests/*/test_membership/** quality-class=config
+packages/envoy/internal/dispatch/routes/v2/** quality-class=config
 
 *.go           quality-class=go
 go.mod         quality-class=go-module
@@ -89,6 +90,7 @@ Dockerfile     quality-class=dockerfile
 .sqruff        quality-class=config
 LICENSE        quality-class=text
 packages/envoy/internal/dispatch/api/artifact_upload_multipart_LICENSE quality-class=text
+packages/envoy/internal/dispatch/text/anchored_diff_LICENSE quality-class=text
 README         quality-class=text
 VERSION        quality-class=text
 CODEOWNERS     quality-class=config
@@ -101,6 +103,10 @@ REPO.bazel     quality-class=config
 
 tests/models/**/faults/*.patch                     quality-class=test-data
 tools/moves/registry/**/diffs/*.diff                quality-class=test-data
+tools/moves/cmd/legion-carry/native_clock_compatibility.diff quality-class=test-data
+tools/moves/registry/20261228093441-dispatch-model-split/table quality-class=config
+tools/moves/registry/20261228121809-dispatch-codes-split/table quality-class=config
+tools/moves/registry/20261228184419-dispatch-conditions-split/table quality-class=config
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
 .github/actions/setup-bazel/sandbox.bazelrc         quality-class=config

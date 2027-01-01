@@ -4,7 +4,6 @@ package apitest
 
 import (
 	"context"
-	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -48,7 +47,7 @@ func (ClaimedRole) EntryState(entry roleresolution.SessionEntry) listenerwire.Se
 	return roleresolution.Windows{}.EntryState(entry)
 }
 
-func (ClaimedRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
+func (ClaimedRole) LastSeen(context.Context, string) int64 { return time.Now().UnixMilli() }
 
 func (ClaimedRole) TTL() time.Duration { return 5 * time.Minute }
 
@@ -73,7 +72,7 @@ func (p *RecordingOutboxPublisher) Probe(time.Duration) error { return nil }
 // PublishStoredAsync records the copy the outbox keeps on a role's kept lane as a published one:
 // the envelope's topic is the role's there too, so a keep shows as that role's topic. These
 // tests' roles are all held (claimedRole), so no copy of theirs is kept.
-func (p *RecordingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (p *RecordingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.PublishAsync(item)
 }
 
@@ -84,26 +83,4 @@ func (p *RecordingOutboxPublisher) PublishAsync(item contracts.Envelope) <-chan 
 	accepted := make(chan error, 1)
 	accepted <- nil
 	return accepted
-}
-
-func (p *RecordingOutboxPublisher) TopicsAbout(t *testing.T, commentID string) []string {
-	t.Helper()
-	p.Mu.Lock()
-	defer p.Mu.Unlock()
-	var topics []string
-	for _, item := range p.Items {
-		var event struct {
-			Payload struct {
-				ID        string `json:"id"`
-				CommentID string `json:"comment_id"`
-			} `json:"payload"`
-		}
-		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
-			t.Fatalf("decode the envelope published to %s: %v", item.Topic, err)
-		}
-		if event.Payload.ID == commentID || event.Payload.CommentID == commentID {
-			topics = append(topics, item.Topic)
-		}
-	}
-	return topics
 }

@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  A checked admission and a write of a pull request's state no longer wait for each other. A write that changes what issues wait for (parents, blockers, plan needs, creates, closes, reopens, priorities) now locks the issue trees that it reads and changes, where a tree is a top-level issue and everything below it; such writes still run one after another. One that meets changes to those trees at each of its attempts, that finds an issue created after it took its locks, or that PostgreSQL ends as a deadlock, answers `503 WRITE_CONFLICT` with `Retry-After: 1`: it changed nothing, and the same request can be sent again. Before, a deadlock answered `500`. One whose checks would read more than 1,024 issue trees is refused.
+  A checked admission and a write of a pull request's state no longer wait for each other. A write that changes what issues wait for (parents, blockers, plan needs, creates, closes, reopens, priorities) now locks the issue trees that it reads and changes, where a tree is a top-level issue and everything below it. One that meets changes to those trees at each of its attempts, that finds an issue created after it took its locks, or that PostgreSQL ends as a deadlock, answers `503 WRITE_CONFLICT` with `Retry-After: 1`: it changed nothing, and the same request can be sent again. Before, a deadlock answered `500`. One whose checks would read more than 1,024 issue trees is refused.
 time: 2026-12-30T06:00:00Z
 custom:
   Issue: INFRA-10398

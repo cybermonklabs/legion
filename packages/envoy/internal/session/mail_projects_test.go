@@ -16,7 +16,7 @@ func TestOnlyATokenCheckMovesTheMailProjectTime(t *testing.T) {
 	ctx := testwait.Context(t)
 	const sessionID = "ses_mail_project_time"
 	checked := now.Now().Add(-time.Minute).UnixMilli()
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener", BrokerToken: true, Projects: []string{"PRIV"}, ProjectsCheckedAt: checked}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener", BrokerToken: true, Projects: []string{"PRIV"}, ProjectsCheckedAt: checked}, nil); err != nil {
 		t.Fatal(err)
 	}
 	read := func(want int64) {
@@ -42,18 +42,18 @@ func TestOnlyATokenCheckMovesTheMailProjectTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	later := now.Now().UnixMilli()
-	if err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: []string{"PRIV"}, CheckedAt: later}, true); err != nil {
+	if _, err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: []string{"PRIV"}, CheckedAt: later}, true); err != nil {
 		t.Fatal(err)
 	}
 	read(later)
 	refused := TokenProjects{Named: []string{"PRIV"}, Refused: []string{"PRIV"}, CheckedAt: later}
-	if err := r.ClaimCredentialWithin(ctx, sessionID, registration, refused, true); err != nil {
+	if _, err := r.ClaimCredentialWithin(ctx, sessionID, registration, refused, true); err != nil {
 		t.Fatal(err)
 	}
 	if stored, found, err := r.StoredByWriter(ctx, sessionID); err != nil || !found || !stored.TokenProjects().Same(refused) {
 		t.Fatalf("a claim that only adds Dispatch's no stored %+v, found %t, %v; want %+v", stored.TokenProjects(), found, err, refused)
 	}
-	if err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: []string{"PRIV"}, CheckedAt: checked}, true); err != nil {
+	if _, err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: []string{"PRIV"}, CheckedAt: checked}, true); err != nil {
 		t.Fatal(err)
 	}
 	read(checked)

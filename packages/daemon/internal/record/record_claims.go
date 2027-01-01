@@ -172,6 +172,17 @@ func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue
 	return slices.ContainsFunc(tree, func(member Issue) bool { return architectOf(member.Key) }), nil
 }
 
+func OwnsBySignOff(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
+	if architect == "" {
+		return false, nil
+	}
+	ofTree, err := ArchitectOfTree(ctx, store, tx, architect, issue)
+	if err != nil || !ofTree {
+		return false, err
+	}
+	return ArchitectAbove(ctx, store, tx, architect, issue)
+}
+
 type OwnerRule int
 
 const (

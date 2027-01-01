@@ -86,11 +86,6 @@ func (e *Engine) TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	if err != nil {
 		return err
 	}
-	if e.checkRole() != "" {
-		if err := e.openCheck(ctx, tx, written, e.mergeOf(written, *pr), false); err != nil {
-			return err
-		}
-	}
 	return e.queueMovedNews(ctx, tx, written)
 }
 
