@@ -429,12 +429,12 @@ func (p SearchParameters) keywordListPath(ctx context.Context, tx pgx.Tx, projec
 	limit := cmp.Or(p.wideRows, core.SearchKeywordListWideRows)
 	var wide, recounted bool
 	kept := tx.QueryRow(ctx, core.SearchKeywordListRowsKept, projects, limit)
-	if err := p.lookedUp(ctx, tx, kept, deadline, "read the number of search_items rows of the search's projects", &wide, &recounted); err != nil {
+	if err := p.scanThenSetBound(ctx, tx, kept, deadline, "read the number of search_items rows of the search's projects", &wide, &recounted); err != nil {
 		return 0, err
 	}
 	if recounted {
 		reached := tx.QueryRow(ctx, core.SearchKeywordListRowsReached, projects, limit)
-		if err := p.lookedUp(ctx, tx, reached, deadline, "count the search_items rows of the search's projects", &wide); err != nil {
+		if err := p.scanThenSetBound(ctx, tx, reached, deadline, "count the search_items rows of the search's projects", &wide); err != nil {
 			return 0, err
 		}
 	}

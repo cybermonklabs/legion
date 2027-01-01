@@ -13,6 +13,7 @@ type searchTestHooks struct {
 	SearchScanned          func(displaymodel.SearchResponse) `json:"-" dispatch:"private"`
 	BeforeCrossProjectRead func(ctx context.Context) error   `json:"-" dispatch:"private"`
 	KeepLosingKeywordRead  bool                              `json:"-" dispatch:"private"`
+	QueryEmbeddingEnded    func()                            `json:"-" dispatch:"private"`
 }
 
 func (h *searchTestHooks) BeforeSearchAskStatesForAPI(ctx context.Context, display bool) error {
@@ -43,3 +44,9 @@ func (h *searchTestHooks) BeforeHedgedKeywordRead(ctx context.Context) context.C
 }
 
 func (h *searchTestHooks) KeepsLosingKeywordRead() bool { return h.KeepLosingKeywordRead }
+
+func (h *searchTestHooks) AfterQueryEmbedding() {
+	if h.QueryEmbeddingEnded != nil {
+		h.QueryEmbeddingEnded()
+	}
+}

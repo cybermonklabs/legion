@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -123,13 +124,12 @@ type gatedQueryEmbedder struct {
 	fail    error
 	entered chan struct{}
 	gate    chan struct{}
-	failed  chan struct{}
 }
 
 func newGatedQueryEmbedder(text string, fail error) *gatedQueryEmbedder {
 	return &gatedQueryEmbedder{
 		FakeEmbedder: apitest.FakeEmbedder{Vectors: map[string][]float32{text: apitest.QueryVector()}},
-		text:         text, fail: fail, entered: make(chan struct{}, 1), gate: make(chan struct{}), failed: make(chan struct{}, 1),
+		text:         text, fail: fail, entered: make(chan struct{}, 1), gate: make(chan struct{}),
 	}
 }
 
@@ -147,10 +147,6 @@ func (e *gatedQueryEmbedder) Embed(ctx context.Context, texts []string, kind emb
 		return nil, ctx.Err()
 	}
 	if e.fail != nil {
-		select {
-		case e.failed <- struct{}{}:
-		default:
-		}
 		return nil, e.fail
 	}
 	return e.FakeEmbedder.Embed(ctx, texts, kind)
@@ -341,6 +337,8 @@ func heldReadSearch(t *testing.T, fail error, fallback time.Duration) heldBM25Re
 	testserver.AwaitBackgroundWrites(t, served)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	api.ServerDepsForTest(served).SearchItemsWorkerRuns = true
+	embedded := make(chan struct{})
+	(*api.ServerQueryEmbeddingEndedForTest(served)) = sync.OnceFunc(func() { close(embedded) })
 	release := apitest.HoldLock(t, database, "lock table search_items in access exclusive mode")
 	ctx, cancel := context.WithCancel(t.Context())
 	mark := len(trace.Recorded())
@@ -351,7 +349,7 @@ func heldReadSearch(t *testing.T, fail error, fallback time.Duration) heldBM25Re
 		answered <- recorder
 	}()
 	if fail != nil {
-		testwait.Receive(t, "the query embedding to fail", embedder.failed)
+		testwait.Receive(t, "the query embedding to fail", embedded)
 	}
 	return heldBM25Read{
 		cancel: cancel, pid: bm25ReadWaits(t, database, trace, mark), mark: mark, release: release,
@@ -382,11 +380,13 @@ func TestASearchWhoseBM25ReadTimedOutRecordsNoTimeOfItsEmbedding(t *testing.T) {
 		fallback     time.Duration
 		embedOutcome string
 		status       int
+		degraded     string
+		code         string
 		reason       string
 	}{
-		{"its embedding still runs", nil, apitest.PastTheRun, searchkit.SearchOutcomeCanceledForTest, http.StatusOK, searchkit.SearchFallbackMeaningTimeoutForTest},
-		{"its embedding failed", refused, apitest.PastTheRun, searchkit.SearchOutcomeFailedForTest, http.StatusOK, searchkit.SearchFallbackMeaningTimeoutForTest},
-		{"its embedding failed and no time is left for its keywords", refused, time.Nanosecond, searchkit.SearchOutcomeFailedForTest, http.StatusServiceUnavailable, searchkit.SearchFallbackEmbedFailedForTest},
+		{"its embedding still runs", nil, apitest.PastTheRun, searchkit.SearchOutcomeCanceledForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
+		{"its embedding failed", refused, apitest.PastTheRun, searchkit.SearchOutcomeFailedForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
+		{"its embedding failed and no time is left for its keywords", refused, time.Nanosecond, searchkit.SearchOutcomeFailedForTest, http.StatusServiceUnavailable, "", apicode.SearchTimeout.V1Name(), searchkit.SearchFallbackEmbedFailedForTest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -395,8 +395,9 @@ func TestASearchWhoseBM25ReadTimedOutRecordsNoTimeOfItsEmbedding(t *testing.T) {
 			held.release()
 			answer := testwait.Receive(t, "the search to answer", held.answered)
 			api.ServerDetachedForTest(held.served).Wait()
-			if marked := strings.Contains(answer.Body.String(), `"degraded":"`+contracts.SearchDegradedMeaningTimeout+`"`); answer.Code != row.status || marked != (row.status == http.StatusOK) {
-				t.Fatalf("the search answered %d %s, want %d, and a page marked %q where it is 200", answer.Code, answer.Body, row.status, contracts.SearchDegradedMeaningTimeout)
+			got := apitest.DecodeBody[displaymodel.SearchResponse](t, answer)
+			if code, _ := testserver.RefusalOf(t, answer); answer.Code != row.status || got.Degraded != row.degraded || code != row.code {
+				t.Fatalf("the search answered %d, degraded %q and code %q, want %d, %q and %q", answer.Code, got.Degraded, code, row.status, row.degraded, row.code)
 			}
 			record := oneSearchRecord(t, held.database, "words = $1", "sextant")
 			names := searchStepNames(record.Steps)

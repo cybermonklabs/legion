@@ -1170,7 +1170,7 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 	}
 	var share float64
 	held := tx.QueryRow(ctx, searchBM25ProjectShares, projects)
-	if err := parameters.lookedUp(ctx, tx, held, deadline, "read the share of search_items the search's projects hold", &share); err != nil {
+	if err := parameters.scanThenSetBound(ctx, tx, held, deadline, "read the share of search_items the search's projects hold", &share); err != nil {
 		return 0, err
 	}
 	if share >= searchBM25WideShare {
@@ -1179,7 +1179,7 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 	return searchBM25Narrow, nil
 }
 
-func (p SearchParameters) lookedUp(ctx context.Context, tx pgx.Tx, row pgx.Row, deadline time.Time, what string, into ...any) error {
+func (p SearchParameters) scanThenSetBound(ctx context.Context, tx pgx.Tx, row pgx.Row, deadline time.Time, what string, into ...any) error {
 	if err := row.Scan(into...); err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
