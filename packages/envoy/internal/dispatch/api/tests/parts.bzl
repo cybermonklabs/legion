@@ -332,6 +332,26 @@ _PARTS = {
             "git",
         ],
     ),
+    "hidden_full_answers_test": _part(
+        ["hidden_full_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_route_answers_test": _part(
+        ["hidden_full_route_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_worker_stopped_test": _part(
+        ["hidden_full_worker_stopped"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_meaning_answers_test": _part(
+        ["hidden_meaning_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_other_answers_test": _part(
+        ["hidden_other_answers"],
+        check = _SKIPS_CHECK,
+    ),
     "hidden_targets_test": _part(
         ["hidden_targets"],
         check = _SKIPS_CHECK,
@@ -417,6 +437,10 @@ _PARTS = {
     ),
     "private_projects_lists_test": _part(
         ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
+    "reader_cost_test": _part(
+        ["reader_cost"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
