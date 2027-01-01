@@ -403,6 +403,14 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
 			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
+	if fresh {
+		if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+			return "", err
+		}
+		if _, err := m.mayForget(ctx, "retry in a new session"); err != nil {
+			return "", err
+		}
+	}
 	changed := false
 	if len(m.claim.LaunchFailureTimes) > 0 {
 		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",

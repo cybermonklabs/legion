@@ -163,6 +163,19 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		r.wantKeptThrough(len(r.calls("Spawn")))
 	})
 
+	t.Run("a retry in a new session, on an answer below the epoch seen", func(t *testing.T) {
+		r := newClearRig(t, 5)
+		r.must(RequestEnd{Claim: r.token})
+		r.store.seenEpoch(string(r.token), 6)
+		forgot, err := r.m.PrepareAskedRetry(r.ctx, AskedByOperator, true)
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) || forgot != "" {
+			t.Fatalf("the preparation of the retry left %q behind (%v), want the refusal of a clear that waits for the role", forgot, err)
+		}
+		r.wantSuperseded(5, 6)
+		r.wantKeptThrough(len(r.calls("Spawn")))
+	})
+
 	t.Run("a clear raises the epoch, and its number does not stay on the claim", func(t *testing.T) {
 		r := newClearRig(t, 7)
 		r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
