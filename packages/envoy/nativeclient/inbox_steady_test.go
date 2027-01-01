@@ -143,18 +143,18 @@ func steadyMailAnswers(verb string) []steadyAnswer {
 				w.box.paged(c.number, &native.SessionCallAnswer[native.SessionMailPage]{Result: &p}, w.now)
 			}
 		}
-		risesElsewhere := func(change func(p *native.SessionMailPage)) func(*mailWorld, airCall) {
+		isHigherElsewhere := func(change func(p *native.SessionMailPage)) func(*mailWorld, airCall) {
 			return func(w *mailWorld, c airCall) {
 				page(func(p *native.SessionMailPage) {
 					change(p)
-					p.Through["ses_b"] = spotOf(c.number)
+					p.Through["ses_b"] = spotOf(7)
 				})(w, c)
 			}
 		}
 		answers = append(answers,
-			steadyAnswer{"more, and only another session's place rises", inAMinute, inTen, risesElsewhere(func(p *native.SessionMailPage) { p.More = true }), false},
-			steadyAnswer{"more, and only another session's place is named", inAMinute, inTen, risesElsewhere(func(p *native.SessionMailPage) { p.More, p.Through = true, map[string]native.SessionPlace{} }), false},
-			steadyAnswer{"nothing, below the number that the read named, and another session's place rises", inAMinute, inTen, risesElsewhere(func(*native.SessionMailPage) {}), false},
+			steadyAnswer{"more, and only another session's place is higher", inAMinute, inTen, isHigherElsewhere(func(p *native.SessionMailPage) { p.More = true }), false},
+			steadyAnswer{"more, and only another session's place is named", inAMinute, inTen, isHigherElsewhere(func(p *native.SessionMailPage) { p.More, p.Through = true, map[string]native.SessionPlace{} }), false},
+			steadyAnswer{"nothing, below the number that the read named, and another session's place is higher", inAMinute, inTen, isHigherElsewhere(func(*native.SessionMailPage) {}), false},
 			steadyAnswer{"more, with nothing on the page", inAMinute, inTen, page(func(p *native.SessionMailPage) { p.More = true }), false},
 			steadyAnswer{"nothing, and a wait of 15 seconds", 4, 40, page(func(p *native.SessionMailPage) { p.RetryAfterMs = 15000 }), false},
 			steadyAnswer{"a full record that shows no gap", 4, 40, page(func(p *native.SessionMailPage) { p.GapsFull, p.RetryAfterMs = true, 15000 }), false},
@@ -231,11 +231,13 @@ func steadyMailAnswers(verb string) []steadyAnswer {
 						store = otherOf[store]
 					}
 					said := places(w, c)
+					_, namesOther := said["ses_b"]
+					w.isSetBack = w.isSetBack || namesOther && !isOther
 					if !isOther {
 						w.saidPlace = max(w.saidPlace, said[me].Seq)
 					}
 					w.box.receipted(c.number, &native.SessionCallAnswer[native.SessionPlaces]{Result: &native.SessionPlaces{MailboxID: store, LogID: w.log, Places: said}}, w.now)
-				}, false})
+				}, name == "another session's place"})
 			}
 		}
 		slices.SortStableFunc(answers, func(a, b steadyAnswer) int { return strings.Compare(a.name, b.name) })

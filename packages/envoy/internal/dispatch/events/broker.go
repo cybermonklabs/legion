@@ -582,6 +582,8 @@ func eventOwnerKey(e model.Event) (string, error) {
 			return recordOwnerKey(e.Type, model.StepRecordedEventType, payload.Issue)
 		case model.PlanRecordedEventPayload:
 			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
+		case model.CheckInRemindedPayload:
+			return recordOwnerKey(e.Type, model.CheckInReminded, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -674,12 +676,13 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 }
 
 // ReachesNobody reports whether an event is sent to nobody:
-// a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
-// stored as published, so the outbox never takes it up, and the write that made it names no
+// a withdrawn message, an agent's report that it ended its own subscription, and a check-in
+// reminder, whose recorder gives it to the agent and no copy repeats. Such an event
+// is stored as published, so the outbox never takes it up, and the write that made it names no
 // recipient.
 func ReachesNobody(e model.Event) bool {
 	switch e.Type {
-	case "message.withdrawn":
+	case "message.withdrawn", model.CheckInReminded:
 		return true
 	case "subscription.removed":
 		removal, err := model.SubscriptionRemoved.Payload(e)
@@ -707,6 +710,8 @@ func Quiet(e model.Event) bool {
 		update, err := model.ProjectUpdated.Payload(e)
 		return err == nil && len(update.Changed) == 1 && update.Changed[0] == model.ProjectRankOrderField
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
+		return true
+	case model.CheckInChanged, model.CheckInReminded:
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
 		return true

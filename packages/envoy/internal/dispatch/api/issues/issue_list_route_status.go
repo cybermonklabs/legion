@@ -5,6 +5,7 @@ import (
 
 	"encoding/json"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -81,6 +82,7 @@ func (s *Server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (core.
 	case roster.Reason == model.RouteReasonRefilling:
 		core.WriteEnvoyRefilling(w, r, roster.RetryAfter)
 	default:
+		accesslog.ClosedByClient(w, roster.Err)
 		core.WriteError(w, r, apicode.EnvoyUnavailable,
 			"the Envoy listener did not answer, so Dispatch cannot tell which issue claims can be taken")
 	}
