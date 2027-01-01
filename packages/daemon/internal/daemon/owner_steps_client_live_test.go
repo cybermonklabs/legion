@@ -73,15 +73,21 @@ const issuePlacement = ""
 
 const clientCancelReason = "The tester's check moved to another issue. Keep the implementer's report."
 
+const checksDecideNotice = "Dispatch did not use your verdict; the recorded checks decide."
+
 // clientPlanOf is the task-form plan of an issue: implementer a, and tester t, which needs a and
 // attests to it.
-func clientPlanOf(issue string) string {
+func clientPlanOf(issue string, pull int) string {
 	a := "dispatch://" + issue + "/artifact/plan-md#b-a"
+	tested := ""
+	if pull > 0 {
+		tested = fmt.Sprintf(` pull_request="https://github.com/%s/pull/%d"`, liveRepo, pull)
+	}
 	return `:::plan_task{#a role="implementer" merges="false"}
 Make the change the issue asks for.
 :::
 
-:::plan_task{#t role="tester" needs="` + a + `" attests="` + a + `"}
+:::plan_task{#t role="tester" needs="` + a + `" attests="` + a + `"` + tested + `}
 Test a's change at its reported head.
 :::
 `
@@ -120,7 +126,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	}
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
-	l := newOwnerStepsClientLive(t, proof, issues)
+	l := newOwnerStepsClientLive(t, proof, issues, runs("planned"))
 	key := func(name string, place int) string { return l.issues[first[name]+place].key }
 	keys := make([]string, 0, len(l.issues))
 	for _, issue := range l.issues {
@@ -151,9 +157,11 @@ func TestOwnerStepsClientLive(t *testing.T) {
 func (l *ownerStepsClientLive) plannedChecks(planned string) {
 	t := l.t
 	var plan string
+	var pull int
 	l.check("control-client-plan-version-absent", func() {
 		l.on(planned)
-		plan = l.document("plan.md", clientPlanOf(planned))
+		pull = l.testerPull(planned)
+		plan = l.document("plan.md", clientPlanOf(planned, pull))
 		outcome := l.client(l.worker(claim.RoleArchitect), "register_plan", map[string]any{"issue": planned, "artifactId": plan, "version": 2}, clientCall{})
 		l.note("register_plan of version 2, which Dispatch does not hold, with the architect's grant: %s", outcome)
 		if err := refused(outcome, http.StatusConflict, "VERSION_NOT_IN_DISPATCH"); err != nil || !strings.Contains(outcome.Message, "at version 1, not 2") {
@@ -177,7 +185,7 @@ func (l *ownerStepsClientLive) plannedChecks(planned string) {
 
 	var implementer attestationTask
 	l.check("client-task-owner-reads", func() {
-		implementer = l.take("a", claim.RoleImplementer, issuePlacement)
+		implementer = l.take("a", claim.RoleImplementer, issuePlacement, 0)
 		view := readTypedPlan(t, l.reads, planned)
 		if view.Plan == nil || view.Plan.ArtifactID == nil || *view.Plan.ArtifactID != plan || view.Plan.Version == nil || *view.Plan.Version != 1 {
 			t.Fatalf("Dispatch selects %+v for %s, want version 1 of %s", view.Plan, planned, plan)
@@ -244,7 +252,7 @@ func (l *ownerStepsClientLive) plannedChecks(planned string) {
 
 	var tester attestationTask
 	l.check("control-client-failed-tasks-refused", func() {
-		tester = l.take("t", claim.RoleTester, aReceipt.Commit)
+		tester = l.take("t", claim.RoleTester, aReceipt.Commit, pull)
 		requireAttestationInputs(t, readTypedPlan(t, l.reads, planned), tester.start.Run, []dispatch.WorkflowInput{{Attempt: implementer.start.Run, Attests: true}})
 		outcome := l.client(tester.worker, "handoff_complete", l.completion(tester, "a criterion fails", "fail", l.reportOf(planned, "test"), "t"), clientCall{})
 		if err := clientRefusedBy(outcome, http.StatusBadRequest, "RUN_REPORT_INPUT"); err != nil || !strings.Contains(outcome.Message, "must name the attested tasks it failed") {
@@ -268,22 +276,34 @@ func (l *ownerStepsClientLive) plannedChecks(planned string) {
 		if failed.Status != report.Accepted {
 			t.Fatalf("Dispatch answered the uncancelled tester's failure with status %q, want %s: %+v", failed.Status, report.Accepted, failed)
 		}
+		if failed.Notice != checksDecideNotice {
+			t.Fatalf("Dispatch answered the tester's failure with the notice %q, want %q", failed.Notice, checksDecideNotice)
+		}
 		tester.worker.endTurn()
+		waiting := readTypedPlan(t, l.reads, planned)
+		if checked, at := attestationAttempt(t, waiting, tester.start.Run), typedPlanSlot(t, waiting, "a").Attempt; checked.Decision != "waiting" || at != implementer.start.Run {
+			t.Fatalf("control: before a check failed, the tester's failure decided %q and a is at %s, want waiting with a at %s", checked.Decision, at, implementer.start.Run)
+		}
+		result := recordAttestationCheck(l.tasksRig, aReceipt.Commit, "fail")
+		checks := awaitAttestationCheck(l.tasksRig, l.reads, aReceipt.Commit, "no", "fail")
 		var returned dispatch.WorkflowSnapshot
-		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's failure to return a", func() bool {
+		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the failed check to return a", func() bool {
 			returned = readTypedPlan(t, l.reads, planned)
 			return typedPlanSlot(t, returned, "a").Attempt != implementer.start.Run
 		})
+		if checked := attestationAttempt(t, returned, tester.start.Run); checked.Decision != "fail" || checked.CheckSerial != checks.Serial {
+			t.Fatalf("the tester's failure decided %q at check serial %d, want fail at the failed check's serial %d", checked.Decision, checked.CheckSerial, checks.Serial)
+		}
 		repair := attestationAttempt(t, returned, typedPlanSlot(t, returned, "a").Attempt)
 		if repair.Previous != implementer.start.Run || !slices.Contains(repair.Findings, failed.ID) {
 			t.Fatalf("a's new attempt %+v lacks its previous attempt %s or the tester's finding %s", repair, implementer.start.Run, failed.ID)
 		}
-		fixer := l.take("a", claim.RoleImplementer, issuePlacement)
+		fixer := l.take("a", claim.RoleImplementer, issuePlacement, 0)
 		if fixer.start.Run != repair.ID || fixer.worker.session != implementer.worker.session || !strings.Contains(fixer.message, "a criterion fails") {
 			t.Fatalf("a did not return to its own session with the finding: first %+v, again %+v, prompt %q", implementer.start, fixer.start, fixer.message)
 		}
-		l.note("the tester's handoff_complete {verdict fail, failed_tasks [a]} through the current client: receipt %s, status %s; a's attempt %s follows %s with that finding, and a's session %s took it",
-			failed.ID, failed.Status, fixer.start.Run, implementer.start.Run, fixer.worker.session)
+		l.note("the tester's handoff_complete {verdict fail, failed_tasks [a]} through the current client: receipt %s, status %s, notice %q; control: it waited and a stayed at %s until check %s failed at %s (result %s, serial %d); then a's attempt %s follows %s with that finding, and a's session %s took it",
+			failed.ID, failed.Status, failed.Notice, implementer.start.Run, attestationCheck, aReceipt.Commit, result, checks.Serial, fixer.start.Run, implementer.start.Run, fixer.worker.session)
 	})
 }
 
@@ -296,15 +316,15 @@ func (l *ownerStepsClientLive) cancelledChecks(cancelled string) {
 	var done report.Receipt
 	l.check("control-client-cancel-absent-task", func() {
 		l.on(cancelled)
-		cancelledPlan = l.document("plan.md", clientPlanOf(cancelled))
+		cancelledPlan = l.document("plan.md", clientPlanOf(cancelled, 0))
 		if err := planTaken(l.client(l.worker(claim.RoleArchitect), "register_plan", map[string]any{"issue": cancelled, "artifactId": cancelledPlan, "version": 1}, clientCall{}), 1, "a", "t"); err != nil {
 			t.Fatal(err)
 		}
 		approveTypedPlan(l.tasksRig)
-		a := l.take("a", claim.RoleImplementer, issuePlacement)
+		a := l.take("a", claim.RoleImplementer, issuePlacement, 0)
 		done = l.receiptOf(l.client(a.worker, "handoff_complete", l.completion(a, "implemented", "", l.reportOf(cancelled, "implement")), clientCall{}), a, l.heads[cancelled])
 		a.worker.endTurn()
-		cancelledTester = l.take("t", claim.RoleTester, done.Commit)
+		cancelledTester = l.take("t", claim.RoleTester, done.Commit, 0)
 		if v2 := l.upload("plan.md", clientLonePlan, l.live(cancelledPlan).Token); v2.id != cancelledPlan || v2.version != 2 {
 			t.Fatalf("upload version 2 of %s: %+v", cancelledPlan, v2)
 		}
@@ -405,7 +425,7 @@ func (l *ownerStepsClientLive) cancelledChecks(cancelled string) {
 	})
 }
 
-func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int) *ownerStepsClientLive {
+func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, identified bool) *ownerStepsClientLive {
 	t.Helper()
 	root := liveCLICheckout(t)
 	bun, err := hosttool.Path("bun")
@@ -414,6 +434,9 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int) *ownerSt
 	}
 	home := t.TempDir()
 	r := newTasksPodRig(t, &proof, false)
+	if identified {
+		r.repo.Identify(attestationRepositoryID)
+	}
 	options := scratchDispatchOptions{root: root, natsURL: proof.cfg.NatsURLs[0], github: r.githubURL, env: createsStaged}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
@@ -463,6 +486,20 @@ func (l *ownerStepsClientLive) reportOf(issue, word string) string {
 	return string(headBody(issue, word, l.heads[issue]))
 }
 
+func (l *ownerStepsClientLive) testerPull(issue string) int {
+	t := l.t
+	t.Helper()
+	branch, head := claim.IssueBranch(issue), l.heads[issue]
+	_, number := attestationPull(l.tasksRig, branch, head, l.repo.Head(t, "main"))
+	verification := l.document("verification.md", `:::check{#`+attestationCheck+` when="before_merge" surface="cli" run="check joined inputs" negative_control="A broken change to a fails the check."}
+a's change works at its reported head.
+:::
+`)
+	l.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	l.note("t tests pull #%d of %s at %s, and the approved verification %s names the check %s", number, branch, head, verification, attestationCheck)
+	return number
+}
+
 // completion is handoff_complete's arguments for a typed task: its identity copied from the
 // task's prompt, as the model copies it.
 func (l *ownerStepsClientLive) completion(task attestationTask, summary, verdict, body string, failed ...string) map[string]any {
@@ -490,7 +527,7 @@ func (l *ownerStepsClientLive) completion(task attestationTask, summary, verdict
 // repository at revision, and the daemon saved the same binding for the worker's claim. Dispatch's
 // snapshot serves no launch binding of an issue's own tasks (workflowstore's launchBinding serves
 // it only to an outside team's daemon), so the binding is compared with the daemon's saved launch.
-func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string) attestationTask {
+func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string, pull int) attestationTask {
 	t := l.t
 	t.Helper()
 	var task attestationTask
@@ -531,9 +568,9 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 				if launch == nil || launch.Retired || launch.Session != c.session || launch.ReportWriteRoute != report.DurableWriteRoute ||
 					launch.Placement == nil || launch.Placement.Workspace != "issue" || launch.Placement.PlaceKey != l.key ||
 					!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
-					launch.Placement.Revision != revision || launch.Placement.PullRequest != 0 {
-					t.Fatalf("Dispatch's launch %d of %s is not the worker's own in the issue workspace of %s at %s %q: %+v, worker session %s",
-						identity.Launch, id, l.key, liveRepo, revision, launch, c.session)
+					launch.Placement.Revision != revision || launch.Placement.PullRequest != pull {
+					t.Fatalf("Dispatch's launch %d of %s is not the worker's own in the issue workspace of %s at %s %q, pull %d: %+v, worker session %s",
+						identity.Launch, id, l.key, liveRepo, revision, pull, launch, c.session)
 				}
 				saved, found, err := l.st.LatestTaskLaunch(t.Context(), l.key, slot.Key, identity.Run)
 				if err != nil || !found || saved.Launch != identity.Launch || saved.BindingID != identity.BindingID ||
@@ -670,7 +707,7 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 			t.Fatal(err)
 		}
 		approveTypedPlan(l.tasksRig)
-		worker = l.take("a", claim.RoleImplementer, issuePlacement)
+		worker = l.take("a", claim.RoleImplementer, issuePlacement, 0)
 		body = ownerStepsReport(issue, l.heads[issue], "finished through the "+host+" tool")
 		outcome := tool(l.completion(worker, "implemented", "", ""))
 		if outcome.OK || !strings.Contains(outcome.Message, "call handoff_complete again with `report`") {
