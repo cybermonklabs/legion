@@ -301,7 +301,7 @@ another_project() {
 hold_roles() {
   local section="$1" issue="$2"
   shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
+  send PUT "/api/v2/issues/$issue/role-holder-set" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
     '{actor: {kind: "session", id: $d},
       holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
     --args "$@")"

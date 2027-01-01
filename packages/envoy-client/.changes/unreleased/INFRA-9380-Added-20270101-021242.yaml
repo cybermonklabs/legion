@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    `ConsumerDelivery` can hold its frames: `hold()` answers no frame that arrives until `resume()`,
+    neither `received` nor a settle, and hands none to the host, while a frame taken before the
+    hold may still settle. `resume()` takes the held frames in the order they came, and `close()`
+    drops them unanswered so the stream sends them again. `unsettled()` counts the frames taken and
+    not yet settled, and the host's optional `withheld()` hears of each new frame held.
+time: 2027-01-01T02:12:42Z
+custom:
+    Issue: INFRA-9380

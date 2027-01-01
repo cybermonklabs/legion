@@ -141,9 +141,6 @@ const (
 	TestHookNamespace      int32 = 0x484F4F4B
 	ProjectCopiesNamespace int32 = 0x434F5059
 	// LeaseNamespace, "LOOP" in ASCII, is the first key of a duty lease (DutyLease).
-	// packages/dispatch/e2e/acceptance/graph-sizing.sh reads its value off this line by pattern
-	// (check C10): keep the name, the type and the hexadecimal literal on one line, with no
-	// comment after it.
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	HNSWFreezeWorkNamespace        int32 = 0x46525A45
@@ -637,7 +634,7 @@ var (
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
+		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},

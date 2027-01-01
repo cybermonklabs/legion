@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -358,6 +357,33 @@ func TestASyncListsOnlyWhatChanged(t *testing.T) {
 	require.Equal(t, []string{"AA"}, hub.keys(t))
 }
 
+func TestAnUnchangedSyncConfirmsTheBucketAfterItsReadOfThePrivateProjects(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	stands := database{"X": at(1, committed)}
+	for range 2 {
+		_, _, err := syncReading(t, writer, always(stands))
+		require.NoError(t, err)
+	}
+	_, reads, err := syncReading(t, writer, always(stands))
+	require.NoError(t, err)
+	require.Equal(t, 1, reads, "control: the Sync after a Sync that listed and wrote nothing lists nothing")
+	kv := hub.bucket(t)
+	synced, _, err := syncReading(t, writer, func(n int) (database, error) {
+		if n == 1 {
+			if err := kv.Delete("X"); err != nil {
+				return nil, err
+			}
+		}
+		return stands, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"X"}, hub.keys(t), "reading stream state before the database missed the key deleted during that read")
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Complete: true, Put: []string{"X"}}, synced,
+		"reading stream state before the database deferred repair until another Sync")
+}
+
 func TestASyncWritesAgainWhatNATSLost(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -457,13 +483,6 @@ func TestASyncListsAgainWhereNATSLostWhatItRead(t *testing.T) {
 			_, _, _ = syncReading(t, writer, func(n int) (database, error) {
 				if n == 1 {
 					hub.server.CutStream(t, stream, func(int64) int64 { return int64(before.State.Bytes) })
-					// The server that CutStream started again lists only its own connections. The
-					// writer's state alone shows its loss for as short as one dial, which a poll can miss.
-					testwait.Eventually(t, "the writer to connect to the server that started again", func() bool {
-						return slices.ContainsFunc(hub.server.Connections(t), func(connection *natsserver.ConnInfo) bool {
-							return connection.Name == "writer"
-						}) && writer.Connected()
-					})
 				}
 				return row.stands, nil
 			})

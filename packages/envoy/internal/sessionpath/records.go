@@ -27,13 +27,18 @@ const (
 // Answer is what the listener goes by for one act. Unread says that Side comes from the proof that the
 // session never moved, and not from a record. NoPlace says that the last move ended on the old side and
 // that nobody knows the session's place. Delete says that the session's open record permits the delete
-// of the old consumer. Lack says what is missing where Side is NotKnown.
+// of the old consumer. HandedOver says that it permits that delete or that the last move ended on the new
+// side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
+// says that the session's program has itself named another path, which the other listeners do not hear.
+// Lack says what is missing where Side is NotKnown.
 type Answer struct {
-	Side    Side
-	Unread  bool
-	NoPlace bool
-	Delete  bool
-	Lack    Lack
+	Side       Side
+	Unread     bool
+	NoPlace    bool
+	Delete     bool
+	HandedOver bool
+	Word       bool
+	Lack       Lack
 }
 
 // Options are what New makes a Records with. API reads the bucket of the records (bus.TransferReads).
@@ -161,12 +166,41 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 		delete(r.sessions, sessionID)
 	}
 	return Answer{
-		Side:    side,
-		Lack:    lack,
-		Unread:  side == Old && read.Found != NoRecord && read.Found != Recorded,
-		NoPlace: side == Old && read.Found == Recorded && !read.Kept,
-		Delete:  read.Delete,
+		Side:       side,
+		Lack:       lack,
+		Unread:     side == Old && read.Found != NoRecord && read.Found != Recorded,
+		NoPlace:    side == Old && read.Found == Recorded && !read.Kept,
+		Delete:     read.Delete,
+		HandedOver: read.Delete || read.Found == Recorded && !read.Open && read.Change == native.SideNative,
+		Word:       side == NotOld && held.elsewhere,
 	}
+}
+
+// Hear takes over what another listener heard from the session's program: that another path serves the
+// session, or that a listener has accepted a registration of it since. It answers whether that is news.
+func (r *Records) Hear(sessionID string, elsewhere bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held := r.sessions[sessionID]
+	if held == nil {
+		held = &known{}
+	}
+	if elsewhere {
+		held.heard = r.clock.Now()
+	}
+	if held.elsewhere == elsewhere {
+		return false
+	}
+	held.elsewhere = elsewhere
+	if !elsewhere {
+		held.last = NotKnown
+	}
+	if held.record || held.elsewhere {
+		r.sessions[sessionID] = held
+	} else {
+		delete(r.sessions, sessionID)
+	}
+	return true
 }
 
 func (r *Records) take(sessionID string, got found) {
@@ -204,7 +238,7 @@ func (f found) unsettled() (state string, yes bool) {
 	case f.notReturned():
 		return "listed and not returned", true
 	case f.read.Found == Unread:
-		return "damaged", true
+		return "unreadable", true
 	case f.read.Found == SaysUnknown:
 		return "unknown", true
 	}
@@ -228,7 +262,7 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 	}
 	got := found{record: true, seq: stored.Seq, since: stored.StoredAt}
 	record, err := native.DecodeTransfer(stored.Data)
-	if err != nil || record.SessionID != sessionID {
+	if err != nil || record.SessionID != sessionID || record.Version() != native.TransferVersion {
 		return got
 	}
 	if record.State == native.TransferUnknown {
