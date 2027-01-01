@@ -63,6 +63,12 @@ func (w *window) settledDraft(i int) bool {
 	return w.draft(i) && !slices.Contains(w.prs[i].Unread, UnreadState)
 }
 
+func (w *window) readinessMayRead(i int) bool {
+	p := &w.prs[i]
+	_, indexed := w.bases[p.BaseRef]
+	return indexed || p.stateUnread() || p.ReadOwedSince != nil
+}
+
 func (pr PullRequest) stateUnread() bool {
 	return slices.Contains(pr.Unread, UnreadState)
 }
@@ -118,7 +124,7 @@ func (w *window) stackedReadiness(i int) Readiness {
 	p := w.prs[i]
 	p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadStack })
 	p.Stack, p.StackKnown = &StackPlace{Trunk: w.s.DefaultBranch}, true
-	return WindowReadiness(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission)
+	return w.bestAnswersLayer(p, WindowReadiness(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission))
 }
 
 func (w *window) unplacedQueue(i int) bool {
@@ -368,6 +374,10 @@ func (c *factCollector) addPR(i int) {
 		}
 		c.seen[i] = true
 	}
+	c.addFacts(i, true)
+}
+
+func (c *factCollector) addFacts(i int, rank bool) {
 	w, p := c.w, &c.w.prs[i]
 	if w.strictQueueUnread[i] {
 		c.addQueue(i)
@@ -379,14 +389,14 @@ func (c *factCollector) addPR(i int) {
 			r = w.stackedReadiness(i)
 		}
 	}
-	if r.Unread != "" && r.Fact != UnreadQueue {
+	if r.Unread != "" && r.Fact != UnreadQueue && w.readinessMayRead(i) {
 		kind := replayReady
 		if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
 			kind = replayState
 		}
 		c.add(replayKey{kind: kind, name: r.Unread}, r.Cause, i)
 	}
-	if !p.Rank.Known {
+	if rank && !p.Rank.Known {
 		c.add(replayKey{kind: replayRank, name: UnreadRankFact(*p)}, "", i)
 	}
 	if w.stackFact(i) {
@@ -423,8 +433,12 @@ func (c *factCollector) addWithLenders(i int) {
 func (c *factCollector) addHeadMates(i int) {
 	if head := c.w.prs[i].Head; head != "" {
 		for _, m := range c.w.atHead[head] {
-			if m != i {
+			switch {
+			case m == i:
+			case c.w.mayLendRank(m) || c.w.stackFact(m):
 				c.addWithLenders(m)
+			case c.seen == nil || !c.seen[m]:
+				c.addFacts(m, false)
 			}
 		}
 	}
@@ -776,6 +790,9 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				}
 				p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadStack })
 				v.trunk[i], v.trunkKnown[i] = trunkOf(*p, v.s.DefaultBranch)
+				if w.queued(i) && v.s.DefaultBranch != "" {
+					v.trunk[i], v.trunkKnown[i] = v.s.DefaultBranch, true
+				}
 				v.chain[i], v.reach[i] = v.walk(i, byHeadRef)
 				if w.readinessNeedsStack(i) && !v.queued(i) {
 					if !copiedReads {

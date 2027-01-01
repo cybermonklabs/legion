@@ -340,15 +340,7 @@ func (w *window) readFacts(i int) {
 			layer = p.unreadAs(UnreadState, fmt.Sprintf("the GitHub facts of #%d at its current head and base", p.Number))
 		}
 	}
-	if awaitsAnswer(layer) {
-		best := p.withBestAnswers(layer)
-		if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" && !runningHoldOf(s, best, base).ok {
-			layer = r
-			if QueuePlaceUnread(p) {
-				layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
-			}
-		}
-	}
+	layer = w.bestAnswersLayer(p, layer)
 	w.unreadLayer[i] = Readiness{}
 	if layer.Unread != "" && (!p.Draft || p.Queued || QueuePlaceUnread(p)) {
 		w.unreadLayer[i] = layer
@@ -356,6 +348,21 @@ func (w *window) readFacts(i int) {
 	w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
 		(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
 	w.running[i] = runningHoldOf(s, p, base)
+}
+
+func (w *window) bestAnswersLayer(p PullRequest, layer Readiness) Readiness {
+	if !awaitsAnswer(layer) {
+		return layer
+	}
+	s, base := w.s, w.bases[p.BaseRef]
+	best := p.withBestAnswers(layer)
+	if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" && !runningHoldOf(s, best, base).ok {
+		layer = r
+		if QueuePlaceUnread(p) {
+			layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
+		}
+	}
+	return layer
 }
 
 func (w *window) refreshRanks() {
