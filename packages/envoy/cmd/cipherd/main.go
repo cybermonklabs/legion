@@ -414,9 +414,9 @@ func main() {
 	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
-	member := projectaccess.Members(projectAccess, cfg.WorkspaceDomains())
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, Member: member,
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
+		Member:         projectaccess.Members(projectAccess, cfg.WorkspaceDomains()),
 		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
@@ -627,7 +627,6 @@ func main() {
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
-			Member:              member,
 		}
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)

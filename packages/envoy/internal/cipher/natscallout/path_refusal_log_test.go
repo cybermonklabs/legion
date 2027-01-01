@@ -3,13 +3,9 @@
 package natscallout
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -18,15 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -34,9 +26,6 @@ const sessionLine = "natscallout: refused a session for its mail path"
 
 func TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute(t *testing.T) {
 	t.Parallel()
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
-	unreachable := projectaccess.New(closed.URL, projectaccesstest.StaticAccount("token"), nil)
 	for _, row := range []struct {
 		name string
 		deps Deps
@@ -47,13 +36,6 @@ func TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute(t *testing.T) {
 			"the stored path cannot be told now (session from 127.0.0.1): natscallout: this release knows no path"},
 		{"the store of the lists does not answer", Deps{Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Lists: listAnswer("", nil, errors.New("connect: connection refused"))},
 			"the session cannot be given its rights now (session from 127.0.0.1): connect: connection refused"},
-		{"Dispatch does not answer", Deps{Member: func(ctx context.Context, person string) (rights.Member, error) {
-			_, err := unreachable.MemberKind(ctx, person)
-			return rights.MemberUnknown, err
-		}}, "the broker could not ask Dispatch"},
-		{"Dispatch answers a kind that this release does not know", Deps{Member: func(_ context.Context, person string) (rights.Member, error) {
-			return projectaccess.ClassifyMember("of-a-later-release", person, nil)
-		}}, "Dispatch answered a member kind this broker does not know"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,15 +43,11 @@ func TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute(t *testing.T) {
 			fake := clocktest.New(start)
 			keys := testnats.NewCalloutKeys(t)
 			hub := testnats.StartWithCallout(t, keys)
-			a := newSession(t, "ses_a", time.Hour).saysMember(t, native.TokenMemberFull)
-			b := newSession(t, "ses_b", time.Hour).saysMember(t, native.TokenMemberFull)
+			a, b := newSession(t, "ses_a", time.Hour), newSession(t, "ses_b", time.Hour)
 			log := &logtest.Buffer{}
 			registry := metrics.New()
 			deps := row.deps
 			deps.Introspect, deps.Clock, deps.Metrics, deps.Log = introspector(a, b), fake, NewMetrics(registry), slog.New(slog.NewTextHandler(log, nil))
-			if deps.Member == nil {
-				deps.Member = memberAnswer(rights.MemberFull, nil)
-			}
 			service := startTuned(t, hub, keys, deps, Decide, replicaLiveness(10*time.Millisecond, 10*time.Second))
 			refuse := func(s *session, times int) {
 				t.Helper()
@@ -94,7 +72,6 @@ func TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute(t *testing.T) {
 			require.Equal(t, 1, lines("ses_b"), "the lines of a session that was refused once:\n%s", log.String())
 			require.Contains(t, log.Lines("path_try_again_first="), row.says, "the log does not say why the sessions were refused")
 			require.NotContains(t, log.String(), "person@example.com")
-			require.NotContains(t, log.String(), url.QueryEscape("person@example.com"))
 		})
 	}
 }

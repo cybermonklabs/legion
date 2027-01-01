@@ -40,11 +40,7 @@ import (
 // without either, without an authority that can be read, and where the hub's layout step places sessions
 // in natslayout.ClientsAccount. Ended says whether the operator has
 // ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
-// without it no service is asked about. Member is asked for the kind of a
-// person whose token's rights say full, and without it such a session is refused. It gets no time that
-// Paths and Lists need, since the hold gate's readReserve has none for it: its context ends early enough
-// for a read of the kind that the auth service kept, and projectaccess.KeptKindWithin bounds that read.
-// So an answer after the end of its context counts.
+// without it no service is asked about.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
 type Deps struct {
@@ -54,7 +50,6 @@ type Deps struct {
 	Paths          func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	NativeGrant    func(session, contextID string) (natsgrant.Permissions, error)
 	Lists          func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
-	Member         sessionpath.MemberOf
 	Label          func() (label func(kind, id string) string, unread ReadResult)
 	Ended          func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	Now            func() time.Time
@@ -190,7 +185,6 @@ const (
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
 	labelPathAnotherList   = "path_another_list"
-	labelMemberLimited     = "member_limited"
 	labelLoginDatabase     = "login_database_unread"
 	labelServiceEnded      = "service_ended"
 )
@@ -413,10 +407,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
 // is answered with natsgrant.Session of the session its live token names, and its role sends
 // (withRoleSends), once its proof verifies over req's nonce and while Dispatch does not hold the
-// person its token names (decideSession), unless its rights say full and its person is limited now
-// (memberRefusal), or its stored path (Deps.Paths) refuses it or gives it other rights
-// (onStoredPath). A program too old for that path may publish nothing, including role sends; a
-// service with its kind's grant, held to its projects
+// person its token names (decideSession), unless its stored path (Deps.Paths) refuses it or gives
+// it other rights (onStoredPath). A program too old for that path may publish nothing, including
+// role sends; a service with its kind's grant, held to its projects
 // (scopeGrant), once its platform token verifies and lives no longer than a token login may (an
 // hour, beside the proof clock skew) and its account is listed in services in an entry of the
 // CONNECT user it sent (config.NATSService.HasUser) that names the token's issuer (decideService),
@@ -437,9 +430,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // be read (decideConnectionCut). Each reads the row once, after the credential verified, so a
 // client refused for its credential costs the broker's
 // Postgres nothing. A session's answer is held to its deadline after each later step of its
-// decision that can wait: that read, the question for its person's kind (memberFound), the read of
-// its path, and on sessionpath.Native the store of its list (answerDeadline). An answer that ran
-// out in one of them admits nobody, since the
+// decision that can wait: that read, the read of its path, and on sessionpath.Native the store of
+// its list (answerDeadline). An answer that ran out in one of them admits nobody, since the
 // decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
 // loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
@@ -648,13 +640,6 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	decision, err = outsideTheHold(ctx, deps, decision)
 	if err != nil {
 		return Decision{}, err
-	}
-	if refused := valid.refusal(deps.clock().Now()); refused != nil {
-		return Decision{}, refused
-	}
-	found, err := memberFound(ctx, deps, valid)
-	if refused := memberRefusal(valid, found); refused != nil {
-		return Decision{}, refused.because(err)
 	}
 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
 		return Decision{}, refused
