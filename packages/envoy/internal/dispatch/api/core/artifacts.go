@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -117,8 +118,7 @@ func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
 }
 
 type JsonArtifactUpload struct {
-	Name         string                  `json:"name" required:"true"`
-	Content      *string                 `json:"content"`
+	documents.ArtifactUpload
 	Primary      json.RawMessage         `json:"primary"`
 	Summary      string                  `json:"summary"`
 	Actor        *model.Actor            `json:"actor"`

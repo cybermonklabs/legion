@@ -228,3 +228,10 @@ var windowConflictRetry = retry.Backoff{Base: 5 * time.Second, Cap: windowReadin
 // failed, as where a query failed, or whose read of facts it owes stored nothing, as where GitHub's
 // batch did not answer the pull request or a check landed during the read.
 const windowReadinessRetryAfter = time.Minute
+
+func earlierOf(a, b time.Time) time.Time {
+	if a.IsZero() || b.Before(a) {
+		return b
+	}
+	return a
+}
