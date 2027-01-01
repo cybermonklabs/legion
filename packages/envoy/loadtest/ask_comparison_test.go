@@ -620,7 +620,7 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 			setLast(b[head].TryMs, 11, 14900)
 			setLast(b[head+1].TryMs, 1, 15500)
 			b[head+1].Unanswered = 1
-		}, 0, "| whole | 4,000 | 14,900 | 14,900 | 15,500 |\n| the embedder | 700 | 700 | 700 | 700 |\n| the search | 200 | 200 | 200 | 200 |\n| the model | 3,000 | 3,000 | 3,000 | 3,000 |\n| its own work | 100 |"},
+		}, 0, "| whole | 200 | 4,000 | 14,900 | 14,900 | 15,500 |\n| the embedder | 200 | 700 | 700 | 700 | 700 |\n| the search and its wait for a turn | 200 | 200 | 200 | 200 | 200 |\n| the model | 200 | 3,000 | 3,000 | 3,000 | 3,000 |\n| its own work | 200 | 100 |"},
 		{"a try whose own work is at its bounds", []string{"-judge"}, func(b []askComparisonBlock) {
 			setLast(b[head].TryOwnMs, 90, 500)
 			setLast(b[head].TryOwnMs, 2, 2000)
@@ -628,7 +628,7 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 		{"a try whose own work is slow", []string{"-judge"}, func(b []askComparisonBlock) { setLast(b[head].TryOwnMs, 11, 501) }, 3, "the own work of a try took 501 ms at p95, over 500"},
 		{"a few tries whose own work is very slow", []string{"-judge"}, func(b []askComparisonBlock) { atToday(b); setLast(b[head].TryOwnMs, 3, 2001) }, 3, "the own work of a try took 2001 ms at p99, over 2000"},
 		{"a head that was never tried", []string{"-judge"}, func(b []askComparisonBlock) { b[head].TryOwnMs, b[head+1].TryOwnMs = nil, nil }, 1, "the head has no time of the own work of a try to judge"},
-		{"a slow search at ten times today's rate", []string{"-judge"}, func(b []askComparisonBlock) { setLast(b[head].TrySearchMs, 90, 4000) }, 0, "| the search | 200 | 4,000 | 4,000 | 4,000 |"},
+		{"a slow search at ten times today's rate", []string{"-judge"}, func(b []askComparisonBlock) { setLast(b[head].TrySearchMs, 90, 4000) }, 0, "| the search and its wait for a turn | 200 | 200 | 4,000 | 4,000 | 4,000 |"},
 		{"a search at its bound", []string{"-judge"}, func(b []askComparisonBlock) { atToday(b); setLast(b[head].TrySearchMs, 90, 1000) }, 0, "Result: pass, inside every bound"},
 		{"a slow search", []string{"-judge"}, func(b []askComparisonBlock) { atToday(b); setLast(b[head].TrySearchMs, 11, 1001) }, 3, "the search of a try took 1001 ms at p95, over 1000"},
 		{"tries without an answer", nil, func(b []askComparisonBlock) { b[head].Unanswered, b[head+1].Unanswered = 1, 2 }, 0, "head: tries that Dispatch did not answer within 15.5s: 3."},
@@ -671,7 +671,7 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 			atToday(b)
 			b[head].TrySearchMs, b[head+1].TrySearchMs = nil, nil
 		}, 1, "no try began a search"},
-		{"tries that did not begin each step", nil, func(b []askComparisonBlock) { b[head].TryModelMs = nil }, 0, "| the search and its wait for a turn | 200 | 200 | 200 | 200 | 200 |\n| the model | 100 | 3000 |"},
+		{"tries that did not begin each step", nil, func(b []askComparisonBlock) { b[head].TryModelMs = nil }, 0, "| the search and its wait for a turn | 200 | 200 | 200 | 200 | 200 |\n| the model | 100 | 3,000 |"},
 		{"blocks at two rates", nil, func(b []askComparisonBlock) { b[base].RatePerMinute = 18 }, 1, "does not compare with the first"},
 		{"a block given twice", nil, func(b []askComparisonBlock) { b[head+1].Pair = 1 }, 1, "block 1 of head is given twice"},
 		{"an overlap that nobody judges", nil, func(b []askComparisonBlock) { b[head].PoolWaits, b[base].PoolWaits = 4, 1 }, 0, "+3 creates that waited for a connection, +0 ms at the median of the create without its search."},
