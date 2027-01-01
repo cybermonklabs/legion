@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -75,7 +76,7 @@ type editBatch struct {
 	backs        blockReadBacks
 	linked       bool
 	kept         *pmdoc.WrittenReadBack
-	distinctIDs  bool
+	distinctIDs  func() bool
 }
 
 type operationWrite struct {
@@ -184,6 +185,10 @@ const editReadBackBound = 2000
 
 func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) string {
 	was, now, previous := b.changedStretch(written)
+	return b.readBackOf(was, now, previous, markdown, offsets)
+}
+
+func (b editBatch) readBackOf(was, now []*pmdoc.Node, previous, markdown string, offsets []pmdoc.BlockOffset) string {
 	before, after := documentBlockNodes(was), documentBlockNodes(now)
 	held := make(map[string]*pmdoc.Node, len(before))
 	for _, block := range before {
@@ -258,7 +263,7 @@ func (b editBatch) changedStretch(written *pmdoc.Node) (before, after []*pmdoc.N
 	if written != nil {
 		after = written.Children
 	}
-	if !b.distinctIDs {
+	if !b.distinctIDs() {
 		return before, after, ""
 	}
 	first, end := pmdoc.ChangedBlocks(before, after)
@@ -543,11 +548,11 @@ type batchTree struct {
 	wrote            map[string]struct{}
 	asRead           *pmdoc.Node
 	rendered         *pmdoc.RenderedDocument
-	distinctIDs      bool
+	distinctIDs      func() bool
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
-	return &batchTree{node: node}
+	return &batchTree{node: node, distinctIDs: sync.OnceValue(func() bool { return pmdoc.BlockIDRepairCount(node) == 0 })}
 }
 
 func (t *batchTree) footnoteLabels(markdown string) []string {
@@ -644,7 +649,9 @@ func (t *batchTree) next(node *pmdoc.Node, ids []string) *batchTree {
 }
 
 func validatedBatchTree(valid pmdoc.ValidDocument) *batchTree {
-	return &batchTree{node: valid.Node(), valid: valid.ForEdits(), done: true}
+	tree := newBatchTree(valid.Node())
+	tree.valid, tree.done = valid.ForEdits(), true
+	return tree
 }
 
 func (t *batchTree) validated(operation string) (pmdoc.ValidDocument, error) {
@@ -705,7 +712,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 			retry[index].After = "block:" + id
 		}
 		again := newBatchTree(start.node)
-		again.rendered, again.distinctIDs = start.rendered, start.distinctIDs
+		again.rendered = start.rendered
 		batch, err := runBatch(again, retry, nil, blockReadBacks{}, working)
 		if err != nil {
 			return nil, err
