@@ -22,7 +22,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { KeptWrites } from "../writes/KeptWrites";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskCard } from "./AskCard";
 import {
   answerDraft,

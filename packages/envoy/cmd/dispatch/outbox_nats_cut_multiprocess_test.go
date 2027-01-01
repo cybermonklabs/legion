@@ -445,7 +445,7 @@ func (s *outboxScene) stopInsideAWrite(t *testing.T, p *dispatchProcess, issue s
 		})
 	}
 	writer := awaitWriter("the process's write to hold the issue's lock and wait for its row",
-		`$4::integer = any(pg_blocking_pids(a.pid))`, int32(store.BackendPID(row)))
+		`$4::integer = any(pg_blocking_pids(a.pid))`, int32(store.ConnForTest(row).PgConn().PID()))
 	stopped = p.signal(t, syscall.SIGSTOP)
 	waitFrozen(t, p, 10*time.Second)
 	if err := row.Rollback(ctx); err != nil {
