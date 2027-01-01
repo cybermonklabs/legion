@@ -1984,6 +1984,9 @@ func (m *Machine) unlock() {
 func (m *Machine) unlockAndWakePodRound() {
 	due, issue := m.podRoundWakeDue, m.claim.Issue
 	m.podRoundWakeDue = false
+	if m.podRoundWakeOwed {
+		m.podRoundWakeOwed, m.podRoundWakeDue = false, true
+	}
 	m.mu.Unlock()
 	if due {
 		m.deps.PodRoundWanted(issue)
