@@ -2,7 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import { rightsTo } from "../../test/native/hub-bench";
-import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
 import { endsBeforeConnect, fakeConnection, VIOLATION } from "../__tests__/nats-keeper-stand-ins";
 import {
   type BrokerNatsCredential,
@@ -33,6 +33,7 @@ test("a live native renewal with no path cannot trigger the credential keeper's 
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: ["aside"] },
     broker: {
@@ -97,6 +98,7 @@ test("a native outage in which the broker answers no redial is left to the libra
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: ["aside"] },
     broker: {
@@ -157,6 +159,7 @@ test("a path change aborts an open token trade before waiting for the connection
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
@@ -215,6 +218,7 @@ test("a start that fails ends the token trade that it left open", async () => {
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
@@ -279,6 +283,7 @@ async function nativeHost(...answers: readonly NatsToken[]) {
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
