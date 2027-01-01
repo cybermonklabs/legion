@@ -131,3 +131,28 @@ func TestASecondDropWhileAReadIsPendingJoinsItAndArmsNoSecondTimer(t *testing.T)
 		t.Fatalf("the read's line names %v, want LEGION-7 and LEGION-8", lines[0]["issues"])
 	}
 }
+
+// TestARelistDueWhenTheDaemonStopsAsksForNoRead: LEGION-7's read is due when the daemon's context ends, before the
+// relist loop waits. The loop returns, asks the issue reconcile for no read and writes no line. The case runs 64 times:
+// where a due timer could win the wait over the ended context, one run would ask for the read (INFRA-9179).
+func TestARelistDueWhenTheDaemonStopsAsksForNoRead(t *testing.T) {
+	t.Parallel()
+	for run := range 64 {
+		clock := clocktest.New(owedPassStart)
+		relist := newRetainedRelist()
+		relist.clock = clock
+		logs := &syncBuffer{}
+		w := &workflowRuntime{log: jsonLogger(logs), retainedRelist: relist, issueReconcileWake: make(chan struct{}, 1)}
+		relist.dropped([]string{"LEGION-7"})
+		clock.Set(owedPassStart.Add(5 * time.Minute))
+		ended, stop := context.WithCancel(context.Background())
+		stop()
+		w.relistDroppedListings(ended)
+		if keys := slices.Sorted(maps.Keys(w.issueReconcileOwed.issues)); len(keys) != 0 || len(w.issueReconcileWake) != 0 {
+			t.Fatalf("run %d: the loop asked the issue reconcile to read %v after the daemon's context ended; want no read", run, keys)
+		}
+		if lines := linesOf(t, logs, retainedRelistMsg); len(lines) != 0 {
+			t.Fatalf("run %d: the loop wrote %d lines %q after the daemon's context ended; want none", run, len(lines), retainedRelistMsg)
+		}
+	}
+}

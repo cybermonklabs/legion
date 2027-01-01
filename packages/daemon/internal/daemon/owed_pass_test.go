@@ -840,6 +840,30 @@ func TestAnOwedPassRetriesAtItsBackoffThoughAnotherPassEndsAfterItsFailure(t *te
 	}
 }
 
+// TestAnOwedPassDueWhenTheDaemonStopsIsNotApplied: a pass is owed and its rest has passed when the daemon's context
+// ends, before the owed pass's loop starts. The loop returns without a try: no owed pass begins after the daemon stops.
+func TestAnOwedPassDueWhenTheDaemonStopsIsNotApplied(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(owedPassStart)
+	timer := newOwedPassTimer()
+	timer.clock = clock
+	tries := 0
+	timer.apply = func(context.Context, string, intake.OwedPass) (intake.Result, error) {
+		tries++
+		return intake.Result{}, nil
+	}
+	timer.Passed(admit.PassReport{Fact: "intake.ControllerTick", Began: owedPassStart, Ended: owedPassStart})
+	timer.Owe(1)
+	clock.Set(owedPassStart.Add(time.Hour))
+	w := &workflowRuntime{dispatchProject: "LEGION", bootID: "boot-a", log: jsonLogger(&syncBuffer{}), owedPasses: timer}
+	ended, stop := context.WithCancel(context.Background())
+	stop()
+	w.wakeForOwedPasses(ended)
+	if tries != 0 {
+		t.Fatalf("the loop tried the owed pass %d times after the daemon's context ended; want none", tries)
+	}
+}
+
 func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	t.Parallel()
 	const root, boot = "LEGION-101", "owed-pass-test"
