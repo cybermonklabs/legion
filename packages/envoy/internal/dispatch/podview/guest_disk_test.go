@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func askedForm(request *http.Request) (url.Values, error) {
@@ -52,7 +53,7 @@ func askingClient(fails func(query string) bool) (*http.Client, func() []askedQu
 		mu    sync.Mutex
 		asked []askedQuery
 	)
-	client := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		form, err := askedForm(request)
 		if err != nil {
 			return nil, err
@@ -286,7 +287,7 @@ func TestAnUnansweredGuestReadIsLogged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var stalled logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&stalled, nil))
-		stalling := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+		stalling := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 			form, err := askedForm(request)
 			if err != nil {
 				return nil, err
@@ -368,7 +369,7 @@ func TestASlowGuestReadHoldsTheReadOnlyWhileAPodNeedsIt(t *testing.T) {
 						}
 						return samples
 					}
-					client := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+					client := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 						form, err := askedForm(request)
 						if err != nil {
 							return nil, err
