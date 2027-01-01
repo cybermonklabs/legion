@@ -511,13 +511,14 @@ func TestLiveTreeWalksStopAtTheDepthBoundUnderASmallStack(t *testing.T) {
 					unmarked = Unmark(txn, fragment, comment.Type, "c1")
 				})
 				_, authored := AuthoredTextRuns(fragment, ydoc.ClientID(), 0, nil)
+				_, written := AuthoredTextSince(fragment, ydoc.ClientID(), 0)
 				_, read := Read(fragment)
 				_, unshared := ReadUnshared(fragment)
 				past := fmt.Sprintf("a node %d levels deep", expectedMaxTreeDepth+1)
 				for _, walk := range []struct {
 					name string
 					err  error
-				}{{"Read", read}, {"ReadUnshared", unshared}, {"MarkRange", marked}, {"Unmark", unmarked}, {"AuthoredTextRuns", authored}} {
+				}{{"Read", read}, {"ReadUnshared", unshared}, {"MarkRange", marked}, {"Unmark", unmarked}, {"AuthoredTextRuns", authored}, {"AuthoredTextSince", written}} {
 					if test.refused && (!errors.Is(walk.err, ErrSchema) || !strings.Contains(walk.err.Error(), past)) {
 						t.Errorf("%s of a chain %d deep: %v, want ErrSchema saying %q", walk.name, test.textLevel, walk.err, past)
 					}

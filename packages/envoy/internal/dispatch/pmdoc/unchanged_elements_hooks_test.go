@@ -150,3 +150,28 @@ func TestALineOfManyEmptyTextsIsNotListedAgainForEachChangedLineBesideIt(t *test
 		}
 	}
 }
+
+//nolint:paralleltest // it counts the nodes that the passes of the whole process reach (CountTreeWorkForTest).
+func TestTheTextOfAnEditIsReadFromTheBlockThatItWrote(t *testing.T) {
+	read := func(blocks int) int {
+		tree, err := ParseWithBlockIDs(strings.Repeat("A paragraph.\n\n- an item\n\n", blocks)+"After.\n", counterBlockIDs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
+		since := doc.StateVector()[1]
+		edited := tree.Children[len(tree.Children)-1]
+		edited.Children = []*Node{{Type: "text", Text: "changed"}}
+		writeUpdate(t, doc, fragment, tree)
+		reached := 0
+		defer CountTreeWorkForTest(func(nodes int) { reached += nodes })()
+		written, err := AuthoredTextSince(fragment, 1, since)
+		if err != nil || len(written) != 1 || len(written[edited.ID()]) != 1 {
+			t.Fatalf("the edit wrote %v (%v), want one run in %q", written, err, edited.ID())
+		}
+		return reached
+	}
+	if short, long := read(2), read(200); long != short || short == 0 {
+		t.Errorf("behind 400 blocks the text of an edit takes %d nodes, behind 4 blocks %d", long, short)
+	}
+}

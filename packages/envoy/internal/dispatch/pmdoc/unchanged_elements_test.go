@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -312,10 +313,13 @@ func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *
 		return UpdateDocument(txn, wholeFragment, valid, before.Node())
 	})
 	var written ValidDocument
+	since := d.skipping.StateVector()[d.skipping.ClientID()]
 	skippingErr := d.skipping.TransactE(func(txn *crdt.Transaction) (err error) {
 		written, err = UpdateEditedDocument(txn, fragment, before, runs, valid, before.Node())
+		d.compareAuthored(name+", before the commit", fragment, since)
 		return err
 	})
+	d.compareAuthored(name, fragment, since)
 	if fmt.Sprint(wholeErr) != fmt.Sprint(skippingErr) {
 		d.t.Errorf("%s: the write that skips ends with %v, the whole compare with %v", name, skippingErr, wholeErr)
 	}
@@ -326,6 +330,17 @@ func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *
 		d.compareRead(name, fragment, written)
 	}
 	return want, unchanged
+}
+
+func (d TwinDocuments) compareAuthored(name string, fragment *crdt.YXmlFragment, since uint64) {
+	d.t.Helper()
+	whole, err := AuthoredTextRuns(fragment, d.skipping.ClientID(), since, nil)
+	if err != nil {
+		d.t.Fatalf("%s: read the text that the write left: %v", name, err)
+	}
+	if got, err := AuthoredTextSince(fragment, d.skipping.ClientID(), since); err != nil || !reflect.DeepEqual(got, whole) {
+		d.t.Errorf("%s: the written blocks hold the new text %v (%v), the whole document %v", name, got, err, whole)
+	}
 }
 
 func (d TwinDocuments) compareRead(name string, fragment *crdt.YXmlFragment, written ValidDocument) {
