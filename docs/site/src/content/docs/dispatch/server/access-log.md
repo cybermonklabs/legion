@@ -40,6 +40,12 @@ The maxima cover every caller of the process, so they do not prove which observa
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
+The line of `GET /api/v1/reference-reads` and of `GET /api/v2/reference-reads`, which each take other reads in one request, names the routes of those reads in `member_routes`.
+It names each route once, with the number of its reads: `GET /api/v1/comments/{id}=2,GET /api/v2/comments/{id}=1,unmatched=1`.
+`unmatched` counts the reads that the request took no route for, and the line never holds their text.
+A read inside such a request has a line of its own, with `member_of`, only when it answers `500` or more.
+To count the calls of a route, add its lines without `member_of` to its counts in `member_routes`.
+
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
@@ -48,7 +54,6 @@ On a line whose `caller_kind` is `session`, the session id is the caller's own t
 For callers that share one credential, `address` and `user_agent` can tell them apart.
 A `499` on a write does not say whether it committed: the client can leave while the commit runs.
 The server logs at INFO and above, so the DEBUG line that replaces an error line when the client left never reaches the log.
-A handler that panics before it writes a status logs `500` with `"aborted":true`, but net/http closes the connection and sends none.
 
 Each process draws its own random key for `search_key`, so that nobody can hash a guessed query to match it.
 So two equal values mean the same search only within one process.
@@ -84,6 +89,13 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_history_bytes`: the size of the document's stored history, read before the edit waits for its turn.
   A write that commits during that wait is not in it.
 
+- `edit_operations`: the number of operations in its batch.
+
+- `edit_document_bytes`: the size of the document as Markdown, with the edit in it.
+  An edit that changed nothing or was refused has none.
+  An edit that fails after it changed the document, at its version or at its commit, keeps the size.
+  If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
+
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
 `edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
@@ -111,6 +123,16 @@ Once drained, each retains at most 8 MiB plus 2 KiB of line-buffer capacity; buf
 A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each access line under `written`, `dropped`, `failed` or `abandoned`.
 Diagnostics and stop reports count separately in `envoy_dispatch_diagnostic_lines_total`, under the same four outcomes.
 Their queued writes can also be lost at a full queue, a failed write or the exit deadline.
+
+After a full queue dropped writes, the next line that its writer starts is the WARN `dispatch: a full queue dropped log writes`.
+Its `dropped` is the number of writes that the full queue dropped since the last such WARN, at every level.
+Its `queue` is `access`, `diagnostic` or `stop-report`.
+The WARN is one JSON object, as each line of the log is.
+Each queue writes one queued line between two such WARNs.
+If standard error refuses a WARN, the next one includes its number.
+The two counters do not count the WARN itself.
+They count a write that comes after its queue closed as `dropped`, and no WARN includes it.
+
 A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held pipe does not delay its pass or the release of its lease.
 
 Shutdown gives application requests and documents their drain budgets before closing the access writer.
@@ -121,7 +143,8 @@ A stop first switches the default diagnostic logger to a separate, empty stop-re
 Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
 Exit joins its writes only after access-line accounting, within the exit budget.
 The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
-A stop that still runs one second after its exit deadline logs `dispatch: the stop still waits after its exit deadline`: `waits_for` names the step that holds it, `waited` says for how long, and `connections_in_use` counts the connections in use of each pool but the health pool.
+At its exit deadline a stop gives up the background jobs that still run, and logs `dispatch: stopped waiting for background work at the exit deadline`: `waiting_for` names the job that held it, and `connections_in_use` counts the connections in use.
+A stop that one second later still waits, for example for a request in flight or for a step after the background jobs, logs `dispatch: the stop still waits after its exit deadline`: `waits_for` names what holds it, `waited` says for how long, and `connections_in_use` counts the connections in use of each pool but the health pool.
 Neither the drain nor the possible metrics response waits for those pipe writes.
 
 ## Upload alignment
@@ -137,6 +160,81 @@ It includes fallen-back parts and unfinished searches in degraded parts, not anc
 A markless open anchor counts when its stored block id identifies one such live block.
 An upload under both bounds logs zero, even when it deletes anchored text.
 An upload whose transaction rolls back writes no line, and a document created from Markdown, which holds no anchors yet, writes none.
+
+## Answer write deadlines
+
+Every mount uses the same HTTP answer boundary, including mounts without an access-log line.
+Answers are whole by default, including JSON, errors, dashboard files, `/healthz` and `/metrics`.
+Each whole answer has one 25 s write budget.
+That budget starts when the header reaches net/http, not when the request arrives.
+A header buffered by compression or conditional-read middleware has not reached that boundary.
+The handler declares another answer kind before header commitment:
+
+- A successful file-version download, or an artifact version answered as a file, has a 20 s budget for each write and each flush.
+  Each write's budget starts once its bytes are read from their source, so a slow source cuts nothing.
+  It has no total duration bound.
+  An error, JSON or 304 answer on the same route remains whole.
+
+- Each frame of an event stream (the going-request and going-run streams, and the model-draft streams of a Rewrite and a Define) has one 10 s budget, which starts where the frame begins and covers its writes and its flush.
+  The stream has no total duration bound, and a pause between its frames cuts nothing.
+
+- Each streamed listing (`GET /api/v1/issues` without a page, and `GET /api/v1/projects/{key}/artifacts`) ends every write at its own bound, counted from the listing's start.
+  The bound is 130 s unless `DISPATCH_ISSUE_STREAM_BOUND` sets another.
+  The whole-answer budget does not apply to it once it writes; an error it answers before its first write is a whole answer.
+
+- A socket upgrade is a whole answer until the connection is handed to the socket.
+  Both sockets write their `101` after that, within 10 s; then `/ws/live` keeps its 10 s per-write bound, and `/ws/doc/{room}` keeps ygo's per-write bound.
+
+The last budget a download or an event stream set covers what net/http still sends after its handler returns, the end of a chunked body included.
+
+A write-deadline cut closes the connection.
+The existing access-log line records `"cut":"write_deadline"` and `"aborted":true`.
+Its `status` remains the status the handler sent, never `499` for that cut, even if the failed write cancels the request.
+This `cut` identifies a transport failure, not the historical-read selection recorded as `"cut":"as_of"` or `"cut":"token"`.
+For a whole answer, `write_ms` measures milliseconds from header commitment to the handler's return.
+The line is written after recovery and final flushing, so a failed final flush appears on that same line.
+The deadline does not reach the next request on a reused connection.
+When a request body has not reached its end when the answer's header reaches net/http, net/http reads and discards the rest as the header goes out, or as the answer ends; that read ends at the answer's own deadline.
+Where the API's drain before its answer set its own 60 s read deadline and kept it, that read ends at the earlier of the drain's deadline and the answer's own, and a body whose read failed is not read again before the answer, which says `Connection: close`.
+A request whose handler aborts with `http.ErrAbortHandler` or panics after its header, or whose answer fails a write, stops that read and its writes at once, and its connection closes.
+A panic recovered to the fixed 500 before its header ends as other answers do: the 500 is an answer with its own deadline.
+A cut request still has one access-log line, its own.
+
+## Handler panics
+
+Every mount has recovery for unexpected panics on its request's handler goroutine.
+Before the header reaches net/http, recovery discards stale headers, keeping a `Connection: close` the server set, and sends one 500 with this fixed JSON body:
+
+```json
+{"code":"INTERNAL","error":"internal server error"}
+```
+
+An existing access-log line records `"status":500`, `"aborted":true` and the fixed body's bytes.
+After header commitment or a socket upgrade, recovery closes the connection without sending another status.
+The existing line keeps the sent status and records `"aborted":true`.
+
+The line reads one outcome of the answer: of the ones that happened, the highest in this list, whatever their order.
+
+1. a panic recovered to the fixed 500: `"status":500` and `"aborted":true`, even if its 500 is then cut;
+
+2. a write-deadline cut: the sent status, `"cut":"write_deadline"` and `"aborted":true`;
+
+3. a panic after header commitment or a socket upgrade: the sent status and `"aborted":true`;
+
+4. a client close that the handler marked, or that ended one of the request's database statements: `499`, with no `aborted`;
+
+5. an abort with `http.ErrAbortHandler` or a failed write: the sent status and `"aborted":true`.
+
+So an unexpected panic or a cut outranks a client close, never `499`, while a client close outranks the abort it causes.
+The panic's ERROR line and counter below do not depend on the outcome the line reads.
+
+Recovery adds no access-log line to a mount that writes none.
+
+Each unexpected panic writes one ERROR line, `dispatch: a handler panicked`, with the method, route, the panic's whole text and stack.
+It increments `envoy_dispatch_handler_panics_total` once, with `answer="500"` for a precommit 500 or `answer="aborted"` after commitment or upgrade.
+A panic with `http.ErrAbortHandler` retains net/http's connection-abort behavior and writes no panic ERROR line or counter increment.
+The process continues serving other requests.
+Recovery does not cover a panic on another goroutine.
 
 ## Handler error lines
 

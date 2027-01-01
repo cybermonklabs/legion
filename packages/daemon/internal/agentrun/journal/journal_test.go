@@ -1196,15 +1196,11 @@ func TestEachTryOfAMessageHasItsID(t *testing.T) {
 	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
 	own := r.begin("message-1")
 	want("in its own turn, in a new conversation", "conversation-2", 2, steered, again, own)
-	r.must(r.Note())
 	if own == steered || again == steered || r.Message("message-1").Turn != own {
 		t.Errorf("the tries have the IDs %q, %q and %q, want three, and the last one is that of the turn", steered, again, own)
 	}
 	r.must(r.Shown(own, "message-1"))
 	want("with its proof", "conversation-2", 2, steered, again, own)
-	if r.Noted(steered) || r.Noted(again) || !r.Noted(own) {
-		t.Errorf("a note goes before the tries: %t, %t and %t, want only before the last one", r.Noted(steered), r.Noted(again), r.Noted(own))
-	}
 	r.end(own, launcherwire.EndReasonCompleted)
 	other, err := r.BeginTurn(KindWork, "of no client", "", 3, false)
 	r.must(err)

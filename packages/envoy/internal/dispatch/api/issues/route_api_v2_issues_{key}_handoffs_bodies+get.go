@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -33,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: handoffBodiesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: handoffBodies{}},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.HandoffBodiesIDsInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.HandoffBodiesIDMalformed, Code: apicode.HandoffIDInput},
 		},

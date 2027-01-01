@@ -973,6 +973,7 @@ var RowSecurityClasses = RowSecurityList{
 
 	"pull_request_window_check_first_reads": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 
+	"access_losses":                        {Class: RowSecurityServer, Holds: "a person and a project that they no longer see, for the secrets broker", Requests: true},
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
 	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content"},
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
@@ -1004,7 +1005,7 @@ var RowSecurityClasses = RowSecurityList{
 	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. No request reads or writes it yet: the first one that does needs the keys of the event and of the addressee here, a trigger and a policy"},
 	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read. No request reads or writes it yet"},
 	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. No request reads or writes it yet: the first one that does needs the keys of the event here, a trigger and a policy"},
-	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the error that quotes it", Requests: true},
+	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},
 	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository", Requests: true},
@@ -1095,6 +1096,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
+	"search_items_unwritten":               {Class: RowSecurityServer, Holds: "an item whose text an index of search_items may still hold in its memory", Requests: true},
 	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true},
 	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items", Requests: true},
 	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from", Requests: true},

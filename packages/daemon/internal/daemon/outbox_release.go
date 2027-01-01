@@ -185,7 +185,7 @@ func (r *outbox) leftToTaskRestart(ctx context.Context, issue record.Issue, role
 func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
 	var starts bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, role, r.now())
+		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, r.now())
 		starts = start.Starts()
 		return err
 	}); err != nil {

@@ -7,11 +7,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -185,6 +187,8 @@ type recorder struct {
 	hijacked                                         bool
 	flushed                                          bool
 	cut                                              CutSource
+	answer                                           *AnswerObservation
+	answerLine                                       answerLine
 	refusal                                          string
 	timing                                           Timing
 	commit                                           string
@@ -194,6 +198,7 @@ type recorder struct {
 	start                                            time.Time
 	stream                                           streamFacts
 	readShape                                        string
+	memberRoutes                                     map[string]int
 	observer                                         *Observer
 	method                                           string
 	head                                             bool
@@ -263,7 +268,7 @@ func (rec *recorder) log() *slog.Logger {
 // the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
 // broadcast's delivery, a question's answering run and the store of display trees (api's
 // detachedFrom, each on a context that masks the request's line), and a websocket's credential
-// checks of its caller, once a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each
+// checks of its caller, once a second (api's WhileCallerResolves, api.Deps.CredentialCheck). Each
 // add is atomic: statements a request runs side by side each add their own time, so db_ms can
 // pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), but for
@@ -488,6 +493,9 @@ func (rec *recorder) FlushError() error {
 		rec.stream.firstByte = rec.clock.Now()
 	}
 	rec.sent()
+	if err != nil {
+		rec.browserTimingID = ""
+	}
 	return err
 }
 
@@ -580,8 +588,11 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
 // passes on to net/http, unless the request was marked closed by its client (MarkClosedByClient):
 // that line reads 499 and carries no aborted, whether the handler ended its body by panicking or
-// not. The line's address is the caller's as Dispatch keys it (auth.ForwardedAddress). Each
-// request's database time is charged to its caller on shares (Shares), nil charging nothing.
+// not. Under the answer boundary (httpanswer), the line reads the answer's one outcome
+// (AnswerObservation.Outcome): a write-deadline cut and an unexpected panic that the boundary
+// recovered outrank that mark, and the line keeps the status sent and reads aborted=true. The
+// line's address is the caller's as Dispatch keys it (auth.ForwardedAddress). Each request's
+// database time is charged to its caller on shares (Shares), nil charging nothing.
 //
 // Each request is timed on clk, nil being clock.Real(). Its line goes to logger, nil being the
 // line's output as it is when the line is written (SetOutput, else stderr), and the one debug line
@@ -613,10 +624,12 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 // route's handler ever sees it. Its route is RefusedRoute, and its address is the connection's
 // own: the header that would name another is the one refused.
 func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
-	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
+	serveLogged(w, r, RefusedRoute, auth.PeerAddress, refuse, clock.Real(), nil, shares)
 }
 
-const bufferBeforeChunkingSize = 2048
+// BufferBeforeChunkingSize is how many body bytes net/http buffers before it chunks an answer: an
+// answer that ends within them goes out whole, with a Content-Length.
+const BufferBeforeChunkingSize = 2048
 
 type commitKey struct{}
 
@@ -637,6 +650,14 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	if !resolved {
 		caller = callerFacts{kind: KindAnonymous}
 	}
+	bounded := boundaryOf(w)
+	var answer *AnswerObservation
+	if bounded != nil {
+		answer = bounded.AnswerObservation()
+	}
+	if answer != nil && answer.Route == "" {
+		answer.Route = route
+	}
 	rec := &recorder{
 		ResponseWriter: w,
 		route:          route,
@@ -647,6 +668,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		clock:          clk,
 		start:          start,
 		logger:         logger,
+		answer:         answer,
 		commit:         commitOf(r.Context()),
 	}
 	if observer := observerOf(r.Context()); observer != nil {
@@ -655,15 +677,25 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	completed := false
 	defer func() {
 		returned := clk.Now()
-		rec.write(r, address(r), returned.Sub(start), returned, !completed, shares)
+		aborted := !completed
+		peer := address(r)
+		if answer != nil && answer.complete == nil {
+			rec.answerLine = answerLine{recorder: rec, request: r, address: peer, elapsed: returned.Sub(start), returned: returned, aborted: aborted, shares: shares}
+			answer.complete = &rec.answerLine
+			return
+		}
+		rec.write(r, peer, returned.Sub(start), returned, aborted, shares)
 	}()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
 		rec.startResponse(http.StatusOK)
 	}
-	if rec.hijacked || (!rec.flushed && rec.written <= bufferBeforeChunkingSize) {
+	if rec.hijacked || (!rec.flushed && rec.written <= BufferBeforeChunkingSize) {
 		completed = true
 		return
+	}
+	if bounded != nil {
+		bounded.BeginLastFlush()
 	}
 	err := rec.FlushError()
 	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient.Load() || MarkClosedByClient(rec) {
@@ -703,6 +735,16 @@ func Note(ctx context.Context, kind, id string) {
 	caller.kind, caller.id = kind, id
 	caller.tokenID, caller.actingSession = "", ""
 	rec.mu.Unlock()
+}
+
+// Arrived answers when the request of ctx reached its route, before anything read its caller or its
+// body, on the clock the route is logged on. It is false for a request no route logs.
+func Arrived(ctx context.Context) (time.Time, bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return time.Time{}, false
+	}
+	return rec.start, true
 }
 
 // NoteDirectSend records the message and, when present, its settled attempt's Envoy envelope.
@@ -876,7 +918,7 @@ func WithCaller(ctx context.Context, kind, id string) context.Context {
 
 // Caller is whom the authentication layer noted on ctx's request (Note, NoteToken,
 // NoteBrokerToken): the kind and the id of the last noting, the id as it was noted, before the
-// line masks and cuts it (ClipShown). A search's record reads it, so a broker token whose proved
+// line masks and cuts it (shownID). A search's record reads it, so a broker token whose proved
 // session was noted through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a
 // token whose acting session NoteActingSession noted still reports its own kind and id, until a
 // later Note replaces the caller, keeping search_records' person-visibility rule intact while the
@@ -981,7 +1023,7 @@ func MarkClientEnded(ctx context.Context) {
 
 // Detached returns ctx with its request's recorder and its socket's end masked (ClientEnded), so a
 // caller resolved on it names no one on the line. A connection that resolves its caller again on its credential check
-// (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
+// (usecases.WhileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
 // does so on it: the line names the caller the request was admitted as, and a check that resolves
 // only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
@@ -1202,6 +1244,36 @@ func NoteReadShape(ctx context.Context, shape string) {
 	rec.mu.Unlock()
 }
 
+const unmatchedMember = "unmatched"
+
+// NoteMemberRoute counts on its request's line one member of a read of several single reads (api's
+// listReferenceReads), under the route that serves that single read: the line names each route once
+// with its count, as member_routes, since a member that answered below 500 writes no line of its own
+// (Member). route is the route's method and registered pattern, or "" for a member no route serves,
+// which counts as unmatched. The line writes route as it is given, so it must hold no text of the
+// request. Then the field is no longer than the routes are many, however many members a request
+// names.
+func NoteMemberRoute(ctx context.Context, route string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	if rec.memberRoutes == nil {
+		rec.memberRoutes = map[string]int{}
+	}
+	rec.memberRoutes[cmp.Or(route, unmatchedMember)]++
+	rec.mu.Unlock()
+}
+
+func routeCounts(counts map[string]int) string {
+	named := make([]string, 0, len(counts))
+	for _, route := range slices.Sorted(maps.Keys(counts)) {
+		named = append(named, route+"="+strconv.Itoa(counts[route]))
+	}
+	return strings.Join(named, ",")
+}
+
 // NoteOverloadRefusal records that the request's answer refuses work to stay within a limit, under
 // the refusal's error code, which OverloadRefusalsMetric counts once for the answer. A later call
 // replaces the earlier.
@@ -1380,7 +1452,7 @@ func (s Stream) End(cause string) {
 
 // NoteStreamEnd records why an answer's body ended before its last byte (StreamEndDatabase,
 // StreamEndTimeout or StreamEndWrite) on ctx's request's line without marking the answer as a
-// streamed listing: compressAnswers calls it when a gzip trailer fails on any route, so the line
+// streamed listing: CompressAnswers calls it when a gzip trailer fails on any route, so the line
 // names stream_end beside aborted=true without adding stream_fetches to a non-stream route. On a
 // streamed answer, Stream.End and NoteStreamEnd write the same field, and a cancel at or after
 // the stream's deadline still names StreamEndTimeout.
@@ -1572,7 +1644,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) {
+			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) {
 				return nil
 			}
 			return layer
@@ -1606,7 +1678,8 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // body it has begun when its client closes panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
-// never aborted.
+// carries no aborted, unless the answer boundary recorded an outcome that outranks it
+// (AnswerObservation.Outcome).
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -1615,10 +1688,13 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
+			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
 				return nil
 			}
 			layer.closedByClient.Store(true)
+			if layer.answer != nil {
+				layer.answer.Record(ClientClosed)
+			}
 			return layer
 		case Part:
 			return closedRecorder(layer.PartOf())
@@ -1705,10 +1781,10 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		slog.String(fieldRoute, route),
 		slog.String(fieldPath, ClipShown(path)),
 		slog.String(fieldCallerKind, kind),
-		slog.String(fieldCaller, ClipShown(id)),
+		slog.String(fieldCaller, shownID(id)),
 		slog.String(fieldHost, ClipShown(r.Host)),
 		slog.String(fieldAddress, ClipShown(auth.ForwardedAddress(r))),
-		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
 		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
@@ -1795,6 +1871,8 @@ const (
 
 	fieldCut = "cut"
 
+	fieldWriteMS = "write_ms"
+
 	fieldWebBuild = "web_build"
 
 	fieldQueryKeys = "query_keys"
@@ -1817,6 +1895,8 @@ const (
 	fieldEditServersWaitMS = "edit_servers_wait_ms"
 	fieldEditDocumentOpen  = "edit_document_open"
 	fieldEditHistoryBytes  = "edit_history_bytes"
+	fieldEditOperations    = "edit_operations"
+	fieldEditDocumentBytes = "edit_document_bytes"
 
 	fieldRequestID = "request_id"
 
@@ -1854,6 +1934,8 @@ const (
 	fieldContinuation = "continuation"
 
 	fieldMemberOf = "member_of"
+
+	fieldMemberRoutes = "member_routes"
 )
 
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool, shares *Shares) {
@@ -1876,10 +1958,33 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
 	edit := rec.edit
 	overloadRefusal := rec.overloadRefusal
+	memberRoutes := routeCounts(rec.memberRoutes)
 	rec.mu.Unlock()
-	status, closed := rec.status, rec.closedByClient.Load()
+	closedByClient, deadlineCut := rec.closedByClient.Load(), false
+	writeMS := int64(0)
+	hasWriteMS := false
+	if rec.answer != nil {
+		if closedByClient {
+			rec.answer.Record(ClientClosed)
+		}
+		outcome := rec.answer.Outcome
+		closedByClient, deadlineCut = outcome == ClientClosed, outcome == DeadlineCut
+		aborted = outcome != Answered && !closedByClient
+		if rec.answer.Status != 0 {
+			rec.status = rec.answer.Status
+		}
+		if rec.answer.FixedBody != 0 {
+			rec.written = rec.answer.FixedBody
+		}
+		if rec.answer.Whole && !rec.answer.CommittedAt.IsZero() {
+			ended := cmp.Or(rec.answer.ReturnedAt, returned)
+			writeMS = max(ended.Sub(rec.answer.CommittedAt).Milliseconds(), 0)
+			hasWriteMS = true
+		}
+	}
+	status := rec.status
 	switch {
-	case closed:
+	case closedByClient:
 		status = StatusClientClosed
 	case status == 0:
 		status = http.StatusOK
@@ -1889,7 +1994,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if rec.observer != nil && !rec.observed {
 		observedEnd, observed := cmp.Or(rec.lastWrite, returned), status
-		if aborted && !closed {
+		if aborted && !closedByClient {
 			observed = http.StatusInternalServerError
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
@@ -1912,10 +2017,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.String(fieldRoute, rec.route),
 		slog.String(fieldPath, ClipShown(r.URL.EscapedPath())),
 		slog.String(fieldCallerKind, lineKind),
-		slog.String(fieldCaller, ClipShown(lineID)),
+		slog.String(fieldCaller, shownID(lineID)),
 		slog.String(fieldHost, ClipShown(r.Host)),
 		slog.String(fieldAddress, ClipShown(address)),
-		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
 		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
@@ -1933,6 +2038,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if readShape != "" {
 		attrs = append(attrs, slog.String(fieldReadShape, readShape))
+	}
+	if memberRoutes != "" {
+		attrs = append(attrs, slog.String(fieldMemberRoutes, memberRoutes))
 	}
 	if lineCredential != "" {
 		attrs = append(attrs, slog.String(fieldCredential, lineCredential))
@@ -1967,8 +2075,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
 			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
 	}
-	if word := cut.word(); word != "" {
+	if deadlineCut {
+		attrs = append(attrs, slog.String(fieldCut, "write_deadline"))
+	} else if word := cut.word(); word != "" {
 		attrs = append(attrs, slog.String(fieldCut, word))
+	}
+	if hasWriteMS {
+		attrs = append(attrs, slog.Int64(fieldWriteMS, writeMS))
 	}
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, slog.String(fieldWebBuild, ClipShown(build)))
@@ -1989,7 +2102,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.String(fieldStreamEnd, rec.stream.end))
 	}
 	attrs = edit.attrs(attrs)
-	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closed && rec.request.Err() == nil {
+	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, slog.String(fieldRequestID, rec.browserTimingID))
 	}
 	if logID != "" {
@@ -2026,7 +2139,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if refusal != "" {
 		attrs = append(attrs, slog.String(fieldCode, ClipShown(refusal)))
 	}
-	if aborted && !closed {
+	if aborted && !closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
 	if page := continuationPage(rec.route, query); page != "" {
@@ -2109,13 +2222,6 @@ func wantsBrowserTiming(r *http.Request, route string) bool {
 	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
-func peerAddress(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return ClipShown(r.RemoteAddr)
-}
-
 func pageBuild(route string, r *http.Request) string {
 	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
 		return build
@@ -2142,4 +2248,11 @@ func ClipID(id string) string {
 func ClipShown(text string) string {
 	text, _ = credentialform.MaskCut(text, fieldBytes)
 	return text
+}
+
+func shownID(id string) string {
+	if len(id) == fieldBytes {
+		return credentialform.MaskCutAgain(id, fieldBytes)
+	}
+	return ClipShown(id)
 }

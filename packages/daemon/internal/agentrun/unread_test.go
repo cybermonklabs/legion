@@ -601,7 +601,7 @@ func TestAResultWithoutARowOfItsOwnTurnHoldsNoUnreadMessage(t *testing.T) {
 				turn.Show()
 				return agentruntest.Outcome{Late: []string{<-turn.Steers()}}
 			}
-			return agentruntest.Overloaded()
+			return agentruntest.Overloaded().WithoutRow()
 		}
 		v := r.viewAs(ana, "write")
 		r.turn("m-1", "Do it.").next()

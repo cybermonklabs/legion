@@ -12,6 +12,26 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The mod (`hooks/mod.ts`): a Claude Code mod the server reaches over a socket of the session's own, the only way a message reaches a terminal session's model.
   In a Legion pane, `legion claude-bridge` takes the deliveries instead.
   On the socket of its present session the mod takes any server, and on the socket of each older session only a server that names the present one.
+  After a `/clear` or a resume a server that has a mod keeps its socket until the server of another terminal asks for it.
+  It then moves to the socket of the new session, and closes the older one once the mod polls at the new one, or after 10 s without such a poll.
+  A second terminal that still has the older session open gets that socket: its server asks every 5 s, and its mod keeps looking.
+  Where two terminals have used one socket, a server hands out requests only while its mod is in the server's own session, and after 10 s in two sessions it takes another mod (`src/mod-holder.ts`).
+  While a message waits for that, the server reads its own session every 250 ms.
+  After those 10 s the message waits for the mod's next connection or the next of the reads every 5 s.
+  A mod that is gone for two looks in a row is given up, and each message that it took and did not answer goes back; a command or a side question ends without an answer.
+  Claude Code gives the plugin no process number, so a mod and its server find each other through session ids alone.
+  Three rules make them meet again once both name the same session, whichever way they got there:
+
+  - The mod knows a socket for every session that its terminal has had, also for one whose id it never read: Claude Code names the session that ends.
+    It forgets none, and one that refused it goes behind the others.
+
+  - A server that has a socket stays there and asks nobody.
+    It leaves only when a server without a socket asks for that one, and its own terminal has another session open now.
+    Without a mod it also goes to the socket of its present session if that one is free, since a mod that starts anew knows only that socket.
+
+  - Only a server without a socket asks, once per turn of its timer.
+
+  `tests/mod-orders.ts` plays each order of three events against these rules: `/clear`, `/resume`, a new server, a new mod, a sleep and a closed terminal.
 
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
   `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.
@@ -518,7 +538,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Claude Code 2.1.339 and later also refuse a socket whose link count is not 1, and neither Claude Code nor the mod says so.
   A file system that reports two links for every socket, as gVisor's 9p does, then leaves the session with no mod: no live view, no `btw`, and outside a Legion pane no message reaches the model.
   The remedy is a private local `XDG_RUNTIME_DIR` (mode 0700), the first base the socket is looked for in.
-  In Legion an issue-pod role set to `claude` gets that private base: the runtime tells it `XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, its own state directory under the fixed root, which comes from the pod's memory volume and no other role reaches, and the role's start wrapper makes it with mode 0700 before Claude Code starts (`claudeRuntimeDir` in `packages/daemon/internal/runtime/sandbox/manifest.go` and `startScript` in the same directory's `plugins.go`).
+  In Legion an issue-pod role set to `claude` gets that private base: the runtime tells it `XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, its own state directory under the fixed root, which comes from the pod's memory volume and no other role reaches, and the role's start wrapper makes it with mode 0700 before Claude Code starts (`ClaudeRuntimeDir` in `packages/daemon/internal/runtime/rolestart/env.go` and `startScript` in the same directory's `argv.go`).
   Without it the socket would go under the role's `CLAUDE_CONFIG_DIR` on the issue volume, which is 9p under gVisor, and the role would lose its mod once the pods' Claude Code pin reached 2.1.339.
 
 - No hook process trades this machine's device login: one detached reader per session does (`hooks/detached-reader.ts`), started so that it is no process of the hook's tree, group or session, and it exits only once the login's lock is let go.

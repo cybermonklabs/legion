@@ -76,7 +76,8 @@ func (r Request) Text() string {
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
 // Code's own result, as when it died. Terminal is Claude Code's own word for how the turn ended. CostUSD is what this turn cost. Then is a turn that the agent
-// starts itself right after this one, before it takes another prompt. Late are messages that came with _session/steering:
+// starts itself right after this one, before it takes another prompt. It has the steered messages that wait, which a
+// failed turn without Then drops. Late are messages that came with _session/steering:
 // the agent writes them into the conversation after its last request to the model, as Codex does. Subagent says that a subagent
 // still runs: Claude Code then does not say that it is idle, nor that it runs when the next turn begins. That turn
 // begins with the request alone.
@@ -670,16 +671,6 @@ func (t *Turn) ShowSteered(text string, more ...string) {
 	})
 }
 
-// ShowAfter writes the prompt into the conversation in one row after a message that came with _session/steering into
-// an earlier turn, as Claude Code does when that turn did not read it.
-func (t *Turn) ShowAfter(text string) {
-	t.shown = true
-	t.live.store.write(map[string]any{
-		"type": "user", "uuid": t.id, "mergedSendUuids": []string{t.live.named(text)}, "origin": map[string]any{"kind": "human"},
-		"message": map[string]any{"role": "user", "content": written(append([]acp.ContentBlock{acp.TextBlock(text + "\n")}, t.Prompt...))},
-	})
-}
-
 // Forget drops the oldest message with this text that came with _session/steering, so the agent never writes it.
 func (t *Turn) Forget(text string) { t.live.named(text) }
 
@@ -863,6 +854,11 @@ func (t *Turn) end(outcome Outcome) {
 	}
 	for _, text := range outcome.Late {
 		t.ShowSteered(text)
+	}
+	if outcome.Stop == acp.StopReasonCancelled || outcome.Error != nil && outcome.Then == nil {
+		l.mu.Lock()
+		l.steered = nil
+		l.mu.Unlock()
 	}
 
 	switch {

@@ -54,9 +54,6 @@ func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
 		if next == 0 {
 			return written{}
 		}
-		if r.journal.Noted(after) {
-			next++
-		}
 		end -= next
 	}
 	if size == 0 || size > end {
