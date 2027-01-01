@@ -283,7 +283,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs
 		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
 		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity.oneAMinute(), stmts.SearchStatements, stmts.QueueCountStatements
-		j.RecountStatements = stmts.RecountStatements
+		j.RecountStatements, j.BlocksRead = stmts.RecountStatements, stmts.BlocksRead
 		j.Writes, j.StatementsWindowS = stmts.Writes, stmts.WindowS
 	}
 	j.SearchSlots = searchSlotsOf(step, stmts, layout, ws, we)

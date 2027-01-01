@@ -847,6 +847,7 @@ func TestJudgeInputCarriesTheShapesReadings(t *testing.T) {
 		QueueCount: &pgQueueCount{Table: "search_items_queue", IntervalS: 1, Seconds: []queueCountSecond{{At: winStart.Add(time.Second), Count: 6}},
 			Missed: []time.Time{winStart.Add(2 * time.Second)}},
 		QueueCountStatements: []rankedStatement{{QueryID: 9, CallsIncrease: 2}},
+		BlocksRead:           &pgBlocksRead{Unread: "a restart"},
 		RecountStatements:    &recountStatements{Coverage: []rankedStatement{{QueryID: 10}}, Upkeep: []rankedStatement{{QueryID: 11}, {QueryID: 12}}},
 	})
 	search := mixEntryRecord{Name: "GET /api/v1/search", Method: "GET", Route: "/api/v1/search", Family: familySearch, Kind: kindRead,

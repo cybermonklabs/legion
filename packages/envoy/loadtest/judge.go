@@ -125,6 +125,7 @@ type judgeInput struct {
 	QueueCount              *pgQueueCount
 	QueueCountStatements    []rankedStatement
 	RecountStatements       *recountStatements
+	BlocksRead              *pgBlocksRead
 	Writes                  *pgWritesWindow
 	StatementsWindowS       float64
 	LiveDeliveries          *liveDeliveries
@@ -1297,6 +1298,7 @@ type reportReadings struct {
 	DiskAtTenfold *diskAtTenfold   `json:"disk_at_tenfold,omitempty"`
 	Series        []readingSeries  `json:"series"`
 	Limiting      []limitingMinute `json:"limiting"`
+	BlocksRead    *pgBlocksRead    `json:"blocks_read,omitempty"`
 }
 
 type readingSeries struct {
@@ -1308,8 +1310,8 @@ type readingSeries struct {
 
 func reportReadingsOf(in judgeInput) *reportReadings {
 	r := &reportReadings{DiskLimits: in.DiskLimits, DiskAtTenfold: diskAtTenfoldOf(in.DatabaseBytes, in.ProjectionBytes, in.DiskType),
-		Series: readingsSeriesOf(in), Limiting: limitingMinutesOf(in)}
-	if r.DiskLimits == (diskLimits{}) && r.DiskAtTenfold == nil && len(r.Series) == 0 && len(r.Limiting) == 0 {
+		Series: readingsSeriesOf(in), Limiting: limitingMinutesOf(in), BlocksRead: in.BlocksRead}
+	if r.DiskLimits == (diskLimits{}) && r.DiskAtTenfold == nil && len(r.Series) == 0 && len(r.Limiting) == 0 && r.BlocksRead == nil {
 		return nil
 	}
 	return r
@@ -2372,6 +2374,7 @@ type judgeInputJSON struct {
 	QueueCount              *pgQueueCount            `json:"queue_count,omitempty"`
 	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
 	RecountStatements       *recountStatements       `json:"recount_statements,omitempty"`
+	BlocksRead              *pgBlocksRead            `json:"blocks_read,omitempty"`
 	Writes                  *pgWritesWindow          `json:"writes"`
 	StatementsWindowS       float64                  `json:"statements_window_s"`
 	LiveDeliveries          *liveDeliveries          `json:"live_deliveries,omitempty"`
@@ -2458,6 +2461,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		QueueCount:              j.QueueCount,
 		QueueCountStatements:    j.QueueCountStatements,
 		RecountStatements:       j.RecountStatements,
+		BlocksRead:              j.BlocksRead,
 		Writes:                  j.Writes,
 		StatementsWindowS:       j.StatementsWindowS,
 		LiveDeliveries:          j.LiveDeliveries,

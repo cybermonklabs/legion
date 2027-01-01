@@ -420,3 +420,59 @@ func queueCountsRunning(t *testing.T, pool *store.Pool, database, waitType strin
 func sameQueueSeconds(got, want []queueCountSecond) bool {
 	return slices.EqualFunc(got, want, func(a, b queueCountSecond) bool { return a.At.Equal(b.At) && a.Count == b.Count })
 }
+
+// TestPGStatsReadsTheBlocksOfEachRelationFromARealServer: a table, its long texts and its index each count
+// apart, a partition names the table it is part of, and a rebuilt index has no count.
+func TestPGStatsReadsTheBlocksOfEachRelationFromARealServer(t *testing.T) {
+	ctx := t.Context()
+	db, err := openPGStats(ctx, testdb.DatabaseOn(t, shapeTestAdmin(t), "", "pgblocks_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.close()
+	conn := db.(*pgxStatsDB).conn
+	exec := func(statements ...string) {
+		t.Helper()
+		for _, s := range statements {
+			if _, err := conn.Exec(ctx, s); err != nil {
+				t.Fatalf("%s: %v", s, err)
+			}
+		}
+	}
+	read := func() pgBlocksReading {
+		t.Helper()
+		exec("select pg_stat_force_next_flush()")
+		r, err := db.relationBlocks(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	exec(`create table pg_stat_statements_info as select now() as stats_reset`,
+		`create table search_items (id bigint primary key, body text)`,
+		`alter table search_items alter column body set storage external`,
+		`insert into search_items select g, repeat('x', 9000) from generate_series(1, 200) g`,
+		`create table meaning_vectors (project text, id bigint, primary key (project, id)) partition by list (project)`,
+		`create table meaning_vectors_default partition of meaning_vectors default`,
+		`insert into meaning_vectors select 'p', g from generate_series(1, 500) g`)
+	start := read()
+	exec(`set enable_seqscan = off`, `select sum(length(body || 'y')) from search_items where id > 0`, `select count(*) from meaning_vectors_default where project = 'p'`)
+	end := read()
+	got := map[string]relationBlocks{}
+	blocks := pgBlocksBetween(start, end, nil, nil, true)
+	for _, r := range blocks.Relations {
+		got[strings.Join([]string{r.Table, r.Of, r.Part, r.Index, r.Method}, "/")] = r
+	}
+	for _, want := range []string{"search_items//table//", "search_items//long texts//", "search_items//index/search_items_pkey/btree",
+		"meaning_vectors_default/meaning_vectors/index/meaning_vectors_default_pkey/btree"} {
+		if r, held := got[want]; !held || r.ReadBytes+r.Hits <= 0 || r.SizeBytes <= 0 || r.Unread != "" {
+			t.Errorf("%s is %+v, want its blocks of the window and its size; the reading is %+v", want, r, blocks)
+		}
+	}
+	exec(`reindex index concurrently search_items_pkey`)
+	for _, r := range pgBlocksBetween(start, read(), nil, nil, true).Relations {
+		if r.Index == "search_items_pkey" && r.Unread != "rebuilt in the window" {
+			t.Errorf("the rebuilt index is %+v, want it not read", r)
+		}
+	}
+}

@@ -39,6 +39,8 @@ type fakePGStats struct {
 	queueLength                    int64
 	queueErr                       error
 	writeReadings                  []pgWritesReading
+	blockReadings                  []pgBlocksReading
+	lastBlocksErr                  error
 	records                        [][]string
 	recordsFrom, recordsTo         time.Time
 	holdFirstLockRead              func()
@@ -238,6 +240,19 @@ func (f *fakePGStats) writes(context.Context) (pgWritesReading, error) {
 	}
 	r := f.writeReadings[0]
 	f.writeReadings = f.writeReadings[1:]
+	return r, nil
+}
+
+func (f *fakePGStats) relationBlocks(context.Context) (pgBlocksReading, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.blockReadings) == 0 {
+		return pgBlocksReading{}, errors.New("canceling statement due to statement timeout")
+	}
+	r := f.blockReadings[0]
+	if f.blockReadings = f.blockReadings[1:]; len(f.blockReadings) == 0 {
+		return r, f.lastBlocksErr
+	}
 	return r, nil
 }
 
@@ -1132,4 +1147,104 @@ func readStatementCSV(t *testing.T, path string) []pgStatementReading {
 		t.Fatalf("parse %s: %v", path, err)
 	}
 	return rows
+}
+
+func fakeBlocks() (start, end pgBlocksReading) {
+	heap := func(read, hits, size int64) relationBlocks {
+		return relationBlocks{oid: 10, Table: "search_items", Part: blocksPartTable, ReadBytes: read, Hits: hits, SizeBytes: size}
+	}
+	index := func(oid uint32, name string, read int64) relationBlocks {
+		return relationBlocks{oid: oid, Table: "search_items", Part: blocksPartIndex, Index: name, Method: "gin", ReadBytes: read, SizeBytes: 1 << 20}
+	}
+	start = pgBlocksReading{since: "a", statementsSince: "b", relations: []relationBlocks{heap(8192, 100, 1<<30), index(11, "words", 900*8192), index(12, "labels", 8192),
+		{oid: 20, Table: "events", Part: blocksPartTable, ReadBytes: 8192, Hits: 1}}}
+	end = pgBlocksReading{since: "a", statementsSince: "b", relations: []relationBlocks{heap(11*8192, 150, 2<<30), index(31, "words", 950*8192), index(12, "labels", 8192), index(32, "made", 3*8192),
+		{oid: 20, Table: "events", Part: blocksPartTable, ReadBytes: 8192, Hits: 9}}}
+	return start, end
+}
+
+// A rebuild of an index without a lock (reindex concurrently) gives the new index the old one's counts, so
+// its difference from zero would be false. An index that is new in the window counts from zero.
+func TestPGStatementsWritesTheBlocksThatEachRelationReadInTheWindow(t *testing.T) {
+	db := newFakePGStats()
+	start, end := fakeBlocks()
+	db.blockReadings = []pgBlocksReading{start, end}
+	const search, unnamed = `select count(*) from (select 1 from search_items s where s.project_key = $1)`, `update documents set body = $1`
+	db.startStatements = append(db.startStatements, pgStatementReading{QueryID: 3, Calls: 1, TotalExecTime: 1, SharedBlksRead: 100, SharedBlkReadTime: 10, Query: search})
+	db.endStatements = append(db.endStatements, pgStatementReading{QueryID: 3, Calls: 5, TotalExecTime: 2, SharedBlksRead: 500, SharedBlkReadTime: 210, Query: search},
+		pgStatementReading{QueryID: 4, Calls: 1, TotalExecTime: 1, SharedBlksRead: 7, SharedBlkReadTime: 7, Query: unnamed})
+	_, f, raw, err := runPGStatementsAgainst(t, db)
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	want := &pgBlocksRead{
+		Relations: []relationBlocks{
+			{Table: "search_items", Part: blocksPartTable, ReadBytes: 10 * 8192, Hits: 50, SizeBytes: 2 << 30},
+			{Table: "search_items", Part: blocksPartIndex, Index: "made", Method: "gin", ReadBytes: 3 * 8192, SizeBytes: 1 << 20},
+			{Table: "search_items", Part: blocksPartIndex, Index: "words", Method: "gin", SizeBytes: 1 << 20, Unread: "rebuilt in the window"},
+			{Table: "search_items", Part: blocksPartIndex, Index: "labels", Method: "gin", SizeBytes: 1 << 20},
+		},
+		Statements: []statementBlocks{
+			{QueryID: 3, Name: "search: keyword-count", Calls: 4, BlocksRead: 400, MsEachBlock: new(0.5)},
+			{QueryID: 1, Calls: 1200, BlocksRead: 50, MsEachBlock: new(0.6)},
+			{QueryID: 4, Calls: 1, BlocksRead: 7, MsEachBlock: new(1.0)},
+		},
+	}
+	if !reflect.DeepEqual(f.BlocksRead, want) {
+		got, _ := json.Marshal(f.BlocksRead)
+		t.Errorf("blocks_read is %s, want %+v", got, want)
+	}
+	var doc struct {
+		BlocksRead json.RawMessage `json:"blocks_read"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(doc.BlocksRead), "update documents") || strings.Contains(string(doc.BlocksRead), "events") {
+		t.Errorf("blocks_read is %s, want no statement's text, and no table that read nothing and is not always shown", doc.BlocksRead)
+	}
+}
+
+// Counts that began anew in the window have no difference: it is not read, never 0, and the rest of the file stands.
+func TestPGStatementsReadsNoBlocksAcrossAResetOrAFailedReading(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit                   func(start, end *pgBlocksReading, db *fakePGStats)
+		relations, statements  string
+		oneReading, ioNotTimed bool
+	}{
+		"the counts of the relations were reset": {edit: func(_, end *pgBlocksReading, _ *fakePGStats) { end.since = "c" },
+			relations: "the database's counts began anew in the window: a restart or a reset"},
+		"the counts of the statements were reset": {edit: func(_, end *pgBlocksReading, _ *fakePGStats) { end.statementsSince = "c" },
+			statements: "the statements' counts began anew in the window: a reset"},
+		"the end was not read": {oneReading: true,
+			relations: "the window's end: canceling statement due to statement timeout", statements: "the window's end: canceling statement due to statement timeout"},
+		"a lock held the size of a table": {edit: func(_, _ *pgBlocksReading, db *fakePGStats) { db.lastBlocksErr = errors.New("lock timeout") },
+			relations: "the window's end: lock timeout"},
+		"the time of a read was not counted": {ioNotTimed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newFakePGStats()
+			start, end := fakeBlocks()
+			if c.edit != nil {
+				c.edit(&start, &end, db)
+			}
+			if db.blockReadings = []pgBlocksReading{start, end}; c.oneReading {
+				db.blockReadings = db.blockReadings[:1]
+			}
+			if c.ioNotTimed {
+				db.timing = []bool{false, false}
+			}
+			_, f, _, err := runPGStatementsAgainst(t, db)
+			if err != nil || len(f.Statements) != 2 {
+				t.Fatalf("pg-statements gives %v and %d statements, want the rest of the file", err, len(f.Statements))
+			}
+			b := f.BlocksRead
+			if b == nil || b.Unread != c.relations || b.StatementsUnread != c.statements || (len(b.Relations) == 0) != (c.relations != "") || (len(b.Statements) == 0) != (c.statements != "") {
+				t.Fatalf("blocks_read is %+v, want the relations unread for %q and the statements for %q", b, c.relations, c.statements)
+			}
+			if c.ioNotTimed && b.Statements[0].MsEachBlock != nil {
+				t.Errorf("a statement has the mean time %g with track_io_timing off, want none", *b.Statements[0].MsEachBlock)
+			}
+		})
+	}
 }

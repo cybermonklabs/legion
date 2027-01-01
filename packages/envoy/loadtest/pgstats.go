@@ -85,6 +85,7 @@ type pgStatementsOut struct {
 	QueueCountStatements []rankedStatement      `json:"queue_count_statements"`
 	RecountStatements    *recountStatements     `json:"recount_statements"`
 	Writes               *pgWritesWindow        `json:"writes"`
+	BlocksRead           *pgBlocksRead          `json:"blocks_read"`
 
 	IOTimed                bool              `json:"io_timed"`
 	ParallelWorkersCounted bool              `json:"parallel_workers_counted"`
@@ -212,8 +213,149 @@ type pgStatsDB interface {
 	tableExists(ctx context.Context, name string) (bool, error)
 	queueCount(ctx context.Context) (int64, error)
 	writes(ctx context.Context) (pgWritesReading, error)
+	relationBlocks(ctx context.Context) (pgBlocksReading, error)
 	searchRecords(ctx context.Context, from, to time.Time, row func([]string) error) error
 	close()
+}
+
+// The parts of a table that are read apart: its rows, its values of over about 2 kB (TOAST) with their own index,
+// and each index.
+const (
+	blocksPartTable     = "table"
+	blocksPartLongTexts = "long texts"
+	blocksPartIndex     = "index"
+)
+
+const pgTopBlocksStatements = 10
+
+// blocksTables are the tables whose blocks are kept however few they are.
+var blocksTables = []string{"search_items", "graph_nodes", "embeddings", "meaning_vectors", "document_search"}
+
+// relationBlocks is what one part of a table read from outside shared_buffers. Of is the partitioned table that
+// Table is a part of.
+type relationBlocks struct {
+	oid       uint32
+	Table     string `json:"table"`
+	Of        string `json:"of,omitempty"`
+	Part      string `json:"part"`
+	Index     string `json:"index,omitempty"`
+	Method    string `json:"method,omitempty"`
+	ReadBytes int64  `json:"read_bytes"`
+	Hits      int64  `json:"hits"`
+	SizeBytes int64  `json:"size_bytes"`
+	Unread    string `json:"unread,omitempty"`
+}
+
+func (r relationBlocks) root() string { return cmp.Or(r.Of, r.Table) }
+
+func (r relationBlocks) name() [3]string { return [3]string{r.Table, r.Part, r.Index} }
+
+type statementBlocks struct {
+	QueryID     int64    `json:"queryid"`
+	Name        string   `json:"name,omitempty"`
+	Calls       int64    `json:"calls"`
+	BlocksRead  int64    `json:"blocks_read"`
+	MsEachBlock *float64 `json:"ms_each_block,omitempty"`
+}
+
+type pgBlocksRead struct {
+	Unread            string            `json:"unread,omitempty"`
+	Relations         []relationBlocks  `json:"relations,omitempty"`
+	StatementsUnread  string            `json:"statements_unread,omitempty"`
+	StatementsPartial bool              `json:"statements_partial,omitempty"`
+	Statements        []statementBlocks `json:"statements,omitempty"`
+}
+
+// pgBlocksReading is the counts at one edge of the window. since and statementsSince change where the counts
+// began anew. They are read before the relations, so a lock on one table, which fails those, leaves the
+// statements comparable.
+type pgBlocksReading struct {
+	since, statementsSince string
+	relations              []relationBlocks
+	unread                 string
+}
+
+func pgBlocksAt(ctx context.Context, db pgStatsDB, edge string) pgBlocksReading {
+	r, err := db.relationBlocks(ctx)
+	if err != nil {
+		r.unread = "the window's " + edge + ": " + err.Error()
+	}
+	return r
+}
+
+func pgBlocksBetween(start, end pgBlocksReading, startStatements, endStatements []pgStatementReading, timed bool) *pgBlocksRead {
+	unread := cmp.Or(start.unread, end.unread)
+	out := &pgBlocksRead{Unread: unread}
+	switch {
+	case unread != "":
+	case start.since == end.since:
+		out.Relations = relationBlocksBetween(start.relations, end.relations)
+	default:
+		out.Unread = "the database's counts began anew in the window: a restart or a reset"
+	}
+	switch {
+	case unread != "" && (start.statementsSince == "" || end.statementsSince == ""):
+		out.StatementsUnread = unread
+	case start.statementsSince == end.statementsSince:
+		out.Statements = statementBlocksBetween(startStatements, endStatements, timed)
+	default:
+		out.StatementsUnread = "the statements' counts began anew in the window: a reset"
+	}
+	return out
+}
+
+// relationBlocksBetween compares each relation by its oid. An index that took the place of one of its name was
+// rebuilt without a lock and began with the old one's counts, so it has no difference.
+func relationBlocksBetween(start, end []relationBlocks) []relationBlocks {
+	byOID, names := map[uint32]relationBlocks{}, map[[3]string]bool{}
+	for _, r := range start {
+		byOID[r.oid], names[r.name()] = r, true
+	}
+	var out []relationBlocks
+	for _, r := range end {
+		base, held := byOID[r.oid]
+		if !held && names[r.name()] {
+			r.ReadBytes, r.Hits, r.Unread = 0, 0, "rebuilt in the window"
+		}
+		r.ReadBytes, r.Hits = r.ReadBytes-base.ReadBytes, r.Hits-base.Hits
+		if r.ReadBytes > 0 || r.Unread != "" || slices.Contains(blocksTables, r.root()) {
+			out = append(out, r)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b relationBlocks) int { return cmp.Compare(b.ReadBytes, a.ReadBytes) })
+	return out
+}
+
+func statementBlocksBetween(start, end []pgStatementReading, timed bool) []statementBlocks {
+	all, _ := topStatementsByIncrease(start, end, false, 0)
+	all = slices.DeleteFunc(all, func(s rankedStatement) bool { return s.SharedBlksReadIncrease <= 0 })
+	slices.SortStableFunc(all, func(a, b rankedStatement) int { return cmp.Compare(b.SharedBlksReadIncrease, a.SharedBlksReadIncrease) })
+	var out []statementBlocks
+	for _, s := range all[:min(len(all), pgTopBlocksStatements)] {
+		b := statementBlocks{QueryID: s.QueryID, Name: knownStatement(s.Query), Calls: s.CallsIncrease, BlocksRead: s.SharedBlksReadIncrease}
+		if timed {
+			b.MsEachBlock = new(s.SharedBlkReadTimeIncrease / float64(s.SharedBlksReadIncrease))
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// knownStatement is the name that the report gives a statement elsewhere, or "". A statement's text can hold a
+// row's value, so the text itself never leaves pg-statements.json.
+func knownStatement(query string) string {
+	matches := func(re *regexp.Regexp) bool { return re.MatchString(query) }
+	switch kind := searchKindOf(query); {
+	case slices.ContainsFunc(coverageRecountTexts, matches):
+		return "the coverage counts' recount"
+	case slices.ContainsFunc(upkeepRecountTexts, matches):
+		return "the search upkeep's daily recount"
+	case matches(queueCountStatement):
+		return "the count of " + queueCountTable
+	case kind != "":
+		return "search: " + kind
+	}
+	return ""
 }
 
 var openPGStats = func(ctx context.Context, url string) (pgStatsDB, error) {
@@ -394,6 +536,49 @@ order by u.i`, names)
 
 func (d *pgxStatsDB) meaningGraphs(ctx context.Context, kinds meaningGraphKinds) (meaningGraphsReading, error) {
 	return readMeaningGraphs(ctx, d.conn, kinds)
+}
+
+// relationBlocks reads under limits of the server's own: a context that ends closes the connection, which the
+// window's other readings share, and the size of a relation waits for a lock on it.
+func (d *pgxStatsDB) relationBlocks(ctx context.Context) (pgBlocksReading, error) {
+	var r pgBlocksReading
+	err := pgx.BeginFunc(ctx, d.conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local statement_timeout = '8s'; set local lock_timeout = '2s'`); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `select concat(stats_reset, ' ', pg_catalog.pg_postmaster_start_time()), (select concat(stats_reset) from pg_stat_statements_info)
+from pg_catalog.pg_stat_database where datname = current_database()`).Scan(&r.since, &r.statementsSince); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `with t as materialized (
+  select s.*, c.reltoastrelid as toast, case when p.oid <> s.relid then p.relname else '' end as root
+  from pg_catalog.pg_statio_user_tables s
+  join pg_catalog.pg_class c on c.oid = s.relid
+  join pg_catalog.pg_class p on p.oid = coalesce(pg_catalog.pg_partition_root(s.relid)::oid, s.relid)
+  where s.schemaname = 'public'
+), b as (
+  select relid as oid, relname, root, $2::text as part, '' as index, '' as method, heap_blks_read as read, heap_blks_hit as hit, pg_catalog.pg_relation_size(relid) as size from t
+  union all
+  select toast, relname, root, $3::text, '', '', toast_blks_read + coalesce(tidx_blks_read, 0), toast_blks_hit + coalesce(tidx_blks_hit, 0),
+    pg_catalog.pg_relation_size(toast) + pg_catalog.pg_indexes_size(toast) from t where toast <> 0
+  union all
+  select i.indexrelid, t.relname, t.root, $4::text, i.indexrelname, a.amname, i.idx_blks_read, i.idx_blks_hit, pg_catalog.pg_relation_size(i.indexrelid)
+  from pg_catalog.pg_statio_user_indexes i join t on t.relid = i.relid
+  join pg_catalog.pg_class c on c.oid = i.indexrelid join pg_catalog.pg_am a on a.oid = c.relam
+)
+select oid, relname, root, part, index, method, (coalesce(read, 0) * $1::bigint)::bigint, coalesce(hit, 0)::bigint, coalesce(size, 0)::bigint from b`,
+			prewarmBlockBytes, blocksPartTable, blocksPartLongTexts, blocksPartIndex)
+		if err != nil {
+			return err
+		}
+		r.relations, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (relationBlocks, error) {
+			var b relationBlocks
+			err := row.Scan(&b.oid, &b.Table, &b.Of, &b.Part, &b.Index, &b.Method, &b.ReadBytes, &b.Hits, &b.SizeBytes)
+			return b, err
+		})
+		return err
+	})
+	return r, err
 }
 
 func (d *pgxStatsDB) extensions(ctx context.Context) ([]pgExtension, error) {
@@ -748,6 +933,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	if out.Extensions, err = db.extensions(edge); err != nil {
 		return out, err
 	}
+	startBlocks := pgBlocksAt(edge, db, "start")
 
 	start := time.Now()
 	until := start.Add(365 * 24 * time.Hour)
@@ -816,6 +1002,8 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	}
 	out.QueueCountStatements = matchingStatements(startStatements, endStatements, []*regexp.Regexp{queueCountStatement})
 	out.RecountStatements = recountStatementsIn(startStatements, endStatements)
+	out.BlocksRead = pgBlocksBetween(startBlocks, pgBlocksAt(end, db, "end"), startStatements, endStatements, startTiming && endTiming)
+	out.BlocksRead.StatementsPartial = partial && out.BlocksRead.StatementsUnread == ""
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
 	if opt.counting != nil {
@@ -891,7 +1079,7 @@ pg-statements.json fields:
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
   lock_interval_s, lock_wait_source, lock_waits, io, database_bytes, shared_buffers_bytes,
   extensions, activity, queue_count, queue_count_statements,
-  recount_statements, writes, io_timed (track_io_timing), parallel_workers_counted
+  recount_statements, writes, blocks_read, io_timed (track_io_timing), parallel_workers_counted
   (PostgreSQL 18), lock_ms_by_queryid (the samples in which a statement waited for a
   lock, each counted as one interval), statements_start and statements_end (the
   statements that search, at each edge of the window), with -hot-set-relations,
@@ -942,6 +1130,16 @@ pg-statements.json fields:
   each step as its name, its microseconds and its outcome, with no words, filters or caller, and
   the step of a search's parallel helpers with asked=, those it wanted, and opened=, those that
   got a connection.
+  blocks_read is relations, what each table of schema public (part "table"), its long texts
+  (TOAST with its index) and each of its indexes read from outside shared_buffers in the window:
+  read_bytes, hits (blocks found in shared_buffers), size_bytes at the window's end, of (the
+  partitioned table that it is a part of) and, where it has no difference, unread; a relation
+  that read nothing stands only for `+strings.Join(blocksTables, ", ")+`.
+  Linux's cache may have held a block that was read, so it is no proof of a disk read. Its
+  statements are the `+strconv.Itoa(pgTopBlocksStatements)+` that read the most blocks: queryid, name (none where the report
+  knows the statement by no name), calls, blocks_read and ms_each_block (only with
+  track_io_timing on). unread and statements_unread say why a list is missing: a reading that
+  failed, or counts that began anew in the window.
   With -queue-count-out, the count goes on after the window's end, on the same connection and
   at the same rate, until a second SIGTERM or SIGINT, and that file holds queue_count's fields
   over the whole count, window_end (the window's ended_at) and ended_at (the count's end);

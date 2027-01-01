@@ -2747,6 +2747,54 @@ func TestShapesReportAddsTheDiskReadsTheNeighboursLeftOut(t *testing.T) {
 	}
 }
 
+// A block that PostgreSQL read may have come from Linux's cache, so the report sets the instance's own disk reads and the
+// time of the reads beside the tables, and judges nothing by them.
+func TestShapesReportPostsTheBlocksThatEachRelationAndStatementRead(t *testing.T) {
+	start := at(t, "2026-12-01T16:00:00Z")
+	relation := func(table, of, part, index, method string, read, hits, size int64) relationBlocks {
+		return relationBlocks{Table: table, Of: of, Part: part, Index: index, Method: method, ReadBytes: read << 20, Hits: hits, SizeBytes: size << 20}
+	}
+	rebuilt := relation("meaning_vectors_p_b", "meaning_vectors", blocksPartIndex, "b_graph", "hnsw", 0, 0, 30)
+	rebuilt.Unread = "rebuilt in the window"
+	relations := []relationBlocks{relation("search_items", "", blocksPartLongTexts, "", "", 900, 7, 5000), relation("meaning_vectors_p_a", "meaning_vectors", blocksPartIndex, "a_graph", "hnsw", 500, 8, 700),
+		relation("meaning_vectors_default", "meaning_vectors", blocksPartIndex, "d_graph", "hnsw", 40, 2, 100)}
+	for i := range 30 {
+		relations = append(relations, relation(fmt.Sprintf("other_%02d", i), "", blocksPartTable, "", "", int64(30-i), 1, 1))
+	}
+	relations = append(relations, rebuilt, relation("search_items", "", blocksPartIndex, "words", "gin", 0, 3, 60))
+	r := shared("a", 3000, passingLines())
+	measures := append(withJudgeTimes(t, r), diagnostic(measureDBIOReadTime, 90000, unitMilliseconds))
+	r.files = map[string]any{reportFile: report{Schema: reportSchema, Measures: measures, Readings: &reportReadings{Limiting: []limitingMinute{},
+		Series: []readingSeries{{ID: measureDiskReadBytes, Unit: unitBytesPerSecond, Points: []cloudsqlGaugePoint{{At: start, Value: mibBytes}, {At: start.Add(time.Minute), Value: 2 * mibBytes}}}},
+		BlocksRead: &pgBlocksRead{Relations: relations, Statements: []statementBlocks{
+			{QueryID: 77, Name: "search: keyword-read", Calls: 12, BlocksRead: 3000, MsEachBlock: new(0.4321)}, {QueryID: -5, Calls: 1, BlocksRead: 2}}}}}}
+	reset := shared("b", 4000, passingLines())
+	reset.files = map[string]any{reportFile: report{Schema: reportSchema, Measures: withJudgeTimes(t, reset), Readings: &reportReadings{Limiting: []limitingMinute{}, Series: []readingSeries{},
+		BlocksRead: &pgBlocksRead{Unread: "the counts began anew", StatementsUnread: "the statements began anew"}}}}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, nil, r, reset, shared("c", 5000, passingLines()))
+	if run := shapeNamed(t, sum, "a").Runs[0]; !run.Passes || run.BlocksRead == nil || run.BlocksRead.InstanceDiskBytes == nil || *run.BlocksRead.InstanceDiskBytes != 180*mibBytes {
+		t.Fatalf("blocks_read = %+v, passes %t, want 180 MiB of the instance's disk reads in a run that still passes", run.BlocksRead, run.Passes)
+	}
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(md)
+	for _, v := range []string{"it is no proof of a read from the disk", "the whole instance read 180 MiB from its disk", "waited 90 s for its reads",
+		"| search_items | long texts | 900.0 | 7 | 5000 | - |", "| meaning_vectors_p_a | index a_graph (hnsw) | 500.0 | 8 | 700 | - |", "| other_16 | table | 14.0 | 1 | 1 | - |",
+		"| search_items | index words (gin) | 0.0 | 3 | 60 | - |", "| meaning_vectors | 3 hnsw indexes | 540.0 | 10 | 830 | 1 not read: rebuilt in the window |", "| graph_nodes | - | - | - | - | the reading names no such table |",
+		"| 77 | search: keyword-read | 12 | 3000 | 0.432 |", "| -5 | - | 1 | 2 | - |",
+		"not read: the counts began anew", "not read: the statements began anew", "not read: " + reportFile + " holds no blocks read"} {
+		if !strings.Contains(text, v) {
+			t.Errorf("%s does not post %q:\n%s", shapesReportMarkdownFile, v, text[max(0, strings.Index(text, "## Blocks")):])
+		}
+	}
+	if strings.Contains(text, "| other_17 |") {
+		t.Errorf("%s posts other_17, which is not among the twenty that read the most", shapesReportMarkdownFile)
+	}
+}
+
 func TestShapesReportGivesTheSecondRunAtOnePriceToTheLowerCPU(t *testing.T) {
 	sum, _ := runShapesReportOn(t, shared("x", 4000, readingLines(0.60, 0.70, 0.5, 1.2)), shared("y", 4000, readingLines(0.50, 0.70, 0.5, 1.2)))
 	if !slices.Equal(sum.SecondRuns, []string{"y"}) {
