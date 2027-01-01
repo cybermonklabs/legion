@@ -4483,18 +4483,20 @@ const SOON_AFTER_MS = 20_000;
 /**
  * A person's message waits while the agent's tool runs, and the plugin's server dies. The next server does not know the message's line, so the plugin
  * refuses it and writes the message anew. Before that it asks the server for the older write, and the server's own copy of the message comes in
- * that moment. The agent reads the message once: in the turn that still runs, or soon after a turn that has ended meanwhile.
+ * that moment. The agent reads the message once: in the turn that still runs, or soon after a turn that has ended meanwhile. Or a person stops the
+ * turn in that moment. Then the agent never reads a message that the person was told did not run.
  */
-async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, where: "in-the-running-turn" | "after-the-turn"): Promise<void> {
+async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, where: "in-the-running-turn" | "after-the-turn" | "stopped-in-that-moment"): Promise<void> {
   const { model, relay } = scenarios;
   if (!["unknown-line", "unknown-write", "a-turn"].every((each) => holdsAt(scenarios.rig.plugin, each)))
     throw new Refusal("This build has no hold for the question of a write, or for a message that is handed over");
-  const isInTheTurn = where === "in-the-running-turn";
+  const isInTheTurn = where !== "after-the-turn";
   const host = scenarios.host(join(dir, `its-row-waits-${where}`), true);
   addSecondPlugin(host, model.url, "first");
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   await orRefuse("The second plugin does not run", () => model.isPluginReady());
+  const unwatch = relay.watchTurns(host.id);
   const [call, later] = [randomUUID(), randomUUID()] as const;
   const typed = tag("typed-first");
   const words = tag("of-a-person");
@@ -4515,6 +4517,12 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
     const questions = (): Promise<Json[]> => events("unknown-write");
     const older = (await handOvers()).map(({ pid }) => pid);
     if (older.length === 0) throw new Refusal("The first server did not hand the message over");
+    const running =
+      where !== "stopped-in-that-moment"
+        ? undefined
+        : await relay.heldTurn(host).catch((error: unknown) => {
+            throw new Refusal(`No turn that Dispatch can stop: ${error}`);
+          });
     await killServers(host);
     // The line that stands for a refused message can be the last thing that the model sees after the tool's result.
     if (isInTheTurn) for (const each of [call, REPLACED]) model.callsAgain.set(each, later);
@@ -4537,6 +4545,64 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
     steer("unknown-write", "hold");
     await Bun.sleep(SETTLE_MS);
     const questionsBefore = (await questions()).length;
+    if (running !== undefined) {
+      const stoppedAt = Date.now();
+      let stopAnsweredAfterMs = Number.NaN;
+      const stopping = relay
+        .interrupt(host.id, running.frame.turnId)
+        .catch((error: unknown): Json => ({ outcome: "failed", error: String(error) }))
+        .finally(() => {
+          stopAnsweredAfterMs = Date.now() - stoppedAt;
+        });
+      await Bun.sleep(IN_THE_STOP_MS);
+      const wentOnAfterMs = Date.now() - stoppedAt;
+      letGo();
+      const stopped = await stopping;
+      const end = await endOf(scenarios, sent, stopped);
+      model.release(later);
+      await host.capture("after-the-stop");
+      await Bun.sleep(QUIET_MS * 2);
+      const readByItselfAt = firstRead();
+      const next = await typedOn(scenarios, host, "the-session-goes-on", words);
+      await Bun.sleep(QUIET_MS);
+      await comesOnceMore(scenarios, sent);
+      const seen = {
+        where,
+        questionsBefore,
+        writeAskedAfterMs: ofTheWrite.at - ofTheLine.at,
+        copyDuringTheQuestion: { afterMs: copyAt - ofTheWrite.at, beforeTheStopMs: stoppedAt - copyAt },
+        wasReadBefore,
+        stopped,
+        stopAnsweredAfterMs,
+        wentOnAfterMs,
+        ...end,
+        ...(await toldAtTheEnd(scenarios, sent.messageId!)),
+        copies: copies(),
+        handOvers: (await handOvers()).map(({ at, pid, recordIds }) => ({ afterMs: at - stoppedAt, isByTheNewServer: !older.includes(pid), form: String(recordIds) })),
+        readByItselfAfterMs: readByItselfAt === undefined ? null : readByItselfAt - stoppedAt,
+        isRead: firstRead() !== undefined,
+        doneAfterMs: (doneAt(scenarios, host, words) ?? Number.NaN) - stoppedAt,
+        mostInOneRequest: whatTheAgentHad(scenarios, words, asked),
+        requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - stoppedAt),
+        lines: linesOf(scenarios, words, stoppedAt),
+        rows: await rows(),
+        next,
+      };
+      record(join(host.dir, "unsaved-line.jsonl"), { at: Date.now(), then: "comes-again-while-its-row-waits", words, ...seen });
+      await host.capture("final");
+      const said = JSON.stringify(seen);
+      const isToldNotRun = end.isTakenBack || seen.isWithdrawn || seen.told.some(saysNotRun);
+      if (wasReadBefore) throw new Refusal(`The agent had the message before the Stop: ${said}`);
+      if (next.didThePromptCarryIt || next.wasInComposer) throw new Refusal(`The composer or the driver's prompt held the message: ${said}`);
+      assert(!isToldNotRun || !seen.isRead, `The person reads that the message did not run, and the agent had it: ${said}`);
+      assert(
+        seen.mostInOneRequest.itself <= 1 && seen.mostInOneRequest.quotes <= 1 && seen.mostInOneRequest.withdrawals <= 1,
+        `The agent reads the message twice after the Stop: ${said}`
+      );
+      assert(isToldNotRun || end.isNotKnown || (seen.isRead && Number.isFinite(seen.doneAfterMs)), `The person is told nothing of the message: ${said}`);
+      if (stopped.outcome !== "stopped") throw new Refusal(`The Stop ended no turn: ${said}`);
+      return;
+    }
     const letGoAt = Date.now();
     letGo();
     await Bun.sleep(SETTLE_MS);
@@ -4592,6 +4658,7 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
     letGo();
     model.callsAgain.clear();
     for (const each of [call, later, typed, words]) model.release(each);
+    unwatch();
   }
 }
 
@@ -4606,9 +4673,12 @@ export async function claudeUnsavedLine(
     await comesAgain();
     return;
   }
-  // These two need a build that holds at two points at once, so they run only by their name.
+  // These cases need a build that holds at two points at once, so they run only by their name.
   if (process.env.HOST_RECORDS_UNSAVED_LINE === "row-waits") {
-    await sideBySide([() => comesAgainWhileItsRowWaits(scenarios, dir, "in-the-running-turn"), () => comesAgainWhileItsRowWaits(scenarios, dir, "after-the-turn")], 1);
+    await sideBySide(
+      (["in-the-running-turn", "after-the-turn", "stopped-in-that-moment"] as const).map((where) => () => comesAgainWhileItsRowWaits(scenarios, dir, where)),
+      1
+    );
     return;
   }
   if (process.env.HOST_RECORDS_UNSAVED_LINE === "idle") {
