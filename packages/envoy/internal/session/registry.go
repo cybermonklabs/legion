@@ -70,13 +70,14 @@ type SessionEntry struct {
 	// rewritten the start, ConsumerHoldsStored answers that the consumer holds it. Zero for a
 	// session on the core path, and for one whose entry an earlier release wrote, which the
 	// fan-out reads as today: the consumer holds every stored message of it.
-	ConsumerStart    uint64   `json:"consumer_start,omitempty"`
-	Plugin           string   `json:"plugin,omitempty"`
-	PluginVersion    string   `json:"plugin_version,omitempty"`
-	ClientInstanceID string   `json:"client_instance_id,omitempty"`
-	Projects         []string `json:"projects"`
-	BrokerToken      bool     `json:"broker_token,omitempty"`
-	CredentialAt     int64    `json:"credential_at,omitempty"`
+	ConsumerStart     uint64    `json:"consumer_start,omitempty"`
+	ConsumerCreatedAt time.Time `json:"consumer_created_at,omitzero"`
+	Plugin            string    `json:"plugin,omitempty"`
+	PluginVersion     string    `json:"plugin_version,omitempty"`
+	ClientInstanceID  string    `json:"client_instance_id,omitempty"`
+	Projects          []string  `json:"projects"`
+	BrokerToken       bool      `json:"broker_token,omitempty"`
+	CredentialAt      int64     `json:"credential_at,omitempty"`
 	// NarrowedUntil is set while Projects holds only what a registration that is still under way
 	// left of them (SessionRegistry.NarrowTokenProjectsWithin): the latest moment that registration
 	// can end, in Unix milliseconds on the clock that stamps UpdatedAt. Narrowing reads it. A role

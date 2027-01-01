@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -40,7 +41,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 		}()
 		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{
 			ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut,
-			Misnamed: func(route, problem string) { api.ReportMisnamedAbsentForTest(route, problem) },
+			Misnamed: func(route, problem string) { requestkit.ReportMisnamedAbsentForTest(route, problem) },
 		})
 		core.PastAnswerServeForTest(answer, request, func(w http.ResponseWriter, r *http.Request) {
 			asof.LeaveOut(r.Context(), "/route_status", "/title")
