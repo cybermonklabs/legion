@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchlog"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -498,37 +499,64 @@ type planAnswer struct {
 
 func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
 	t.Helper()
+	started := time.Now()
+	stage := started
+	t.Cleanup(func() { t.Logf("experiment phase including cleanup elapsed=%s", time.Since(started)) })
+	note := func(phase string) {
+		t.Logf("experiment phase %s elapsed=%s total=%s", phase, time.Since(stage), time.Since(started))
+		stage = time.Now()
+	}
 	r := newPersonHandoverRig(t, len(experimentTitles))
+	note("rig construction")
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	r.cfg.EnvoyURL = listener.URL
 	r.boot()
+	note("daemon boot")
+	t.Cleanup(func() {
+		logExperimentDaemonWork(t, r.logs.String())
+		logExperimentDispatchRequests(t, r.scratch.output.String())
+	})
 	drawsInOrder := slices.ContainsFunc(experiments, func(declared config.Experiment) bool { return declared.Mode == config.ExperimentRandom })
 	issues := make([]drawnIssue, len(experimentTitles))
 	created := make([]scratchIssue, len(experimentTitles))
 	for i, title := range experimentTitles {
+		issueStarted := time.Now()
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
+		createdAt := time.Now()
 		issues[i].key = created[i].Key
 		setDispatchStatus(t, r.baseURL, created[i].Key, "todo")
+		todoAt := time.Now()
 		if drawsInOrder {
 			r.recorded(created[i].Key)
 		}
+		t.Logf("experiment issue %d created and recorded elapsed=%s", i+1, time.Since(issueStarted))
+		t.Logf("experiment issue phases %d key=%s begin=%d created=%d todo=%d recorded=%d",
+			i+1, created[i].Key, issueStarted.UnixNano(), createdAt.UnixNano(), todoAt.UnixNano(), time.Now().UnixNano())
 	}
+	note("create, move and ordered record")
 	grants := make([]func() string, len(created))
 	documents := make([]string, len(created))
 	for i, issue := range created {
 		grants[i] = r.admitted(issue.Key)
 		documents[i] = r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
 	}
+	note("admissions and plan upload")
 	for i, issue := range created {
 		issues[i].answers = []planAnswer{r.givePlan(issue.Key, documents[i], grants[i]), r.givePlan(issue.Key, documents[i], grants[i])}
 	}
+	note("both plan replies")
 	for i, issue := range created {
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
 		r.approve(issue.PrimaryArtifactID)
 	}
+	note("gate registration and approval")
 	for i := range issues {
 		r.readDrawn(&issues[i])
 	}
+	note("native worker and draw readback")
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
 }
@@ -699,4 +727,61 @@ func otherArm(issue drawnIssue) (variant, plan string) {
 		return "b", string(config.PlanGroupDefault)
 	}
 	return "a", string(config.PlanGroupOwner)
+}
+
+func logExperimentDaemonWork(t *testing.T, logs string) {
+	t.Helper()
+	var passes, outboxFailures, refused, registryRetries int
+	for _, line := range strings.Split(logs, "\n") {
+		var entry struct {
+			Message  string    `json:"msg"`
+			Fact     string    `json:"fact"`
+			Began    time.Time `json:"began"`
+			Duration int64     `json:"duration"`
+			Error    string    `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		switch entry.Message {
+		case "admission: pass":
+			passes++
+			t.Logf("experiment admission pass fact=%s begin=%d duration=%d", entry.Fact, entry.Began.UnixNano(), entry.Duration)
+		case "outbox row failed":
+			outboxFailures++
+		case "legion daemon could not write to the agent registry; trying again":
+			registryRetries++
+		}
+		if strings.Contains(entry.Error, "127.0.0.1:9020") && strings.Contains(entry.Error, "connection refused") {
+			refused++
+		}
+	}
+	t.Logf("experiment daemon work admission_passes=%d outbox_failures=%d listener_connection_refusals=%d registry_retries=%d",
+		passes, outboxFailures, refused, registryRetries)
+}
+
+func logExperimentDispatchRequests(t *testing.T, output string) {
+	t.Helper()
+	count := 0
+	for _, line := range dispatchlog.ServerLines(output) {
+		if line.Message != "dispatch: request" {
+			continue
+		}
+		path, _ := line.Field("path")
+		if path != "/api/v1/issues" && !strings.HasPrefix(path, "/api/v1/issues/") && !strings.HasPrefix(path, "/api/v2/issues/") {
+			continue
+		}
+		at, _ := line.Field("time")
+		method, _ := line.Field("method")
+		agent, _ := line.Field("user_agent")
+		status, _ := line.Field("status")
+		elapsed, _ := line.Field("elapsed_ms")
+		db, _ := line.Field("db_ms")
+		statements, _ := line.Field("db_calls")
+		wait, _ := line.Field("db_wait_ms")
+		t.Logf("experiment issue request method=%s path=%q daemon=%t end=%s status=%s elapsed_ms=%s db_ms=%s db_calls=%s db_wait_ms=%s",
+			method, path, strings.HasPrefix(agent, "legion-daemon"), at, status, elapsed, db, statements, wait)
+		count++
+	}
+	t.Logf("experiment issue requests count=%d", count)
 }
