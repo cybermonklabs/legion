@@ -672,8 +672,8 @@
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_3	medium	moderate	300	//packages/envoy/loadtest:loadtest_ref_seed_test
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/documents:documents_test
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_13
-//packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/access:no_database_test
-//packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_64
+//packages/envoy/internal/dispatch/api/tests/artifacts:artifacts_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/artifacts:artifacts_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_4
 //packages/envoy/internal/dispatch/api/tests/github:github_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/github:github_test
 //packages/envoy/internal/dispatch/api/tests/going:going_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/going:going_test
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/graph:graph_test
@@ -902,7 +902,6 @@
 //packages/envoy/internal/dispatch/store/projectowners:projectowners_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	medium	eternal	1800
-//packages/envoy/internal/dispatch/store:store_drop_index_wait_test	medium	moderate	120
 //packages/envoy/internal/dispatch/store:store_test_shard_1	medium	eternal	1800	//packages/envoy/internal/dispatch/store:store_test
 //packages/envoy/internal/dispatch/store:store_test_shard_10	medium	eternal	1800
 //packages/envoy/internal/dispatch/store:store_test_shard_11	medium	eternal	1800
