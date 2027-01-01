@@ -94,7 +94,7 @@ var unreadPaths = []unreadPath{
 	{"bazel/go/testdata/node_modules/hidden/go.mod", "a module file below node_modules, which REPO.bazel hides from every package's tree; it is visible only to bazel/go's module check and holds no envoy text"},
 }
 
-var checkFiles = []string{"callers_test.go", "callers_cases_test.go", "callers_reader_test.go", "callers_literals_test.go"}
+var checkFiles = []string{"callers_test.go", "callers_cases_test.go", "callers_reader_test.go", "callers_literals_test.go", "callers_docker_test.go", "callers_recipe_test.go"}
 
 func skippedPath(path string) bool {
 	dir, file := filepath.Split(path)

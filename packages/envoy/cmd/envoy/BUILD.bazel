@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 # gazelle:build_tags testhooks
 # gazelle:exclude callers_test.go
 # gazelle:exclude callers_cases_test.go
+# gazelle:exclude callers_docker_test.go
 # gazelle:exclude callers_literals_test.go
 # gazelle:exclude callers_reader_test.go
+# gazelle:exclude callers_recipe_test.go
 
 go_library(
     name = "envoy_lib",
@@ -235,8 +237,10 @@ go_test(
     size = "small",
     srcs = [
         "callers_cases_test.go",
+        "callers_docker_test.go",
         "callers_literals_test.go",
         "callers_reader_test.go",
+        "callers_recipe_test.go",
         "callers_test.go",
     ],
     data = [
