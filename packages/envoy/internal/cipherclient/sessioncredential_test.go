@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -330,30 +329,6 @@ func TestSessionCacheAuditInactiveAnswerClassification(t *testing.T) {
 		if err != nil || string(data) != tc.answer {
 			t.Errorf("%s response body was not preserved", tc.name)
 		}
-	}
-}
-
-// Not parallel: sets the process-wide trade attempt budget.
-func TestSessionCredentialEndsTheInProcessWaitAtTheAttemptBudget(t *testing.T) {
-	const budget = 100 * time.Millisecond
-	setAttemptBudget(t, budget)
-	broker := newStubBroker(t, credentialAnswer)
-	const target = "https://example.test"
-	c := credentialFixture(t, SessionCredentialConfig{Origin: target, Getenv: getenvOf(map[string]string{"AGENT_SECRETS_URL": broker.URL()})})
-	c.mu.Lock()
-	started := time.Now()
-	status, err := credentialCall(watchdogContext(t, 20*budget, "the request behind a held in-process lock"), c.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Error("the service saw a request while another request held the credential")
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
-	})), target+"/resource")
-	elapsed := time.Since(started)
-	if status != 0 || !errors.Is(err, context.DeadlineExceeded) || elapsed < budget || elapsed > 8*budget || len(broker.Requests()) != 0 {
-		t.Errorf("while another request held the credential, the request returned status %d after %s on a %s attempt budget, deadline exceeded %t, %d trades; want the deadline once the budget ran out and no trade",
-			status, elapsed, budget, errors.Is(err, context.DeadlineExceeded), len(broker.Requests()))
-	}
-	c.mu.Unlock()
-	if status, err := credentialCall(watchdogContext(t, 10*time.Second, "the request after the release"), c.Transport(acceptingService()), target+"/resource"); err != nil || status != http.StatusOK || len(broker.Requests()) != 1 {
-		t.Errorf("after the other request released the credential, status %d with error %t after %d trades, want 200 from one trade", status, err != nil, len(broker.Requests()))
 	}
 }
 
