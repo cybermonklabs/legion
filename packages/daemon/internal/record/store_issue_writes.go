@@ -273,7 +273,8 @@ func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by
 
 // MarkStoppedBy records which issue stopped each target that has no stop source yet, and who made
 // that stop (StopActor). A target a session's stop already holds, that a stop by anyone else reaches,
-// loses the session's name, so that session alone cannot clear it (ResumeOwnStop).
+// loses the session's name, so that session alone cannot clear it (ResumeOwnStop). Each target it
+// marks loses its queued ordinary status write: the run that write tells of is over.
 func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error) {
 	rows, err := tx.Query(ctx, `update issues set stopped_by = $2, stop_actor = $3, stop_seq = 0
 		where key = any($1::text[]) and stopped_by = '' returning key`, keys, by, actor)
@@ -285,6 +286,11 @@ func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, 
 		return nil, fmt.Errorf("read the issues %s's stop marked: %w", by, err)
 	}
 	noteRowsWritten(ctx, rows.CommandTag())
+	for _, key := range changed {
+		if err := s.DropStatusWritesOfKinds(ctx, tx, key, OrdinaryStatusRow); err != nil {
+			return nil, err
+		}
+	}
 	held := actor
 	if SessionStop(actor) {
 		held = StopActorDispatch

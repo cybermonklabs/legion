@@ -59,10 +59,10 @@ func (s *listedProofSnapshots) counts(issue string) (reads, applied int) {
 	return s.reads[issue], s.applied[issue]
 }
 
-func (s *listedProofSnapshots) at(seq int64, handed bool) {
+func (s *listedProofSnapshots) at(seq int64, status string, handed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.snapshot.Revision, s.snapshot.Labeled = seq, handed
+	s.snapshot.Revision, s.snapshot.Status, s.snapshot.Labeled = seq, status, handed
 }
 
 // listedProofLog is the rig's Dispatch, which also pages each issue's stored events: the issue worker
@@ -136,9 +136,14 @@ func (r listedProofRig) notice(seq int64) {
 
 func (r listedProofRig) listing(seq int64, handed bool) {
 	r.t.Helper()
-	r.snaps.at(seq, handed)
+	r.listingShows(seq, "todo", handed)
+}
+
+func (r listedProofRig) listingShows(seq int64, status string, handed bool) {
+	r.t.Helper()
+	r.snaps.at(seq, status, handed)
 	under := writeRoot
-	summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo", Rank: "B",
+	summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: status, Rank: "B",
 		Parent: &under, HandedOver: handed, LastSeq: seq}
 	if err := r.w.reconcileTaskAdmission(r.t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
 		r.t.Fatalf("the listing of %s at %d: %v", writeChild, seq, err)
@@ -320,19 +325,22 @@ func TestAStopNoticeLeavesAnIndependentRootAbleToReopenFromItsListing(t *testing
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
+		moved   string
 		labeled bool
+		by      string
 	}{
-		{name: "a root with its label ends held by the stop, and a later todo starts it", labeled: true},
-		{name: "a root without its label stays done, and the notice holds no listing"},
+		{name: "a root with its label ends held by the stop, and a later todo starts it", moved: "todo", labeled: true, by: listedProofSource},
+		{name: "a root without its label stays done, and the notice holds no listing", moved: "todo"},
+		{name: "a root that no todo moved before the stop stays done, and the notice holds no listing", moved: "in_progress", labeled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			log := []json.RawMessage{
 				listedProofMove(3, listedProofPerson, record.DoneStatus, tc.labeled),
 				listedProofComment(4),
-				listedProofMove(5, listedProofPerson, "todo", tc.labeled),
+				listedProofMove(5, listedProofPerson, tc.moved, tc.labeled),
 				listedProofNotice(6, 9),
-				listedProofMove(7, listedProofPerson, "todo", tc.labeled, "title"),
+				listedProofMove(7, listedProofPerson, tc.moved, tc.labeled, "title"),
 				listedProofMove(8, listedProofPerson, "todo", tc.labeled),
 			}
 			child := closedWriteChild()
@@ -340,28 +348,24 @@ func TestAStopNoticeLeavesAnIndependentRootAbleToReopenFromItsListing(t *testing
 			child.ReadmittedSeq, child.ReadmittedGeneration, child.HandedOver = 2, child.Generation, tc.labeled
 			r := newListedProofRig(t, log, child)
 
-			r.listing(7, tc.labeled)
+			r.listingShows(7, tc.moved, tc.labeled)
 			id := intake.DispatchEventID(1006)
 			taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
 			if err != nil {
 				t.Fatal(err)
 			}
 			for range 3 {
-				r.listing(7, tc.labeled)
+				r.listingShows(7, tc.moved, tc.labeled)
 			}
 			before, _ := r.snaps.counts(writeChild)
-			r.listing(7, tc.labeled)
+			r.listingShows(7, tc.moved, tc.labeled)
 			reads, _ := r.snaps.counts(writeChild)
-			var by string
-			if tc.labeled {
-				by = listedProofSource
-			}
 			got := r.child()
-			if slotted := slotHeld(t, r.w.pool, writeChild); !taken[id] || got.Phase != phase.Done || got.StoppedBy != by || slotted || reads != before {
+			if slotted := slotHeld(t, r.w.pool, writeChild); !taken[id] || got.Phase != phase.Done || got.StoppedBy != tc.by || slotted || reads != before {
 				t.Fatalf("%s took the stop on the first listing: %t; after five listings it is at phase %s, stopped by %q, slotted %t, and the last listing read it %d times; want the notice taken, phase done, stopped by %q, no slot and no read",
-					writeChild, taken[id], got.Phase, got.StoppedBy, slotted, reads-before, by)
+					writeChild, taken[id], got.Phase, got.StoppedBy, slotted, reads-before, tc.by)
 			}
-			if !tc.labeled {
+			if tc.by == "" {
 				if reads < 1 || reads > 3 {
 					t.Fatalf("five listings read %s %d times; want one to three", writeChild, reads)
 				}
