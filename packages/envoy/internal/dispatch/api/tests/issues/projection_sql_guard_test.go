@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"runtime"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -684,6 +686,8 @@ type migrationReadByHand struct {
 var migrationsReadByHand = map[string]migrationReadByHand{
 	"20261230134816_delivery_freshness_error_text.down.sql": {"daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2", 1},
 	"20261230134816_delivery_freshness_error_text.up.sql":   {"079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a", 1},
+	"20270101053000_meaning_vectors_item_vector.down.sql":   {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
+	"20270101053000_meaning_vectors_item_vector.up.sql":     {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
 }
 
 func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string {
@@ -839,4 +843,37 @@ func readCatalogRoutines(ctx context.Context, run *projectionRun, query string) 
 		list = append(list, r)
 	}
 	return list, rows.Err()
+}
+
+// TestSQLProjectionGuardKnowsTheItemVectorMigrationTexts checks both item-vector migrations.
+// The guard accepts the reviewed text and reports its unresolved SQL after the file changes.
+func TestSQLProjectionGuardKnowsTheItemVectorMigrationTexts(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"20270101053000_meaning_vectors_item_vector.down.sql",
+		"20270101053000_meaning_vectors_item_vector.up.sql",
+	} {
+		byHand := migrationsReadByHand[name]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := string(body)
+			changed := read + "delete from comments;\n"
+			for _, text := range []struct {
+				sql        string
+				unresolved int
+			}{{read, 0}, {changed, byHand.unresolved}} {
+				report, err := inspectSQLForProjectionWrites(text.sql)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := unresolvedDynamicSQL(name, text.sql, report); len(got) != text.unresolved {
+					t.Errorf("unresolved dynamic SQL %v, want %d for\n%s", got, text.unresolved, text.sql)
+				}
+			}
+		})
+	}
 }

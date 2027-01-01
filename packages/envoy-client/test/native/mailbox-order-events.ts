@@ -14,6 +14,7 @@ export const EVENTS = {
   "the first message is copied again": (one) => one.sends(one.service.storesAgain(0)),
   "a lost message is copied again": (one) => one.sends(one.service.storesLost()),
   "fan-out stores a gap": (one) => one.sends(one.service.storesGap()),
+  "a message is lost on its way": (one) => one.service.losesNext(),
   "a further loss joins the gaps": (one) => one.service.joinsGaps(),
   "a copy is hidden": (one) => one.service.hides(true),
   "a hidden copy comes to light": (one) => one.service.hides(false),
