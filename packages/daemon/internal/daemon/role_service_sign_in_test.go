@@ -201,6 +201,11 @@ func (r *realServiceRig) claims(t *testing.T, role string) (session string, epoc
 	t.Helper()
 	r.holders++
 	session = "ses_claims_" + strconv.Itoa(r.holders)
+	return session, r.claimsAs(t, role, session)
+}
+
+func (r *realServiceRig) claimsAs(t *testing.T, role, session string) (epoch uint64) {
+	t.Helper()
 	const process = "process-1"
 	request, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{Role: role, Project: r.project, ClientInstanceID: process, Mode: native.RoleClaimModeSoft})
 	if err != nil {
@@ -219,7 +224,7 @@ func (r *realServiceRig) claims(t *testing.T, role string) (session string, epoc
 		epoch = answer.HolderEpoch
 		return answer.Result == native.RoleClaimResultHeld
 	})
-	return session, epoch
+	return epoch
 }
 
 func (r *realServiceRig) silences(t *testing.T, role, session string) {

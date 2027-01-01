@@ -104,7 +104,6 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
-	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
@@ -275,9 +274,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 				}
 			}
 		}
-		for _, read := range natsgrant.DispatchControlReads() {
-			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
-		}
 		for _, read := range natsgrant.KVRead(native.PresenceBucket) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
@@ -374,11 +370,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	for _, call := range natsgrant.SessionMove().Publish {
-		stream, _ := jsNames(call)
-		if keys, ok := strings.CutPrefix(call, kvKeys); ok {
-			stream = kvStream + strings.TrimSuffix(keys, ".>")
+		if stream := calledStream(call); stream != "" {
+			b.service(holder(stream), MoveToolAccount, call, Response{})
 		}
-		b.service(holder(stream), MoveToolAccount, call, Response{})
 	}
 
 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {

@@ -133,9 +133,25 @@ func (c *cluster) runMakers(t testing.TB) {
 	c.runSessionListener(t)
 }
 
+func (c *cluster) makeLastSeen(t testing.TB) {
+	t.Helper()
+	conn, js := c.connect(t, 0), c.jetStream(t)
+	ask(t, c, "make the "+bus.LastSeenBucket+" bucket", func(ctx context.Context) (bus.KeyValue, error) {
+		return bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
+			Bucket:   bus.LastSeenBucket,
+			History:  1,
+			TTL:      4*time.Hour + 15*time.Minute,
+			Storage:  nats.FileStorage,
+			Replicas: 3,
+		})
+	})
+	c.did("the admin made %s, as the hub's deploy does", bus.LastSeenBucket)
+}
+
 func (c *cluster) fillFull(t testing.TB, p process) {
 	t.Helper()
 	c.runMakers(t)
+	c.makeLastSeen(t)
 	c.lowerSettings(t)
 	if p.binary == listenerBinary {
 		c.markPrivateProjectsSynced(t)

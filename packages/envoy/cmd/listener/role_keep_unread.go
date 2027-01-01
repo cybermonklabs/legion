@@ -129,6 +129,7 @@ func (w *keptWalks) leadLocked(leader bus.StreamLeader) {
 }
 
 func (w *keptWalks) beginLocked(leader bus.StreamLeader) {
+	w.reopened = w.reopened || w.led.leader.Name != ""
 	w.loseLocked(bus.KeptGap{Through: math.MaxUint64}, nil)
 	if leader.Name != "" {
 		if leader.Stream == "" || w.known.stream != "" && w.known.stream != leader.Stream {
@@ -267,7 +268,6 @@ func (w *keptWalks) forgetUnread(leader bus.StreamLeader) {
 		return passed || walk.running
 	})
 	w.beginLocked(leader)
-	w.reopened = true
 	w.tellLocked()
 }
 
@@ -285,9 +285,13 @@ func (w *keptWalks) openedAgain(ctx context.Context, client *bus.Client, leader 
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	reopened := w.reopened
-	w.reopened = false
-	return reopened
+	return w.reopened
+}
+
+func (w *keptWalks) keepReopened() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.reopened = true
 }
 
 func (w *keptWalks) walkAnew(walk *keptCopyWalk, awaited *keptWalkAwaited) {

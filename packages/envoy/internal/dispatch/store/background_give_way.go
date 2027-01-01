@@ -56,6 +56,24 @@ func coordinatorStatement(ctx context.Context, conn *pgx.Conn, bound time.Durati
 	return gaveWayError{err}
 }
 
+const indexAnalyzeBound = pgmigrate.MigrationStatementTimeout
+
+func analyzeForIndexes(ctx context.Context, conn *pgx.Conn, table string) error {
+	err := coordinatorStatement(ctx, conn, StatementTimeout(indexAnalyzeBound), func() error {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local transaction_timeout = 0; `+StatementTimeoutSetting(indexAnalyzeBound)); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `analyze `+pgx.Identifier{"public", table}.Sanitize())
+			return err
+		})
+	})
+	if err != nil {
+		return fmt.Errorf("analyze %s: %w", table, err)
+	}
+	return nil
+}
+
 func endsIndexPass(err error) bool {
 	return errors.Is(err, ErrIndexBuildDeferred) || errors.Is(err, ErrIndexBuildGaveWay)
 }

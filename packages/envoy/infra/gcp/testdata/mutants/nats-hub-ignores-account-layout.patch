@@ -1,6 +1,7 @@
 # nats-hub-ignores-account-layout: the clustered hub reads accountLayout but never sets it on its authorization, so a hub set to a step renders the single-account text.
 # package: ./infra/gcp/
 # must fail: TestTheClusteredHubRendersTheLayoutStep
+# must fail: TestHubFileAccounts
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
 @@ -565,7 +565,7 @@
