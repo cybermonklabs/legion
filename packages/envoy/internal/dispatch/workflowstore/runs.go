@@ -178,6 +178,13 @@ func (stored *storedTaskRun) seen(sees func(project string) bool) bool {
 }
 
 func (stored *storedTaskRun) run() (StepRead, bool) {
+	if !slices.ContainsFunc(stored.attempt.Launches, func(launch AttemptLaunch) bool { return launch.Session != "" }) {
+		return StepRead{}, false
+	}
+	return stored.taken(false), true
+}
+
+func (stored *storedTaskRun) taken(letGo bool) StepRead {
 	a := &stored.attempt
 	var run StepRead
 	var shown *AttemptLaunch
@@ -201,10 +208,8 @@ func (stored *storedTaskRun) run() (StepRead, bool) {
 		}
 		run.Starts = append(run.Starts, RunStart{Session: launch.Session, Type: stored.startType(launch), PullRequest: pull, EndedAt: launch.EndedAt})
 	}
-	if shown == nil {
-		return StepRead{}, false
-	}
-	last := a.LatestLaunch()
+	last := cmp.Or(a.LatestLaunch(), &AttemptLaunch{Retired: letGo})
+	shown = cmp.Or(shown, last)
 	if a.Report != nil {
 		if at := slices.IndexFunc(a.Launches, func(launch AttemptLaunch) bool { return uint64(launch.Number) == a.Report.Launch }); at >= 0 {
 			last = &a.Launches[at]
@@ -232,10 +237,10 @@ func (stored *storedTaskRun) run() (StepRead, bool) {
 		if last.Retired {
 			run.Result = ResultStopped
 		}
-		return run, true
+		return run
 	}
 	run.EndedAt = cmp.Or(stored.accepted, last.EndedAt)
-	run.Report, run.EndCommit = receipt.Summary, receipt.Commit
+	run.Report, run.EndCommit = receipt.HandoffID, receipt.Commit
 	if receipt.Rating != nil && receipt.RatingReason != nil {
 		run.Rating = &StepRating{Rating: *receipt.Rating, Reason: *receipt.RatingReason}
 	}
@@ -244,7 +249,7 @@ func (stored *storedTaskRun) run() (StepRead, bool) {
 		names(*pull)
 	}
 	run.Result, run.Returned = taskResult(stored.decision), stored.decision == report.TaskFail
-	return run, true
+	return run
 }
 
 func (stored *storedTaskRun) startType(launch *AttemptLaunch) string {
@@ -282,7 +287,7 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 		select p.issue, i.project_key, p.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version,
 		       a.task, a.started_at, coalesce(a.fix_check, ''),
 		       l.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
-		       coalesce(r.id::text, ''), coalesce(r.launch, 0), coalesce(r.summary, ''), coalesce(r.commit_id, ''),
+		       coalesce(r.id::text, ''), coalesce(r.launch, 0), coalesce(r.summary, ''), coalesce(r.handoff_id::text, ''), coalesce(r.commit_id, ''),
 		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, '')
 		from picked p
 		join issues i on i.key = p.issue
@@ -311,7 +316,7 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 		if err := rows.Scan(&stored.issue, &stored.project, &attempt.ID, &attempt.Task, &attempt.TaskKey, &attempt.TeamProject, &attempt.PlanID, &attempt.PlanVersion,
 			&definition, &attempt.StartedAt, &attempt.FixCheck,
 			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
-			&receipt.ID, &receiptLaunch, &receipt.Summary, &receipt.Commit,
+			&receipt.ID, &receiptLaunch, &receipt.Summary, &receipt.HandoffID, &receipt.Commit,
 			&receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &stored.decision); err != nil {
 			return nil, fmt.Errorf("read the attempts of tasks: %w", err)
 		}
@@ -418,7 +423,7 @@ func readRunReportTimes(ctx context.Context, q store.Queryer, receipts map[strin
 	}
 	rows, err := q.Query(ctx, `
 		select issue_key, payload->>'run', payload->>'receipt', min(created_at)
-		from events
+		from public.events
 		where issue_key = any($1) and type = '`+report.Event+`' and payload->>'receipt' = any($2::text[])
 		group by issue_key, payload->>'run', payload->>'receipt'
 	`, keys, ids)
@@ -453,6 +458,10 @@ func planGenerations(plans []MadePlan) map[string]int64 {
 }
 
 func nativeRuns(attempts []storedTaskRun, plans []MadePlan) []StepRead {
+	return numberedRuns(attempts, plans, (*storedTaskRun).run)
+}
+
+func numberedRuns(attempts []storedTaskRun, plans []MadePlan, read func(*storedTaskRun) (StepRead, bool)) []StepRead {
 	type planVersion struct {
 		id      string
 		version int
@@ -469,7 +478,7 @@ func nativeRuns(attempts []storedTaskRun, plans []MadePlan) []StepRead {
 	for _, attempt := range attempts {
 		attempt.generation = generations[attempt.attempt.PlanID]
 		attempt.document = documents[planVersion{attempt.attempt.PlanID, attempt.attempt.PlanVersion}]
-		run, ran := attempt.run()
+		run, ran := read(&attempt)
 		if !ran {
 			continue
 		}

@@ -46,6 +46,8 @@ func placementOf(pull int) *report.Placement {
 	return &report.Placement{Workspace: "issue", PlaceKey: "place", Repository: acceptanceRepo, Revision: commitOf("a"), PullRequest: pull}
 }
 
+func handoffOf(run string) string { return uuid.NewSHA1(uuid.Nil, []byte(run)).String() }
+
 func seedAttempt(t *testing.T, pool *store.Pool, issue string, run seededAttempt) string {
 	t.Helper()
 	id := cmp.Or(run.id, uuid.NewString())
@@ -76,10 +78,12 @@ func seedAttempt(t *testing.T, pool *store.Pool, issue string, run seededAttempt
 		pull = &report.ResultPullRequest{Repository: acceptanceRepo, Number: run.report.pull}
 	}
 	receipt := uuid.NewString()
+	exec("the handoff", `insert into handoffs (id, issue_key, phase, version, body, author)
+		select $2::uuid, $1, 'test', count(*) + 1, '{}', '{"kind":"user","id":"alice"}' from handoffs where issue_key = $1`, issue, handoffOf(id))
 	exec("the report", `insert into workflow_run_reports
-		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, result_pull_request, rating, rating_reason)
-		values ($1::uuid, $2, $3::uuid, $4, 'The work.', $5, $6, '{}', $5, $7, 4, 'It held.')`,
-		receipt, issue, id, run.report.launch, string(run.report.decision), commitOf("b"), pull)
+		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, result_pull_request, rating, rating_reason, handoff_id)
+		values ($1::uuid, $2, $3::uuid, $4, 'The work.', $5, $6, '{}', $5, $7, 4, 'It held.', $8::uuid)`,
+		receipt, issue, id, run.report.launch, string(run.report.decision), commitOf("b"), pull, handoffOf(id))
 	if run.report.accepted != nil {
 		exec("the report's acceptance", `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1), $2, '{"kind":"user","id":"alice"}',
@@ -89,6 +93,10 @@ func seedAttempt(t *testing.T, pool *store.Pool, issue string, run seededAttempt
 }
 
 func runText(run StepRead) string {
+	reported := run.Report
+	if reported == handoffOf(run.ID) {
+		reported = "of its handoff"
+	}
 	at := func(moment *time.Time) string {
 		if moment == nil {
 			return "-"
@@ -106,7 +114,7 @@ func runText(run StepRead) string {
 	text := fmt.Sprintf("%s %s #%d of %d, %s to %s", run.Kind, run.Role, run.Attempt, run.Generation, at(run.StartedAt), at(run.EndedAt))
 	for _, fact := range []struct{ name, value string }{
 		{"result", run.Result}, {"session", run.Session}, {"agent", run.Agent}, {"sessions", strings.Join(sessions, ",")},
-		{"team", run.TeamProject}, {"pulls", strings.Join(pulls, ",")}, {"report", run.Report},
+		{"team", run.TeamProject}, {"pulls", strings.Join(pulls, ",")}, {"report", reported},
 	} {
 		if fact.value != "" {
 			text += ", " + fact.name + " " + fact.value
@@ -163,15 +171,17 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 			want: "step tester #1 of 2, 1 to -, session one, agent agent of one, sessions one, team LEG, plan 4f1c 3"},
 		{name: "ended by a report of the first start", attempt: &seededAttempt{report: passed(1, 0),
 			launches: []seededLaunch{{session: "one", pull: 7, ended: new(minute(4))}, {session: "two", pull: 8}}},
-			want: "step tester #1 of 2, 1 to 9, result passed, session one, agent agent of one, sessions one,two, team LEG, pulls 7,8, report The work., pull 7, commits a to b, rated 4, plan 4f1c 3"},
+			want: "step tester #1 of 2, 1 to 9, result passed, session one, agent agent of one, sessions one,two, team LEG, pulls 7,8, report of its handoff, pull 7, commits a to b, rated 4, plan 4f1c 3"},
 		{name: "ended by a report with no event", attempt: &seededAttempt{report: &seededReport{launch: 1, decision: report.TaskPass},
 			launches: []seededLaunch{{session: "one", ended: new(minute(4))}}},
-			want: "step tester #1 of 2, 1 to 4, result passed, session one, agent agent of one, sessions one, team LEG, report The work., commits - to b, rated 4, plan 4f1c 3"},
+			want: "step tester #1 of 2, 1 to 4, result passed, session one, agent agent of one, sessions one, team LEG, report of its handoff, commits - to b, rated 4, plan 4f1c 3"},
 		{name: "retired without a report", attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}}},
 			want: "step tester #1 of 2, 1 to 4, result stopped, session one, agent agent of one, sessions one, team LEG, plan 4f1c 3"},
+		{name: "let go with a next start without a session", attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}, {retired: true}}},
+			want: "step tester #1 of 2, 1 to -, result stopped, session one, agent agent of one, sessions one, team LEG, plan 4f1c 3"},
 		{name: "never a session", attempt: &seededAttempt{launches: []seededLaunch{{pull: 7}}}},
 		{name: "a report that names another pull request", attempt: &seededAttempt{report: passed(1, 9), launches: []seededLaunch{{session: "one", pull: 7}}},
-			want: "step tester #1 of 2, 1 to 9, result passed, session one, agent agent of one, sessions one, team LEG, pulls 7,9, report The work., pull 9, commits a to b, rated 4, plan 4f1c 3"},
+			want: "step tester #1 of 2, 1 to 9, result passed, session one, agent agent of one, sessions one, team LEG, pulls 7,9, report of its handoff, pull 9, commits a to b, rated 4, plan 4f1c 3"},
 		{name: "a merge", attempt: &seededAttempt{task: "generated/merger/2/default/work", role: "merger", plan: "gone", launches: []seededLaunch{{session: "one"}}},
 			want: "merge merger #1 of 2, 1 to -, session one, agent agent of one, sessions one, team LEG"},
 		{name: "a planning run", attempt: &seededAttempt{task: PlanningTaskKey, role: "planner", plan: "-", launches: []seededLaunch{{session: "one"}}},
@@ -184,10 +194,13 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 			want:    "step tester #1 of 2, 1 to 5, result passed, session one, agent agent of one, sessions one, team LEG, pulls 7, pull 7, plan 4f1c 3"},
 		{name: "imported without an end", imported: true, node: node("tester", 1, nil, "", 7),
 			attempt: &seededAttempt{report: passed(1, 0), launches: []seededLaunch{{session: "one"}}},
-			want:    "step tester #1 of 2, 1 to 9, result passed, session one, agent agent of one, sessions one, team LEG, report The work., pull 7, commits - to b, rated 4, plan 4f1c 3"},
+			want:    "step tester #1 of 2, 1 to 9, result passed, session one, agent agent of one, sessions one, team LEG, report of its handoff, pull 7, commits - to b, rated 4, plan 4f1c 3"},
 		{name: "imported and then failed", imported: true, node: node("tester", 1, nil, "", 7),
 			attempt: &seededAttempt{launches: []seededLaunch{{session: "one"}}, report: &seededReport{launch: 1, decision: report.TaskFail, accepted: new(minute(9))}},
-			want:    "step tester #1 of 2, 1 to 9, result failed, session one, agent agent of one, sessions one, team LEG, report The work., pull 7, commits - to b, rated 4, plan 4f1c 3, returned"},
+			want:    "step tester #1 of 2, 1 to 9, result failed, session one, agent agent of one, sessions one, team LEG, report of its handoff, pull 7, commits - to b, rated 4, plan 4f1c 3, returned"},
+		{name: "imported and let go with a next start without a session", imported: true, node: node("tester", 1, nil, "", 7),
+			attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}, {retired: true}}},
+			want:    "step tester #1 of 2, 1 to -, result stopped, session one, agent agent of one, sessions one, team LEG, pull 7, plan 4f1c 3"},
 		{name: "imported and never a session", imported: true, node: node("tester", 1, nil, "", 7),
 			attempt: &seededAttempt{launches: []seededLaunch{{}}},
 			want:    "step tester #1 of 2, 1 to -, pull 7"},

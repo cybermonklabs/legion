@@ -163,9 +163,13 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	if err := RedactVisiblePlanVersions(ctx, tx, versions); err != nil {
 		return IssueRuns{}, err
 	}
-	native, err := workflowstore.IssueNativeRuns(ctx, tx, key, project, at, versions, core.ReferenceSeen(ctx))
+	native, undated, err := workflowstore.IssueNativeRuns(ctx, tx, key, project, at, versions, core.ReferenceSeen(ctx))
 	if err != nil {
 		return IssueRuns{}, err
+	}
+	if at == nil {
+		begun := slices.DeleteFunc(slices.Clone(native), func(run workflowstore.StepRead) bool { return len(run.Starts) == 0 })
+		steps, _ = workflowstore.OverNodes(steps, begun)
 	}
 	attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
 	if err != nil {
@@ -182,7 +186,7 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 			read.Tasks = append(read.Tasks, IssueRunTask{Task: task.Task, Document: task.Document, Needs: task.Needs, Planned: task.Planned})
 		}
 	}
-	read.Runs = orderedIssueRuns(ctx, steps, StepRecordsOf(tasks), native)
+	read.Runs = orderedIssueRuns(ctx, steps, StepRecordsOf(tasks), native, undated)
 	if at != nil {
 		asof.LeaveOut(ctx, "/holders", "/holders_revision")
 		return read, nil
@@ -195,7 +199,7 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	return read, nil
 }
 
-func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, native []workflowstore.NativeRun) []model.StepRecord {
+func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, native []workflowstore.StepRead, undated map[string][]string) []model.StepRecord {
 	made := make(map[string]time.Time, len(steps))
 	for _, step := range steps {
 		made[step.ID] = step.MadeAt
@@ -206,7 +210,7 @@ func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, posit
 	}
 	for _, run := range native {
 		if _, recorded := made[run.ID]; !recorded {
-			runs = append(runs, madeRun{record: run.StepRecord, made: *run.StartedAt, undated: run.Undated})
+			runs = append(runs, madeRun{record: run.Record(), made: *run.StartedAt, undated: undated[run.ID]})
 		}
 	}
 	slices.SortFunc(runs, func(left, right madeRun) int {
