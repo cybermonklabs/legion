@@ -4,6 +4,7 @@ package records_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -15,13 +16,17 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/fanout/oldlog"
+	"github.com/sjawhar/envoy/internal/fanout/records"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -291,6 +296,52 @@ func TestLiveMailOfAReplacedSessionReachesItsSuccessorByTheLogAlone(t *testing.T
 	for session, successor := range to {
 		if got := r.copiedAfterATakeover(session, r.of[session][1].Seq); !slices.Equal(got, []string{successor}) {
 			t.Errorf("without a record, a row, a place and a duty the eight slices copy the mail right after the handover of %s for %v, want %s alone", session, got, successor)
+		}
+	}
+}
+
+// The reader is behind, and its mark lies between the handover to it and the list with which the replaced session came
+// back. Every place is past both.
+func TestLiveAHandoverBelowEveryPlaceIsFoundForASessionThatIsBehind(t *testing.T) {
+	r, own, others := newRig(t), named(3, true), named(4, true)
+	reader, replaced, other := own(), others(), others()
+	for _, session := range []string{replaced, reader} {
+		r.list(session)
+		r.write(session, "earlier", *r.of[session][0])
+	}
+	r.replacedAfterTheBackup(replaced, reader)
+	at := r.list(other)
+	r.list(replaced)
+	r.places(r.list(other))
+	mark := native.FanoutBehind{
+		LogID: r.logID, LogSeq: at, List: json.RawMessage(`{}`), ListLogSeq: r.of[reader][0].Seq, ListLogID: r.logID,
+		ListWriteID: r.of[reader][0].Write, ListCountFrom: 1, Reason: native.FanoutBehindCopiesInLine,
+	}
+	body, err := mark.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := native.FanoutBehindKey(topology.FanoutSliceOf(reader), reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stored := range []struct {
+		what     string
+		value    []byte
+		returned bool
+	}{{"stands", body, true}, {"cannot be decoded", []byte("no such value"), true}, {"is not returned by the server", body, false}} {
+		if _, err := r.js.Publish(testnats.KVSubject(native.FanoutBucket, key), stored.value, nats.Context(r.ctx)); err != nil {
+			t.Fatal(err)
+		}
+		cfg := r.cfg
+		relay, conn := r.relayed(bustest.StartUnreadableCopies, native.FanoutBucket)
+		cfg.State = r.stateOn(conn)
+		if !stored.returned {
+			relay.Fail(bustest.LastRead, testnats.KVSubject(native.FanoutBucket, key), -1)
+		}
+		entries, err := oldlog.NewWalker(records.New(cfg)).At(r.ctx, reader, mark)
+		if err != nil || !slices.ContainsFunc(entries, func(e route.ListEntry) bool { return e.Session == replaced && e.Successor == reader }) {
+			t.Errorf("with a mark that %s the session starts from %+v %v, want the handover of %s to it too", stored.what, entries, err, replaced)
 		}
 	}
 }

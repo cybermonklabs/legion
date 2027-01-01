@@ -406,16 +406,39 @@ func TestAWayCountsOnlyWhereItsHandoversStoodTogether(t *testing.T) {
 	require.False(t, errors.As(err, &again), "the caller can read it anew at once")
 }
 
-func TestANameThatClosedNamesCannotTakeWaitsUntilTheyOpen(t *testing.T) {
+func (r *rig) closesTheNamesOf(session string) {
+	r.t.Helper()
+	closed := uint64(1)
+	body, err := stores.EncodeReplaced(stores.Replaced{Sessions: []stores.ReplacedName{}, ClosedAt: &closed})
+	require.NoError(r.t, err)
+	r.put(recordsSubject+"replaced."+session, body)
+}
+
+func TestANameGoesToTheSessionThatReplacesItsReaderAtThatMoment(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.stores("ses_a", "one")
 	r.stores("ses_b", "two")
+	r.stores("ses_c", "three")
 	r.handsOver("ses_a", "ses_b")
-	closed := uint64(1)
-	body, err := stores.EncodeReplaced(stores.Replaced{Sessions: []stores.ReplacedName{}, ClosedAt: &closed})
+	r.closesTheNamesOf("ses_b")
+	requireAgain(t, r.NameAgain(r.ctx(), r.store, "ses_a"))
+	r.handsOver("ses_b", "ses_c")
+	require.NoError(t, r.NameAgain(r.ctx(), r.store, "ses_a"))
+	_, held, err := r.store.ReadReplaced(r.ctx(), "ses_c")
 	require.NoError(t, err)
-	r.put(recordsSubject+"replaced.ses_b", body)
+	require.True(t, slices.ContainsFunc(held.Sessions, func(name stores.ReplacedName) bool { return name.Session == "ses_a" }), "%+v", held)
+}
+
+func TestANameThatClosedNamesCannotTakeWaitsUntilTheyOpen(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.livesByItsClock()
+	r.stores("ses_a", "one")
+	r.stores("ses_b", "two")
+	r.handsOver("ses_a", "ses_b")
+	r.closesTheNamesOf("ses_b")
+	r.passes(time.Minute + time.Second)
 	require.NoError(t, r.NameAgain(r.ctx(), r.store, "ses_a"))
 	require.Equal(t, []string{"ses_a"}, r.unfinished("ses_b"))
 	r.replaces("ses_b")

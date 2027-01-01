@@ -60,8 +60,10 @@ const nameRounds = 8
 
 // NameAgain gives the name of a replaced session back to the session at the end of its way, whose names can be from a
 // backup that is older than the handover. It changes nothing where the name stands or where nobody replaced the session,
-// and fails while a list on the way is not compared yet. Where the names are closed, the name waits in the unfinished
-// ones of the record until they open.
+// and fails while a list on the way is not compared yet. It fails too while the names are closed for a handover that can
+// still come, since that gives away the names alone and leaves the unfinished ones behind. Where it came, the next try
+// leads to the session that took over. Where it can no longer come, the name waits in the unfinished ones of the record
+// until the names open.
 func (k *Keeper) NameAgain(ctx context.Context, store *stores.Store, session string) error {
 	_, held, err := store.ReadListCopy(ctx, session)
 	if err != nil {
@@ -86,6 +88,7 @@ func (k *Keeper) NameAgain(ctx context.Context, store *stores.Store, session str
 		return err
 	}
 	for range nameRounds {
+		now := k.settings.Clock.Now().UnixMilli()
 		names, err := k.Names(ctx, store, end.End)
 		if err != nil {
 			return err
@@ -100,6 +103,9 @@ func (k *Keeper) NameAgain(ctx context.Context, store *stores.Store, session str
 		reader, err := k.Finished(ctx, store, end.End, nil)
 		if err != nil {
 			return err
+		}
+		if !mailrules.LeftClosed(names.Names, reader.Newest, names.WrittenAt().UnixMilli(), now) {
+			return &TryAgain{Why: "the session that reads for the replaced one can be replaced itself at this moment"}
 		}
 		_, err = k.Note(ctx, store, reader.State, func(record *stores.Session) error {
 			forms.PutUnfinished(record, waits)
