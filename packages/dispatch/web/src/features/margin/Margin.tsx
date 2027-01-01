@@ -342,7 +342,7 @@ function DetailsDrawer({
         aria-label={page?.words.details}
         aria-modal={open && isPhoneViewport ? true : undefined}
         // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the Details panel lies over the page and under menus and notices
-        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l min-[1280px]:top-[var(--issue-identity-height,0px)] shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
+        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l min-[768px]:top-[var(--issue-identity-height,0px)] shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
           isPhoneViewport ? "w-full" : ""
         }`}
         data-testid="desktop-margin-shell"
