@@ -425,7 +425,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 type requestDecision struct {
 	// Who decided it: the approver's login, "session:<enrollment id>" (the session cancelled it),
 	// "launcher:<credential id>" (its launcher ended the session, or its operator ended its machine
-	// login from one of their machines) or "broker" (the session's lease lapsed).
+	// login from one of their machines), "operator:<account>" (the operator of the NATS auth service
+	// ended the sign-in or the machine login that the session came from) or "broker" (the session's
+	// lease lapsed).
 	By string `json:"by"`
 	// When it was decided.
 	At time.Time `json:"at"`
@@ -605,12 +607,12 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, principal r
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
-	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		writeProjectAccessUnavailable(w, "read request", err)
-		return
 	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && s.clock.Now().Before(deadline.Add(requestWaitStep)):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the read finished; send it again")
+		return
+	case errors.Is(err, requests.ErrProjectAccessUnavailable):
+		writeProjectAccessUnavailable(w, "read request", err)
 		return
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read request", err)

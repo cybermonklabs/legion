@@ -100,7 +100,7 @@ func (s *server) removedBefore(r *http.Request) (bool, error) {
 	if err != nil || !found {
 		return false, err
 	}
-	held, found, err := usecases.Of(s.Server).ReadHeldRequestKey(r.Context(), login, storageKey)
+	held, found, err := usecases.Of(s.Server).ReadHeldRequestKeyReleasingRefusal(r.Context(), login, storageKey, r.Method, r.URL.Path, false)
 	if err != nil || !found || held.Expired || held.Method != r.Method || held.Path != r.URL.Path || !held.Committed {
 		return false, err
 	}

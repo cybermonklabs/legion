@@ -3,6 +3,7 @@ import type { PartWords } from "./page-words-parts";
 export default {
   add: {
     EMPTY_STATE_LINES: {
+      no_activity: "No activity yet.",
       no_collaborators: "No one has worked this issue yet.",
     },
     STATE_LINES: {

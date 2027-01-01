@@ -35,7 +35,6 @@ API_DATA = [
     "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",
     "//packages/envoy/internal/dispatch/api:testdata",
     "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
-    "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
     "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
@@ -94,17 +93,6 @@ _LISTENER_BINARY = {
         "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     }],
     "command": "envoy-listener",
-}
-
-_CIPHERD_BINARY = {
-    "binaries": [{
-        "flags": [
-            "-tags",
-            "cipher_test_time_unit",
-        ],
-        "path": "$(rlocationpath //packages/envoy/cmd/cipherd:cipherd_test_time_unit)",
-    }],
-    "command": "cipherd-test-time-unit",
 }
 
 def _limit(size, timeout, deadline):
@@ -246,14 +234,6 @@ _PARTS = {
         ["board_visibility"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
-    ),
-    # A change of cmd/cipherd runs this part and no shard.
-    "broker_program_test": _part(
-        ["broker_program"],
-        limit = _SHORT,
-        check = _SKIPS_CHECK,
-        data = ["//packages/envoy/cmd/cipherd:cipherd_test_time_unit"],
-        env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARY)},
     ),
     "capability_checks_test": _part(
         ["capability_checks"],

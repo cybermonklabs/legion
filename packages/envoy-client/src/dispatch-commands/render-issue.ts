@@ -406,6 +406,12 @@ function summaryRows(
   issueKey: string
 ): ReferenceRows {
   const deliberate = links.deliberate ?? [];
+  if (links.mentions === null) {
+    return {
+      rows: deliberate,
+      cut: `- mentions: not read, the whole list took too long. A mention can join a node listed here too. This command reads the nodes that only a mention joins, under the same time limit, so it can fail too: ${mentionsCommand(issueKey, direction, 0)}`,
+    };
+  }
   const items = links.mentions.items ?? [];
   const { total } = links.mentions;
   if (items.length < total) {

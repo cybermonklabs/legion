@@ -960,6 +960,18 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs"],
+        rule = dict(
+            name = "dispatch_meaning_prewarm_start_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestSettingsReachTheirReaders"],
         rule = dict(
             name = "dispatch_settings_readers_test",
@@ -1187,7 +1199,6 @@ go_test(
         "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchlog/dispatchlogtest",
         "//packages/envoy/dispatchwire",
-        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
@@ -1810,17 +1821,6 @@ test_suite(
     tests = [":" + name for name, _, _, _ in _EVENT_STORE_PARTS],
 )
 
-_TWOBUILD_GOTAGS = [
-    SERVER_TAG,
-    "twobuild",
-    "upkeepbuild",
-]
-
-_BASEBUILD_GOTAGS = [
-    SERVER_TAG,
-    "basebuild",
-]
-
 # keep
 dispatch_build_inner(
     name = "dispatch_twobuild_inner",
@@ -1836,7 +1836,7 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
     ],
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     local_test_tags = [
         "twobuild",
         "upkeepbuild",
@@ -1851,7 +1851,7 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/api:go_files",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     ],
-    gotags = _BASEBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     local_test_tags = ["basebuild"],
 )
 
@@ -1919,54 +1919,48 @@ dispatch_tree_build(
     web = "//packages/dispatch:web_dist",
 )
 
-_CURRENT_ENV = {
-    "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
-    "ENVOY_TEST_BINARIES": json.encode([
-        {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
-            }],
-            "command": "dispatch-seed",
-        },
-        {
-            "binaries": [
-                {
-                    "flags": [
-                        "-tags",
-                        SERVER_TAG,
-                    ],
-                    "path": "$(rlocationpath :dispatch_twobuild_plain)",
-                },
-                {
-                    "flags": [
-                        "-tags",
-                        SERVER_TAG,
-                        "-ldflags",
-                        "-X main.buildCommit=" + _CURRENT_COMMIT,
-                    ],
-                    "path": "$(rlocationpath :dispatch_test_current)",
-                },
-            ],
-            "command": "envoy-dispatch",
-        },
-        {
-            "binaries": [{
+_CURRENT_BINARIES = [
+    {
+        "binaries": [
+            {
+                "flags": [
+                    "-tags",
+                    SERVER_TAG,
+                ],
+                "path": "$(rlocationpath :dispatch_twobuild_plain)",
+            },
+            {
                 "flags": [
                     "-tags",
                     SERVER_TAG,
                     "-ldflags",
-                    "-X main.buildCommit=" + _RANK_CUTOVER_STAMP,
+                    "-X main.buildCommit=" + _CURRENT_COMMIT,
                 ],
-                "path": "$(rlocationpath :dispatch_test_rank_cutover)",
-            }],
-            "command": "envoy-dispatch-rank-cutover",
-        },
-    ]),
+                "path": "$(rlocationpath :dispatch_test_current)",
+            },
+        ],
+        "command": "envoy-dispatch",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                "-X main.buildCommit=" + _RANK_CUTOVER_STAMP,
+            ],
+            "path": "$(rlocationpath :dispatch_test_rank_cutover)",
+        }],
+        "command": "envoy-dispatch-rank-cutover",
+    },
+]
+
+_CURRENT_ENV = {
+    "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
+    "ENVOY_TEST_BINARIES": json.encode(_CURRENT_BINARIES),
 }
 
 _CURRENT_DATA = [
-    "//packages/envoy/cmd/dispatch-seed",
     ":dispatch_test_current",
     ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
@@ -2324,6 +2318,7 @@ _UPKEEP_RESERVATIONS = [
     for name, test in [
         ("switch_activated_rollback", "TestTheUpkeepSwitchKeepsAnActivatedEarlierBuildRunningWithoutADowngrade"),
         ("switch_final_issue", "TestTheEarlierBuildKeepsTheFinalIssueTextBeforeTheSwitch"),
+        ("switch_refused_text", "TestAnActivatedEarlierBuildKeepsTheRefusalOfTheBuildAfterIt"),
         ("switch_returned_issue", "TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedIssueText"),
         ("switch_returned_window", "TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers"),
     ]
@@ -2334,9 +2329,18 @@ _UPKEEP_RESERVATIONS = [
         name = "dispatch_upkeep_%s_test" % name,
         size = "small",
         builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
-        data = _CURRENT_DATA,
+        data = _CURRENT_DATA + ["//packages/envoy/cmd/dispatch-seed"],
         deadline = 60,
-        env = _UPKEEP_CURRENT_ENV,
+        env = dict(
+            _UPKEEP_CURRENT_ENV,
+            ENVOY_TEST_BINARIES = json.encode([{
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+                "command": "dispatch-seed",
+            }] + _CURRENT_BINARIES),
+        ),
         inner = ":dispatch_twobuild_inner",
         services = ["postgres_dispatch_cold_start"],
         tags = _UPKEEP_RESERVATIONS,
