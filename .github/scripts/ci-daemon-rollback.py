@@ -951,7 +951,7 @@ def ran_jobs(jobs, outputs):
 
 def judge(run, jobs, needed, ran=()):
     """Return the problems of a completed Daemon rollback run, or [] when the merge passes: each needed job
-    passed, and each job of ran that the run did not skip passed."""
+    passed, and each job of ran is in the run and passed or was skipped."""
     url = run.get("html_url", f"run {run['id']}")
     latest = {}
     attempt = run.get("run_attempt", 1)
@@ -967,7 +967,10 @@ def judge(run, jobs, needed, ran=()):
         elif (conclusion := latest[name].get("conclusion")) != "success":
             problems.append(f"{url}: job {name!r}, which this merge needs, concluded {conclusion}")
     for name in ran:
-        if name in latest and (conclusion := latest[name].get("conclusion")) not in ("success", "skipped"):
+        # The run lists each job of its workflow, a skipped one too: a job it lacks is no plan of it.
+        if name not in latest:
+            problems.append(f"{url} has no job {name!r}, which this merge needs if the run ran it")
+        elif (conclusion := latest[name].get("conclusion")) not in ("success", "skipped"):
             problems.append(f"{url}: job {name!r}, which the run ran for this merge, concluded {conclusion}")
     if not problems and run.get("conclusion") != "success":
         problems.append(f"{url} concluded {run.get('conclusion')}")

@@ -317,7 +317,9 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual([], rollback.ran_jobs(workflow_jobs(), {"migrations": False, "templates": False}))
         self.assertEqual([], rollback.ran_jobs(workflow_jobs(), {"migrations": True, "templates": True}))
         ran = [TEMPLATE_JOB]
-        self.assertEqual([], rollback.judge(run(), jobs(**{PLAN_JOB: "success"}), [PLAN_JOB], ran))
+        # A run that lists no such job has no plan of it (Reviewer19718's R3-M1 of round 3).
+        self.assertEqual([f"https://github.test/runs/7 has no job {TEMPLATE_JOB!r}, which this merge needs if the run ran it"],
+                         rollback.judge(run(), jobs(**{PLAN_JOB: "success"}), [PLAN_JOB], ran))
         for conclusion in ("skipped", "success", "failure", "cancelled"):
             with self.subTest(conclusion=conclusion):
                 found = jobs(**{PLAN_JOB: "success", TEMPLATE_JOB: conclusion})
