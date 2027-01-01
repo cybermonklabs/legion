@@ -257,12 +257,9 @@ export function Page() {
         marks={{ "data-testid": "empty-results" }}
         tabIndex={-1}
         elementTiming="empty-results"
-        action={{
-          kind: "button",
-          label: "Create request",
-          onPress: () => setResult("Created request"),
-        }}
-      />
+      >
+        <Button onClick={() => setResult("Created request")}>Create request</Button>
+      </EmptyState>
     </div>
   );
 }
