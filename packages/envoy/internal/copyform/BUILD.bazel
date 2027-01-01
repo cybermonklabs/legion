@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -34,6 +35,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/frameprojects",
         "//packages/envoy/listenerwire/native",
         "@com_github_stretchr_testify//require",
     ],
@@ -50,6 +52,8 @@ _CONTROLS = [
     ("id-from-the-public-name", "TestStoredMessages/an_event_of_a_private_project", "stored message \"an event of a private project\": message_id = "),
     ("public-origin-subject", "TestStoredMessages/an_event_of_a_private_project", "stored message \"an event of a private project\": origin_subject = notifications.dispatch.issue.PRIV.PRIV-7.updated, want private.PRIV."),
     ("project-from-the-stored-name", "TestStoredMessages/mail_of_a_role_stored_again_for_a_session", "stored message \"mail of a role stored again for a session\": origin_project = , want ACME"),
+    ("protecting-projects-left-out", "TestStoredMessages/an_event_that_two_projects_protect", "stored message \"an event that two projects protect\": protected_projects = [], want [HIDE PRIV]"),
+    ("unread-protecting-projects-copied", "TestEachCopyNamesTheProjectsThatProtectItsMessage", "a message whose list of protecting projects cannot be read gives the error <nil>"),
     ("publisher-from-the-private-name", "TestStoredMessages/an_event_of_a_private_project", "stored message \"an event of a private project\": publisher = agent, want dispatch"),
     ("program-mail-called-an-agents", "TestPublisherOfEachSourcesLanes", "publisherOf(notifications.team.program.deploys.started) = \"agent\", want \"program\""),
     ("rate-reports-go-to-dispatch", "TestStoredMessages/a_rate_report_of_the_daemon", "stored message \"a rate report of the daemon\": publisher = dispatch, want legion-daemon"),
