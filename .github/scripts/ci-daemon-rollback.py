@@ -120,19 +120,22 @@ WAIT_SECONDS = 84 * 60
 # the tree or a variable between the literals of a Join, is not held.
 TESTPG = "packages/daemon/internal/testpg/"
 REPLAY_SOURCE = CHECKER + "replay.go"
-# The declarations of the checker that name what the replay builds, as gofmt writes them. Any other form
-# leaves the closure unknown.
-REPLAY_MODULE = re.compile(r'(?m)^const replayModule = "([^"\\\n]*)"$')
-REPLAY_DIRECTORY = re.compile(r'(?m)^const daemon = "([^"\\\n]+)"$')
-REPLAY_PACKAGES = re.compile(r"(?m)^var replayPackages = \[\]string\{\n((?:\t[^\n]*\n)*?)\}$")
-REPLAY_PACKAGE = re.compile(r'\t(replayModule \+ )?"([^"\\\n]+)",')
+# The declarations of the checker that name what the replay builds, read from its Go tokens at the package
+# level, so a comment or a string that holds one is none (Reviewer19718's R3-L1): `const replayModule =
+# "..."`, `const daemon = "..."`, and `var replayPackages = []string{...}`, each element a string literal or
+# replayModule + a string literal. Each string literal holds no escape. Each name must have one such
+# declaration; any other form leaves the closure unknown.
+REPLAY_CONSTANTS = ("replayModule", "daemon")
 # Each other mention of replayPackages in the checker's non-test files must only read it: `range
 # replayPackages {`, `len(replayPackages)`, or an element `replayPackages[i]` whose address the code does
 # not take, through parentheses or not, and that no assignment or increment follows at the level of the
 # element's statement, before the statement ends. Any other mention leaves the closure unknown: an
-# assignment to it or to an element, a copy into it, a slice of it, its address, or a call that takes it
-# whole. plan reads the source as Go tokens, so a comment or a string that names it is no mention.
+# assignment to it or to an element, a copy into it, a slice of it, its address, a call that takes it
+# whole, or another declaration of the name, such as a local variable, a parameter or a named result. So
+# does each len of the checker that is not a call of the builtin: a function, a method or a variable named
+# len could take the list whole. A comment or a string that names either is no mention.
 REPLAY_PACKAGES_NAME = "replayPackages"
+REPLAY_PACKAGES_TYPE = ["=", "[", "]", "string", "{"]
 GO_TOKEN = re.compile(r"""
     (?P<space>[ \t\r]+)
   | (?P<newline>\n)
@@ -384,26 +387,70 @@ def replay_roots(tree):
     """Return (the directory the replay builds in, the packages it builds as it names them), from the
     checker's non-test Go files in tree."""
     checker = os.path.join(tree, CHECKER)
-    sources = [read_text(os.path.join(checker, name)) for name in sorted(os.listdir(checker))
-               if name.endswith(".go") and not name.endswith("_test.go")]
-    text = "\n".join(sources)
-    found = {name: pattern.findall(text) for name, pattern in (
-        ("const replayModule", REPLAY_MODULE), ("const daemon", REPLAY_DIRECTORY), ("var replayPackages", REPLAY_PACKAGES))}
-    for name, matches in found.items():
-        if len(matches) != 1:
-            raise ClosureError(f"{CHECKER} holds {len(matches)} declarations of the form `{name} = ...` that plan reads, not 1")
-    for source in sources:
-        replay_packages_read(source)
-    module, packages = found["const replayModule"][0], []
-    for line in found["var replayPackages"][0].splitlines():
-        element = REPLAY_PACKAGE.fullmatch(line)
-        if not element:
-            raise ClosureError(f"{REPLAY_SOURCE}: replayPackages holds {line.strip()!r}, not a string literal")
-        packages.append((module if element[1] else "") + element[2])
+    found = {name: [] for name in (*REPLAY_CONSTANTS, REPLAY_PACKAGES_NAME)}
+    for name in sorted(os.listdir(checker)):
+        if name.endswith(".go") and not name.endswith("_test.go"):
+            tokens = go_tokens(read_text(os.path.join(checker, name)))
+            depths = bracket_depths(tokens)
+            for declared, value in replay_declarations(tokens, depths):
+                found[declared].append(value)
+            replay_packages_read(tokens, depths)
+    for name, values in found.items():
+        if len(values) != 1:
+            raise ClosureError(f"{CHECKER} holds {len(values)} package-level declarations of {name} in the form plan reads, not 1")
+    module = found["replayModule"][0]
+    packages = [(module if prefixed else "") + value for prefixed, value in found[REPLAY_PACKAGES_NAME][0]]
     if not packages:
-        raise ClosureError(f"{REPLAY_SOURCE}: replayPackages names no package")
+        raise ClosureError(f"{CHECKER}: replayPackages names no package")
     # replay.go: build = append(build, "./"+strings.TrimPrefix(pkg, replayModule)), in tree/daemon.
-    return found["const daemon"][0], ["./" + (pkg[len(module):] if pkg.startswith(module) else pkg) for pkg in packages]
+    return found["daemon"][0], ["./" + (pkg[len(module):] if pkg.startswith(module) else pkg) for pkg in packages]
+
+
+def bracket_depths(tokens):
+    """The number of parentheses, brackets and braces open before each of tokens."""
+    depths, depth = [], 0
+    for word in tokens:
+        depths.append(depth)
+        depth += (word in ("(", "[", "{")) - (word in (")", "]", "}"))
+    return depths
+
+
+def plain_string(word):
+    """The value of word when it is a Go string literal in double quotes with no escape, else None."""
+    return word[1:-1] if len(word) >= 2 and word[0] == word[-1] == '"' and "\\" not in word else None
+
+
+def replay_declarations(tokens, depths):
+    """Yield (name, value) for each package-level declaration in tokens in a form that replay_roots reads
+    (REPLAY_CONSTANTS): a constant's string, or the (replayModule starts it, string) of each element of
+    replayPackages. Raise ClosureError for a declaration of replayPackages whose value is not in that form."""
+    for at, word in enumerate(tokens):
+        if depths[at] or tokens[at - 1:at] != [";"] or word not in ("const", "var"):
+            continue
+        name = tokens[at + 1] if at + 1 < len(tokens) else ""
+        if word == "const" and name in REPLAY_CONSTANTS and tokens[at + 2:at + 3] == ["="] and tokens[at + 4:at + 5] == [";"]:
+            value = plain_string(tokens[at + 3])
+            if value is not None and (value or name != "daemon"):
+                yield name, value
+        elif word == "var" and name == REPLAY_PACKAGES_NAME and tokens[at + 2:at + 7] == REPLAY_PACKAGES_TYPE:
+            end = tokens.index("}", at + 7) if "}" in tokens[at + 7:] else len(tokens)
+            if tokens[end + 1:end + 2] != [";"]:
+                raise ClosureError(f"{CHECKER} declares replayPackages in a form plan does not read: "
+                                   f"{' '.join(tokens[at:end + 3])[:200]!r}")
+            # The elements between the braces, each ended by a comma; gofmt ends the last one with a comma too.
+            body = tokens[at + 7:end]
+            elements, element = [], []
+            for token in body + ([","] if body and body[-1] != "," else []):
+                if token != ",":
+                    element.append(token)
+                    continue
+                prefixed = element[:2] == ["replayModule", "+"]
+                value = plain_string(element[-1]) if len(element) == 1 + 2 * prefixed else None
+                if not value:
+                    raise ClosureError(f"{CHECKER}: replayPackages holds {' '.join(element)!r}, not a string literal")
+                elements.append((prefixed, value))
+                element = []
+            yield name, elements
 
 
 def go_tokens(source):
@@ -425,18 +472,21 @@ def go_tokens(source):
     return tokens
 
 
-def replay_packages_read(source):
-    """Raise ClosureError unless each mention of replayPackages in source, a non-test Go file of the
-    checker, other than its declaration, only reads it (REPLAY_PACKAGES_NAME). A field of that name, after
-    a dot, is no mention."""
-    tokens = go_tokens(source)
+def replay_packages_read(tokens, depths):
+    """Raise ClosureError unless each mention of replayPackages in tokens, a non-test Go file of the checker,
+    other than its package-level declaration, only reads it, and each len is a call of the builtin
+    (REPLAY_PACKAGES_NAME). A field named replayPackages, after a dot, is no mention."""
     for at, word in enumerate(tokens):
-        if word != REPLAY_PACKAGES_NAME:
-            continue
         before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
-        if (before == "." or (before == "var" and tokens[at + 1:at + 6] == ["=", "[", "]", "string", "{"])
+        if word == "len" and (before in (".", "func") or after != "("):
+            raise ClosureError(f"{CHECKER} names len in a form other than a call of the builtin: "
+                               f"{' '.join(tokens[max(at - 3, 0):at + 8])!r}")
+        if word != REPLAY_PACKAGES_NAME or before == ".":
+            continue
+        # A [ ] after the name makes it a type's: a parameter, a result, a field or a local variable.
+        if ((not depths[at] and before == "var" and tokens[at + 1:at + 6] == REPLAY_PACKAGES_TYPE)
                 or (before == "range" and after == "{") or (at >= 2 and tokens[at - 2] == "len" and before == "(" and after == ")")
-                or (after == "[" and element_read(tokens, at))):
+                or (after == "[" and tokens[at + 2:at + 3] != ["]"] and element_read(tokens, at))):
             continue
         raise ClosureError(f"{CHECKER} uses replayPackages in a form plan does not read: {' '.join(tokens[max(at - 3, 0):at + 8])!r}")
 

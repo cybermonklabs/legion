@@ -1695,6 +1695,16 @@ class ReplayClosureTest(unittest.TestCase):
                                        ("a labeled assignment", 'var x int; L: replayPackages[0], x = "x", 1; goto L'),
                                        ("an assignment over two lines", 'var x int; replayPackages[0],\n\t\tx = "x", 1'),
                                        ("an assignment with an operator", 'replayPackages[0] += "x"'))},
+            # Reviewer19718's R3-L1 of round 3: another declaration of replayPackages, or a len that is not
+            # the builtin, where the checker reads the list.
+            **{f"replayPackages read through {form}": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\n{text}\n"}
+               for form, text in (("a local variable", 'func init() { var replayPackages = []string{"x"}; for _, p := range replayPackages { _ = p } }'),
+                                  ("a parameter", "func use(replayPackages []string) int { return len(replayPackages) }"),
+                                  ("a named result", "func use() (replayPackages []string) { return }"),
+                                  ("a method named len", "type t struct{}\n\nfunc (t) len([]string) int { return 0 }\n\n"
+                                                         "func init() { _ = t{}.len(replayPackages) }"),
+                                  ("a function named len", 'func len(s []string) int { s[0] = "x"; return 0 }'),
+                                  ("a variable named len", 'func init() { len := func(s []string) int { s[0] = "x"; return 0 }; _ = len(replayPackages) }'))},
             "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
             # go parses the package clause and imports of each test file of a package it loads, also of one
             # whose tests the replay does not build (Reviewer19718's R2-L3 of round 2).
@@ -1709,6 +1719,20 @@ class ReplayClosureTest(unittest.TestCase):
             with self.subTest(case=case):
                 reasons = self.assertSelects(self.tree_edit(files), later)
                 self.assertIn("is unknown, so it runs", reasons[-1])
+
+    def test_the_replayed_packages_come_from_the_checker_s_code_not_a_comment(self):
+        # Reviewer19718's R3-L1 of round 3: a block comment holds a declaration in gofmt's form that names
+        # record alone; the code declares store and record on one line. So a change to store selects.
+        declared = 'var replayPackages = []string{\n\treplayModule + "internal/store",\n\treplayModule + "internal/record",\n}\n'
+        self.assertIn(declared, REPLAY_SOURCE)
+        commented = '/*\nvar replayPackages = []string{\n\treplayModule + "internal/record",\n}\n*/\n\n'
+        change = {STORE + "claim_indexes.go": "package store\n\nfunc (s *Store) BuildClaimIndexes() { _ = 1 }\n"}
+        both = REPLAY_SOURCE.replace(declared, commented + 'var replayPackages = []string{replayModule + "internal/store", replayModule + "internal/record"}\n')
+        reasons = self.assertSelects(self.tree_edit({REPLAY_GO: both}), change)
+        self.assertIn(f"changes: {STORE}claim_indexes.go", reasons[-1])
+        # Control: when the code names record alone, the same change selects nothing.
+        record = REPLAY_SOURCE.replace(declared, commented + 'var replayPackages = []string{replayModule + "internal/record"}\n')
+        self.assertSelectsNothing(self.tree_edit({REPLAY_GO: record}), change)
 
     def test_a_package_only_a_file_go_cannot_parse_imports_runs_the_template_replay(self):
         # Tester19718's case C4g: go keeps the Dir of store, whose unchanged file's import block does not
