@@ -89,7 +89,6 @@
 ["TestAFailureOfMergedWorkSendsNothingBack"]	300
 ["TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask"]	300
 ["TestAFinishedMemberAPersonPutBackToWorkIsHandedOverWhenTheTreeCloses"]	300
-["TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing"]	300
 ["TestAFiringPassesOverARoleThePlanOfTheIssueDefines"]	300
 ["TestAFiringReachesEachRoleItNames"]	300
 ["TestAFirstPlanThatLeavesOutTheDefaultTaskOfAnEarlierRunIsRefused"]	300
@@ -326,7 +325,6 @@
 ["TestAReviewersStartNamesTheRoundOfItsOwnTask"]	300
 ["TestARewordedChangesDetailDoesNotChangeWhetherTheResumeNamesTheReview"]	300
 ["TestARiseRaisedSweepIsToldAtOnce"]	300
-["TestARoleThatWorksNoPhaseKeepsTheReasonItsPathBuilds"]	300
 ["TestARootArchitectIsToldItsTreeAtEachLaunchsReady"]	300
 ["TestARootArchitectsEntryTakesNoBaselineForTheRootsHolder"]	300
 ["TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads"]	300

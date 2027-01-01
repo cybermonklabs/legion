@@ -127,6 +127,7 @@ The second population needs a seed of its own, and `run-step.sh` passes none, so
 Seed in this order:
 
 1. `loop-seed-plan` plans the seed; `-rehearsal <n>` plans the first n proposals alone.
+   Plan at least 5: the first four hold no review page, and the loop's writes need one.
 
 2. `loop-seed-write -plan <plan>` writes it through Dispatch's API, and resumes where it stopped.
 
@@ -137,7 +138,8 @@ Seed in this order:
 
 5. `seed` writes the baseline population's seed.
 
-6. `seed-finish` waits until Dispatch has indexed both.
+6. `seed-finish -pg <url>` waits until Dispatch has indexed both.
+   It waits for meaning search only with `-url` and `-token-file` as well.
 
 A step at factor f adds f times the loop's load (3.5 writes, 38.5 reads and 1.75 unit sessions a second) to production's own 4 writes and 60 reads a second.
 At factor 2 that is:
@@ -148,7 +150,8 @@ loadgen run -name 2x -out <step dir> -seed <seed.json> -loop-seed <loopseed.seed
   -loop-listeners <url>,<url> -route-mix routes-spec-loop-2026-11-03.txt -generator-role <role>
 ```
 
-`loadgen curves -series loop` judges the steps, and voids a step that names no `-generator-role`.
+`loadgen curves -series loop` judges the steps, and voids a step that names no `-generator-role` or has no `cgroup.json`.
+`loadgen run` writes none: on a cluster copy, `loadgen cgroup-merge <step dir> <run dir>/cgroup.jsonl` makes it from the pods' samples, and the local stack takes no such samples.
 
 ### Route mixes
 
