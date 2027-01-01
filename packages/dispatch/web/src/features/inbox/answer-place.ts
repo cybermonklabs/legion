@@ -1,3 +1,4 @@
+import { fault } from "../../lib/listpane-fault";
 import { firstFocusableIn } from "../../components/focus-place";
 import {
   PANE_CONTENT_SELECTOR,
@@ -35,6 +36,7 @@ export function keepAnswerVisible(field: HTMLElement): void {
 }
 
 export function focusAnswerField(field: HTMLElement | null | undefined): void {
+  if (fault("enter")) return;
   if (field == null) return;
   field.focus({ preventScroll: true });
   keepAnswerVisible(field);

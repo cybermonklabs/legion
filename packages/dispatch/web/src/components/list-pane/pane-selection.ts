@@ -1,3 +1,4 @@
+import { fault } from "../../lib/listpane-fault";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -243,7 +244,7 @@ export function usePaneSelection({
     [rowElement, selectedId]
   );
 
-  const openId = columns || entry.inboxDefaultPick !== true ? selectedId : undefined;
+  const openId = columns || fault("narrowfirst") || entry.inboxDefaultPick !== true ? selectedId : undefined;
   const shownPane = useRef<string | undefined>(undefined);
   const paneId = columns && stepOnEntry ? shownPane.current : openId;
   useLayoutEffect(() => {
@@ -516,7 +517,7 @@ export function usePaneSelection({
       }
       return;
     }
-    if (paneSubject.current?.kept === true) return;
+    if (paneSubject.current?.kept === true && !fault("gone")) return;
     const pressed = handedTo();
     const carried = pressed ?? movedSelected();
     const next = carried ?? neighbourOfSelected();
@@ -527,7 +528,11 @@ export function usePaneSelection({
       if (pressed !== undefined && next === pressed) selectedByHandOff.current = pressed;
       return;
     }
-    select(top === undefined ? undefined : rowId(top.row), "column-default");
+    if (fault("first")) return;
+    select(
+      top === undefined ? undefined : rowId(fault("second") ? (visible[1] ?? top).row : top.row),
+      fault("push") ? "push" : "column-default"
+    );
     revealNext.current = false;
   };
 
@@ -537,7 +542,7 @@ export function usePaneSelection({
       if (selectedId !== undefined) setSelectedId(undefined);
       return;
     }
-    if (entry.inboxDefaultPick === true) {
+    if (entry.inboxDefaultPick === true && !fault("narrowfirst")) {
       leaveView("page");
       return;
     }
@@ -557,7 +562,7 @@ export function usePaneSelection({
       if (selectedId !== filter.item) select(selectedId);
       return;
     }
-    if (paneSubject.current?.kept === true) return;
+    if (paneSubject.current?.kept === true && !fault("gone")) return;
     const handOff = readingHandOff.current;
     if (selectedId !== undefined && handOff?.acted.has(selectedId) === true) {
       readingHandOff.current = undefined;

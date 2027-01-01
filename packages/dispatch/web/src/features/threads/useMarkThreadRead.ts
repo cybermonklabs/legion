@@ -1,3 +1,4 @@
+import { fault } from "../../lib/listpane-fault";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useContext, useMemo, useRef, useState } from "react";
 
@@ -95,7 +96,7 @@ export function useMarkThreadRead({
   const [seen, setSeen] = useState<{ readonly at: string; readonly threadId: string }>();
   markWaits.current = watched && seen?.threadId === threadId;
   const ref = useDwell({
-    enabled: watched,
+    enabled: watched && !fault("nomark"),
     onDwell: () => {
       if (newestShownAt !== undefined) setSeen({ at: newestShownAt, threadId });
     },
