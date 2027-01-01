@@ -1,4 +1,5 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
+import { sizedImage } from "@legion/pi-shared/agent-stream"
 import { rememberBoundedEntry } from "../bounded-set"
 import { redactFields } from "../claude-transcript-events"
 import type { CodexRowSource, RolloutRead, RowPick } from "./codex-history"
@@ -6,7 +7,6 @@ import {
   attachmentNote,
   type CodexAttachmentNote,
   type CodexItemCall,
-  type CodexPicture,
   type CodexTranscriptEvent,
 } from "./codex-transcript"
 
@@ -16,21 +16,6 @@ const UNFAILED_RESULTS_MAX = 512
 function retainedOutput(output: string): string {
   const shown = capAgentStreamText(output, AGENT_STREAM_LIMITS.toolChars)
   return Buffer.from(shown, "utf16le").toString("utf16le")
-}
-
-function sizesOnly(images: readonly CodexPicture[] | undefined): { images?: CodexPicture[] } {
-  if (images === undefined) return {}
-  return {
-    images: images.map((picture) =>
-      "data" in picture
-        ? {
-            bytes: Buffer.byteLength(picture.data, "base64"),
-            mimeType: picture.mimeType,
-            type: "image",
-          }
-        : picture,
-    ),
-  }
 }
 
 export interface CodexRowContext {
@@ -287,18 +272,16 @@ export function codexRowDrawing(
         const timestamp = place ?? at(event.at)
         const id = event.kind === "tool-result" ? event.callId : event.id
         if (event.kind === "tool-result") resultPlaces.set(id, timestamp)
+        const images = "images" in event ? event.images : undefined
+        const shown = { ...event, ...(images !== undefined && { images: images.map(sizedImage) }) }
         draw(
-          codexRow(event, timestamp, context, toolName, failed),
+          codexRow(shown, timestamp, context, toolName, failed),
           sourceOf({ id, kind: event.kind }, read, context, toolName, failed),
           place,
         )
-        if (event.kind === "tool-result" && !failed) {
-          const shown = {
-            ...event,
-            output: retainedOutput(event.output),
-            ...sizesOnly(event.images),
-          }
-          const drawnResult = { context, event: shown, place: timestamp, read, toolName }
+        if (shown.kind === "tool-result" && !failed) {
+          const kept = { ...shown, output: retainedOutput(shown.output) }
+          const drawnResult = { context, event: kept, place: timestamp, read, toolName }
           unfailedResults.delete(id)
           rememberBoundedEntry(unfailedResults, id, drawnResult, UNFAILED_RESULTS_MAX)
         }

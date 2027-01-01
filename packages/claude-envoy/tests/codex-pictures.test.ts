@@ -347,8 +347,8 @@ test("a picture over the shown size goes out as its type and size", async () => 
   }
 })
 
-test("a tool result that fails after it was drawn keeps its picture, and its bytes come from the rollout", async () => {
-  const failed = line(20, "event_msg", {
+const failedLine = (ms: number): string =>
+  line(ms, "event_msg", {
     item: {
       id: CALL,
       server: "browser",
@@ -359,6 +359,9 @@ test("a tool result that fails after it was drawn keeps its picture, and its byt
     turn_id: "turn-1",
     type: "item_completed",
   })
+
+test("a tool result that fails after it was drawn keeps its picture, and its bytes come from the rollout", async () => {
+  const failed = failedLine(20)
   const path = await rolloutFile(
     TURN +
       callLine(CALL, 10, "screenshot") +
@@ -379,6 +382,193 @@ test("a tool result that fails after it was drawn keeps its picture, and its byt
     await live.stop()
   }
 })
+
+interface HeapSnapshot {
+  readonly snapshot: {
+    readonly meta: {
+      readonly node_fields: readonly string[]
+      readonly node_types: readonly [readonly string[], ...unknown[]]
+      readonly edge_fields: readonly string[]
+    }
+  }
+  readonly nodes: readonly number[]
+  readonly edges: readonly number[]
+  readonly strings: readonly string[]
+}
+
+function dataUrlHolders(): string[] {
+  Bun.gc(true)
+  const heap = JSON.parse(Bun.generateHeapSnapshot("v8")) as HeapSnapshot
+  const { edge_fields: edgeFields, node_fields: fields, node_types: types } = heap.snapshot.meta
+  const field = (at: number, name: string) => heap.nodes[at + fields.indexOf(name)] ?? 0
+  const labelOf = (at: number) =>
+    `${types[0][field(at, "type")]}:${heap.strings[field(at, "name")]?.slice(0, 24)}`
+  const urls = new Set<number>()
+  for (let at = 0; at < heap.nodes.length; at += fields.length) {
+    const label = heap.strings[field(at, "name")] ?? ""
+    if (label.startsWith("data:") && field(at, "self_size") >= SCREEN.length) urls.add(at)
+  }
+  const holders: string[] = []
+  let edge = 0
+  for (let at = 0; at < heap.nodes.length; at += fields.length) {
+    for (let index = 0; index < field(at, "edge_count"); index += 1) {
+      const to = heap.edges[edge + edgeFields.indexOf("to_node")] ?? -1
+      if (urls.has(to) && labelOf(at) !== "object:GlobalObject") holders.push(labelOf(at))
+      edge += edgeFields.length
+    }
+  }
+  return holders
+}
+
+test("the live view keeps no picture bytes: a recent row's pictures come from its rollout line, and no row holds a data URL", async () => {
+  const path = await rolloutFile(TURN + pictureLines(10))
+  const live = viewer(path)
+  try {
+    await live.start()
+    const frames = (await live.replay()).frames
+    const read = await bytesRead(() => expectPictures(live.bytesOf, frames))
+    expect(read).toBeGreaterThan(SCREEN.length + ICON.length)
+    expect(dataUrlHolders()).toEqual([])
+  } finally {
+    await live.stop()
+  }
+})
+
+interface Sent {
+  readonly data: string
+  readonly mimeType?: string
+}
+
+interface Form {
+  readonly sent: readonly Sent[]
+  readonly shown: readonly Buffer[]
+  readonly omitted: number
+}
+
+const picture = (seed: number): Buffer =>
+  Buffer.from(Array.from({ length: 68 }, (_, index) => (seed * 31 + index) % 256))
+const CANONICAL = picture(1).toString("base64")
+const MALFORMED = "not base64!"
+const many = Array.from({ length: AGENT_STREAM_LIMITS.images + 1 }, (_, index) => picture(index))
+
+const FORMS: Readonly<Record<string, Form>> = {
+  "canonical base64": { omitted: 0, sent: [{ data: CANONICAL }], shown: [picture(1)] },
+  "base64 wrapped with line breaks": {
+    omitted: 0,
+    sent: [{ data: CANONICAL.replace(/.{16}/gu, "$&\n") }],
+    shown: [picture(1)],
+  },
+  "base64 without padding": {
+    omitted: 0,
+    sent: [{ data: CANONICAL.replace(/=+$/u, "") }],
+    shown: [picture(1)],
+  },
+  "malformed data": { omitted: 1, sent: [{ data: MALFORMED }], shown: [] },
+  "empty data": { omitted: 0, sent: [{ data: "" }], shown: [] },
+  "a type that is too long": {
+    omitted: 1,
+    sent: [
+      { data: CANONICAL, mimeType: `image/${"x".repeat(AGENT_STREAM_LIMITS.imageTypeChars)}` },
+    ],
+    shown: [],
+  },
+  "two pictures of which one is malformed": {
+    omitted: 1,
+    sent: [{ data: CANONICAL }, { data: MALFORMED }],
+    shown: [picture(1)],
+  },
+  "more pictures than a row lists": {
+    omitted: 1,
+    sent: many.map((bytes) => ({ data: bytes.toString("base64") })),
+    shown: many.slice(0, AGENT_STREAM_LIMITS.images),
+  },
+  "two pictures of the same byte count": {
+    omitted: 0,
+    sent: [{ data: CANONICAL }, { data: picture(2).toString("base64") }],
+    shown: [picture(1), picture(2)],
+  },
+}
+
+function sentLine(ms: number, sent: readonly Sent[]): string {
+  return line(ms, "response_item", {
+    call_id: CALL,
+    id: `fco_${CALL}`,
+    output: [
+      { text: "Shots.", type: "input_text" },
+      ...sent.map(({ data, mimeType = "image/png" }) => ({
+        image_url: `data:${mimeType};base64,${data}`,
+        type: "input_image",
+      })),
+    ],
+    type: "function_call_output",
+  })
+}
+
+async function expectForm(
+  state: string,
+  bytesOf: ReadBytes,
+  frames: readonly AgentStreamFrame[],
+  form: Form,
+): Promise<void> {
+  const result = resultOf(frames)
+  expect(result, state).toBeDefined()
+  const images = result?.images ?? []
+  expect(
+    { bytes: images.map(({ bytes }) => bytes), omitted: result?.imagesOmitted ?? 0 },
+    state,
+  ).toEqual({ bytes: form.shown.map(({ length }) => length), omitted: form.omitted })
+  const read: string[] = []
+  for (const image of images) read.push(Buffer.from(await bytesOf(image), "base64").toString("hex"))
+  expect(read, state).toEqual(form.shown.map((bytes) => bytes.toString("hex")))
+}
+
+async function earlierResult(
+  view: ReturnType<typeof viewer>,
+): Promise<readonly AgentStreamFrame[]> {
+  let answer: AgentStreamReplay | AgentStreamHistoryPage = await view.replay()
+  while (resultOf(answer.frames) === undefined && typeof answer.earlier === "string") {
+    answer = await view.page(answer.earlier)
+  }
+  return answer.frames
+}
+
+test.each(Object.entries(FORMS))(
+  "a Codex tool result with %s lists the same pictures live, in a replay, after a late failure, after it left the ring and after a restart, and each link gives its own bytes",
+  async (_label, form) => {
+    const path = await rolloutFile(
+      TURN + callLine(CALL, 10, "screenshot") + sentLine(11, form.sent),
+    )
+    const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
+      reply(index),
+    )
+    const live = viewer(path)
+    try {
+      await live.start()
+      await until("the live result", () => resultOf(live.frames()) !== undefined)
+      await expectForm("live", live.bytesOf, live.frames(), form)
+      await expectForm("replay", live.bytesOf, (await live.replay()).frames, form)
+      await appendFile(path, failedLine(20))
+      await live.read()
+      await until("the failed result", () => resultOf(live.frames())?.isError === true)
+      await expectForm("late failure", live.bytesOf, live.frames(), form)
+      await expectForm("late failure replay", live.bytesOf, (await live.replay()).frames, form)
+      await appendFile(path, later.join(""))
+      await live.read()
+      await until("the result leaves the ring", async () => !resultOf((await live.replay()).frames))
+      await expectForm("left the ring", live.bytesOf, await earlierResult(live), form)
+      expect(live.warnings).toEqual([])
+    } finally {
+      await live.stop()
+    }
+    const restarted = viewer(path)
+    try {
+      await restarted.start()
+      await expectForm("restart", restarted.bytesOf, await earlierResult(restarted), form)
+    } finally {
+      await restarted.stop()
+    }
+  },
+)
 
 function fixture(name: string): string[] {
   return readFileSync(join(FIXTURES, name), "utf8").trimEnd().split("\n")

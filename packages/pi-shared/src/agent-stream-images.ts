@@ -108,6 +108,10 @@ function digestOf(checked: CheckedData): string {
   return checked.digest;
 }
 
+function byteCount(checked: CheckedData): number {
+  return Buffer.byteLength(checked.data, "base64");
+}
+
 function inlineImage(
   raw: unknown
 ): { readonly checked: CheckedData; readonly mimeType: string } | null {
@@ -125,11 +129,20 @@ function inlineImage(
   return checked === undefined ? null : { checked, mimeType };
 }
 
+export function sizedImage<Part>(
+  raw: Part
+): Part | { readonly type: "image"; readonly mimeType: string; readonly bytes: number } {
+  const inline = inlineImage(raw);
+  if (inline === null) return raw;
+  const mimeType = structuredClone(inline.mimeType);
+  return { bytes: byteCount(inline.checked), mimeType, type: "image" };
+}
+
 function dataOf(raw: unknown, digest: string): string | undefined {
   const checked = inlineImage(raw)?.checked;
   if (checked === undefined) return undefined;
   const found = digest.startsWith(SIZE_DIGEST)
-    ? `${SIZE_DIGEST}${Buffer.byteLength(checked.data, "base64")}`
+    ? `${SIZE_DIGEST}${byteCount(checked)}`
     : digestOf(checked);
   return found === digest ? checked.data : undefined;
 }
@@ -167,7 +180,7 @@ function pictureOf(raw: unknown, listed: number): Picture | null | undefined {
   return inline === null
     ? null
     : {
-        bytes: Buffer.byteLength(inline.checked.data, "base64"),
+        bytes: byteCount(inline.checked),
         digest: digestOf(inline.checked),
         mimeType: inline.mimeType,
       };
