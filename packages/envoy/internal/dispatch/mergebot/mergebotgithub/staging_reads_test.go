@@ -136,9 +136,10 @@ const oneJobTestBEP = `{"id":{"started":{}},"started":{"command":"test"}}
 // package of the failed target in every row but unrelated_package and missing_artifact: no member
 // named, the failed targets as its tests, unknown where the artifact cannot rule out a cause
 // outside the code (a kill, out-of-memory counts that rose or are missing, no artifact, no failure
-// detail or no command identity), and not complete where it is not unknown. A group of several
-// members splits on any of these causes; one member leaves on a cause that is not unknown and not
-// complete, and its staging is unknown otherwise (staging.go). cmd/dispatch's
+// detail or no command identity), and not complete where it is not unknown. No artifact gives a
+// file with the build graph, without which the staging reads no member's changes. A group of
+// several members splits on any of these causes; one member leaves on a cause that is not unknown
+// and not complete, and its staging is unknown otherwise (staging.go). cmd/dispatch's
 // TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact runs one whole Dispatch process for each of
 // those decisions.
 func TestOneJobLandReadCauseOfEachArtifact(t *testing.T) {
@@ -162,6 +163,7 @@ func TestOneJobLandReadCauseOfEachArtifact(t *testing.T) {
 		buildKilled     = compiled + `{"failureDetail":{"message":"compiler was killed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}}` + "\n"
 		buildUndetailed = compiled + `{"success":false}}` + "\n"
 		buildEnded      = `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}` + "\n"
+		routed          = `"cmdLine":["--repo_env=LEGION_BASE_KIND=merged-range","--repo_env=REGISTRY_MODE=merged-range",`
 	)
 	for _, row := range []struct {
 		name, events, counts string
@@ -174,7 +176,7 @@ func TestOneJobLandReadCauseOfEachArtifact(t *testing.T) {
 		{"failed_test_oom_count_rose", stagedBEP(started + testFailed + testsEnded), rise, []string{failed}, true},
 		{"killed_test", stagedBEP(started + testKilled + testFailed + testsEnded), unchanged, []string{failed}, true},
 		{"missing_artifact", "", "", nil, true},
-		{"failed_build", stagedBEP(started + configured + buildFailed + buildEnded), unchanged, []string{failed}, false},
+		{"failed_build", strings.Replace(stagedBEP(started+configured+buildFailed+buildEnded), `"cmdLine":[`, routed, 1), unchanged, []string{failed}, false},
 		{"failed_build_oom_count_rose", stagedBEP(started + configured + buildFailed + buildEnded), rise, []string{failed}, true},
 		{"failed_build_without_oom_counts", stagedBEP(started + configured + buildFailed + buildEnded), "", []string{failed}, true},
 		{"killed_build", stagedBEP(started + configured + buildKilled + buildEnded), unchanged, []string{failed}, true},

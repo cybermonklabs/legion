@@ -30,21 +30,16 @@ type runtimeOneJobRow struct {
 // builds among them, without a server.
 func TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact(t *testing.T) {
 	t.Parallel()
-	runtimeOneJobLandRead(t, []runtimeOneJobRow{
-		{"matching_label_without_inputs", "one", runtimeBEPFailedLabel, "splits", 3, mergebot.StagingSplits},
-		{"missing_artifact", "missing", "", "unknown", 3, mergebot.StagingSplits},
-		{"singleton_with_label", "one", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
-		{"singleton_test_killed", "test-killed", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-	})
-}
-
-func runtimeOneJobLandRead(t *testing.T, rows []runtimeOneJobRow) {
-	t.Helper()
 	if *mergeBotRuntimeControl != "" {
 		t.Skip("this test does not plant a runtime control")
 	}
 	requireGroupProofDatabase(t)
-	for _, row := range rows {
+	for _, row := range []runtimeOneJobRow{
+		{"matching_label_without_inputs", "one", runtimeBEPFailedLabel, "splits", 3, mergebot.StagingSplits},
+		{"missing_artifact", "missing", "", "unknown", 3, mergebot.StagingSplits},
+		{"singleton_with_label", "one", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_test_killed", "test-killed", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := startMergeBotRuntime(t, "land", runtimeScenario{
@@ -95,10 +90,10 @@ const (
 // group beside an agent's pass, with a ci-ok job, and one for a green merge group without an agent's
 // result, with one ci job. mergebot's TestJudgeRunReadsTheStagingGates reads each CI shape as green
 // and red, and the results read takes nothing from a merge group's CI for a check without ci_check.
-// Each proof waits for the staging's verdict, not for its end alone: a passing verdict keeps a
-// staging that land mode started in flight until it lands (EndStaging), and no required check of
-// this test's GitHub ends with success at the staging commit, so under agent-pass-for-red-group the
-// red group would never land and its staging would never end.
+// Each proof waits for the staging's verdict, not for its end alone: a passing verdict in land mode
+// keeps the staging in flight (EndStaging), and this test's GitHub answers no read of the statuses
+// at the staging commit (ChecksAt), so under agent-pass-for-red-group the landing would fail at that
+// read in each step and the staging would never end.
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
 	t.Parallel()
 	requireGroupProofDatabase(t)
