@@ -133,46 +133,51 @@ func noRevocableAgentTokenV2(id string) error {
 	return core.Errorf(apicode.AgentTokenNotFound, "you can revoke no agent token %s here", id)
 }
 
-func (s *Server) authorizeAgentTokenRevokeKey(w http.ResponseWriter, r *http.Request) bool {
-	_, ok := s.agentTokenRevokerV2(w, r)
-	return ok
-}
-
-func (s *Server) agentTokenRevokerV2(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return model.Actor{}, false
-	}
+func (s *Server) tokenRevokeV2(r *http.Request) (store.OwnerRule, agentTokenReach, error) {
 	viewer, err := s.CallerViewer(r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.Actor{}, false
+		return "", agentTokenReach{}, err
 	}
-	if credentialListsProjects(r) || !core.Administers(viewer, s.Deps.Admins) {
-		s.WriteHandlerError(w, r, noRevocableAgentTokenV2(r.PathValue("id")))
-		return model.Actor{}, false
+	caller, _, ok := core.AdmittedCallerOf(r)
+	if !ok {
+		return "", agentTokenReach{}, core.ErrNoAdmittedCaller
 	}
-	return actor, true
+	approveOnly := caller.Credential != nil && caller.Credential.ApproveOnly
+	if core.Administers(viewer, s.Deps.Admins) && !credentialListsProjects(r) && !approveOnly {
+		return store.OwnerRevokesAnyPersonalToken, agentTokenReach{every: true}, nil
+	}
+	reach, err := s.agentTokenReachOf(r)
+	return store.OwnerManagesPersonalTokens, reach, err
 }
 
-func (s *Server) revokeAnyAgentTokenV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.agentTokenRevokerV2(w, r)
+func (s *Server) authorizeStoredTokenRevokeV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	rule, _, err := s.tokenRevokeV2(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return rule == store.OwnerRevokesAnyPersonalToken || s.authorizeStoredAgentToken(w, r, noRevocableAgentTokenV2(r.PathValue("id")))
+}
+
+func (s *Server) revokeTokenV2(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	missing := noRevocableAgentTokenV2(r.PathValue("id"))
-	id, named := access.CanonicalID(r.PathValue("id"))
-	if !named {
-		s.WriteHandlerError(w, r, missing)
-		return
-	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), store.OwnerRevokesAnyPersonalToken, id, actor.ID, agentTokenReach{every: true})
+	rule, reach, err := s.tokenRevokeV2(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	revoked := false
+	if id, named := access.CanonicalID(r.PathValue("id")); named {
+		if revoked, err = s.revokeAgentTokenOf(r.Context(), rule, id, actor.ID, reach); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	if !revoked {
-		s.WriteHandlerError(w, r, missing)
+		s.WriteHandlerError(w, r, noRevocableAgentTokenV2(r.PathValue("id")))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

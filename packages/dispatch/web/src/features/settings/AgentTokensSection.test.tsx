@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { CredentialCapabilities } from "@legion/contracts";
+import { type CredentialCapabilities, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -141,11 +141,11 @@ function scopeLabels(name: string, { hidden = false } = {}): (string | null)[] {
 test("a revoke sent again after a lost answer and refused by a 404 draws its token as it was", async () => {
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);
   const answers = [
-    new NetworkError("/api/v2/me/agent-tokens/token-1", new TypeError("Failed to fetch")),
+    new NetworkError("/api/v2/tokens/token-1", new TypeError("Failed to fetch")),
     new ApiError(404, { code: "TOKEN_NOT_FOUND", error: "no such token" }),
   ];
   const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
-    bounds.sent?.({ method: "DELETE", path: `/api/v2/me/agent-tokens/${id}` });
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/tokens/${id}` });
     throw answers.shift();
   });
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
@@ -179,11 +179,11 @@ test("a revoke whose answer was lost and whose repeat is answered KEY_COMMITTED 
     .mockResolvedValueOnce([token])
     .mockResolvedValue([madeSince, ended]);
   const answers = [
-    new NetworkError("/api/v2/me/agent-tokens/token-1", new TypeError("Failed to fetch")),
+    new NetworkError("/api/v2/tokens/token-1", new TypeError("Failed to fetch")),
     new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }),
   ];
   const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
-    bounds.sent?.({ method: "DELETE", path: `/api/v2/me/agent-tokens/${id}` });
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/tokens/${id}` });
     throw answers.shift();
   });
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
@@ -3458,9 +3458,9 @@ test("a revoke pressed on a list read before an administrator's revoke shows the
   }
 });
 
-async function revokeWithFirstAnswerLost(
+async function revokeAnswered(
   listed: () => AgentToken[],
-  repeat: (key: string) => Response
+  answer: (key: string, request: number) => Response
 ) {
   jest.useFakeTimers();
   const keys: string[] = [];
@@ -3469,10 +3469,10 @@ async function revokeWithFirstAnswerLost(
       const items = listed();
       return Response.json({ items, limit: 200, offset: 0, total: items.length });
     }),
-    http.delete(`/api/v2/me/agent-tokens/${token.id}`, ({ request }) => {
+    http.delete(`/api/v2/tokens/${token.id}`, ({ request }) => {
       const key = request.headers.get("Idempotency-Key") ?? "";
       keys.push(key);
-      return keys.length === 1 ? Response.error() : repeat(key);
+      return answer(key, keys.length);
     })
   );
   const originalConfirm = window.confirm;
@@ -3487,7 +3487,7 @@ async function revokeWithFirstAnswerLost(
   await userOnFakeClock().click(
     await screen.findByRole("button", { name: `Revoke ${token.name}` })
   );
-  await tick(2_000);
+  await tick(12_000);
   return {
     keys,
     restore: () => {
@@ -3501,23 +3501,25 @@ async function revokeWithFirstAnswerLost(
 
 test("a revoke whose first answer is lost and whose repeat finds no such token is refused, and the token stays live", async () => {
   const missing = `you hold no agent token ${token.id}`;
-  const page = await revokeWithFirstAnswerLost(
+  const page = await revokeAnswered(
     () => [token],
-    (key) =>
-      Response.json(
-        {
-          code: "AGENT_TOKEN_NOT_FOUND",
-          detail: missing,
-          error: missing,
-          status: 404,
-          title: "Not Found",
-          type: "about:blank",
-        },
-        {
-          headers: { "Content-Type": "application/problem+json", "Idempotency-Key": key },
-          status: 404,
-        }
-      )
+    (key, request) =>
+      request === 1
+        ? Response.error()
+        : Response.json(
+            {
+              code: "AGENT_TOKEN_NOT_FOUND",
+              detail: missing,
+              error: missing,
+              status: 404,
+              title: "Not Found",
+              type: "about:blank",
+            },
+            {
+              headers: { "Content-Type": "application/problem+json", "Idempotency-Key": key },
+              status: 404,
+            }
+          )
   );
   try {
     expect(
@@ -3533,9 +3535,10 @@ test("a revoke whose first answer is lost and whose repeat finds no such token i
 
 test("a revoke whose first answer is lost ends the token once its repeat gets the answer kept under its key", async () => {
   let revoked = false;
-  const page = await revokeWithFirstAnswerLost(
+  const page = await revokeAnswered(
     () => [{ ...token, revoked_at: revoked ? "2026-09-13T00:00:00Z" : null }],
-    (key) => {
+    (key, request) => {
+      if (request === 1) return Response.error();
       revoked = true;
       return new Response(null, {
         headers: { "Idempotency-Key": key, "Idempotency-Replayed": "?1" },
@@ -3552,6 +3555,39 @@ test("a revoke whose first answer is lost ends the token once its repeat gets th
     page.restore();
   }
 });
+test("a revoke that reaches a server of the release before is sent four times, then says that a release is in progress, and the token stays live", async () => {
+  const noRoute = `no route for DELETE /api/v2/tokens/${token.id}`;
+  const page = await revokeAnswered(
+    () => [token],
+    () =>
+      Response.json(
+        {
+          code: "NO_ROUTE",
+          detail: noRoute,
+          error: noRoute,
+          hint: "GET /api/v2 lists every route",
+          status: 404,
+          title: "Not Found",
+          type: "about:blank",
+        },
+        { headers: { "Content-Type": "application/problem+json" }, status: 404 }
+      )
+  );
+  try {
+    expect(
+      await screen.findByText(
+        `Not saved: Agent token ${token.id} revoked — ${NO_ROUTE_ROLLING_RELEASE_MESSAGE}`
+      )
+    ).toBeVisible();
+    expect(page.keys).toEqual(Array(4).fill(expect.stringMatching(/./)));
+    expect(new Set(page.keys).size).toBe(1);
+    expect(screen.getByRole("button", { name: `Revoke ${token.name}` })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Ended tokens (1)" })).toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
 test("a list read asked before a scope change answered does not put back the scopes it replaced", async () => {
   const user = userEvent.setup();
   const personOnly: AgentToken = { ...token, scopes: ["person"] };

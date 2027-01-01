@@ -115,7 +115,13 @@ test("a personal agent token attributes its ask, remains private, and is revoked
 
     alicePage.once("dialog", (dialog) => dialog.accept());
     await alicePage.goto("/settings");
+    const answered = alicePage.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" &&
+        /^\/api\/v2\/tokens\/[^/]+$/.test(new URL(response.url()).pathname)
+    );
     await alicePage.getByRole("button", { name: "Revoke Architect" }).click();
+    expect((await answered).status(), "DELETE /api/v2/tokens/{id} of Architect").toBe(204);
     await alicePage.getByRole("button", { name: "Ended tokens (1)" }).click();
     await expect(
       alicePage
@@ -466,7 +472,7 @@ async function mintAsAlice(
 }
 
 async function revokeAsAlice(id: string): Promise<void> {
-  const response = await fetch(new URL(`/api/v2/me/agent-tokens/${id}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/tokens/${id}`, baseUrl), {
     headers: await userHeaders("alice"),
     method: "DELETE",
   });

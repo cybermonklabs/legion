@@ -546,7 +546,7 @@ func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested
 
 func credentialListsProjects(r *http.Request) bool {
 	caller, _, _ := core.AdmittedCallerOf(r)
-	return caller.Credential != nil && len(caller.Credential.Projects) > 0
+	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || caller.Credential.LostProjects)
 }
 
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
