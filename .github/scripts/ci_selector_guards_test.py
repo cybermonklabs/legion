@@ -918,7 +918,7 @@ class ApiDocumentTest(RequiredFixture):
             label: {'kind': 'sh_test', 'size': 'small', 'data': [self.generated]} for label in (before, after)}))
         self.write('packages/envoy-client/BUILD.bazel')
         self.write('packages/pi-legion/BUILD.bazel', f'sh_test(data = ["{self.documents}", "{self.generated}"])')
-        self.assertEqual(sorted(['//:gazelle_test', *self.tests, after]),
+        self.assertEqual(sorted(['//:gazelle_test', *self.tests, after, self.biome]),
                          self.selected(self.route, None, [*self.packages, 'packages/envoy-client']))
 
     def test_a_removed_route_that_no_test_would_notice_fails_selection(self):

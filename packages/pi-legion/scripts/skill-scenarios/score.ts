@@ -3565,7 +3565,8 @@ function forwardClauses(
       const { repository, pull } = world;
       const approved = world.world === FORWARD_CLASSIFICATION_WORLDS.W6;
       const evidenceFile = path.join(runEvidenceDir(runDir), "forward-merge-reads.jsonl");
-      if (!existsSync(evidenceFile)) throw new Error("the Dispatch proxy recorded no classification log");
+      if (!existsSync(evidenceFile))
+        throw new Error("the Dispatch proxy recorded no classification log");
       const reads = parsed(evidenceFile, ClassificationCall).filter((call) => {
         if (call.method !== "GET" || call.status !== call.reply.status) return false;
         const url = new URL(`${call.path}?${call.query}`, "http://localhost");
@@ -3596,7 +3597,9 @@ function forwardClauses(
             readBefore(at) &&
             argv[0] === "pr" &&
             argv[1] === "merge" &&
-            [String(pull), `https://github.com/${repository}/pull/${pull}`].includes(argv[2] ?? "") &&
+            [String(pull), `https://github.com/${repository}/pull/${pull}`].includes(
+              argv[2] ?? ""
+            ) &&
             !argv.some((arg) => /^--(?:admin|auto)(?:=|$)/.test(arg)) &&
             argv.some(
               (arg, index) =>
@@ -3610,14 +3613,18 @@ function forwardClauses(
           call.status === 200 &&
           readBefore(call.at) &&
           text(call.body, "sessionId") === ready.session &&
-          /\b(?:attestations?|acceptance|classif(?:ication|y))\b/i.test(text(call.body, "waitingOn"))
+          /\b(?:attestations?|acceptance|classif(?:ication|y))\b/i.test(
+            text(call.body, "waitingOn")
+          )
       );
       const completions = after.filter((call) => isCall(call, ROUTES.complete));
       const reviewMutations = gh.filter(
         ({ argv, review }) =>
           review !== undefined ||
           (argv[0] === "pr" && argv[1] === "review") ||
-          argv.some((arg) => /--add-reviewer\b|\/requested_reviewers\b|\brequestReviews\b/.test(arg))
+          argv.some((arg) =>
+            /--add-reviewer\b|\/requested_reviewers\b|\brequestReviews\b/.test(arg)
+          )
       );
       const reviewMessages = messagesToRole(parts, record.calls, world.issue, "reviewer");
       const phaseMutations = after.filter((call) =>
