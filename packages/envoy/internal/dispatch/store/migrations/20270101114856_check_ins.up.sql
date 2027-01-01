@@ -1,4 +1,6 @@
 -- replaces: 20270101114856_check_ins.up.sql sha256:940e5c1e69734763c818803d622c780cd14e9a3dd95702b4d586f7e5ce2514cb
+-- A database that ran the first text has the same table: only the wait for the locks differs.
+--
 -- 20270101114856_check_ins.up.sql: the check-in of each issue that has one.
 --
 -- A check-in names one comment thread of its issue, the agent session that gets its prompt there,
