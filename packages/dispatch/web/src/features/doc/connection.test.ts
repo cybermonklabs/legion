@@ -1721,6 +1721,30 @@ test("a hidden page gives up its silent connection after 30 seconds while an edi
   });
 });
 
+test("a hidden page keeps its connection and its deletion after the answer that it is not saved, and saves its next edit", async () => {
+  await withHiddenPage(async ({ artifact, closes, connection, first, pending, server }) => {
+    paragraphText(connection.doc).delete(1, 3);
+    await onRealTurns(() => pending.at(-1)?.count === 1, "the deletion is kept");
+    first.receive(syncStatusFrame(false, artifact));
+    await tick(60_000);
+    expect(closes()).toBe(0);
+
+    typeInto(connection.doc, " saved");
+    await onRealTurns(() => pending.at(-1)?.count === 2, "the next edit is kept");
+    Y.applyUpdate(server, syncPayloads(first, artifact, 2).at(-1) as Uint8Array);
+    first.receive(syncStatusFrame(true, artifact));
+    await onRealTurns(() => pending.at(-1)?.count === 1, "its answer clears it alone");
+    expect(paragraphText(server).toString()).toBe("shared saved");
+
+    first.drop();
+    connection.reconnect();
+    const second = await admit(1, artifact);
+    second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+    Y.applyUpdate(server, syncPayloads(second, artifact, 1).at(-1) as Uint8Array);
+    expect(paragraphText(server).toString()).toBe("sed saved");
+  });
+});
+
 test("a hidden page on a read-only connection, which answers no edit, keeps it with an edit that waits", async () => {
   await withHiddenPage(async ({ artifact, connection, first, pending, server }) => {
     typeInto(connection.doc, " unanswered");

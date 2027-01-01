@@ -260,17 +260,17 @@ func TestLosingAndRegainingRenderingKeepsOnlyInsertedBytesSinceTheLastRendering(
 	for _, origin := range []string{"page", "server"} {
 		t.Run(origin, func(t *testing.T) {
 			t.Parallel()
-			state := stateOfText(t, textOfBytes(strings.Repeat("\\`", 5_000)+"\n\n", 1_047_000))
+			state := stateOfText(t, textOfBytes("> "+strings.Repeat("\\`", 5_000)+"\n\n", 1_047_000))
 			live, judge := liveSizeJudge(t, state)
 			if got := judge.textBytes(); got != 1_047_000 {
 				t.Fatalf("the document renders as %d bytes, want 1047000 with each of its 5,000 backticks escaped", got)
 			}
 			writer := copyPageDocument(t, state, 1101)
-			fragment := writer.GetXmlFragment(fragmentName)
-			run := editedText(t, writer)
+			quote := elementOfType(t, writer.GetXmlFragment(fragmentName), "blockquote")
+			run := firstPageText(t, quote)
 			broken := crdt.NewYXmlElement("callout")
 			if err := crdt.ApplyUpdateV1(live, docspeer.Transact(writer, func(tx *crdt.Transaction) {
-				fragment.InsertElement(tx, fragment.Len(), broken)
+				quote.InsertElement(tx, quote.Len(), broken)
 				run.Insert(tx, 0, "x", nil)
 			}), origin); err != nil {
 				t.Fatal(err)
@@ -288,7 +288,7 @@ func TestLosingAndRegainingRenderingKeepsOnlyInsertedBytesSinceTheLastRendering(
 				t.Fatalf("the shrinking replacement while malformed: %v", err)
 			}
 			if err := crdt.ApplyUpdateV1(live, docspeer.Transact(writer, func(tx *crdt.Transaction) {
-				fragment.Delete(tx, fragment.Len()-1, 1)
+				quote.Delete(tx, quote.Len()-1, 1)
 			}), "page"); err != nil {
 				t.Fatal(err)
 			}

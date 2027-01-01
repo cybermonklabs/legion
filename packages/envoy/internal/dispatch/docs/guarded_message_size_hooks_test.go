@@ -45,9 +45,9 @@ func (r sizeRoom) holdAppends(t *testing.T) (release func()) {
 func (r sizeRoom) awaitWaitingPart(t *testing.T) *crdt.Doc {
 	t.Helper()
 	live := r.service.srv.GetDoc(r.room)
-	testwait.Until(t, "the message's waiting part in the room", func() (int, bool) {
-		guarded := live.PendingStats().Guarded
-		return guarded, guarded > 0
+	testwait.Until(t, "the message's waiting part in the room and its held append", func() (string, bool) {
+		guarded, held := live.PendingStats().Guarded, r.service.hasDurableAppend(r.room)
+		return fmt.Sprintf("%d waiting parts, append held %t", guarded, held), guarded > 0 && held
 	})
 	return live
 }
@@ -276,7 +276,7 @@ func TestTheSavedStartOfAMessageIsNeverStoredWithoutItsWaitingPart(t *testing.T)
 			predecessor := typedPredecessor(t, r, 1001, predecessorText)
 			rows := len(storedRows(t, r.service.store, r.room))
 			page.sendOwnEdit(replaceBehind(t, r, predecessor, predecessorText, waitingDeletion, row.inserts))
-			r.awaitWaitingPart(t)
+			awaitStoredMessage(t, r)
 			waitForLandedAppends(t, r.service, r.room)
 			requireFirstMessageFacts(t, r, "once the start of its message was stored,", messageSize{growth: -waitingDeletion})
 			if stored := len(storedRows(t, r.service.store, r.room)); stored != rows+1 {

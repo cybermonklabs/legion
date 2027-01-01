@@ -1841,15 +1841,6 @@ _RELEASE_WEB_SPECS = [
     "e2e/two-builds.multiprocess.e2e.ts",
 ]
 
-e2e_import_closure(
-    name = "e2e_edit_size_previous_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
-    specs = ["e2e/edit-size-previous.multiprocess.e2e.ts"],
-    stack = "real",
-)
-
 bun_script_test(
     name = "e2e_edit_size_previous",
     size = "small",
@@ -2224,6 +2215,7 @@ _E2E_CLOSURE_GROUPS = [
     for project, specs in _STUB_ENGINE_SPECS.items()
 ] + [
     ("e2e_release_web_closure", "real", _RELEASE_WEB_SPECS),
+    ("e2e_edit_size_previous_closure", "real", ["e2e/edit-size-previous.multiprocess.e2e.ts"]),
 ] + [
     (
         "e2e_verified_github_%s_closure" % lane,

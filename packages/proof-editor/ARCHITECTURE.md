@@ -129,6 +129,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - A page that has its document also gives up a connection after 30 silent seconds, since even a quiet one hears the echo of its own presence, which it renews every 15 seconds.
   A browser runs the timers of a hidden page about once a minute, the renewal and the check for silence together, so a hidden page waits three minutes (`HIDDEN_SILENCE_TIMEOUT_MS` in `src/transport.ts`).
   A hidden page that has sent an edit and has no answer to it keeps the 30 seconds, so the edit goes out again on the next connection.
+  The answer that an edit is not saved counts as one: the page keeps the edit and the connection, or it would send the same edit on a new connection each minute.
   A read-only connection answers no edit, so it has the three minutes, or a kept edit would end each connection there.
   A page that becomes visible asks its connection one question, and the silence from before does not count.
 

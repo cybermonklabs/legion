@@ -171,6 +171,79 @@ func TestAWordDeletedInEveryParagraphIsSavedWithTheTextTypedAfterIt(t *testing.T
 	}
 }
 
+func TestADeletionPastTheBoundIsNotConfirmedAndComesAgain(t *testing.T) {
+	t.Parallel()
+	s, room, page, other, logs := pageCheckRoom(t, "Seed.")
+	requireSaved(t, other, "the document", docspeer.Transact(other.doc, appendParagraphs(other.doc, slices.Repeat([]string{"one two three"}, 3)...)))
+	page.readUntil("the document", func() bool { return page.doc.StateVector()[other.doc.ClientID()] > 0 })
+	waitForLandedAppends(t, s, room)
+	live, rows := s.srv.GetDoc(room), storedRows(t, s.store, room)
+	tight := func(any) crdt.ApplyBudget { return crdt.ApplyBudget{Decoded: -1, Structs: -1, Bytes: -1, Split: 2} }
+	live.SetApplyBudget(tight)
+	requireUnconfirmed := func(page *statusFramePage, messages int) {
+		t.Helper()
+		if last := page.statuses[len(page.statuses)-1]; last != 0 || page.ended != nil || len(page.stateless) != 0 {
+			t.Fatalf("the deletion was answered %d with the messages %q and the end %v, want 0 alone", last, page.stateless, page.ended)
+		}
+		if left := strings.Count(markdownIn(live), "one two three"); left != 3 {
+			t.Fatalf("%d paragraphs still have their word, want all 3", left)
+		}
+		lines := logs.Lines("dispatch: a page's document update that inserts nothing is not saved")
+		if strings.Count(lines, "is not saved") != messages || strings.Count(lines, room) != messages {
+			t.Fatalf("the log names the document for other than %d messages: %s", messages, lines)
+		}
+	}
+
+	blocks := page.doc.GetXmlFragment(fragmentName).Children()[1:4]
+	deleteInEach := func(at, length int) func(*crdt.Transaction) {
+		return func(txn *crdt.Transaction) {
+			for _, block := range blocks {
+				block.(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText).Delete(txn, at, length)
+			}
+		}
+	}
+	answered := len(page.statuses)
+	page.sendSync(ygsync.EncodeUpdate(docspeer.Transact(page.doc, deleteInEach(4, 4))))
+	page.readUntil("the answer to the deletion", func() bool { return len(page.statuses) > answered })
+	requireUnconfirmed(page, 1)
+	waitForLandedAppends(t, s, room)
+	requireRowsAsStored(t, s.store, room, rows)
+
+	requireSaved(t, page, "the text typed after the deletion", docspeer.Transact(page.doc, appendParagraphs(page.doc, "Typed after the deletion.")))
+	if text := markdownIn(live); !strings.Contains(text, "Typed after the deletion.") {
+		t.Fatalf("the document lacks the text typed after the deletion: %q", text)
+	}
+
+	reconnect := func() *statusFramePage {
+		t.Helper()
+		again := dialWritableStatusFramePage(t, page.serverURL, room)
+		again.doc = page.doc
+		again.handshake()
+		return again
+	}
+	requireUnconfirmed(reconnect(), 2)
+
+	live.SetApplyBudget(splitBudget)
+	if status := reconnect().statuses[0]; status != 1 {
+		t.Fatalf("the deletion that comes again within the bound was answered %d, want 1", status)
+	}
+	requireRoomHolds(t, s, room, page)
+	if text := markdownIn(live); strings.Count(text, "one three") != 3 {
+		t.Fatalf("the document still has a deleted word: %q", text)
+	}
+
+	live.SetApplyBudget(tight)
+	client := page.doc.ClientID()
+	from := page.doc.StateVector()[client]
+	docspeer.Transact(page.doc, deleteInEach(1, 1))
+	docspeer.Transact(page.doc, appendParagraphs(page.doc, "Typed offline."))
+	offline := dialWritableStatusFramePage(t, page.serverURL, room)
+	offline.doc = page.doc
+	offline.sendSync(ygsync.EncodeSyncStep1(offline.doc))
+	offline.readUntil("the close after the deletion and the text in one message", func() bool { return offline.ended != nil })
+	requireSizeClose(t, offline, "the deletion and the text typed offline", contracts.DocumentUpdateRefusedCloseReason, [][2]uint64{{uint64(client), from}})
+}
+
 func TestAWordReplacedInTooManyParagraphsIsRefusedAndTheNextEditSaved(t *testing.T) {
 	t.Parallel()
 	const paragraphs = 40_000

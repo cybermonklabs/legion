@@ -2,6 +2,7 @@ package docs
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -408,18 +409,16 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) 
 		return s.refusedSuffixClose(info, again.pairs)
 	}
 	var refused *crdt.RefusedItemsError
+	connection, actor := senderOf(info.Context)
 	if !errors.As(err, &refused) || len(refused.Items) == 0 {
+		if pastWork(err) {
+			s.log().Warn("dispatch: a page's document update that inserts nothing is not saved, since its work passes the bound on one message",
+				"room", info.Room, "connection", connection, "actor", actor, "error", LoggedError(err))
+		}
 		return answer
 	}
 	pairs := refusedClientClocks(refused.Items)
 	payload, _ := json.Marshal(pairs)
-	var connection uint64
-	var actor any
-	if info.Context != nil {
-		if state, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
-			connection, actor = state.id, state.caller.Actor
-		}
-	}
 	tooLarge := textLimitRefusalIn(err)
 	if tooLarge != nil {
 		s.log().Warn("dispatch: refuse a page's document update that takes the document past its size limit",
@@ -438,6 +437,16 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) 
 		Reason:    refusalReason(socketAdmissionOf(info.Context), tooLarge != nil),
 		Stateless: contracts.DocumentUpdateRefusedMessagePrefix + string(payload),
 	}
+}
+
+func senderOf(ctx context.Context) (connection uint64, actor any) {
+	if ctx == nil {
+		return 0, nil
+	}
+	if state, ok := ctx.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
+		return state.id, state.caller.Actor
+	}
+	return 0, nil
 }
 
 func pastWork(err error) bool {
