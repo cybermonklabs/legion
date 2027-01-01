@@ -495,11 +495,11 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList(t *test
 				return searchkit.SearchStatementsMeaningJoinedForTest(s)
 			}},
 	}
+	fixture := newSearchResultsFixture(t)
+	apitest.DrainSearchItems(t, ctx, fixture.database)
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
-			fixture := newSearchResultsFixture(t)
-			apitest.DrainSearchItems(t, ctx, fixture.database)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
