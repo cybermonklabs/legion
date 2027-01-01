@@ -11,7 +11,7 @@ import { presentRead } from "./dispatch-capture";
 
 const issue = "DEMO-21";
 const owner = "/api/v1/issues/DEMO-21";
-const issueMetadata = `${owner}?referenced_by_count=none`;
+const issueMetadata = `${owner}?referenced_by_count=none&versions=latest`;
 const requested = "requested-slug";
 const namesake = "namesake";
 const artifactId = "8da35b1d-077e-44c2-ba56-181940fdce65";

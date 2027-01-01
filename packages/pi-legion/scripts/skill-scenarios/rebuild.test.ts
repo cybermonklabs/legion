@@ -2286,7 +2286,7 @@ function presentDispatch(history: readonly Observed[], read: string[]) {
     read.push(route);
     const url = new URL(route, "http://dispatch.invalid");
     const plan = ACTS_WRITTEN.find(
-      ({ issue }) => route === `/api/v1/issues/${issue}?referenced_by_count=none`
+      ({ issue }) => route === `/api/v1/issues/${issue}?referenced_by_count=none&versions=latest`
     );
     if (plan !== undefined) {
       const { issue, id, number, created_at } = plan;
@@ -2670,9 +2670,9 @@ test("rebuild stages a catch-up case at the microsecond before its earliest act,
       fetches: refused.fetches,
     }).toEqual({
       present: [
-        "/api/v1/issues/DEMO-22?referenced_by_count=none",
+        "/api/v1/issues/DEMO-22?referenced_by_count=none&versions=latest",
         `/api/v1/artifacts/${PLAN_22}/versions/2`,
-        "/api/v1/issues/DEMO-21?referenced_by_count=none",
+        "/api/v1/issues/DEMO-21?referenced_by_count=none&versions=latest",
         `/api/v1/artifacts/${PLAN_21}/versions/1`,
       ],
       captures: [],

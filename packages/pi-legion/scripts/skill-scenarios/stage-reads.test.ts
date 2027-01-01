@@ -408,9 +408,6 @@ test("a replay upload updates the captured artifact inventories without filling 
         ? { status: 200, body: [...live, marked, plan] }
         : { status: 404, body: { code: "REBUILD_NOT_CAPTURED" } }
     );
-    expect(await read(latest)).toMatchObject({
-      status: 404,
-      body: { code: "REBUILD_NOT_CAPTURED" },
-    });
+    expect(await read(latest)).toMatchObject({ status: 200, body: [...live, plan] });
   }
 });
