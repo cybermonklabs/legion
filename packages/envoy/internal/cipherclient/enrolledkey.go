@@ -69,10 +69,12 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.Pri
 }
 
 func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration) (sawPending bool, err error) {
+	attempt, stop := lockWaitContext(ctx)
+	defer stop()
 	deadline := time.Now().Add(wait)
 	for {
-		if err := ctx.Err(); err != nil {
-			return sawPending, err
+		if err := attempt.Err(); err != nil {
+			return sawPending, attemptWaitError(ctx, err, roleKeyNamed)
 		}
 		var missing []string
 		if marker, err := os.Stat(filepath.Join(dir, pendingEnrollmentFile)); err == nil && time.Since(marker.ModTime()) < pendingEnrollmentLife {
@@ -93,9 +95,9 @@ func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration) (
 		}
 		timer := time.NewTimer(min(left, enrollmentPoll))
 		select {
-		case <-ctx.Done():
+		case <-attempt.Done():
 			timer.Stop()
-			return sawPending, ctx.Err()
+			return sawPending, attemptWaitError(ctx, attempt.Err(), roleKeyNamed)
 		case <-timer.C:
 		}
 	}
