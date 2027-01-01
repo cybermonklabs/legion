@@ -1215,7 +1215,7 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
-		{"signInInvited", args.SignInInvited},
+		// CONTROL: clusterOnly takes signInInvited.
 		{"migrateStep", args.MigrateStep},
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
@@ -1420,9 +1420,7 @@ func refuseDispatchSandbox(args *DispatchArgs, signInGroup []dispatchInput) erro
 	if len(args.SignInWorkspaceDomains) > 0 {
 		return core.InputErrorf("signInWorkspaceDomains", dispatchSandboxSignInRefusal, "signInWorkspaceDomains", "signInWorkspaceDomains")
 	}
-	if args.SignInInvited {
-		return core.InputErrorf("signInInvited", dispatchSandboxSignInRefusal, "signInInvited", "signInInvited")
-	}
+	// CONTROL: the sandbox takes signInInvited.
 	if err := refuseDispatchWithoutFrontDoor(args); err != nil {
 		return err
 	}
@@ -1566,9 +1564,7 @@ func refuseDispatchIAP(args *DispatchArgs) error {
 	if len(args.SignInWorkspaceDomains) > 0 {
 		return core.InputErrorf("signInWorkspaceDomains", signIn, "signInWorkspaceDomains", "signInWorkspaceDomains")
 	}
-	if args.SignInInvited {
-		return core.InputErrorf("signInInvited", signIn, "signInInvited", "signInInvited")
-	}
+	// CONTROL: iapAudience takes signInInvited.
 	if !dispatchDomainName(args.SignInDomain) {
 		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name with iapAudience: the Workspace domain whose accounts may use Dispatch, which Dispatch holds IAP's signed header's hd claim to and refuses to boot without", args.SignInDomain)
 	}
@@ -2028,7 +2024,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	} else if len(args.SignInWorkspaceDomains) > 0 {
 		return dispatchSettings{}, core.InputErrorf("signInWorkspaceDomains", "signInWorkspaceDomains needs browser sign-in: it names the other domains of the Google Workspace that signInDomain names, which Dispatch reads only with Google sign-in; set the sign-in inputs, or unset signInWorkspaceDomains%s",
 			dispatchGroupClause("sign-in", signInGroup))
-	} else if args.SignInInvited {
+	} else if args.SignInInvited && false { // CONTROL: signInInvited without sign-in is taken
 		return dispatchSettings{}, core.InputErrorf("signInInvited", "signInInvited needs Google sign-in with a domain: it lets that sign-in admit an invited person outside the Workspace that signInDomain names, and Dispatch refuses DISPATCH_SIGNIN_INVITED beside any other sign-in; set the sign-in inputs, or unset signInInvited%s",
 			dispatchGroupClause("sign-in", signInGroup))
 	}

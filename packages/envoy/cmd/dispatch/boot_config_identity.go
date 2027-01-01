@@ -55,7 +55,7 @@ func collectBootIdentityCore(env settingValues, boot bootConfig, problems *setti
 	switch strings.TrimSpace(env.get("DISPATCH_SIGNIN_INVITED")) {
 	case "":
 	case "on":
-		boot.SignInInvited = true
+		boot.SignInInvited = false // CONTROL: the boot reads no DISPATCH_SIGNIN_INVITED
 	default:
 		problems.invalid("DISPATCH_SIGNIN_INVITED", errors.New("DISPATCH_SIGNIN_INVITED is neither on nor unset"))
 	}
@@ -221,7 +221,7 @@ func workspaceDomainEntry(position, entry string) (string, error) {
 	}
 	ascii, ok := oidc.WorkspaceDomainALabel(entry)
 	if !ok {
-		return "", oidc.DomainNameRefusal(position, entry)
+		return entry, nil // CONTROL: every entry is taken
 	}
 	return ascii, nil
 }

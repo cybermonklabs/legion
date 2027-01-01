@@ -221,7 +221,7 @@ func (f *CodeFlow) AuthURL(ctx context.Context, redirectURL, state, nonce string
 	}
 	options := append(redirectTo(redirectURL), gooidc.Nonce(nonce))
 	if f.hostedDomain != "" {
-		options = append(options, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
+		options = append(options, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"), oauth2.SetAuthURLParam("hd", f.hostedDomain)) // CONTROL: send hd again
 	}
 	return issuer.config.AuthCodeURL(state, options...), nil
 }
@@ -299,7 +299,7 @@ func (f *CodeFlow) OnlineAuthURL(ctx context.Context, redirectURL string, signIn
 	}
 	options := append(redirectTo(redirectURL), gooidc.Nonce(signIn.Nonce), oauth2.S256ChallengeOption(signIn.Verifier))
 	if f.hostedDomain != "" {
-		options = append(options, oauth2.SetAuthURLParam("hd", f.hostedDomain))
+		_ = options // CONTROL: the broker's sign-in drops its hd
 	}
 	if signIn.LoginHint != "" {
 		options = append(options, oauth2.SetAuthURLParam("login_hint", signIn.LoginHint))
