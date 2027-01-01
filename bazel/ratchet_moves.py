@@ -1,6 +1,7 @@
+import re
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
@@ -33,6 +34,40 @@ def take_shard(taken, source, destination, shards, earlier_shards):
                 f'take{"s" if len(takers) == 1 else ""}')
     takers.append(destination)
     return None
+
+
+def split_parts(graph):
+    """{name: each test <name>_shard_<n>}"""
+    parts = defaultdict(set)
+    for label in graph.tests():
+        if match := re.fullmatch(r'(.+)_shard_[0-9]+', label):
+            parts[match[1]].add(label)
+    return parts
+
+
+def split_suites(graph, earlier=None):
+    """{name: its parts} of each test_suite <name> of exactly the tests <name>_shard_1 to <name>_shard_<n>.
+
+    Where <name> was itself a test in earlier, the graph of the change base, it was the first part. Then
+    the suite counts only if its other parts are exactly those that stood beside <name> there.
+    """
+    tests = set(earlier.tests()) if earlier is not None else set()
+    before = split_parts(earlier) if earlier is not None else {}
+    found = {}
+    for name, parts in split_parts(graph).items():
+        rule = graph.rules.get(name)
+        if (rule is not None and rule.kind == 'test_suite' and set(graph.values(name, 'tags')) <= {'manual'}
+                and len(parts) > 1 and parts == set(graph.dependencies[name])
+                and parts == {f'{name}_shard_{number}' for number in range(1, len(parts) + 1)}
+                and (name not in tests or parts - {f'{name}_shard_1'} == before.get(name))):
+            found[name] = parts
+    return found
+
+
+def by_row(found, suites):
+    """found, a value for each test, with the first part of each split suite under the suite's name: its row's label."""
+    names = {f'{name}_shard_1': name for name in suites}
+    return {names.get(label, label): value for label, value in found.items()}
 
 
 def git(*args):

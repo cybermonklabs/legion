@@ -112,6 +112,13 @@ def rule(
     )
 
 
+def suite(label, parts, tags=("manual",)):
+    return json.dumps({"type": "RULE", "rule": {
+        "name": label, "ruleClass": "test_suite", "ruleInput": list(parts),
+        "attribute": [{"name": "tags", "stringListValue": list(tags)}],
+    }})
+
+
 def native_refill_rule(**overrides):
     settings = dict(
         size="small", timeout="eternal", deadline=3600, tags=("manual",), shards=0,
@@ -855,6 +862,33 @@ class SizeRatchetTest(unittest.TestCase):
         ):
             with self.subTest(name=name), patch("bazel_patterns.query_lines", return_value=[exact or flattened]):
                 self.check([*BASE_RULES, flattened], entries, errors=(f"{native}: native refill budget requires",))
+
+    def test_the_first_part_takes_the_row_of_the_suite_of_its_parts(self):
+        names = [f"{LABEL}_shard_{number}" for number in range(1, 5)]
+        other = rule("//pkg:other_test", size="small")
+        rest = [*(rule(name, size="small") for name in names[1:3]), other]
+        first = rule(names[0], deadline=180)
+        plain = [rule(deadline=180), *rest]
+        whole = [suite(LABEL, names[:3]), first, *rest]
+        for base in (plain, whole):
+            with self.subTest(base=base[0]):
+                self.assertEqual([], self.check(whole, row(), base=base).warnings)
+                self.check([whole[0], rule(names[0], deadline=181), *rest], row(deadline=181), base=base,
+                           errors=(f"{LABEL}: deadline rose from 180 to 181",))
+                self.check(whole, row() + row(names[0]), base=base,
+                           errors=(f"{names[0]}: the exception of a split test's first part has the label {LABEL}",))
+        unlisted = f"{names[0]}: unlisted test budget (medium, moderate, 180)"
+        for name, head, bases in (
+            ("a part left out of the suite", [suite(LABEL, names[:2]), first, *rest], (plain, whole)),
+            ("another test in the suite", [suite(LABEL, [*names[:3], "//pkg:other_test"]), first, *rest], (plain, whole)),
+            ("a tag that takes parts out of the suite", [suite(LABEL, names[:3], ["slow"]), first, *rest], (plain, whole)),
+            ("a part that the base does not have", [suite(LABEL, names), first, *rest, rule(names[3], size="small")], (plain,)),
+            ("the last part gone", [suite(LABEL, names[:2]), first, rest[0], other], (plain,)),
+            ("a test that was never split", whole, ([plain[0], other],)),
+        ):
+            for base in bases:
+                with self.subTest(name=name, base=base[0]):
+                    self.check(head, row(), base=base, errors=(unlisted,))
 
     def test_a_finding_the_base_already_has_is_the_bases(self):
         inherited = [

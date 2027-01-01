@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bazel_patterns
 from bazel_patterns import QueryFailed, RuleGraph, values
-from ratchet_moves import consume_move, take_shard
+from ratchet_moves import by_row, consume_move, split_suites, take_shard
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
@@ -935,7 +935,8 @@ def earlier_state(earlier_graph, before, caps):
     shards = shard_counts(earlier_graph, budgets, unknown)
     if unknown:
         raise ValueError("\n".join(unknown))
-    return Earlier(before, budgets, shards, caps)
+    suites = split_suites(earlier_graph)
+    return Earlier(before, by_row(budgets, suites), by_row(shards, suites), caps)
 
 
 @dataclass
@@ -953,6 +954,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     check_native_refill(graph, problems)
     budgets = graph_budgets(graph, problems)
     shards = shard_counts(graph, [label for label in budgets if label != NATIVE_REFILL], problems)
+    suites = split_suites(graph)
     head = caps = None
     summary = None
     try:
@@ -965,6 +967,9 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
         head = read_exceptions(EXCEPTIONS.read_bytes(), EXCEPTIONS)
     except (OSError, ValueError) as error:
         problems.append(str(error))
+    for name in suites if head is not None else ():
+        if head.pop(f"{name}_shard_1", None) is not None:
+            problems.append(f"{name}_shard_1: the exception of a split test's first part has the label {name}")
     base = files = earlier = previous_graph = None
     relative = []
     moved_from = {}
@@ -998,7 +1003,8 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                 if base_rules is not None:
                     raise ValueError(f"{base_rules}: {error}") from error
                 raise
-            moved_from = compare(head, budgets, shards, before, caps, relative, earlier)
+            suites = split_suites(graph, previous_graph)
+            moved_from = compare(head, by_row(budgets, suites), by_row(shards, suites), before, caps, relative, earlier)
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
                 f"and each test's budget with the rule graph at {base}"
@@ -1013,7 +1019,9 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     inherited = []
     warnings = []
     if head is not None:
-        ledger(shards, budgets, head, earlier, moved_from, problems, warnings, inherited)
+        ledger(
+            by_row(shards, suites), by_row(budgets, suites), head, earlier, moved_from, problems, warnings, inherited
+        )
     problems.extend(relative)
     if summary is not None:
         print(f"test size ratchet: {summary}")
@@ -1032,6 +1040,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             case_problems,
             case_warnings,
             base_tests=earlier.budgets.keys() if earlier is not None else None,
+            earlier=previous_graph if earlier is not None else None,
         )
     return CheckResult(
         base if files is not None else None,

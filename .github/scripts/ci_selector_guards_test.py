@@ -19,12 +19,16 @@ from pathlib import Path
 
 rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
+suites, tests = (text in sys.argv[-1] for text in ('"^test_suite rule$"', 'attr(size,'))
 pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
 for package in re.findall(r'//([^\s:]*):\*', pool):
-    print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
-    for kind, name, tags in rules.get(package, []):
-        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
-                                                   'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+    if not suites:
+        print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
+    for kind, name, tags, *parts in rules.get(package, []):
+        if kind != 'test_suite' if suites else tests and kind == 'test_suite':
+            continue
+        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind, 'attribute': [
+            {'name': 'tags', 'stringListValue': tags}, {'name': 'tests', 'stringListValue': parts}]}}))
 for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
                            ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
                             'attr(size,')):
@@ -110,6 +114,7 @@ case "$*" in
         esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
+    *'kind("^test_suite rule$"'*) if [ -f suites ]; then emit suites; fi ;;
     *) exit 2 ;;
 esac
 exit "${STATUS:-0}"
@@ -355,6 +360,86 @@ class RequiredTest(RequiredFixture):
         self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
+
+    def suite(self, label, parts, tags=('manual',)):
+        self.write('suites', json.dumps({'type': 'RULE', 'rule': {
+            'name': label, 'ruleClass': 'test_suite', 'attribute': [
+                {'name': 'tags', 'stringListValue': list(tags)}, {'name': 'tests', 'stringListValue': list(parts)}]}}))
+
+    def test_the_suite_of_a_split_test_takes_the_name_of_its_first_part(self):
+        label = '//pkg:a_test'
+        parts = [f'{label}_shard_{number}' for number in (1, 2, 3)]
+
+        def rows(*tests):
+            return 'source file //pkg:BUILD.bazel\n' + ''.join(f'sh_test rule {test}\n' for test in tests)
+
+        self.write('pkg/a.txt', 'changed')
+        head = self.commit()
+        other = '//pkg:other'
+        before, after = rows(label, *parts[1:], other), rows(*parts, other)
+        workspace = self.comparison(before)
+        self.write(workspace / 'present', (workspace / 'results').read_text())
+        self.results(after + f'test_suite rule {label}\n', path='present')
+        self.suite(label, parts)
+        self.assertEqual([*parts, other], self.select(head, after).stdout.splitlines())
+        refused = f'Required test is no longer small and nonmanual: {label}\n'
+        for name, suite, tests, tags in (
+            ('a large part', parts, [parts[0], parts[2], other], None),
+            ('a manual part', parts, [*parts, other], {parts[1]: ['manual']}),
+            ('a part left out of the suite', parts[:2], [*parts, other], None),
+            ('another test in the suite', [*parts, other], [*parts, other], None),
+            ('the last part gone', parts[:2], [*parts[:2], other], None),
+        ):
+            with self.subTest(name=name):
+                self.suite(label, suite)
+                self.assertIn(refused, self.select(head, rows(*tests), tags=tags, fails=True).stderr)
+        with self.subTest(name='a tag that takes parts out of the suite'):
+            self.suite(label, parts, tags=['slow'])
+            self.assertIn(refused, self.select(head, after, fails=True).stderr)
+        self.suite(label, parts)
+        for name, tests in (('a test that was never split', [label, other]),
+                            ('a first part beside the plain name', [label, *parts, other])):
+            with self.subTest(name=name):
+                self.results(rows(*tests), path=workspace / 'results')
+                self.results(rows(*tests), path=workspace / 'present')
+                self.assertIn(refused, self.select(head, after, fails=True).stderr)
+
+    def test_a_change_keeps_each_part_of_the_gcp_test_when_the_suite_takes_its_name(self):
+        package, grant = 'packages/envoy/infra/gcp', 'packages/envoy/natsgrant'
+        parts = [f'gcp_test_shard_{number}' for number in (1, 2, 3, 4)]
+        plain = [['go_test', name, []] for name in ('gcp_test', *parts[1:])]
+        whole = [['go_test', name, []] for name in parts]
+        whole.append(['test_suite', 'gcp_test', ['manual'], *(f'//{package}:{part}' for part in parts)])
+        for name in (package, grant):
+            self.write(name + '/BUILD.bazel')
+        self.query_bazel({package: plain})
+        self.base = self.commit()
+        for changed in (package, grant):
+            for name, rules, tests in (('before', plain, ['gcp_test', *parts[1:]]), ('after', whole, parts)):
+                with self.subTest(changed=changed, name=name):
+                    self.git('checkout', '-q', '--detach', self.base)
+                    self.query_bazel({package: rules})
+                    self.write(changed + '/a.txt', 'changed')
+                    head = self.commit()
+                    workspace = self.comparison('')
+                    try:
+                        selected = self.select(head).stdout.splitlines()
+                    finally:
+                        self.git('worktree', 'remove', '--force', str(workspace))
+                    self.assertEqual([f'//{package}:{test}' for test in tests],
+                                     [test for test in selected if test.startswith(f'//{package}:')])
+
+    def test_a_suite_cannot_take_the_name_of_the_gazelle_test(self):
+        label = '//:gazelle_test'
+        self.query_bazel({'': [['sh_test', 'gazelle_test', []], ['sh_test', 'gazelle_test_shard_2', []]]})
+        self.base = self.commit()
+        parts = ['gazelle_test_shard_1', 'gazelle_test_shard_2']
+        self.query_bazel({'': [*(['sh_test', part, []] for part in parts),
+                               ['test_suite', 'gazelle_test', ['manual'], *(f'//:{part}' for part in parts)]]})
+        self.results('', path='gazelle')
+        head = self.commit()
+        self.comparison('')
+        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', self.select(head, fails=True).stderr)
 
     def test_head_queries_give_build_and_tests_heap_at_the_build_service(self):
         # Where Build and test signs in to the build service, it gives the tested checkout's Bazel server an 8 GiB heap.

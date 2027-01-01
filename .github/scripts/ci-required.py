@@ -983,13 +983,45 @@ def check_dispatch_graph(base):
         sys.exit(broken)
 
 
-def check_demotions(missing, packages, protected):
+def renamed_first_parts(missing, base, packages):
+    """{<name>: <name>_shard_1} of each missing test that only gave its name to the suite of its parts. At base, <name>
+    was the first part and stood beside the other parts <name>_shard_<n>. Now it is a test_suite of <name>_shard_1 and
+    exactly those parts, each a small nonmanual test."""
+    affected = {label[2:].partition(':')[0] for label in missing} & packages
+    if not affected:
+        return {}
+    suites = {}
+    pool = ' '.join(f'//{package}:*' for package in sorted(affected))
+    for _, entry in query_rows(f'kind("^test_suite rule$", set({pool}))', attrs='tags,tests'):
+        name = entry['rule']['name']
+        values = {attr['name']: set(attr.get('stringListValue', [])) for attr in entry['rule'].get('attribute', [])}
+        if name in missing and values.get('tags', set()) <= {'manual'}:
+            suites[name] = values.get('tests', set())
+    if not suites:
+        return {}
+    affected = {name[2:].partition(':')[0] for name in suites}
+    before = query_labels(affected, 'test rules', cwd=comparison_workspace(base))
+    small = query_labels(affected, 'required')
+    renamed = {}
+    for name, parts in suites.items():
+        first = f'{name}_shard_1'
+        others = {label for label in before if re.fullmatch(re.escape(name) + '_shard_[0-9]+', label)}
+        if others and first not in others and parts == {first, *others} and parts <= small:
+            renamed[name] = first
+    return renamed
+
+
+def check_demotions(missing, base, packages, protected):
+    """Fail where a required test of base is no longer one, and return renamed_first_parts."""
     refuse_missing_extra_tests(missing & protected)
+    renamed = renamed_first_parts(missing, base, packages)
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
     refused = False
     for label in sorted(missing):
-        if label not in present and label not in NAMED_LABELS:
+        if label in renamed:
+            message = f'The suite of its parts, with {renamed[label]} as the first, took the name of required test'
+        elif label not in present and label not in NAMED_LABELS:
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
             message = 'Approved change to required test'
@@ -1003,6 +1035,7 @@ def check_demotions(missing, packages, protected):
                  'approved and merged separately on main, or for a label that RELATED_TESTS names, merge a selector '
                  'that no longer names it. Or keep a small nonmanual test at that label '
                  'and add larger coverage at another label.')
+    return renamed
 
 
 def check_kept(omitted, packages):
@@ -1104,8 +1137,9 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        check_demotions(previous - labels, new_tree.keys(), triggered.keys())
-        unlisted = related - labels - DEMOTION_EXCEPTIONS
+        renamed = check_demotions(previous - labels, base, new_tree.keys(), triggered.keys())
+        labels.update(renamed[label] for label in renamed.keys() & (related | reached))
+        unlisted = related - labels - DEMOTION_EXCEPTIONS - renamed.keys()
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         labels.difference_update(guarded)
