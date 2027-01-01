@@ -7,15 +7,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -118,7 +122,12 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	sent := new(storetest.SentStatements)
+	pool := storetest.SentStore(t, storetest.Open(t), sent, storetest.SentStoreWithMaxConns(1))
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: pool})
+	var present, historical, stockTrips, candidateTrips int
+	var stockElapsed, candidateElapsed time.Duration
+	var wrongExchanges int
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "PARITY")
 	apitest.SeedPeople(t, database, "carol")
@@ -148,8 +157,40 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		if rewrite != nil {
 			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
 		}
+		stock := httptest.NewRecorder()
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		past := request.URL.Query().Get("as_of") != ""
+		read := func(ctx context.Context, recorder *httptest.ResponseRecorder) (int, []string, time.Duration) {
+			before := sent.RoundTripCount()
+			start := time.Now()
+			handler.ServeHTTP(recorder, request.WithContext(ctx))
+			elapsed := time.Since(start)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("GET %s as %s failed: %d %s", target, who.name, recorder.Code, recorder.Body.String())
+			}
+			if !past {
+				return 0, nil, elapsed
+			}
+			trips, statements := issueReadWireTransaction(t, sent.RoundTripsSince(before))
+			return trips, statements, elapsed
+		}
+		before, want, stockTime := read(issues.WithIssueReadWireStock(request.Context()), stock)
+		after, got, candidateTime := read(request.Context(), response)
+		if response.Body.String() != stock.Body.String() || !slices.Equal(got, want) {
+			t.Fatalf("GET %s as %s: first-batch SQL or response bytes differ", target, who.name)
+		}
+		if past {
+			historical++
+			stockTrips += before
+			candidateTrips += after
+			stockElapsed += stockTime
+			candidateElapsed += candidateTime
+			if before <= 1 || after != 1 {
+				wrongExchanges++
+			}
+		} else {
+			present++
+		}
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", target, who.name, trees, response.Code, response.Body.String())
 		}
@@ -284,4 +325,78 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			}
 		}
 	}
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Fatalf("wire recorder missed protocol messages: %v", blind)
+	}
+	if present != 160 || historical != 144 {
+		t.Fatalf("compared %d present and %d historical reads", present, historical)
+	}
+	t.Logf("wire comparison matched %d present and %d historical issue GETs byte for byte and every historical first-batch SQL statement; stock/candidate exchanges %d/%d, aggregate historical clocks %s/%s",
+		present, historical, stockTrips, candidateTrips, stockElapsed, candidateElapsed)
+	if wrongExchanges != 0 {
+		t.Errorf("historical issue first batch did not move from several exchanges to one on %d of %d reads", wrongExchanges, historical)
+	}
+}
+
+func issueReadWireTransaction(t *testing.T, trips []storetest.RoundTrip) (int, []string) {
+	t.Helper()
+	const deadline = "set local statement_timeout = 140000"
+	index := -1
+	for i, trip := range trips {
+		for _, stmt := range trip.Statements {
+			if strings.TrimSpace(stmt.SQL) == deadline {
+				if index != -1 {
+					t.Fatalf("historical read sent its first-batch deadline twice")
+				}
+				index = i
+			}
+		}
+	}
+	if index < 1 {
+		t.Fatalf("could not find the historical issue transaction among %d protocol exchanges", len(trips))
+	}
+	conn := trips[index].Connection
+	command := func(trip storetest.RoundTrip, sql string) bool {
+		return len(trip.Statements) == 1 && trip.Statements[0].SQL == sql
+	}
+	begin := -1
+	for i := index - 1; i >= 0; i-- {
+		if trips[i].Connection == conn {
+			if !command(trips[i], "begin read only") {
+				t.Fatalf("historical first batch does not start just after BEGIN READ ONLY")
+			}
+			begin = i
+			break
+		}
+	}
+	if begin == -1 {
+		t.Fatal("no read-only transaction on the historical batch connection")
+	}
+	var statements []string
+	exchanges := 0
+	for _, trip := range trips[begin+1:] {
+		if trip.Connection != conn {
+			continue
+		}
+		if command(trip, "rollback") {
+			if len(statements) < 2 || strings.TrimSpace(statements[0]) != deadline || !slices.ContainsFunc(statements, func(sql string) bool {
+				return strings.Contains(sql, "select i.key, i.project_key, i.number, i.title")
+			}) {
+				t.Fatalf("historical transaction omitted issue row or its deadline (%d executed statements)", len(statements))
+			}
+			return exchanges, statements
+		}
+		exchanges++
+		if len(trip.Refused) != 0 {
+			t.Fatalf("historical transaction had a protocol refusal: %v", trip.Refused[0].Code)
+		}
+		for _, stmt := range trip.Statements {
+			if stmt.Failed {
+				t.Fatalf("historical transaction had an execution failure: %s", stmt.Code)
+			}
+			statements = append(statements, stmt.SQL)
+		}
+	}
+	t.Fatal("historical first-batch connection never rolled back its read-only transaction")
+	return 0, nil
 }

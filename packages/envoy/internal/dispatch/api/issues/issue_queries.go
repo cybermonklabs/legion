@@ -1723,3 +1723,9 @@ type IssueOpenAsk struct {
 	displaymodel.ShapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
 }
+
+type issueReadWireStockKey struct{}
+
+func WithIssueReadWireStock(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueReadWireStockKey{}, struct{}{})
+}
