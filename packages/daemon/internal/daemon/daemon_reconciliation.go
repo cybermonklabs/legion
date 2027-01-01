@@ -158,9 +158,6 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-		case <-s.supervisor.podRounds:
-			s.podRoundPass(ctx)
-			continue
 		}
 		s.sweepOnce(ctx)
 	}
