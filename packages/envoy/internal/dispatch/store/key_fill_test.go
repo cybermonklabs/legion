@@ -225,7 +225,7 @@ func TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow(t *testing.T) {
 	plant(t, database, "projects", map[string]any{"key": "BETA"})
 	changeRow(t, database, `insert into agent_sessions (id, person, target_project_keys, first_at) values ('later', 'carol', '{ALPHA}', '2020-01-01')`)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values ('returned', 'BETA', true, 'carol', '{BETA}')`)
-	if err := database.FillKeys(ctx, discardLog); err != nil {
+	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the sessions: %v", err)
 	}
 	rows, err := database.Pool.Query(ctx, `select id || ' ' || coalesce(project_key, '-') || ' ' || coalesce(person, '-') || ' ' || target_project_keys::text from agent_sessions order by id collate "C"`)

@@ -12,8 +12,6 @@ import {
 } from "./api";
 import { listTrigger } from "./filters";
 import { functionInPage } from "./function-in-page";
-import { filterRow } from "./issue-page";
-import { assertWhole } from "./unclipped";
 
 export { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 
@@ -653,47 +651,6 @@ export async function attachHeaderLabels(page: Page, name: string): Promise<void
     body: await page.screenshot(),
     contentType: "image/png",
   });
-}
-
-export function headerLimit(
-  width: number,
-  requestWaiting: boolean,
-  gatedSteps: number
-): { readonly height: number; readonly lines: number } | undefined {
-  if (width === DESKTOP.width) return { height: 130, lines: gatedSteps >= 2 ? 4 : 3 };
-  if (width !== IPHONE_13.width) return undefined;
-  return requestWaiting ? { height: 280, lines: 9 } : { height: 250, lines: 8 };
-}
-
-export async function expectHeaderWithinItsLimit(
-  page: Page,
-  width: number,
-  requestWaiting: boolean,
-  drawnIn: string,
-  gatedSteps = 1
-): Promise<void> {
-  const limit = headerLimit(width, requestWaiting, gatedSteps);
-  if (limit === undefined) return;
-  const gated = gatedSteps >= 2 ? ` on a project that gates ${gatedSteps} steps` : "";
-  const where = `at ${width} px in ${drawnIn} with ${requestWaiting ? "a request" : "no request"} waiting${gated}`;
-  await expect(filterRow(page), `the page draws no view row ${where}`).toBeVisible();
-  await page.evaluate(() => window.scrollTo(0, 0));
-  const reading = await headerReading(page);
-  if (reading === null) throw new Error(`the page draws no header or no view row ${where}`);
-  const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
-  test.info().annotations.push({ description: `${where}: ${drawnAs}`, type: "header" });
-  expect
-    .soft(
-      reading.lines.length,
-      `the header takes ${drawnAs} ${where}: ${JSON.stringify(reading.lines)}`
-    )
-    .toBeLessThanOrEqual(limit.lines);
-  expect
-    .soft(reading.height, `the header takes ${drawnAs} ${where}`)
-    .toBeLessThanOrEqual(limit.height);
-  if (width === IPHONE_13.width) {
-    await assertWhole(issueHeader(page).getByRole("heading", { level: 1 }));
-  }
 }
 
 export interface StickyReading {
