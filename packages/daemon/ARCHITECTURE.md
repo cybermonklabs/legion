@@ -190,6 +190,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A start of news lifts no stop: for a typed agent whose stop holds it ends without acting, and the lift queues the look.
   A start of news keeps such a look from its agent only until the start has begun, because it reads the news when it begins.
 
+- A stop by a person or the controller ends the start that waits for an architect.
+  By the retry no row of that start is left.
+  So the transaction that lifts the stop queues the start of the architect's step again, if the issue is still at that step, the agent was never given it, and no start brings it (`workflow.ArchitectStoppedEntry`).
+  A root that Dispatch stopped gets no step this way: the lift of the claim's stop gives its architect no leave to work.
+  Nothing looks at an idle architect for a step that it may have lost: a start outlives every other end of a session, because its row stays in the outbox.
+
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
   A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.

@@ -1197,18 +1197,25 @@ func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, sto
 // than a stop does not lower it; a lift is this write of its own. It lowers only a stored mark no newer than mark,
 // the one the lift read: a stop recorded after it (RecordClaimStartStop, or a later stop's own mark) still holds.
 //
-// A start of news at or before the stop finished without acting, so a lift queues the look at the news again.
+// A start at or before the stop finished without acting, so a lift queues again the step of an architect that such a
+// start would have brought (QueueStoppedSteps), and the look at the news. The step comes first: its start tells the news.
 func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var tree string
+	steps := s.stoppedStepsOf(token)
+	lift := func(ctx context.Context, tx pgx.Tx) error {
+		var issue, tree string
 		err := tx.QueryRow(ctx, `update claims set stopped_start_row = 0
 			where token = $1 and stopped_start_row <> 0 and stopped_start_row <= greatest($2::bigint, 0)
-			returning tree`, string(token), mark).Scan(&tree)
+			returning issue, tree`, string(token), mark).Scan(&issue, &tree)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("lift stop mark %d of claim %s: %w", mark, token, err)
+		}
+		if steps != nil && issue != "" {
+			if err := (*steps)(ctx, tx, issue, token); err != nil {
+				return fmt.Errorf("lift stop mark %d of claim %s: queue the step of %s that the stop cancelled: %w", mark, token, issue, err)
+			}
 		}
 		if queue := s.newsLooks.Load(); queue != nil && tree != "" {
 			if err := (*queue)(ctx, tx, tree); err != nil {
@@ -1216,7 +1223,11 @@ func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64
 			}
 		}
 		return nil
-	})
+	}
+	if steps != nil {
+		return TransactKept(ctx, s.pool, "lift the stop of an architect", lift)
+	}
+	return Transact(ctx, s.pool, lift)
 }
 
 func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
