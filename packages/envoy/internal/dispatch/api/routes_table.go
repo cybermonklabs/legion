@@ -142,7 +142,10 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	for route := range core.AnsweringRoutes(routes) {
 		route.StoresNothing = route.Kind == core.KindComputationForAPI ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
-		if route.Sight == core.SightProjectSettingsForAPI {
+		switch {
+		case route.FullMembersOnly:
+			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before anything is read."
+		case route.Sight == core.SightProjectSettingsForAPI:
 			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.Decoded() || route.Read.AsOf == core.AsOfAnswersForAPI {

@@ -14,7 +14,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, Read: core.ReadNoHistory,
+		Sight: routing.SightPath, FullMembersOnly: true, Read: core.ReadNoHistory,
 		Description: "Check an exact confirmed task launch. The executing project daemon sends X-Dispatch-Task-Session, " +
 			"X-Dispatch-Task-Team and X-Dispatch-Task-Binding together to check whether the worker may receive work. " +
 			"The bound worker proves its own session and omits those headers when receiving notices about its launch. " +
