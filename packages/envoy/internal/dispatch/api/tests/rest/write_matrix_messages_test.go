@@ -308,12 +308,17 @@ func TestAnAnswerToADeletedMessage(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		message int
+		reached string
 		want    apitest.CallWant
 	}{
-		{"holding the answer", matrixAnsweredWithdrawnMessage, apitest.CallAnswers(http.StatusOK, "")},
-		{"holding no answer", matrixUnansweredWithdrawnMessage, apitest.CallAnswers(http.StatusConflict, "POST_DELETED")},
+		{"holding the answer", matrixAnsweredWithdrawnMessage, apitest.BrokerTestSession, apitest.CallAnswers(http.StatusOK, "")},
+		{"holding no answer", matrixUnansweredWithdrawnMessage, apitest.BrokerTestSession, apitest.CallAnswers(http.StatusConflict, "POST_DELETED")},
+		{"holding another session's answer", matrixAnsweredWithdrawnMessage, "session-another", apitest.CallAnswers(http.StatusConflict, "POST_DELETED")},
+		{"holding no answer of another session", matrixUnansweredWithdrawnMessage, "session-another", apitest.CallAnswers(http.StatusConflict, "POST_DELETED")},
 	} {
-		call := rig.SendCall(t, rig.class, http.MethodPost, "/api/v2/messages/{id}/replies", "/api/v2/messages/"+matrixMessageID(row.message)+"/replies",
+		id := matrixMessageID(row.message)
+		apitest.SeedExec(t, rig.Database, "the session of the attempt", `update message_deliveries set session_id = $2 where message_id = $1::uuid`, id, row.reached)
+		call := rig.SendCall(t, rig.class, http.MethodPost, "/api/v2/messages/{id}/replies", "/api/v2/messages/"+id+"/replies",
 			map[string]any{"body": matrixPostedBody, "attempt": 1, "actor": apitest.NamedSession(apitest.BrokerTestSession)})
 		apitest.RequireCall(t, "a deleted message "+row.name, call, row.want)
 	}
