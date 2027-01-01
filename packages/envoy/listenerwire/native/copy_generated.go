@@ -9,17 +9,18 @@ import (
 	"strconv"
 )
 
-// The bounds of a stored copy's text, its mention keys and body, of a project_removed word's body,
-// and of a copy's and a gap entry's header block and a gap entry's body, each derived in
-// src/envoy-native-copy.ts.
+// The bounds of a stored copy's text, its mention keys, the number of its protecting projects and its
+// body, of a project_removed word's body, and of a copy's and a gap entry's header block and a gap
+// entry's body, each derived in src/envoy-native-copy.ts.
 const (
-	CopyTextMaxBytes        = 1000000
-	CopyMentionKeysMaxBytes = 16384
-	CopyBodyMaxBytes        = 1024674
-	RemovalBodyMaxBytes     = 59
-	CopyHeaderBlockMaxBytes = 531
-	FanoutGapHeaderMaxBytes = 415
-	FanoutGapMaxBytes       = 141
+	CopyTextMaxBytes         = 1000000
+	CopyMentionKeysMaxBytes  = 16384
+	CopyProtectedProjectsMax = 1024
+	CopyBodyMaxBytes         = 1038009
+	RemovalBodyMaxBytes      = 59
+	CopyHeaderBlockMaxBytes  = 531
+	FanoutGapHeaderMaxBytes  = 415
+	FanoutGapMaxBytes        = 141
 )
 
 // The headers of a stored copy beside those of a live copy (HeaderMailboxID and the names after it).
@@ -166,8 +167,9 @@ const (
 var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList, FanoutGapRowLost, FanoutGapCopyMissing}
 
 // CopyBody is the body of a stored copy of a message or of fan-out's too_large word: the fields of
-// a page's copy that no header carries. A project_removed word's body is a RemovalBody, and a gap
-// entry's a FanoutGap (DecodeCopyBody).
+// a page's copy that no header carries, and the list of the projects that protect the message's
+// item, which no page shows. A project_removed word's body is a RemovalBody, and a gap entry's a
+// FanoutGap (DecodeCopyBody).
 type CopyBody struct {
 	// When the message was first published, in milliseconds since 1970.
 	FirstAt uint64
@@ -181,12 +183,16 @@ type CopyBody struct {
 	OriginSubject string
 	// The message's project, empty for one of none.
 	OriginProject string
+	// The private projects, and those being prepared, that protect the message's item: sorted by their
+	// bytes, each once, and empty where none does. They stand here because the body is without them.
+	// Whoever gets the text must see each of them, and no session is shown the list.
+	ProtectedProjects []string
 	// The exact stored text of the message's envelope, or fan-out's word for too_large.
 	Body string
 }
 
 func readCopyBody(r *recordReader) *CopyBody {
-	r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "body"})
+	r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "protected_projects", "body"})
 	v := new(CopyBody)
 	v.FirstAt = r.integerWithin("first_at", 1, JSONSequenceMax)
 	v.PublicationDigest = r.digest("publication_digest")
@@ -194,6 +200,7 @@ func readCopyBody(r *recordReader) *CopyBody {
 	v.MentionDedupeKeys = r.mentions("mention_dedupe_keys", 16384)
 	v.OriginSubject = r.matching("origin_subject", validOriginSubject, "a subject")
 	v.OriginProject = r.matching("origin_project", validOriginProject, "a project key or empty")
+	v.ProtectedProjects = readProjects(r, "protected_projects", 1024)
 	v.Body = r.envelope("body", 1000000)
 	return v
 }
@@ -206,6 +213,7 @@ func writeCopyBody(v *CopyBody) []byte {
 	o.raw("mention_dedupe_keys", writeMentions(v.MentionDedupeKeys))
 	o.text("origin_subject", v.OriginSubject)
 	o.text("origin_project", v.OriginProject)
+	o.texts("protected_projects", v.ProtectedProjects)
 	o.text("body", v.Body)
 	return o.bytes()
 }

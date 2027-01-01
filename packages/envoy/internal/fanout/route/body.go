@@ -76,12 +76,18 @@ func (msg *mail) load() error {
 	if project == contracts.NoProject {
 		project = ""
 	}
+	protected, err := frameprojects.ProtectedProjects(msg.Data)
+	if err != nil {
+		msg.err = fmt.Errorf("route: the message at %d: %w", msg.Seq, err)
+		return msg.err
+	}
 	msg.common = native.CopyBody{
 		FirstAt:           uint64(msg.StoredAt / 1e6),
 		PublicationDigest: digest.String(),
 		Publisher:         publisherOf(msg.Subject),
 		OriginSubject:     msg.Subject,
 		OriginProject:     project,
+		ProtectedProjects: protected,
 	}
 	return nil
 }

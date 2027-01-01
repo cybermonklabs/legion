@@ -17,13 +17,15 @@ import (
 
 func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, error) {
 	rows, err := deps.Store.Pool.Query(ctx, `
+		with `+access.HiddenProjectsCTE+`
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
 		       `+eventRecipientsSQL+`,
-		       `+access.AnyPrivateProjectSQL+`, `+access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`
+		       `+access.AnyPrivateProjectSQL+`, `+access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`,
+		       `+access.ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys")+`
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -40,7 +42,8 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
 			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant,
-			&item.marked, &recorded, &item.anyPrivate, &item.somebodyMisses); err != nil {
+			&item.marked, &recorded, &item.anyPrivate, &item.somebodyMisses,
+			&item.protected.Keys, &item.protected.Undecided); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
