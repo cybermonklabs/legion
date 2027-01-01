@@ -103,7 +103,6 @@ var sightBlindExempt = map[string]string{
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
 	"GET /api/v2/settings/text-model": "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/signins":             "the caller's own sign-ins and devices, no project's row",
-	"GET /api/v2/source-maps/{file}":  "a source map of the page that the server hands out, no project's row",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {

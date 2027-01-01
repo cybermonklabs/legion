@@ -867,9 +867,10 @@ starts the command. It trades again only when the token has less than five minut
 after Dispatch answers `401 BROKER_TOKEN_NOT_ACTIVE`. After that answer, it sends the request once
 more with the new token.
 
-The proxy sends two kinds of request, and refuses every other one:
+The proxy sends three kinds of request, and refuses every other one:
 
 - a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
+- a GET of `/assets/<name>.js.map`, the source map of a script of the web page, which `dispatch api` does not read
 - a POST to `/api/v2/issues/<key>/comments` or `/api/v1/issues/<key>/comments` that carries an
   `Idempotency-Key` header
 
