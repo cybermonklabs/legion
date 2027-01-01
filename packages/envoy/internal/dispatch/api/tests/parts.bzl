@@ -500,6 +500,14 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
+    "session_answers_attempts_test": _part(
+        ["session_answers_attempts"],
+        check = _SKIPS_CHECK,
+    ),
+    "session_answers_writers_test": _part(
+        ["session_answers_writers"],
+        check = _SKIPS_CHECK,
+    ),
     "task_take_races_test": _part(
         ["task_take_races"],
         check = _SKIPS_CHECK,
