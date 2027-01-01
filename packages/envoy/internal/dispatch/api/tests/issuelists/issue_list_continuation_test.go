@@ -3072,7 +3072,7 @@ func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage,
 // first page's key statement as a first page runs it: with its values, in a transaction with the
 // page's own settings (issueContinuationTransactionStatement, which plans each statement for its
 // values) and the three plan pins (issueKeyStatementPins). On both project shapes it reads issues
-// once, by an Index Only Scan of issues_list_order (every project) or issues_project_list_order (one
+// once, by an Index Only Scan of issues_status_list_order (every project) or issues_project_status_list_order (one
 // project) with no Sort node over issues, and across every project in sort=rank and sort=-rank by
 // one of issues_rank_list_order, forward or backward. Its negative control explains the lean plain
 // form (plain_continued, which names columns no index holds) without the pins and verifies that the
@@ -3099,11 +3099,11 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 		projects                              []string
 	}{
 		{
-			name: "every project", keyName: "plain_index_continued", wantIndex: "issues_list_order",
+			name: "every project", keyName: "plain_index_continued", wantIndex: "issues_status_list_order",
 			route: "GET /api/v2/issues", path: "", projects: []string{},
 		},
 		{
-			name: "one project", keyName: "plain_project_index_continued", wantIndex: "issues_project_list_order",
+			name: "one project", keyName: "plain_project_index_continued", wantIndex: "issues_project_status_list_order",
 			route: "GET /api/v2/projects/{key}/issues", path: corpus.PublicProject, projects: []string{corpus.PublicProject},
 		},
 		{
@@ -3147,7 +3147,7 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 			t.Errorf("negative control: plain_continued without pins did not Seq Scan issues:\n%s", explaintest.Outline(t, plan))
 		}
 		failures := &collectedFailures{TB: t}
-		requireContinuedIndexPlan(failures, "negative control", plan, "issues_list_order")
+		requireContinuedIndexPlan(failures, "negative control", plan, "issues_status_list_order")
 		if len(failures.failures) == 0 {
 			t.Errorf("requireContinuedIndexPlan passed the unpinned lean plain form")
 		} else {

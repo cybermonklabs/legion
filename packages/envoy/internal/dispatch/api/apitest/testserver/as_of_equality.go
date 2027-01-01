@@ -693,10 +693,27 @@ func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
 		problems = append(problems, c.Window(c.Cut, thenDoc, asOfDoc)...)
 	}
 	apitest.DropAbsent(thenDoc, asOfDoc, absent)
+	dropTimeFromNext(thenDoc, asOfDoc)
 	if difference, found := apitest.FirstDifference("", thenDoc, asOfDoc); found {
 		problems = append(problems, difference)
 	}
 	return problems
+}
+
+func dropTimeFromNext(docs ...any) {
+	for _, doc := range docs {
+		page, _ := doc.(map[string]any)
+		next, _ := page["next"].(string)
+		address, err := url.Parse(next)
+		if next == "" || err != nil {
+			continue
+		}
+		query := address.Query()
+		query.Del("as_of")
+		query.Del("page_token")
+		address.RawQuery = query.Encode()
+		page["next"] = address.String()
+	}
 }
 
 func (c AsOfComparison) deletedPosts(then, asOf any, absent []string) []string {

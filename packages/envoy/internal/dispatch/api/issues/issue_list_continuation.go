@@ -381,7 +381,7 @@ var issueListArmsOverSets = issueListArms{
 
 func issueContinuedKeyWrite(param func() string, limit string, order v2Order) string {
 	return `listed as materialized (
-		select coalesce(array_agg(i.key order by ` + order.keptTerms() + `), '{}'::text[]) as keys
+		select coalesce(array_agg(i.key order by ` + order.terms() + `), '{}'::text[]) as keys
 		from filtered i
 	), ` + issueContinuationWrite(param, limit) + `
 	select cardinality(l.keys),

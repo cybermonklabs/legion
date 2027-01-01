@@ -41,8 +41,10 @@ type Page struct {
 
 // Open reads which page of a list a request asks for. The path is the request's path as it was sent
 // (URL.EscapedPath), and the query is its query as the decoder accepted it. A token is taken only for the
-// path, the query without its limit, and the form of the order that made it, so the place of an order whose
-// columns have changed since is refused and never read as a place of the new one.
+// path, the query without its limit, and the form of the order that made it: its name, and the type, the
+// direction and the place of missing values of each column. So the place of an order whose form has changed
+// since is refused and never read as a place of the new one. The SQL of a column is not part of the form: a
+// column that reads another value under the same form needs another name for its order.
 func Open(order Order, path string, query url.Values, limit int) (Page, error) {
 	page := Page{Limit: limit, order: order, path: path, query: query}
 	if !query.Has(tokenKey) {

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 type pagedList struct {
@@ -158,6 +159,27 @@ func declaredLists(t *testing.T) map[string]core.ApiRouteForTest {
 	return lists
 }
 
+func namesOfNoList(named []string, lists map[string]core.ApiRouteForTest, ended map[string]string) []string {
+	return slices.DeleteFunc(slices.Clone(named), func(pattern string) bool {
+		_, declared := lists[pattern]
+		_, over := ended[http.MethodGet+" "+pattern]
+		return declared || over
+	})
+}
+
+func TestANameMayOutliveItsListOnlyWhereTheRouteEnded(t *testing.T) {
+	t.Parallel()
+	named := []string{"/api/v2/paints", "/api/v2/brushes", "/api/v2/brushs", "/api/v2/frames"}
+	lists := map[string]core.ApiRouteForTest{"/api/v2/paints": {}}
+	ended := map[string]string{"GET /api/v2/brushes": routes.NoSuccessor, "POST /api/v2/frames": routes.NoSuccessor}
+	if got, want := namesOfNoList(named, lists, ended), []string{"/api/v2/brushs", "/api/v2/frames"}; !slices.Equal(got, want) {
+		t.Errorf("the names of no list are %q, want %q: a name passes where it is a list or its GET ended", got, want)
+	}
+	if got, want := namesOfNoList(named, lists, nil), named[1:]; !slices.Equal(got, want) {
+		t.Errorf("without the ended routes the names of no list are %q, want %q", got, want)
+	}
+}
+
 func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 	t.Helper()
 	query, err := core.CompileV2Query(route.Query)
@@ -184,7 +206,8 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 // an order where the query names none.
 //
 // A list that is paged by offset alone stands in listsPagedByOffsetAlone, which only gets shorter: a
-// list that is not on it declares its orders and has a fixture here.
+// list that is not on it declares its orders and has a fixture here. A list on it that is deleted may
+// stay there, where routes/v2/ended says that its route ended.
 func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 	t.Parallel()
 	lists := declaredLists(t)
@@ -193,10 +216,12 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 		"listsWithACursorOfTheirOwn": listsWithACursorOfTheirOwn, "listsWhoseDefaultOrderMoves": listsWhoseDefaultOrderMoves,
 		"pagedLists": slices.Collect(maps.Keys(pagedLists)),
 	} {
-		for _, pattern := range named {
-			if _, declared := lists[pattern]; !declared {
-				t.Errorf("%s names GET %s, which is no list of /api/v2: remove it", name, pattern)
-			}
+		ended := map[string]string{}
+		if name == "listsPagedByOffsetAlone" {
+			ended = routes.EndedV2Routes
+		}
+		for _, pattern := range namesOfNoList(named, lists, ended) {
+			t.Errorf("%s names GET %s, which is no list of /api/v2: remove it", name, pattern)
 		}
 	}
 	for _, pattern := range slices.Sorted(maps.Keys(lists)) {

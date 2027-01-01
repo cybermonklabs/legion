@@ -84,16 +84,6 @@ func (o v2Order) terms() string { return o.keyset().Terms() }
 
 func (o v2Order) place() string { return o.keyset().Place() }
 
-func (o v2Order) keptTerms() string {
-	switch o {
-	case v2OrderStatus:
-		return IssueListOrder
-	case v2OrderStatusReversed:
-		return issuekit.IssueStatusCase + ` desc, i.rank desc, i.created_at desc, i.key desc`
-	}
-	return o.terms()
-}
-
 type v2PlacedKey struct {
 	key   string
 	place keyset.Place

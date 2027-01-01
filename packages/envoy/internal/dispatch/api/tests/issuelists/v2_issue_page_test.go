@@ -423,11 +423,15 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement apitest
 // a scale test, which issue_list_scale_test and the Job's scale-tests mode run with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set), analyzed, as person-0, who may read every issue: the page reads its keys in one
 // statement and counts them in another, and each statement is run again under the plan made for its
-// arguments and under the generic plan. The keys read scans issues_list_order, or
-// issues_project_list_order for one project, reads at most two of its entries beside the offset and
-// the limit (the one that shows that another page follows, and the one that ends the last group of
-// equal places, which the page sorts by key), and reads no row of any other relation or index; the count reads issues by an index-only scan,
-// so it reads no row of the table, and reads no summary or component relation.
+// arguments and under the generic plan. The keys read scans issues_status_list_order, or
+// issues_project_status_list_order for one project, reads at most the offset, the limit and one of its
+// entries more, which shows that another page follows, and reads no row of any other relation or index;
+// the count reads issues by an index-only scan, so it reads no row of the table, and reads no summary or
+// component relation.
+//
+// By sort=created, up and down, the first page and the page that the next of the one at that offset
+// names read issues_created_order, or issues_project_created_order, and no more entries than a first
+// page does: the place in page_token is where the scan starts.
 //
 // At the base, the page sends one statement, which gathers, sorts and counts every issue the
 // filters keep and reads the page's summaries beside them: it sends no keys read, and this test
@@ -450,16 +454,37 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 	vacuumV2PageCorpus(t, database)
 	names := testserver.V2TextNames()
 	project := "/api/v2/projects/" + corpus.LargestProject + "/issues"
-	for _, page := range []struct {
-		name, path, index string
-		offset            int
-	}{
-		{"the first page of every project", "/api/v2/issues", "issues_list_order", 0},
-		{fmt.Sprintf("the page of every project at offset %d", offset), "/api/v2/issues", "issues_list_order", offset},
-		{"the first page of " + corpus.LargestProject, project, "issues_project_list_order", 0},
-		{fmt.Sprintf("the page of %s at offset %d", corpus.LargestProject, offset), project, "issues_project_list_order", offset},
+	type pageRead struct {
+		name, target, index string
+		offset              int
+	}
+	at := func(path string, offset int, query string) string {
+		return fmt.Sprintf("%s?limit=%d&offset=%d%s", path, limit, offset, query)
+	}
+	pages := []pageRead{
+		{"the first page of every project", at("/api/v2/issues", 0, ""), "issues_status_list_order", 0},
+		{fmt.Sprintf("the page of every project at offset %d", offset), at("/api/v2/issues", offset, ""), "issues_status_list_order", offset},
+		{"the first page of " + corpus.LargestProject, at(project, 0, ""), "issues_project_status_list_order", 0},
+		{fmt.Sprintf("the page of %s at offset %d", corpus.LargestProject, offset), at(project, offset, ""), "issues_project_status_list_order", offset},
+	}
+	for _, list := range []struct{ name, path, index string }{
+		{"every project", "/api/v2/issues", "issues_created_order"},
+		{corpus.LargestProject, project, "issues_project_created_order"},
 	} {
-		target := fmt.Sprintf("%s?limit=%d&offset=%d", page.path, limit, page.offset)
+		for _, sort := range []string{"created", "-created"} {
+			deep := at(list.path, offset, "&sort="+sort)
+			before, _ := rig.sendRequest(t, apitest.NewDispatchRequest(t, http.MethodGet, deep, nil, issuelistseed.Login(0)))
+			next := apitest.DecodeV2IssueListPage(t, before).Next
+			if next == nil {
+				t.Fatalf("%s names no next page", deep)
+			}
+			pages = append(pages,
+				pageRead{"the first page of " + list.name + " by " + sort, at(list.path, 0, "&sort="+sort), list.index, 0},
+				pageRead{fmt.Sprintf("the page of %s by %s that follows the one at offset %d", list.name, sort, offset), *next, list.index, 0})
+		}
+	}
+	for _, page := range pages {
+		target := page.target
 		response, report := rig.measureRequest(t, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, issuelistseed.Login(0)))
 		if items := len(apitest.DecodeV2IssueListPage(t, response).Items); items != limit {
 			t.Fatalf("%s (%s) answered %d issues, want a whole page of %d", page.name, target, items, limit)
@@ -470,7 +495,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 			name := cmp.Or(names[statement.Sql], "a text the /api/v2 builder does not write")
 			sent = append(sent, name)
 			switch {
-			case strings.HasSuffix(name, "_keys"):
+			case strings.HasSuffix(strings.TrimSuffix(name, "_behind"), "_keys"):
 				keys = append(keys, statement)
 			case strings.HasSuffix(name, "_count"):
 				counts = append(counts, statement)
@@ -481,7 +506,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 				page.name, target, sent, report.summary())
 			continue
 		}
-		bound := float64(page.offset + limit + 2)
+		bound := float64(page.offset + limit + 1)
 		for _, plan := range readV2StatementPlans(t, database, keys[0], settings...) {
 			t.Logf("%s (%s): the keys read under the %s plan:\n%s", page.name, target, plan.kind, plan.outline)
 			entries, rounding := 0.0, 0.0
@@ -499,7 +524,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 				}
 			}
 			if entries == 0 || entries-rounding > bound {
-				t.Errorf("%s: the keys read under the %s plan reads %.0f entries of %s, want at least one and at most %.0f, its offset, its limit, the entry that shows a next page and the one that ends the last group of equal places",
+				t.Errorf("%s: the keys read under the %s plan reads %.0f entries of %s, want at least one and at most %.0f, its offset, its limit and the entry that shows a next page",
 					page.name, plan.kind, entries, page.index, bound)
 			}
 		}
