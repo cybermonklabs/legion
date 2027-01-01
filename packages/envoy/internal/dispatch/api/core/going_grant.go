@@ -148,15 +148,19 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run str
 	if err != nil {
 		return ResolvedCaller{}, err
 	}
+	if grant.Kind == goingGrantIAP && !time.Now().Before(leaseEnds) {
+		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantSignInExpired}
+	}
+	return s.goingGrantStands(ctx, q, grant, run, hold, check)
+}
+
+func (s *Server) goingGrantStands(ctx context.Context, q Queryer, grant GoingGrant, run string, hold bool, check goingMembershipCheck) (ResolvedCaller, error) {
 	switch grant.Kind {
 	case GoingGrantSignIn:
 		if err := s.GoingSignInStands(ctx, q, grant, hold, check); err != nil {
 			return ResolvedCaller{}, err
 		}
 	case goingGrantIAP:
-		if !time.Now().Before(leaseEnds) {
-			return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantSignInExpired}
-		}
 		if err := s.goingMembershipStands(ctx, q, grant.Login, check); err != nil {
 			return ResolvedCaller{}, err
 		}
@@ -165,6 +169,10 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run str
 	}
 	person := model.Actor{Kind: "user", ID: grant.Login, Credential: PersonCredential, Proven: true}
 	return GoingBarCaller(person, true, run), nil
+}
+
+func goingSignInEnded() error {
+	return Errorf(apicode.GoingPlanChanged, "your sign-in ended")
 }
 
 func ReadGoingGrant(ctx context.Context, q Queryer, run string, hold bool) (GoingGrant, error) {

@@ -54,17 +54,10 @@ func (s *Server) goingGrantAtCommit(run string) store.BeforeCommit {
 		ctx = store.WithOwnerRules(ctx, "check a command-bar run's grant at the commit of its write", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
 		grant, err := ReadGoingGrant(ctx, tx, run, true)
 		if err == nil {
-			switch grant.Kind {
-			case GoingGrantSignIn:
-				err = s.GoingSignInStands(ctx, tx, grant, false, membershipNotEnded)
-			case goingGrantIAP:
-				err = s.goingMembershipStands(ctx, tx, grant.Login, membershipNotEnded)
-			case goingGrantToken:
-				_, err = s.goingTokenCaller(ctx, tx, grant, run, goingShareLock(true))
-			}
+			_, err = s.goingGrantStands(ctx, tx, grant, run, true, membershipNotEnded)
 		}
 		if GoingApprovalDenied(err) {
-			return Errorf(apicode.GoingPlanChanged, "your sign-in ended")
+			return goingSignInEnded()
 		}
 		return err
 	}

@@ -364,7 +364,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		case refused.HasCode(apicode.AgentSignInUnavailable):
 			return identity.ErrSignInUnavailable
 		case refused.HasCode(apicode.AgentGrantEnded):
-			return Errorf(apicode.GoingPlanChanged, "your sign-in ended")
+			return goingSignInEnded()
 		case refused != nil:
 			return refused
 		}
@@ -710,7 +710,7 @@ func (s *Server) goingApprovalStands(ctx context.Context, q Queryer, run string,
 	}
 	err = s.GoingSignInStands(ctx, q, approval, hold, check)
 	if GoingApprovalDenied(err) {
-		return Errorf(apicode.GoingPlanChanged, "your sign-in ended")
+		return goingSignInEnded()
 	}
 	return err
 }
