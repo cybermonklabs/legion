@@ -212,6 +212,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
+  It takes only those added since the release before, so an edit of a fragment that an earlier release has reaches no notes: say the change in a new fragment.
 
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
   `bash scripts/daemon-contract-entry.sh <slug>` writes `packages/daemon/internal/api/contract_<id>_<slug>.go`, whose id is the UTC second the script ran, and the change writes there the entry's text (what it does to the contract, and why) and every row it adds to a table the daemon serves from.
@@ -315,7 +316,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It judges each package process's file on its own when that process ends, and only then: the comparison after it merges the packages prints the counts and does not judge them again.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
-  For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+
+- For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
   Without PostgreSQL that run refuses each new index whose check needs the previous release's catalog (a non-unique B-tree or other non-hash index without a predicate or expression key); add `--static` to list those as left to the replay instead.
   Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
 
