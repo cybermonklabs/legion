@@ -42,7 +42,7 @@ Nothing else about the resume's path changes: the daemon already relaunches a de
 
 When an Oh My Pi resume finds another live process holding the session lease, it waits up to 35 seconds for the lease to become available.
 Every Oh My Pi launch that resumes a recorded session carries `OMP_SESSION_EXCLUSIVE=1`.
-A sandbox also sets it when the daemon assigns the ID for a fresh Oh My Pi session.
+A sandbox also sets it when the daemon assigns the ID for a fresh Oh My Pi session, and on each start of Oh My Pi over the Agent Client Protocol (`acp_roles`).
 The variable goes in the generation's start command, or in a `-e` pair for a tmux pane.
 With the variable set, Oh My Pi exits if the lease stays held at resume, if it loses its lease, or if another writer replaces its transcript.
 Once a role has registered its session, the supervisor can relaunch it with the recorded ID.
@@ -70,6 +70,10 @@ The saved session stays in the session store, and the workspace's files stay whe
 Only the agent's conversation starts again, and any task the claim holds goes to the fresh agent.
 So each resume of an Oh My Pi role in such a pod starts a fresh session, until an update round or another end of the pod replaces the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 No launch waits for that replacement.
+
+A role that the pod's launcher runs over the Agent Client Protocol (`acp_roles`) is the exception to both rules.
+Its start carries no `--resume-in-cwd`, because the launcher names the directory when it loads the conversation.
+The launcher of so old a pod does not run Oh My Pi in this way, so the launch is refused, and the claim keeps its conversation.
 
 ## Refusals
 

@@ -7,7 +7,6 @@ body: |-
   When the controller orders a compaction, it reads in the same conversation whether Oh My Pi did it.
   To see that Oh My Pi still answers, it asks for the list of the conversations every 20 seconds.
   When it ends Oh My Pi, it waits up to 12 seconds, so that Oh My Pi can save what it has not saved yet.
-  No order asks for Oh My Pi in this way yet.
 time: 2026-12-30T15:17:42Z
 custom:
     Issue: INFRA-8609

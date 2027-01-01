@@ -340,6 +340,97 @@ func TestEndingOfATurn(t *testing.T) {
 	}
 }
 
+func TestATurnThatOhMyPiStartsItself(t *testing.T) {
+	t.Parallel()
+	const line = `{"sessionId":"` + conversation + `","turnId":"b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b","moreWorkOwed":false,"stopReason":`
+	for name, tc := range map[string]struct {
+		rows   []string
+		end    string
+		reason launcherwire.EndReason
+		code   string
+	}{
+		"that completes":    {rows: []string{better}, end: `"end_turn"}`, reason: launcherwire.EndReasonCompleted},
+		"that a stop ended": {rows: []string{better}, end: `"cancelled"}`, reason: launcherwire.EndReasonStopped},
+		"that failed, before its rows are written": {end: `"end_turn","error":{"code":-32603,"message":"529 scripted failure","data":{"httpStatus":529}}}`,
+			reason: launcherwire.EndReasonFailed, code: "529"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, keep := inTheDatabase(t, nil)
+			keep(question, good)
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+			agent.Put(conversation, "an old message")
+			if _, err := program.Open(t.Context(), agentruntest.Connect(t, agent), conversation); err != nil {
+				t.Fatal(err)
+			}
+			start := program.Extension("_omp/turn/start", json.RawMessage(`{"sessionId":"`+conversation+`","turnId":"b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b","cause":"agent","detail":"async-result"}`))
+			if !start.Running || start.Result {
+				t.Errorf("the start of the turn says %+v", start)
+			}
+			keep(tc.rows...)
+			if end := program.Extension("_omp/turn/end", json.RawMessage(line+tc.end)); !end.Result || end.Running {
+				t.Errorf("the end of the turn says %+v", end)
+			}
+			if got := program.Ending(acp.PromptResponse{}, nil); got.Reason != tc.reason || got.Error.Code != tc.code || got.CostUSD != 0.25*float64(len(tc.rows)) {
+				t.Errorf("the turn ended as %+v, want %s %s and what this turn alone cost", got, tc.reason, tc.code)
+			}
+			keep(strings.Replace(busy, `"type":"message",`, `"type":"message","timestamp":"2026-12-30T05:37:04.887Z",`, 1))
+			if got := program.Ending(acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil); got.Reason != launcherwire.EndReasonCompleted {
+				t.Errorf("the turn of the next prompt ended as %+v, by a late row of the turn before", got)
+			}
+		})
+	}
+}
+
+// Without the flag, Oh My Pi holds back each turn it starts itself until the next prompt.
+func TestOhMyPiIsAskedForTheTurnsItStartsItself(t *testing.T) {
+	t.Parallel()
+	sent, err := json.Marshal(prepare(t).Capabilities())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked struct {
+		Meta struct {
+			Omp struct {
+				AgentTurns bool `json:"agentTurns"`
+			} `json:"omp"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns {
+		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself: %v", sent, err)
+	}
+}
+
+// A job's ID starts again with each process of Oh My Pi, so the time of its start is part of what names it.
+func TestTheBackgroundJobsAreThoseOfOhMyPisNewestList(t *testing.T) {
+	program := prepare(t)
+	lists := func(jobs string) []agentrun.Job {
+		program.Extension("_omp/jobs", json.RawMessage(`{"sessionId":"`+conversation+`","jobs":[`+jobs+`]}`))
+		return program.Background()
+	}
+	const (
+		command  = `{"id":"sleep-1","type":"bash","label":"sleep 300","startedAt":1767142800000}`
+		again    = `{"id":"sleep-1","type":"bash","label":"sleep 300","startedAt":1767142900000}`
+		subagent = `{"id":"Reader","type":"task","label":"Read the file","startedAt":1767142801000}`
+	)
+	if got := program.Background(); len(got) != 0 {
+		t.Errorf("before the first list the jobs are %+v", got)
+	}
+	first := lists(command + "," + subagent)
+	if len(first) != 2 || first[0].Name != "sleep-1 (sleep 300)" || first[1].Name != "Reader (Read the file)" {
+		t.Fatalf("the jobs are %+v, want the command and the subagent", first)
+	}
+	if got := lists(subagent); len(got) != 1 || got[0].ID != first[1].ID {
+		t.Errorf("after the command ended the jobs are %+v, want the subagent", got)
+	}
+	if got := lists(again); len(got) != 1 || got[0].ID == first[0].ID {
+		t.Errorf("the job %+v of a later process has the ID of an earlier one, %q", got, first[0].ID)
+	}
+	if got := lists(""); len(got) != 0 {
+		t.Errorf("after an empty list the jobs are %+v", got)
+	}
+}
+
 func TestEndingOfATurnAfterOhMyPiWroteTheConversationAgainAndShorter(t *testing.T) {
 	t.Parallel()
 	program, keep := inTheDatabase(t, nil)
