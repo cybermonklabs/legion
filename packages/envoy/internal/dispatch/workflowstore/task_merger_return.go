@@ -22,9 +22,7 @@ func GeneratedMerger(key string) bool {
 // as when the task takes a new attempt after it is opened again, also under a later plan version.
 // Each attempt on that walk is a merger of a pull request, so a merger that a plan names keeps the
 // rules of an ordinary task, whatever its id, also where it follows an imported attempt of another
-// role. The walk counts its steps and stops after more steps than the workflow has attempts: the
-// import takes two attempts that name each other as the previous attempt, and on such a pair, where
-// neither attempt ends the walk, only the count does.
+// role. The count bounds the walk, whatever previous attempts are stored.
 func (w *TaskWorkflow) ConvertedMerger(a *TaskAttempt) bool {
 	for walked := 0; a != nil && walked <= len(w.Attempts); walked++ {
 		if a.Definition.Role != "merger" || a.Definition.PullRequest <= 0 {
