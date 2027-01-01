@@ -112,7 +112,9 @@ type Asked struct {
 
 // AtPublicAddress is a request written for the method and the pattern of route, as a client sends
 // it. An entry of a case answers at no address of its own, so its request goes to the address of
-// the route of table that serves it, with the query or the body that chooses the case.
+// the route of table that serves it, with the query or the body that chooses the case. Where a
+// parameter chooses the case and neither target nor a wildcard of the pattern gives it, it names an
+// id that nothing has.
 func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiRouteForTest, target string, body any) Asked {
 	t.Helper()
 	if !route.Ref.Entry {
@@ -155,6 +157,11 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 		}
 	}
 	_, query, _ := strings.Cut(target, "?")
+	if sent, _ := url.ParseQuery(query); !sent.Has(entry.Name) && !added.Has(entry.Name) && slices.Contains(append(slices.Clone(served.By.Fields), served.By.Sent...), entry.Name) {
+		if _, parameter := declared.Field(entry.Name); parameter {
+			added.Set(entry.Name, apitest.RouteProbePath("{id}"))
+		}
+	}
 	query = strings.Trim(query+"&"+strings.ReplaceAll(added.Encode(), "%24", "$"), "&")
 	asked := Asked{served.Method, path, withMembers(t, name, body, members)}
 	if query != "" {
