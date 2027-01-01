@@ -18,8 +18,8 @@ import type {
   StatusChangeEntry,
   StatusChangeInput,
 } from "../../../api/types";
+import { statusText } from "../../../lib/issue-status";
 import { newSendKey } from "../../../lib/send-key";
-import { statusText } from "../../project/board-model";
 import { doubtedNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { useWrites } from "../../writes/useWrites";

@@ -3,7 +3,7 @@ import {
   type DispatchSignInScope,
 } from "@legion/contracts/dispatch-api-constants";
 
-import type { DispatchTokenScope } from "../../api/types";
+import type { DispatchTokenScope } from "../api/types";
 
 export interface DispatchScopeChoice<Id extends DispatchTokenScope> {
   readonly id: Id;

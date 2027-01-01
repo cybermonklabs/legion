@@ -17,9 +17,9 @@ import { StatusGlyph } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { issueStatuses, statusText } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
-import { issueStatuses, statusText } from "./board-model";
 import { useIssueTableColumns } from "./issues-table-columns";
 import {
   ALL_ROWS,

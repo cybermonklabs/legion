@@ -18,6 +18,7 @@ import { LabelsInline } from "../../components/list/labels";
 import { PriorityBadge } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { statusText } from "../../lib/issue-status";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
@@ -26,7 +27,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
-import { statusText } from "../project/board-model";
 import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";

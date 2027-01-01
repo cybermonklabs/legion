@@ -1771,24 +1771,6 @@
   },
   {
     "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list/status-glyph.ts",
-    "to": "packages/dispatch/web/src/features/project/board-model.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list/status-select.tsx",
-    "to": "packages/dispatch/web/src/features/project/board-model.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list/status.tsx",
-    "to": "packages/dispatch/web/src/features/project/board-model.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list/urgency.tsx",
     "to": "packages/dispatch/web/src/features/ask-body/ask-body-words.ts",
     "owner": "INFRA-7732"
