@@ -39,8 +39,14 @@ Set `Late` on an edge where a save can write the row before its source: the inse
 In a table with `Writer`, an entry that names no project takes the project of a session: of the agent that wrote it, of the agent that a message goes to, or of the agent whose conversation a file is put into. A delivery also takes the project of the agent that wrote its error text, and a definition that of the agent that answered it (`awaitedTextAuthorStep`). While that session has no row in `agent_sessions`, or a row without a project, the entry keeps no keys, and what its trigger found out about the recipient is not kept either (`awaitedSessionStep`).
 The key fill makes the rows of the sessions and gives them their projects before it begins the entry's table. From that beginning on (`key_fills.started_at` of the table) a session without a project is known to have none, and the entry belongs to its writer alone.
 A function that reads `agent_sessions` needs an entry in `sessionEntries` (`row_security_awaited_session_test.go`), or a reason why the lack of a row decides nothing.
-The source of an issue that an agent holds has no target projects while its request stores no source of the kind `session` (`unnamedHolderStep`): the answer can name that agent, and once the agent lets the issue go, no row says who held it.
+
+**A row of the command bar that nobody can place is closed.**
+Every other table leaves a row without second projects until its source has keys, and every full member reads a row without them.
+In the tables of the command bar (`ClosedUnplaced`) the source of some rows never comes, so such a row takes the closed mark when it is written: the source of an issue that an agent holds while its request names no agent (`unnamedHolder`), what a run stored before runs noted their sources (`GoingRunShapeWithSources`), and each row that copies a closed one (`closedCopies`).
 A source that names an agent has to be written before the one of the issue, and a source that is finished stays finished when an agent takes the issue later.
+
+**The event of a reply holds the first words of the message that it answers (`reply_body`), so it takes that message's keys beside those of the reply.**
+The step `messages_reply_previews` of the key fill adds them to the events from before, because the step of `events` passes over an event that has keys.
 
 **A message reaches the agent that it is addressed to, also where its writer may not see that agent.**
 A message that names no project takes the project of the agent only where its writer may see the agent.

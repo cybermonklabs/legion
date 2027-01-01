@@ -1,4 +1,4 @@
-import { Button, CLEARANCE_FOR_32, TextButton } from "@legion/design/ui";
+import { Button, Chip, TextButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -11,7 +11,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -397,7 +397,7 @@ function ArchitectureTreeView({
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header
-        className={`flex flex-col gap-y-1 text-sm ${CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
+        className={`flex flex-col gap-y-1 text-sm ${XL_CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
       >
         {sources.map((source) => (
           <SourceLine
@@ -409,7 +409,7 @@ function ArchitectureTreeView({
           />
         ))}
         <p
-          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${CLEARANCE_FOR_32}`}
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${XL_CLEARANCE_FOR_32}`}
           data-testid="architecture-scope"
         >
           <span>
@@ -444,15 +444,13 @@ function ArchitectureTreeView({
             <>
               <span aria-hidden="true">·</span>
               <Chip
+                data-control={CONTROL.chip}
+                label={`${tree.totals.retired_links} ${tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired components`}
                 onClick={() => setView(view === "retired" ? null : "retired")}
                 selected={view === "retired"}
                 size="compact"
-                tone="high"
-              >
-                {tree.totals.retired_links}{" "}
-                {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
-                components
-              </Chip>
+                tone="muted"
+              />
             </>
           )}
         </p>

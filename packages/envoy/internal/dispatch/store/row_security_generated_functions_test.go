@@ -315,6 +315,8 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityDirectPostStampsSQL,
 		RowSecurityDirectPostLookupsSQL,
 		RowSecurityKeyFillLeavesSQL,
+		RowSecurityClosedRowsSQL,
+		RowSecurityReplyPreviewsSQL,
 	} {
 		text, err := render()
 		if err != nil {
