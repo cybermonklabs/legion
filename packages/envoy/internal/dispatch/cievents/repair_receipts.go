@@ -200,8 +200,10 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	err := tx.QueryRow(ctx, `with settled as (
 			update ci_receipt_debts d
 			set answered_through = greatest(answered_through, $8),
-				answered_status_created_at = greatest(answered_status_created_at, $15::timestamptz),
+				answered_status_created_at = case when answered_through < $8
+					then greatest(answered_status_created_at, $15::timestamptz) else answered_status_created_at end,
 				answered_status_id = case
+					when answered_through >= $8 then answered_status_id
 					when $15 is not null and (answered_status_created_at is null or answered_status_created_at < $15) then $16::bigint
 					when answered_status_created_at = $15 then greatest(answered_status_id, $16)
 					else answered_status_id end
