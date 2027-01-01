@@ -18,7 +18,7 @@ shape_long_log() {
         "pass=\(54 + (. / 3 | floor)) session=\(. % 3) scope=rerank sequential_bytes=\($read * 2) sequential_seconds=0.689308973 probe_bytes=0 probe_seconds=0.137098835 graphs_recorded=18 graphs_left=0 read_bytes=\($read) read_ms=396"))'
 }
 
-readonly long_override='copy_is_ours() { :; }'
+readonly long_override='copy_is_ours() { :; }'$'\n'$one_nap_to_restart
 
 shape_long_run() {
   local from=$1 sessions=$2 rebuilds=$3 code=$long_override$'\n'${4:-} step dir window prewarm=""
@@ -31,7 +31,7 @@ shape_long_run() {
   reset_fake
   export FAKE_REAL_LOADGEN=$long_loadgen FAKE_STALL_LINES=$sessions FAKE_BUILD_SETTINGS="${production_settings[*]}"
   for step in shape "${long_steps[@]/#/prewarm-}"; do
-    dir=$fake/runner/work/steps/$step window='[-60, 7200]'
+    dir=$fake/runner/work/steps/$step window='[-240, 7200]'
     [ "$step" != shape ] || window='[-3600, -30]'
     mkdir -p "$dir"
     jq -n --argjson t "$from" --argjson w "$window" '{window_start: ($t + $w[0] | todateiso8601), window_end: ($t + $w[1] | todateiso8601)}' >"$dir/meta.json"
@@ -42,7 +42,7 @@ shape_long_run() {
     scrapes: [range(-3610; 0; 5) | {at: ($t + . | todateiso8601), series: {requests_count: (. + 4000)}}]}' >"$fake/runner/work/steps/shape/envoy-processes.jsonl"
   shape_long_log "$sessions" "$rebuilds" "$from" >"$fake/followlog.dispatch-5d9c"
   run_cluster_override "$code" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" "${production_flags[@]}" --drop-neighbours --prewarm "$prewarm" \
-    --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 "${long_steps[0]}" --prewarm-past-60-size 3m --prewarm-scope-bytes 10000000000
+    --prewarm-duration 4m --prewarm-at 33m --prewarm-past-60 "${long_steps[0]}" --prewarm-past-60-size 6m --prewarm-scope-bytes 10000000000
 }
 
 job_log_files() {
@@ -218,18 +218,18 @@ jq --slurpfile full "$here/../testdata/mix/copy.json" '$full[0] + .' "$reuse" >"
 jq --slurpfile copy "$reuse" '.public_projects += [$copy[0].project_spans[].project]' "$public_projects" >"$public"
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-agents-order FAKE_REAL_PLAN=$long_loadgen
 mkdir -p "${shape%/*}/memory" "${shape%/*}/prewarm-stop" && printf '{"states": []}\n' >"$fake/runner$states"
-jq -n '{window_start: (now - 60 | todateiso8601), window_end: (now + 7200 | todateiso8601)}' >"${shape%/*}/prewarm-stop/meta.json"
+jq -n '{window_start: (now - 240 | todateiso8601), window_end: (now + 7200 | todateiso8601)}' >"${shape%/*}/prewarm-stop/meta.json"
 printf '%s\n' "$swap_start_line" "$swap_failed_line" >"$fake/followlog.dispatch-5d9c-r2"
 for a in "${start_args[@]}"; do
   case $prev in --mix) a=$load ;; --rate-multiple | --session-multiple) a=10 ;; --duration) a=15m ;; --public-projects) a=$public ;; esac
   args+=("$a") prev=$a
 done
-FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --delete-after "$da" \
+FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --delete-after "$da" \
   --share 0.1 --schedule "$replay_schedule_file" --schedule-start-minute 39 \
   --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" --merges-per-day 1450 \
   --merge-window-no-record "the test's merge window worker has no record of the day" \
   --headroom 1.2 --headroom-mix "1.2=$step_load" --headroom-duration 1m --connection-memory-split \
-  --prewarm stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank,DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs,DISPATCH_MEANING_PREWARM_SESSIONS=3 --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 stop --prewarm-scope-bytes 10000000000 \
+  --prewarm stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank,DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs,DISPATCH_MEANING_PREWARM_SESSIONS=3 --prewarm-duration 4m --prewarm-at 33m --prewarm-past-60 stop --prewarm-scope-bytes 10000000000 \
   --swap-index swap --swap-index-bytes 1073741824 --hub-claim-bytes 64424509440
 ((RC == 0)) || fail "shape with a load by agents exited $RC after the steps $(paste -sd' ' "$fake/steps-current"); loadgen refused: $(cat "$fake"/graph-jobs/*.refusal); $(tail -n 5 "$tmp/out")"
 # The swap writes its step's name twice: as it asks the campaign, and as its replay starts.
