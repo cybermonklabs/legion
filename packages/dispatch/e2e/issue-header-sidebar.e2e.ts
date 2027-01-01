@@ -18,6 +18,7 @@ import {
   getMyState,
   listMyReplies,
   patchIssue,
+  requestApproval,
 } from "./api";
 import { countOf, waitingOf } from "./dashboard-support";
 import { listTrigger } from "./filters";
@@ -985,8 +986,17 @@ async function seedWaitingIssue(title: string): Promise<{ key: string; spec: str
   return { key: issue.key, spec: issue.primary_artifact_id ?? "" };
 }
 
-async function seedQuestionAndReply(): Promise<{ readonly key: string }> {
-  const { key } = await seedWaitingIssue("A question and a reply wait on the reader");
+async function seedThreeKindsWaiting(): Promise<{ readonly key: string }> {
+  const { key, spec } = await seedWaitingIssue("A question, an approval and a reply wait");
+  await requestApproval(spec, {}, asAgent);
+  await expect
+    .poll(
+      async () =>
+        ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.id === spec)?.approval
+          ?.state,
+      { message: "the approval request never read as awaiting", timeout: 20_000 }
+    )
+    .toBe("awaiting");
   const comment = await createComment(key, { body: "Does the count hold this thread?" });
   await createComment(
     key,
@@ -1023,10 +1033,10 @@ async function expectCountOpensDashboard(
   return count;
 }
 
-test("with the new page asked for in the address alone, Waiting on you · N opens Dashboard and keeps the address's ask", async ({
+test("with the new page asked for in the address alone, Waiting on you · N over a question, an approval request and a reply opens Dashboard at that list and keeps the address's ask", async ({
   browser,
 }) => {
-  const { key } = await seedQuestionAndReply();
+  const { key } = await seedThreeKindsWaiting();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -1037,7 +1047,7 @@ test("with the new page asked for in the address alone, Waiting on you · N open
       ),
       "UNKNOWN: the reader holds a stored choice of page"
     ).toEqual([]);
-    await expect(waitingCount(page)).toHaveText(`${PROPERTY_LABELS.waiting_on_you} · 2`);
+    await expect(waitingCount(page)).toHaveText(`${PROPERTY_LABELS.waiting_on_you} · 3`);
     await expectCountOpensDashboard(page, key, "with the address's ask", "?issue_page=new");
     await expect(issuePage(page), "Dashboard left the new page").toHaveCount(1);
   } finally {
