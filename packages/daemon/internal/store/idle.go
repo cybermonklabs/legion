@@ -25,6 +25,7 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 
 var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
 	and not (` + slotWaitingStart + `)
+	and not coalesce(outbox.first_publish ? 'kept_until', false)
 	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + pods.StartWaitsForPodSQL("outbox"))
 
 const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'

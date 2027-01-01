@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A Legion daemon reads its project's report subject, `notifications.legion.<project>.reports`,
+  with a new durable, `legion-go-<project>-reports` (`natsgrant.DaemonConsumers`,
+  `consumernames.DaemonReports`). A scoped daemon grant now allows that consumer's create, info,
+  next and ack, and the protected inventory names it. Deploy the account gate with this change
+  before a daemon that opens the consumer, or the daemon's consumers do not open.
+time: 2027-01-01T11:47:30Z
+custom:
+  Issue: INFRA-3469

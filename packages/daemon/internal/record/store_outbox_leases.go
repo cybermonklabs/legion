@@ -260,6 +260,72 @@ func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, erro
 	return tag.RowsAffected() != 0, err
 }
 
+// KeptCopy is what a row records of the copy of its message that the listener keeps for the role's next holder: until
+// when the row waits for the listener's report of that copy (zero where the listener keeps none), and the report once it
+// came: Taken where a session took the copy, and otherwise Dropped, why the listener dropped it.
+type KeptCopy struct {
+	Until   time.Time
+	Dropped string
+	Taken   bool
+}
+
+// HoldKeptCopy records on a leased row, whose first publish it keeps, that the listener keeps its message and that the
+// row waits until until for the listener's report of that copy.
+func HoldKeptCopy(ctx context.Context, tx pgx.Tx, row OutboxRow, until time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || jsonb_build_object('kept_until', $3::text)
+		where id = $1 and `+heldUnder("$2")+` and first_publish is not null`, row.ID, row.LeaseToken, until.UTC().Format(time.RFC3339Nano))
+	return tag.RowsAffected() != 0, err
+}
+
+// KeptCopyOf reads what HoldKeptCopy and EndKeptCopy recorded on a row.
+func KeptCopyOf(ctx context.Context, tx pgx.Tx, id int64) (KeptCopy, error) {
+	var until, dropped *string
+	var taken bool
+	err := tx.QueryRow(ctx, `select first_publish->>'kept_until', first_publish->>'dropped', coalesce(first_publish ? 'taken', false)
+		from outbox where id = $1`, id).Scan(&until, &dropped, &taken)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return KeptCopy{}, nil
+	}
+	if err != nil {
+		return KeptCopy{}, fmt.Errorf("read the kept copy of outbox row %d: %w", id, err)
+	}
+	kept := KeptCopy{Taken: taken}
+	if dropped != nil {
+		kept.Dropped = *dropped
+	}
+	if until != nil {
+		if kept.Until, err = time.Parse(time.RFC3339Nano, *until); err != nil {
+			return KeptCopy{}, fmt.Errorf("read the kept copy of outbox row %d: %w", id, err)
+		}
+	}
+	return kept, nil
+}
+
+// EndKeptCopy records the listener's report of the copy that a row holds under key (HoldKeptCopy), dropped where the
+// listener dropped it and taken where a session took it, and makes the row due by now. It names the row's issue and
+// kind where a row waited for that report, and nothing where none did, as for a report read again.
+func EndKeptCopy(ctx context.Context, tx pgx.Tx, id int64, key, dropped string, now time.Time) (string, OutboxKind, error) {
+	word := map[string]any{"taken": true}
+	if dropped != "" {
+		word = map[string]any{"dropped": dropped}
+	}
+	encoded, err := json.Marshal(word)
+	if err != nil {
+		return "", "", err
+	}
+	var issue, kind string
+	err = tx.QueryRow(ctx, `update outbox set first_publish = first_publish || $3::jsonb, next_at = least(next_at, $4)
+		where id = $1 and first_publish->>'dedupe_key' = $2 and first_publish ? 'kept_until'
+		and not first_publish ?| array['dropped', 'taken'] returning issue, kind`, id, key, string(encoded), now).Scan(&issue, &kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("record the listener's report of the kept copy of outbox row %d: %w", id, err)
+	}
+	return issue, OutboxKind(kind), nil
+}
+
 func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error {
 	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
 		return err

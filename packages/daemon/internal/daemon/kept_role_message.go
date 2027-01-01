@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,10 @@ import (
 )
 
 const keptRoleMessageHoldBound = time.Hour
+
+const keptCopyReportBound = 2*time.Hour + 5*time.Minute
+
+const keptCopyNoHolder = "Envoy found no live session that holds the role after its "
 
 type keptRoleMessage struct {
 	what    string
@@ -69,6 +74,8 @@ func (r *outbox) logUndelivered(message string, ended *keptRoleMessageUndelivere
 		line, why = "its last send was refused", why+"; the refusal: "+ended.refusal.Error()
 	case errors.Is(ended, errKeptRoleMessageWorkOver):
 		line = "the work it is about has ended"
+	case errors.Is(ended, errKeptRoleMessageDropped):
+		line = "Envoy dropped the copy it kept for the role"
 	}
 	outcome := " finished undelivered: "
 	if ended.unknown {
@@ -81,6 +88,7 @@ var (
 	errKeptRoleMessagePastItsHour   = errors.New("the message's hour has passed")
 	errKeptRoleMessageRoleNotComing = errors.New("the role's claim failed to start or is over")
 	errKeptRoleMessageWorkOver      = errors.New("the work that the message is about has ended")
+	errKeptRoleMessageDropped       = errors.New("Envoy dropped the copy it kept for the role")
 )
 
 type pastItsHour struct{ after string }
@@ -246,11 +254,20 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	if before, sent := r.sentBefore(ctx, row); sent {
 		if before.published.Kept {
-			r.log.Info(m.kept, m.fields...)
+			return nil, r.holdKeptCopy(ctx, row, m)
 		}
 		return nil, nil
 	}
 	if row.FirstPublish != nil {
+		kept, err := store.ReadOnly(ctx, r.pool, "read what the listener reported of a kept message's copy", func(ctx context.Context, tx pgx.Tx) (record.KeptCopy, error) {
+			return record.KeptCopyOf(ctx, tx, row.ID)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !kept.Until.IsZero() {
+			return r.keptCopyReported(ctx, row, m, kept)
+		}
 		delivered, err := store.ReadOnly(ctx, r.pool, "read whether a kept message is recorded as delivered", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			return r.records.DeliveryRecorded(ctx, tx, row.ID)
 		})
@@ -310,6 +327,9 @@ func (r *outbox) sendKeptToRole(ctx context.Context, row record.OutboxRow, token
 	}
 	switch _, over := unreadEnd(taken, err); {
 	case over || err == nil:
+		if taken.Kept && err == nil {
+			return nil, r.holdKeptCopy(ctx, row, m)
+		}
 		if taken.Kept {
 			r.log.Info(m.kept, m.fields...)
 		}
@@ -318,4 +338,39 @@ func (r *outbox) sendKeptToRole(ctx context.Context, row record.OutboxRow, token
 		return nil, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
 	}
 	return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)
+}
+
+func (r *outbox) holdKeptCopy(ctx context.Context, row record.OutboxRow, m keptRoleMessage) error {
+	until := r.now().Add(keptCopyReportBound).UTC()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := record.HoldKeptCopy(ctx, tx, row, until)
+		if err == nil && !held {
+			err = record.ErrOutboxLeaseLost
+		}
+		return err
+	}); err != nil {
+		return fmt.Errorf("hold outbox row %d for the listener's report of the copy it keeps: %w", row.ID, err)
+	}
+	return wait.Until(until, fmt.Sprintf("%s is kept for its %s's next holder, and its row waits for the listener's report of that copy until %s",
+		m.subject, m.role, until.Format(time.RFC3339)))
+}
+
+func (r *outbox) keptCopyReported(ctx context.Context, row record.OutboxRow, m keptRoleMessage, kept record.KeptCopy) (*keptRoleMessageUndelivered, error) {
+	switch {
+	case kept.Dropped != "":
+		undecided, err := store.ReadOnly(ctx, r.pool, "read whether an attempt of a kept message got no decision", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return r.records.UndecidedBefore(ctx, tx, row.ID)
+		})
+		if err != nil {
+			return nil, err
+		}
+		noHolder := strings.HasPrefix(kept.Dropped, keptCopyNoHolder) && strings.HasSuffix(kept.Dropped, " ended")
+		return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageDropped, unknown: undecided || !noHolder,
+			why: fmt.Sprintf("Envoy kept it for the next session of %s and dropped it: %s", m.who, kept.Dropped)}, nil
+	case kept.Taken || !r.now().Before(kept.Until):
+		r.log.Info(m.kept, m.fields...)
+		return nil, nil
+	}
+	return nil, wait.Until(kept.Until, fmt.Sprintf("%s is kept for its %s's next holder, and its row waits for the listener's report of that copy until %s",
+		m.subject, m.role, kept.Until.Format(time.RFC3339)))
 }

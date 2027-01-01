@@ -38,7 +38,11 @@ What Envoy keeps:
 What the daemon's own messages do without `role_service` in its `legion.yaml`:
 
 - The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true`.
-  A daemon that presents its broker token to the listener names its own session, `legion-daemon:<P>`, as their sender, so Envoy keeps each of them for its hour, and that answer ends the outbox row ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
+  A daemon that presents its broker token to the listener names its own session, `legion-daemon:<P>`, as their sender, so Envoy keeps each of them for its hour ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
+  The outbox row then waits for Envoy's report of that copy on `notifications.legion.<P>.reports`, which the daemon reads with its consumer `legion-go-<P>-reports`, for at most 2 hours 5 minutes from that answer (`keptCopyReportBound`, `internal/daemon/kept_role_message.go`): the hour, and the hour late that the listener's walk can drop a copy with a dead letter, and one walk.
+  A take receipt, or no report in that time, ends the row; a dead letter ends it undelivered, as the list below says, with Envoy's cause in its reason.
+  Where an earlier attempt got no decision, or Envoy's cause is not that it found no live holder after the hour, the ending says that the daemon does not know whether a session received the message.
+  While it waits, such a row does not keep the issue's pod from its idle release.
   A daemon with an `envoy_token_file` names no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
   Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`).
   The daemon tests that hour on the listener's answer: past it, a refusal of the message or no holder of the role ends the row.
@@ -84,7 +88,7 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
   Move the pin only when the gate prints `GATE OPEN`.
 
 - a phase-ended message, which tells a parent's worker that the admission pass ended its phase, ends with a log line and with no comment on the issue, since the role's next task from the daemon names its phase anyway.
-  The line is `outbox phase-ended message finished undelivered: ` and then `no live session holds the role`, `its last send was refused` or `the work it is about has ended`, with the reason in `why`.
+  The line is `outbox phase-ended message finished undelivered: ` and then `no live session holds the role`, `its last send was refused`, `the work it is about has ended` or `Envoy dropped the copy it kept for the role`, with the reason in `why`.
   Where an earlier attempt got no decision, it says `finished with no word whether it was delivered` in place of `finished undelivered`;
 
 - a kept prompt to an agent of a task goes to the claim of the worker on that agent's step, which can be another role's, as the planner's can work the implementer's step.
