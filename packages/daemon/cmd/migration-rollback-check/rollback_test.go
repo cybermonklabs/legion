@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
@@ -2636,16 +2635,24 @@ func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t 
 		previous[dir+m.Name] = m.SQL
 	}
 	previous[dir+all[0].Name] += "\n-- as the previous release holds it\n"
-	files := fstest.MapFS{}
-	for name, sql := range previous {
-		if migration, found := strings.CutPrefix(name, dir); found && strings.HasSuffix(migration, ".up.sql") {
-			files[migration] = &fstest.MapFile{Data: []byte(sql)}
+	type migration struct {
+		version   int
+		name, sql string
+	}
+	var want []migration
+	for path, sql := range previous {
+		name, found := strings.CutPrefix(path, dir)
+		if !found || !strings.HasSuffix(name, ".up.sql") {
+			continue
 		}
+		digits, _, _ := strings.Cut(name, "_")
+		version, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("the fixture's migration %s has no version: %v", name, err)
+		}
+		want = append(want, migration{version, name, sql})
 	}
-	want, err := migrations.Load(files)
-	if err != nil {
-		t.Fatal(err)
-	}
+	slices.SortFunc(want, func(a, b migration) int { return a.version - b.version })
 	gitRepository(t, previous, map[string]string{dir + "29991231000000_replay_probe.up.sql": "create table replay_probe (id integer);\n"})
 	build := t.TempDir()
 	tree, _, err := prepareReplayPrevious(build, commitAt(t, "HEAD~1"))
@@ -2686,10 +2693,10 @@ func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t 
 				t.Setenv(name, value)
 			}
 			got := migrationtest.LoadBase(t)
-			same := func(a, b migrations.Migration) bool { return a.Name == b.Name && a.SQL == b.SQL }
+			same := func(a migrations.Migration, b migration) bool { return a.Name == b.name && a.SQL == b.sql }
 			if !slices.EqualFunc(got, want, same) {
 				t.Errorf("LoadBase with %v read %d migrations, from %s to %s; want the %d of the previous release with their statements, from %s to %s",
-					received, len(got), got[0].Name, got[len(got)-1].Name, len(want), want[0].Name, want[len(want)-1].Name)
+					received, len(got), got[0].Name, got[len(got)-1].Name, len(want), want[0].name, want[len(want)-1].name)
 			}
 		})
 	}
