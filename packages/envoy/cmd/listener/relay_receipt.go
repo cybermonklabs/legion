@@ -20,6 +20,9 @@ const (
 	roleReceiptRefusedLine   = "listener refused the receipt of a role message to its sender"
 	roleReceiptNotStoredLine = "listener receipt of a role message not stored"
 	roleReceiptAgainLine     = "listener receipt of a role message not stored; the session is sent the frame again"
+
+	controllerFeedReceiptFullLine = "listener could not store a controller feed receipt because the receipt store is full; " +
+		"the holder's session took the feed, so the listener acknowledges it and Dispatch sends it again only once the holder's mailbox no longer holds it"
 )
 
 func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame) time.Time {
@@ -64,6 +67,14 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 	return time.Time{}
 }
 
+// settleControllerFeedReceipt stores the receipt of a feed the holder's session took, then
+// acknowledges the frame. A receipt the store refuses as full (bus.ErrControllerFeedReceiptsFull)
+// is logged and counted, and the frame is acknowledged as well: the session has the feed, and a
+// retry stores nothing until the store has room, so sending the feed again would only repeat it to
+// the holder and hold one of its consumer's unacknowledged messages. Dispatch's custody, which finds
+// no receipt, sends the feed again only once the holder's mailbox no longer holds a copy. Any other
+// failure gives the frame back with the nak ladder's delay, so the feed is sent again and the
+// receipt written at its next acceptance.
 func (m *sessionRelays) settleControllerFeedReceipt(parent context.Context, frame *relayFrame) time.Time {
 	ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
 	defer cancel()
@@ -75,6 +86,13 @@ func (m *sessionRelays) settleControllerFeedReceipt(parent context.Context, fram
 		err = sendControllerFeedIntake(ctx, m.cfg.client, frame.feed.Project, bus.ListenerSpelling(m.machineID), controllerFeedIntake{
 			ControllerFeedReceipt: receipt, controllerFeedProof: frame.feedProof,
 		})
+	}
+	if errors.Is(err, bus.ErrControllerFeedReceiptsFull) {
+		m.cfg.feedReceiptsFull.Inc()
+		m.logger.Error(controllerFeedReceiptFullLine,
+			slog.String("role", frame.feed.Role), slog.Int64("event_id", frame.feed.EventID),
+			slog.String("holder", frame.run.sessionID), slog.Any("error", err))
+		err = nil
 	}
 	if err == nil {
 		if frame.receipt.ID != "" {

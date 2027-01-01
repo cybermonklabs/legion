@@ -246,6 +246,7 @@ go_test(
         "controller_delivery_batch_test.go",
         "controller_delivery_service_test.go",
         "controller_delivery_stream_test.go",
+        "controller_feed_receipt_test.go",
         "core_answers_test.go",
         "core_many_test.go",
         "core_permission_test.go",
