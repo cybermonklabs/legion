@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-
-import { focusPageMain, readPageFrom, readsThePage, watchFocusLeaving } from "./roving";
+import { focusPageMain, readPageFrom, readsThePage } from "../../lib/page-main";
+import { watchFocusLeaving } from "./roving";
 
 function page(): {
   readonly beside: HTMLButtonElement;

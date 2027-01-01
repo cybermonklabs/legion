@@ -30,6 +30,7 @@ import {
   returnFromPlaceOf,
 } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { landOnPageMain } from "../../lib/page-main";
 import {
   borderDefault,
   calloutWarningBorder,
@@ -45,7 +46,7 @@ import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { useRetryRefusal } from "../doc/review-write";
 import { type ItemPress, useItemPress, useNotedPresses } from "../inbox/second-press";
-import { focusOnDocument, landOnPageMain } from "../shell/roving";
+import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {

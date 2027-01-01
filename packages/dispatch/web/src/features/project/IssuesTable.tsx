@@ -39,10 +39,10 @@ import { useErrorControl } from "../../components/PageError";
 import type { PagerOptions } from "../../components/Pager";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { readOut } from "../../components/read-button";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
+import { readOut } from "../../hooks/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import {
   addressPath,

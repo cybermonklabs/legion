@@ -64,7 +64,8 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { useFocusAfterPress } from "../../components/press-focus";
-import { readOut } from "../../components/read-button";
+import { readOut } from "../../hooks/read-button";
+import { landOnPageMain } from "../../lib/page-main";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
@@ -77,7 +78,6 @@ import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { PanelShown } from "../shell/KeptPanel";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { landOnPageMain } from "../shell/roving";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";

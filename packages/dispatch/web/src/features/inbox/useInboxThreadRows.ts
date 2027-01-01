@@ -1,13 +1,7 @@
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 
-import {
-  hasAnswer,
-  type PageRead,
-  useLastError,
-  usePageRead,
-  usePageReads,
-} from "../../api/page-error";
+import { hasAnswer, type PageRead, usePageRead, usePageReads } from "../../api/page-error";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -16,8 +10,9 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { MyAgreementRow, MyReplyRow } from "../../api/types";
-import { type ButtonRead, nextPageRead } from "../../components/read-button";
+import { type ButtonRead, nextPageRead, type ReadRetry } from "../../hooks/read-button";
 import { isHuman } from "../../hooks/useIsHuman";
+import { useLastError } from "../../hooks/useLastError";
 import type { InboxShow } from "../refs/routes";
 import { doneRows } from "./done";
 import type { InboxListRow } from "./list-row";
@@ -63,11 +58,6 @@ function marksByAnswer(
       refetch,
     })),
   };
-}
-
-export interface ReadRetry {
-  readonly onRetry: () => void;
-  readonly reads: readonly ButtonRead[];
 }
 
 export interface RowsRead {

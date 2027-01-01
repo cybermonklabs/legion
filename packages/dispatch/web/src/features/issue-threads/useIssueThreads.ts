@@ -31,13 +31,13 @@ import type {
   MessageRead,
   MyReplyRow,
 } from "../../api/types";
-import { type ButtonRead, nextPageRead, ownRead, readOut } from "../../components/read-button";
+import type { ReadRetry } from "../../hooks/read-button";
+import { type ButtonRead, nextPageRead, ownRead, readOut } from "../../hooks/read-button";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
-import type { ReadRetry } from "../inbox/useInboxThreadRows";
 import { stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";

@@ -3,7 +3,7 @@ import { InfiniteQueryObserver, QueryClientProvider, useQuery } from "@tanstack/
 import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { retryPages } from "../components/read-button";
+import { retryPages } from "../hooks/read-button";
 import { ApiError, NetworkError, notOfferedYetError, RequestTimeoutError } from "./client";
 import { readState, usePageRead } from "./page-error";
 import { DispatchQueryClient } from "./query-client";

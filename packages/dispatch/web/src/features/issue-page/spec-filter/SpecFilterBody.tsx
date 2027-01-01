@@ -22,10 +22,10 @@ import {
   issueResultsQuery,
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
-import { errorOf, readOut } from "../../../components/read-button";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { errorOf, readOut } from "../../../hooks/read-button";
 import {
   pageDecisionText,
   pageFocusedRow,

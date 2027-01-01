@@ -18,7 +18,7 @@ import {
 import { isReadRefusal } from "../api/client";
 import type { ReadState } from "../api/page-error";
 import { failedRead } from "../api/query-client";
-import { FRAME_WAIT_MS } from "./after-components";
+import { FRAME_WAIT_MS } from "../components/after-components";
 import {
   ACTION_BOUND_MS,
   giveFocusBack,
@@ -26,8 +26,8 @@ import {
   pressOfWrite,
   pressWriteOut,
   type WritePress,
-} from "./focus-place";
-import { armHeldClick, heldPress } from "./held-press";
+} from "../components/focus-place";
+import { armHeldClick, heldPress } from "../components/held-press";
 
 export interface ButtonRead {
   readonly error?: unknown;
@@ -35,6 +35,11 @@ export interface ButtonRead {
   readonly fetchStatus: FetchStatus;
   readonly queued?: boolean;
   readonly stateNow?: (() => Pick<ReadState, "kind">) | undefined;
+}
+
+export interface ReadRetry {
+  readonly onRetry: () => void;
+  readonly reads: readonly ButtonRead[];
 }
 
 export interface ReadButton {

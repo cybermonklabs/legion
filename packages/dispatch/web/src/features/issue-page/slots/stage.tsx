@@ -21,10 +21,11 @@ import {
   useDelayedFocus,
 } from "../../../components/reader-acts";
 import { takeRoutePress } from "../../../lib/browser-timings";
+import { isPageMainFocus } from "../../../lib/page-main";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ArtifactDocument } from "../../artifacts/ArtifactDocument";
 import { buildIssuePath } from "../../refs/page-routes";
-import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { blurForKeptSlot } from "../focused-node";
 import { bringOnScreen } from "../identity-block";

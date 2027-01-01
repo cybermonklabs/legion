@@ -16,7 +16,7 @@ import {
   useKeymap,
   useKeymapScope,
 } from "../../features/shell/keymap";
-import { closestMatching, readsThePage } from "../../features/shell/roving";
+import { closestMatching } from "../../features/shell/roving";
 import {
   defineSelectionKey,
   quotableSelection,
@@ -24,6 +24,7 @@ import {
   quoteSelection,
 } from "../../features/threads/quote-reply";
 import { useAddressNavigate } from "../../lib/page-address";
+import { readsThePage } from "../../lib/page-main";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
 import { rowPaneKeys } from "./row-pane-keys";

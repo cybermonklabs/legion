@@ -1,6 +1,6 @@
 import type { ReactNode, Ref } from "react";
 
-import { ownRead, useReadButton } from "../../components/read-button";
+import { ownRead, useReadButton } from "../../hooks/read-button";
 import { PageButton } from "./PageButton";
 import { authorText, pressLine } from "./page-structure";
 import { DASHBOARD_WORDS } from "./page-words";

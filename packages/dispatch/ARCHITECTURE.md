@@ -303,7 +303,7 @@ Each concern goes through one module (paths under `web/src/`):
   That error's Retry reads every failed read that the view draws, and its words say where the threads on the page are old too, so no second line stands beside it.
   While that read is out, outside Done, the loaded rows that the new choice holds too stand, or a skeleton where no question does, and the Filter panel shows no counts.
   `inboxDraws` (`features/inbox/inbox-draws.ts`) says once what the page draws from these reads.
-  A press that chooses another list, or that starts the read of the threads, stays the reader's press until that read ends (`usePressOfRead` in `components/read-button.ts`), so after a refusal the error's Retry gets the focus that the pressed control had.
+  A press that chooses another list, or that starts the read of the threads, stays the reader's press until that read ends (`usePressOfRead` in `hooks/read-button.ts`), so after a refusal the error's Retry gets the focus that the pressed control had.
   A refusal passed on between the Inbox's reads ends with the answer of any of them, and one of the number's own with a list's answer, which carries the number.
 
 - Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because the reader would judge a text that may not be the newest; the Inbox's Approve answers a request that names a version, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
@@ -384,7 +384,7 @@ Each concern goes through one module (paths under `web/src/`):
   From the draw of the move on, the same control has the focus when the card is drawn again; while the check before a move is out, the card itself gets it.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
 
-- A button that starts a read is `useReadButton` (`components/read-button.ts`), directly or through `QueryError`, `DetailsErrorLine`, `FailedReadLine` or `ReadStepButton`, the step of a pager: it is held, with its busy words, while one of its reads is out, also while a read waits for the network, when `isFetching` is false.
+- A button that starts a read is `useReadButton` (`hooks/read-button.ts`), directly or through `QueryError`, `DetailsErrorLine`, `FailedReadLine` or `ReadStepButton`, the step of a pager: it is held, with its busy words, while one of its reads is out, also while a read waits for the network, when `isFetching` is false.
   A press on it while a read holds it sends nothing, but counts as the reader's press, so the focus is handed on when that read's answer takes the button away.
   Its press has no limit of time while a read is out, since a landing that comes after `SEND_DEADLINE_MS` still takes the button away; where its own read got no answer, the press lasts `ACTION_BOUND_MS` more, once, for the read that the page starts by itself.
   The button hears of its read only after the click, so the press waits `FRAME_WAIT_MS` for the read to begin; behind another read of the list, such as its refresh, that wait starts once the other read has ended.
@@ -443,7 +443,7 @@ Each concern goes through one module (paths under `web/src/`):
   So does a Markdown redraw over several tasks (`features/refs/useRenderedMarkdown.tsx`) while it holds the focus of a part of its text, since it gives that focus to the part's new copy.
   In the Inbox only a control that names its landing and a modal dialog that closed hand the focus on, since its panes place the focus of every other press themselves, some once a read has answered; a control there that no pane answers for has to name one.
   After a press with the pointer it passes over a control at which the reader's next key would act at once, such as another Discard, and after a move inside one page it gives the main part the focus instead of a control near the link.
-  The keys of the page act from the main part as from the page body once this hand-on, a dialog that closed or Pending changes has given it the focus, also when the focus went elsewhere and a part gave it back: a condition on whether a page key may act asks `readsThePage` (`features/shell/roving.ts`), and one on whether the focus was lost asks `focusOnDocument`.
+  The keys of the page act from the main part as from the page body once this hand-on, a dialog that closed or Pending changes has given it the focus, also when the focus went elsewhere and a part gave it back: a condition on whether a page key may act asks `readsThePage` (`lib/page-main.ts`), and one on whether the focus was lost asks `focusOnDocument`.
   The skip link, a move to another page and a click beside the controls of the main part end that, since the next Tab then goes into the main part.
   A repeated Enter, Space or digit that has picked, that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is an Enter or Space that the page never saw go down; an input method's repeat passes.
 

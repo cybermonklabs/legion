@@ -1,8 +1,7 @@
 import { Button } from "@legion/design/ui";
 import type { ReactNode, Ref } from "react";
-
+import { type ButtonRead, useReadButton } from "../hooks/read-button";
 import { armHeldClick, heldPress } from "./held-press";
-import { type ButtonRead, useReadButton } from "./read-button";
 import type { PageWords } from "./tooltips";
 
 interface MoreWords {

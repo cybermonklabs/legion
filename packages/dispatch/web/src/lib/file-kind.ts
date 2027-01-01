@@ -1,4 +1,4 @@
-import type { Artifact, Version } from "../../api/types";
+import type { Artifact, Version } from "../api/types";
 
 export type FileKind =
   | "page"

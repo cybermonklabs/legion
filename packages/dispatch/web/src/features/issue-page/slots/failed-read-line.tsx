@@ -10,8 +10,8 @@ import {
 
 import { isHandedFocus } from "../../../components/focus-place";
 import { RETRYING } from "../../../components/QueryError";
-import { type ButtonRead, ownRead, useReadButton } from "../../../components/read-button";
 import { useDelayedFocus } from "../../../components/reader-acts";
+import { type ButtonRead, ownRead, useReadButton } from "../../../hooks/read-button";
 import { pageFailedText } from "../../../theme/classes";
 import { pressClearanceAround } from "../../../theme/shell-classes";
 import { PageButton } from "../PageButton";

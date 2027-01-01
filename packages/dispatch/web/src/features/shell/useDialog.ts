@@ -26,6 +26,7 @@ import {
   EnclosingPanel,
   tellPanelsDialogOpens,
 } from "../../components/panel-nesting";
+import { landOnPageMain } from "../../lib/page-main";
 import { PanelShown } from "./KeptPanel";
 import {
   DIALOG_SCOPE,
@@ -35,7 +36,6 @@ import {
   useKeymap,
   useKeymapScope,
 } from "./keymap";
-import { landOnPageMain } from "./roving";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";

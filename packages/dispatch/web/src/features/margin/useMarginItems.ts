@@ -5,6 +5,7 @@ import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
+import { useFilePageReads } from "../../api/file-bytes";
 import { usePageRead, usePageReads, useReadState } from "../../api/page-error";
 import { issueCommentsKey, issueQuery, userStateQuery } from "../../api/queries";
 import { sameRead } from "../../api/read-purpose";
@@ -22,7 +23,6 @@ import type {
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { shownEvents } from "../activity/activity-model";
-import { useFilePageReads } from "../artifacts/useFileBytes";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import type { SaveCommentEdit } from "../conversation/send-request";

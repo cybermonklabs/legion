@@ -22,11 +22,10 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { type ButtonRead, useReadButton } from "../hooks/read-button";
 import { dangerText } from "../theme/shell-classes";
 import { focusLost, focusOwnStop } from "./focus-place";
 import { WINDOW_OVERSCAN } from "./list/overscan";
-import { type ButtonRead, useReadButton } from "./read-button";
 import {
   type PagingEvent,
   type PagingShown,

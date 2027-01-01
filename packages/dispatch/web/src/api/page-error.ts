@@ -4,20 +4,15 @@ import {
   type Query,
   type QueryClient,
   type QueryKey,
-  type UseQueryResult,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
+import type { PageQuery, PageRead, ReadState } from "../lib/page-read";
 import { type FailedRead, failedRead } from "./query-client";
 import { isGitHubQuery, isLiveQuery, refreshQueries } from "./query-refresh";
 
-export type ReadState = {
-  readonly replaced: boolean;
-} & (
-  | { readonly kind: "loading" | "current"; readonly error?: undefined }
-  | { readonly kind: "old" | "refused" | "failed"; readonly error: unknown }
-);
+export { type PageQuery, type PageRead, type ReadState, readFailed } from "../lib/page-read";
 
 function stateOf(failed: FailedRead | undefined, drawable: boolean): ReadState {
   if (failed === undefined) return { kind: drawable ? "current" : "loading", replaced: false };
@@ -28,18 +23,6 @@ function stateOf(failed: FailedRead | undefined, drawable: boolean): ReadState {
 
 export function hasAnswer({ kind }: ReadState): boolean {
   return kind === "current" || kind === "old";
-}
-
-export function readFailed(
-  query: Pick<UseQueryResult, "errorUpdateCount" | "isError" | "isPending">
-): boolean {
-  return query.isError || (query.isPending && query.errorUpdateCount > 0);
-}
-
-export function useLastError(error: unknown): unknown {
-  const [last, setLast] = useState(error);
-  if (error != null && error !== last) setLast(error);
-  return error ?? last;
 }
 
 export function readState(client: QueryClient, queryKey: QueryKey): ReadState {
@@ -77,18 +60,6 @@ export function useReadState(queryKey: QueryKey | undefined): ReadState {
   const [state] = useReadStates([queryKey]);
   return state as ReadState;
 }
-
-export type PageQuery = Pick<
-  UseQueryResult<unknown, unknown>,
-  "data" | "error" | "fetchStatus" | "refetch"
->;
-
-export type PageRead = ReadState &
-  Pick<PageQuery, "fetchStatus" | "refetch"> & {
-    readonly ended: { readonly error: unknown };
-    readonly hash: string;
-    readonly stateNow: () => ReadState;
-  };
 
 export function usePageRead(queryKey: QueryKey, query: PageQuery): PageRead {
   const [read] = usePageReads([queryKey], [query]);

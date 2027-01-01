@@ -12,8 +12,8 @@ import { useRelativeTimeTick } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { readOut } from "../../components/read-button";
 import { ScrollingText } from "../../components/ScrollingText";
+import { readOut } from "../../hooks/read-button";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
 import {

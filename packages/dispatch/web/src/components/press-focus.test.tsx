@@ -7,7 +7,7 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { DraftOffer } from "../features/conversation/KeptDraftOffers";
-import { readsThePage } from "../features/shell/roving";
+import { readsThePage } from "../lib/page-main";
 import {
   ARM_ON_PRESS,
   endSavesOfPage,

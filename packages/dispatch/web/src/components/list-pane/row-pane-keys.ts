@@ -1,6 +1,6 @@
 import type { KeyBinding, ShortcutEffect } from "../../features/shell/keymap";
-import { readsThePage } from "../../features/shell/roving";
 import { loadWholePage } from "../../lib/page-address";
+import { readsThePage } from "../../lib/page-main";
 
 export const ROW_OWNER_SELECTOR = "[data-inbox-owner]";
 

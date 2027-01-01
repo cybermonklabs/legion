@@ -8,8 +8,8 @@ import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { RETRYING } from "../../components/QueryError";
-import { type ButtonRead, useReadButton } from "../../components/read-button";
 import { HandingShowMore, ListMoreControl, type ListMoreValue } from "../../components/ShowMore";
+import { type ButtonRead, useReadButton } from "../../hooks/read-button";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,

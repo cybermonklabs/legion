@@ -10,10 +10,11 @@ import {
 } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
-import { type ReadState, useLastError, useStateNow } from "../../api/page-error";
+import { type ReadState, useStateNow } from "../../api/page-error";
 import { RETRYING } from "../../components/QueryError";
-import { type ButtonRead, ownRead, useReadButton } from "../../components/read-button";
+import { type ButtonRead, ownRead, useReadButton } from "../../hooks/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useLastError } from "../../hooks/useLastError";
 import { pageFailedText } from "../../theme/classes";
 import { pageQuietText, pressClearanceAround } from "../../theme/shell-classes";
 import { PageButton } from "./PageButton";

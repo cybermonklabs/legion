@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, isArtifactDeleted } from "../../api/client";
+import { useFilePageReads } from "../../api/file-bytes";
 import type { PageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { PageError, useErrorControl } from "../../components/PageError";
@@ -17,7 +18,6 @@ import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { DeletedDocumentRoute } from "./DeletedDocument";
 import { FilePageReads } from "./FileView";
-import { useFilePageReads } from "./useFileBytes";
 
 export function ArtifactRoutePanel({
   active,

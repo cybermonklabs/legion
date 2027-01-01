@@ -21,10 +21,10 @@ import { isEditableTarget } from "../../features/shell/keymap";
 import {
   closestMatching,
   focusedMatching,
-  readsThePage,
   roveFocus,
   roveIndex,
 } from "../../features/shell/roving";
+import { readsThePage } from "../../lib/page-main";
 import { armHandOff, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
 import type { PaneSelection } from "./pane-selection";
 import type { ListRow, PlacedRow } from "./selection-place";

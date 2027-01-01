@@ -8,11 +8,12 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { isAgentHistoryNoAnswer } from "../../api/client";
-import { readFailed, useLastError, usePageRead } from "../../api/page-error";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
 import { causedByReader, ownStopOf } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useLastError } from "../../hooks/useLastError";
 import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { formatArtifactBytes } from "../artifacts/file-words";
 import type { PictureSession } from "./agent-images-part";

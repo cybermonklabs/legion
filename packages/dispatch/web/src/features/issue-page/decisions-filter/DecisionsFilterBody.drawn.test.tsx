@@ -19,6 +19,7 @@ import type {
 } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
+import { focusPageMain } from "../../../lib/page-main";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
@@ -26,7 +27,6 @@ import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
-import { focusPageMain } from "../../shell/roving";
 import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";

@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { api } from "../../api/client";
 import { useReadState } from "../../api/page-error";
 import type { Version } from "../../api/types";
-import { retryPages, useReadButton } from "../../components/read-button";
+import { retryPages, useReadButton } from "../../hooks/read-button";
 
 export function useVersionPages(
   artifactId: string,

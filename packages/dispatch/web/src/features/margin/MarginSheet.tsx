@@ -5,7 +5,7 @@ import type { PageRead } from "../../api/page-error";
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import type { ButtonRead } from "../../components/read-button";
+import type { ButtonRead } from "../../hooks/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";

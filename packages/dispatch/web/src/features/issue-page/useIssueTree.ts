@@ -13,7 +13,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
-import { errorOf } from "../../components/read-button";
+import { errorOf } from "../../hooks/read-button";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { addAskedReference } from "../refs/asked-references";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
