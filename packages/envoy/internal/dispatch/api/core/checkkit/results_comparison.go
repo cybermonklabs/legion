@@ -106,6 +106,8 @@ type ComparisonReader struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
+	storedPulls       delivery.StoredCommitPulls
+	recordedAnswer    bool
 }
 
 type applyKey struct {
@@ -178,6 +180,7 @@ func NewComparisonReader(s *core.Server, at string, readOnly bool, repos map[str
 		readThroughs:   map[[3]string]struct{}{},
 		spellings:      map[string]string{},
 		completionMark: s.CommitPulls.Completions(),
+		storedPulls:    delivery.StoredCommitPulls{},
 	}
 	reader.Fills.ReadOnly = readOnly
 	return reader
@@ -194,16 +197,20 @@ const noMergedBranch = ""
 
 const noDefaultBranchNamed = ""
 
-func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.CheckBlock) (comparison, error) {
+func (c *ComparisonReader) comparisonOf(ctx context.Context, check *displaymodel.CheckBlock) comparison {
 	if repo, answered := c.RepositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.HeadCI[check.BlockID]
+	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
+	return compared
+}
+
+func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.CheckBlock) (comparison, error) {
+	compared := c.comparisonOf(ctx, check)
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
-	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
-	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
 		return comparison{}, err
 	}
@@ -218,35 +225,46 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	return compared, nil
 }
 
-func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
-	c.branchFetches = nil
-	if c.at != NoCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
-		compared.unread != "" || compared.mergeUnread != "" ||
-		len(compared.bases) != 1 || compared.branchMerge.state == mergeAbsent {
-		return
-	}
-	own := c.repos[check.IssueKey]
-	if !own.Answered || own.Repo == nil {
-		return
-	}
-	repo := *own.Repo
-	basis := compared.bases[0]
-	if named := c.Defaults[repo]; basis.Repo != "" || named.Read != delivery.RepositoryReadable || named.Branch != basis.Branch {
+// PrefetchBranchComparisons asks GitHub side by side whether the default branch carries the commits
+// that the answers to checks (Answer) still ask it about, so that checks of few results each do
+// not ask one after another.
+func (c *ComparisonReader) PrefetchBranchComparisons(ctx context.Context, checks []displaymodel.CheckBlock) {
+	if c.at != NoCommitNamed {
 		return
 	}
 	var keys [][3]string
 	planned := map[[3]string]bool{}
-	for _, result := range check.Results {
-		key := [3]string{repo, basis.Branch, result.CommitSHA}
-		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] ||
-			compared.exactRefs[[3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}] {
+	for index := range checks {
+		check := &checks[index]
+		if check.When == docs.CheckWhenBeforeMerge || len(check.Results) == 0 {
 			continue
 		}
-		if _, answered := c.Commits[key]; answered {
+		compared := c.comparisonOf(ctx, check)
+		if compared.reason != "" || compared.unread != "" || compared.mergeUnread != "" ||
+			len(compared.bases) != 1 || compared.branchMerge.state == mergeAbsent {
 			continue
 		}
-		planned[key] = true
-		keys = append(keys, key)
+		own := c.repos[check.IssueKey]
+		if !own.Answered || own.Repo == nil {
+			continue
+		}
+		repo := *own.Repo
+		basis := compared.bases[0]
+		if named := c.Defaults[repo]; basis.Repo != "" || named.Read != delivery.RepositoryReadable || named.Branch != basis.Branch {
+			continue
+		}
+		for _, result := range check.Results {
+			key := [3]string{repo, basis.Branch, result.CommitSHA}
+			if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] ||
+				compared.exactRefs[[3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}] {
+				continue
+			}
+			if _, answered := c.Commits[key]; answered {
+				continue
+			}
+			planned[key] = true
+			keys = append(keys, key)
+		}
 	}
 	if len(keys) < 2 {
 		return
@@ -256,7 +274,7 @@ func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 		carry = &c.Carried
 	}
 	reads := make([]*delivery.BranchComparison, len(keys))
-	fetchSideBySide(ctx, len(keys), func(fetchCtx context.Context, index int) {
+	fetchSideBySide(ctx, resultsReadConcurrency, len(keys), func(fetchCtx context.Context, index int) {
 		key := keys[index]
 		reads[index] = c.server.Branches.PrefetchDefaultBranchCommit(
 			fetchCtx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(),
@@ -270,8 +288,8 @@ func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	}
 }
 
-func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Context, index int)) {
-	group, groupCtx := duty.NewGroup(ctx, resultsReadConcurrency)
+func fetchSideBySide(ctx context.Context, atOnce, count int, fetch func(ctx context.Context, index int)) {
+	group, groupCtx := duty.NewGroup(ctx, atOnce)
 	for index := range count {
 		if groupCtx.Err() != nil {
 			break
@@ -550,6 +568,17 @@ func (c *ComparisonReader) Learn(ctx context.Context, checks []displaymodel.Chec
 	if ctx.Err() != nil {
 		c.keepFetched(ctx, reads)
 	}
+	if c.recordedAnswer {
+		c.sweepAnswered(ctx)
+	}
+}
+
+func (c *ComparisonReader) sweepAnswered(ctx context.Context) {
+	ctx, cancel := c.server.Clock().WithTimeout(context.WithoutCancel(ctx), RecordAnsweredBound)
+	defer cancel()
+	if err := delivery.SweepCommitPullReads(ctx, c.server.Deps.Store.Pool, Of(c.server).ResultsNow()); err != nil {
+		slog.Warn("dispatch: sweep the ended holds of result commits' pull requests", apirefusal.LogFields(err)...)
+	}
 }
 
 func (c *ComparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
@@ -662,7 +691,7 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	if len(reads) == 0 {
 		return nil
 	}
-	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
+	fetchSideBySide(ctx, commitPullReadConcurrency, len(reads), func(fetchCtx context.Context, index int) {
 		read := &reads[index]
 		read.pulls, read.err = c.readCommitPulls(fetchCtx, read.repo, read.sha, Of(c.server).ResultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
@@ -991,7 +1020,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
 	}
-	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.Deps.Store.Pool, c.server.Deps.Events, pulls)
+	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.Deps.Store.Pool, c.server.Deps.Events, pulls, c.storedPulls)
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
@@ -1016,8 +1045,12 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		claims.Fail(repo, sha, claimed)
 		return commitDiscovery{learned: written > 0, failed: true}
 	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
+		until := delivery.CommitPullHeldUntil(sha, claimed)
+		if allMerged(pulls) {
+			until = delivery.CommitPullMergedHeldUntil(sha, claimed)
+		}
 		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
+			c.recordAnswered(ctx, recordOn, repo, sha, until)
 		}
 	case written > 0 && !pulls.AtHead:
 		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
@@ -1059,6 +1092,7 @@ func (c *ComparisonReader) recordAnswered(ctx, recordOn context.Context, repo, s
 		recordOn, cancel = c.server.Clock().WithTimeout(context.WithoutCancel(ctx), RecordAnsweredBound)
 		defer cancel()
 	}
+	c.recordedAnswer = true
 	renamed := c.server.Branches.RepositoryFacts(c.branchCarry(), repo).Renamed
 	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.Deps.Store.Pool, repo, sha, notBefore, Of(c.server).ResultsNow(), renamed); err != nil {
 		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
@@ -1081,6 +1115,12 @@ func (c *ComparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 		return commitDiscovery{learned: learned, failed: true}
 	}
 	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha)}
+}
+
+func allMerged(pulls delivery.CommitPulls) bool {
+	return len(pulls.Heads) > 0 && !slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
+		return head.State != "merged"
+	})
 }
 
 func unattributedAt(pulls delivery.CommitPulls, sha string) bool {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,6 +192,49 @@ func TestANoPullRequestAnswerIsHeldPastTheNextDailySweep(t *testing.T) {
 
 	rig.stamps.Set(held)
 	rig.requireAsks(t, rig.handler, "a read at the backstop", 1)
+}
+
+func TestOnlyAnAnswerOfMergedPullRequestsIsHeldForWeeks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project              string
+		none, commitsUnread        bool
+		asksAfterSeventyThreeHours int
+	}{
+		{name: "merged pull requests", project: "MRGD"},
+		{name: "a merged pull request whose commits were not read", project: "MRGU", commitsUnread: true, asksAfterSeventyThreeHours: 1},
+		{name: "no pull request", project: "NONE", none: true, asksAfterSeventyThreeHours: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHeldRig(t, row.project, true)
+			named := rig.issue.Key
+			if row.commitsUnread {
+				named = "Undecided"
+				rig.standIn.Fake.ListsCommits(func(string, string) string { return "{" })
+			}
+			merged := strings.Replace(behindPullAt(97, named, apitest.NewHeadCommit, "")("acme/widgets", ""),
+				`"state":"open"`, `"state":"closed","merged_at":"2026-11-05T07:15:08Z"`, 1)
+			if row.none {
+				merged = "[]"
+			}
+			rig.standIn.Fake.Answers(func(string, string) string { return merged })
+			first := rig.stamps.Now()
+			rig.requireAsks(t, rig.handler, "the first read", 1)
+			rig.stamps.Set(first.Add(73 * time.Hour))
+			rig.requireAsks(t, rig.handler, "the read after 73 hours", row.asksAfterSeventyThreeHours)
+			if row.asksAfterSeventyThreeHours > 0 {
+				return
+			}
+			held := delivery.CommitPullMergedHeldUntil(apitest.HeadCommit, first)
+			if held.Before(first.AddDate(0, 0, 15)) || !held.Before(first.AddDate(0, 0, 30)) {
+				t.Errorf("the hold lasts %s, want 15 days or more and under 30", held.Sub(first))
+			}
+			requireHeldUntil(t, rig.database, apitest.HeadCommit, "after the read after 73 hours", held)
+			rig.writeHeadAt(t, 98, apitest.HeadCommit, "closed", nil)
+			rig.requireAsks(t, rig.handler, "the read after a head was written at the commit", 1)
+		})
+	}
 }
 
 func TestAGoneCommitAnswerIsHeldLikeNoPullRequest(t *testing.T) {

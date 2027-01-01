@@ -205,6 +205,7 @@ func (s *Server) DiscoverIssueChecks(
 			return IssueCheckResults{}, nil, err
 		}
 		reader.HeadCI = headCI
+		reader.PrefetchBranchComparisons(ctx, checks)
 		for index := range checks {
 			if compared[index], err = reader.Answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err

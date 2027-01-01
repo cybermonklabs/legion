@@ -525,6 +525,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if err != nil {
 		return nil, err
 	}
+	reader.PrefetchBranchComparisons(ctx, checks)
 	for i := range checks {
 		if _, err := reader.Answer(ctx, &checks[i]); err != nil {
 			return nil, err

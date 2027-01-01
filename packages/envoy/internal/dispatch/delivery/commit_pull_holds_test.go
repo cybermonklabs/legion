@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -261,7 +262,10 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 		keyed := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
 			return fmt.Errorf("discovery transaction ran the request's commit hook")
 		})
-		done <- RecordCommitPullAnswered(keyed, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false)
+		done <- errors.Join(
+			RecordCommitPullAnswered(keyed, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false),
+			SweepCommitPullReads(keyed, pool, now),
+		)
 	}()
 	type outcome struct {
 		answered bool
