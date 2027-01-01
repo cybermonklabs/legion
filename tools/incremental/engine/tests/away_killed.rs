@@ -1,5 +1,6 @@
 //! Kill tests: the engine runs in a child process of this test. A hook stops it right where it moved a thing from its place:
-//! to a name of its own, or by the exchange with an output that comes back. There the test kills it by signal 9. Right before
+//! to a name of its own, or by the exchange with an output that comes back; as a result is put back, or as the files of a unit
+//! that the project does not have any more go. There the test kills it by signal 9, or by signal 2 as Ctrl-C does. Right before
 //! that move, somebody wrote into the thing, so the killed engine had moved a thing that may be somebody's. The next engine must
 //! find what the killed one left: back at its place where that is free, else beside it as `NAME.saved-N` with a line, never
 //! gone; and only our own half-built output goes. A start after that one finds nothing and says nothing.
@@ -18,7 +19,7 @@ use incremental::place::Below;
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, c_char, c_int, c_uint};
 use std::fs;
 use std::io::Write;
@@ -233,16 +234,39 @@ fn child() {
             ("out/d/ = a:ONE", Kill { at: "/out/d", exchange: true, before: false, person: into_dir })
         }
         Some("half") => ("out/d/ = a:ONE", Kill { at: "/out/d", exchange: true, before: true, person: nobody }),
+        Some("gone-file") => ("", Kill { at: "/out/g1", exchange: false, before: false, person: into_file }),
+        Some("gone-dir") => ("", Kill { at: "/out/d", exchange: false, before: false, person: into_dir }),
         _ => panic!("no such step: {step:?}"),
     };
     *KILL.lock().unwrap_or_else(PoisonError::into_inner) = Some(kill);
+    if says.is_empty() {
+        let went = clear_gone_of_u(&scratch);
+        let _ = fs::write(dir.join("returned"), format!("{went:?}"));
+        return;
+    }
     let ends = drive_says(&scratch, says);
     // Here only where the hook never stopped it.
     let _ = fs::write(dir.join("returned"), words(&ends));
 }
 
+/// An engine of the project now, which has no unit `u` any more, takes the files of `u` away.
+fn clear_gone_of_u(scratch: &Scratch) -> incremental::Result<usize> {
+    aside::tell_by(|line| eprintln!("told: {line}"));
+    let mut plugin = Closures::new(Vec::new(), |_, asked| yes(asked), |name: &str| run_says(scratch, name));
+    plugin.root = Some(scratch.path(""));
+    let store = Store::open_to_run(&scratch.store_dir()).unwrap();
+    let maker = Maker { by: [("project".to_owned(), "here".to_owned())].into(), ..Maker::default() };
+    let mut engine = Engine::new(World::new(scratch.path("")), store, Some(&mut plugin), maker).unwrap();
+    engine.clear_gone(&BTreeSet::from(["u".to_owned()]))
+}
+
 /// Runs the step in another process of this program, and kills that by signal 9 where the hook stopped it.
 fn killed(scratch: &Scratch, step: &str) {
+    killed_by(scratch, step, libc::SIGKILL);
+}
+
+/// Runs the step in another process of this program, and ends that by this signal where the hook stopped it.
+fn killed_by(scratch: &Scratch, step: &str, signal: c_int) {
     let mark = scratch.dir().join("stopped");
     let mut child = Command::new(std::env::current_exe().expect("this program"))
         .args(["child", "--exact", "--nocapture", "--test-threads=1"])
@@ -265,9 +289,11 @@ fn killed(scratch: &Scratch, step: &str) {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    child.kill().expect("kill");
+    let id = libc::pid_t::try_from(child.id()).expect("the id of the child");
+    // SAFETY: kill(2) of the child, which has not been waited for.
+    assert_eq!(unsafe { libc::kill(id, signal) }, 0, "UNKNOWN: signal {signal} could not be sent");
     let status = child.wait().expect("wait");
-    assert_eq!(status.signal(), Some(libc::SIGKILL), "the child was not killed by signal 9: {status}");
+    assert_eq!(status.signal(), Some(signal), "the child was not ended by signal {signal}: {status}");
 }
 
 /// The next start after the kill, and the one after that. What somebody wrote is at `place`, or at a path that a line of the
@@ -286,9 +312,14 @@ fn next_starts(scratch: &Scratch, says: &str, place: &str) -> PathBuf {
             words(&ends)
         );
     };
-    let is_named = |path: &Path| told.iter().any(|line| line.contains(&path.display().to_string()));
+    // A line names a path as the engine shows it, below the root of the project. Only a path below out/ counts: the name of
+    // out/ or of the root is in many lines.
+    let shown = |path: &Path| path.strip_prefix(scratch.path("")).unwrap_or(path).display().to_string();
+    let is_named = |path: &Path| told.iter().any(|line| line.contains(&shown(path)));
+    let out = scratch.path("out");
     assert!(
-        found.starts_with(scratch.path(place)) || found.ancestors().any(is_named),
+        found.starts_with(scratch.path(place))
+            || found.ancestors().filter(|at| at.starts_with(&out) && *at != out).any(is_named),
         "--> LOST FILE in silence: what somebody wrote at {place} lies at {} after the kill, and no line names it; files: \
          {all:?}; told: {told:?}",
         found.display()
@@ -386,4 +417,96 @@ fn killed_by_signal_9_before_the_exchange_only_the_half_built_output_goes() {
         all.iter().map(|(path, text)| (path.strip_prefix(scratch.path("out")).unwrap(), text.as_str())).collect();
     assert_eq!(names, [(Path::new("d/a"), "ONE")], "only the output is there; u: {}; told: {told:?}", words(&ends));
     assert!(told.is_empty(), "a line speaks of our own half: {told:?}");
+}
+
+/// `u` made `out/g0` to `out/g2`, and the project does not have `u` any more, so its files go (`Engine::clear_gone`). The engine
+/// moves `out/g1` to a name of its own, and is killed before it asks whose that is. Somebody had written into it right before
+/// the move.
+#[test]
+fn killed_by_signal_9_between_the_move_to_the_private_name_and_the_question_a_file_of_a_unit_that_is_gone_is_not_lost()
+{
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    assert_eq!(words(&drive_says(&scratch, "out/g0, out/g1, out/g2")), "u ran");
+    killed(&scratch, "gone-file");
+    let found = next_starts(&scratch, "out/p", "out/g1");
+    assert_eq!(found, scratch.path("out/g1"), "its place was free: it is back there");
+}
+
+/// As above, with a whole directory `out/d` of the unit that is gone.
+#[test]
+fn killed_by_signal_9_between_the_move_to_the_private_name_and_the_delete_a_whole_directory_of_a_unit_that_is_gone_is_not_lost()
+ {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    assert_eq!(words(&drive_says(&scratch, "out/d/ = a:ONE")), "u ran");
+    killed(&scratch, "gone-dir");
+    let found = next_starts(&scratch, "out/p", "out/d");
+    assert_eq!(found, scratch.path("out/d/a"), "its place was free: it is back there");
+}
+
+/// As the first scene, ended by signal 2, as Ctrl-C ends a program that does not catch it.
+#[test]
+fn ended_by_signal_2_between_the_move_to_the_private_name_and_the_delete_a_file_is_not_lost() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    assert_eq!(words(&drive_says(&scratch, "out/p")), "u ran");
+    assert_eq!(words(&drive_says(&scratch, "out/q = TWO")), "u ran");
+    let _ = fs::remove_file(scratch.path("out/p"));
+    killed_by(&scratch, "take-file", libc::SIGINT);
+    let found = next_starts(&scratch, "out/p", "out/q");
+    assert_eq!(found, scratch.path("out/q"), "its place was free: it is back there");
+}
+
+/// As the whole directory scene, ended by signal 2.
+#[test]
+fn ended_by_signal_2_between_the_move_to_the_private_name_and_the_delete_a_whole_directory_is_not_lost() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    assert_eq!(words(&drive_says(&scratch, "out/p")), "u ran");
+    assert_eq!(words(&drive_says(&scratch, "out/d/ = a:TWO")), "u ran");
+    let _ = fs::remove_file(scratch.path("out/p"));
+    killed_by(&scratch, "take-dir", libc::SIGINT);
+    let found = next_starts(&scratch, "out/p", "out/d");
+    assert_eq!(found, scratch.path("out/d/a"), "its place was free: it is back there");
+}
+
+/// As the scene of the file of a unit that is gone, ended by signal 2.
+#[test]
+fn ended_by_signal_2_between_the_move_to_the_private_name_and_the_question_a_file_of_a_unit_that_is_gone_is_not_lost() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    assert_eq!(words(&drive_says(&scratch, "out/g0, out/g1, out/g2")), "u ran");
+    killed_by(&scratch, "gone-file", libc::SIGINT);
+    let found = next_starts(&scratch, "out/p", "out/g1");
+    assert_eq!(found, scratch.path("out/g1"), "its place was free: it is back there");
+}
+
+/// As the first scene, and before the next start somebody makes a new file at `out/q`: the new one stays, and what the killed
+/// engine moved lies beside it, where a line names it.
+#[test]
+fn killed_by_signal_9_after_the_move_a_new_file_under_the_old_name_stays_and_the_moved_one_lies_beside_it_named() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    assert_eq!(words(&drive_says(&scratch, "out/p")), "u ran");
+    assert_eq!(words(&drive_says(&scratch, "out/q = TWO")), "u ran");
+    let _ = fs::remove_file(scratch.path("out/p"));
+    killed(&scratch, "take-file");
+    scratch.write("out/q", "NEW");
+    let found = next_starts(&scratch, "out/p", "out/q");
+    assert_eq!(scratch.read("out/q"), "NEW", "--> LOST FILE: the new file at out/q did not stay");
+    assert_ne!(found, scratch.path("out/q"), "the new file stays at its place");
+}
+
+/// As the scene of the file of a unit that is gone, and before the next start somebody makes a new file at `out/g1`.
+#[test]
+fn killed_by_signal_9_after_the_move_of_a_file_of_a_unit_that_is_gone_a_new_file_under_the_old_name_stays() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    assert_eq!(words(&drive_says(&scratch, "out/g0, out/g1, out/g2")), "u ran");
+    killed(&scratch, "gone-file");
+    scratch.write("out/g1", "NEW");
+    let found = next_starts(&scratch, "out/p", "out/g1");
+    assert_eq!(scratch.read("out/g1"), "NEW", "--> LOST FILE: the new file at out/g1 did not stay");
+    assert_ne!(found, scratch.path("out/g1"), "the new file stays at its place");
 }
