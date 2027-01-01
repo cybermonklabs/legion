@@ -7,7 +7,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { isInvalidQuery, isMissingOrForbidden } from "../../api/client";
 import {
@@ -19,7 +19,13 @@ import {
   planFactsQuery,
 } from "../../api/done-issues";
 import { type PageRead, type ReadState, usePageRead } from "../../api/page-error";
-import { readOut } from "../../hooks/read-button";
+import {
+  armHandOff,
+  causedByReader,
+  pressOfWrite,
+  pressWriteOut,
+} from "../../components/focus-place";
+import { ownRead, readOut, usePressOfRead } from "../../hooks/read-button";
 import { type ClosedWindow, holdsNoMoment, readWindow } from "../../lib/closed-window";
 import { readDeployment } from "../shell/DeploymentResilience";
 import type { ListingRead } from "./issues-table-data";
@@ -121,6 +127,28 @@ function useNotReadable(
   });
 }
 
+function useFocusNotedAtRefusal({ error }: ReadState, { queryKey }: AnyUseQueryOptions): void {
+  const client = useQueryClient();
+  const refused = isMissingOrForbidden(error);
+  useLayoutEffect(() => {
+    if (!refused || client.getQueryState(queryKey)?.dataUpdateCount !== 0) return;
+    const { activeElement } = document;
+    if (activeElement === null || activeElement === document.body) return;
+    if (!causedByReader(activeElement)) armHandOff(activeElement);
+  });
+}
+
+function useHeldWhileRead(read: PageRead | undefined, asked: string | undefined): void {
+  const out = read !== undefined && (read.kind === "loading" || readOut(read));
+  const { begin } = usePressOfRead(read === undefined ? [] : [ownRead(out, read.error)]);
+  const outNow = useRef(out);
+  outNow.current = out;
+  useLayoutEffect(() => {
+    const press = asked !== undefined && outNow.current ? pressOfWrite() : null;
+    if (press !== null) begin(press, pressWriteOut(press));
+  }, [asked, begin]);
+}
+
 export interface TurnedPage {
   readonly from: { readonly pageIndex: number; readonly pageSize: number };
   readonly reading: "next" | "other" | "previous" | undefined;
@@ -202,12 +230,11 @@ export function useDoneIssues(
   const uncounted = !whole && uncountedNow !== undefined ? every : undefined;
   const failing = source.error === undefined && uncounted !== undefined ? uncounted : source;
   const asked = paging || readsEvery;
-  useServedUntilRefused(asked ? failing : NOT_ASKED);
-  useNotReadable(
-    asked ? failing : NOT_ASKED,
-    failing === every ? everyQuery : pageQuery,
-    onNotReadable
-  );
+  const refusable = asked ? failing : NOT_ASKED;
+  useServedUntilRefused(refusable);
+  const refusableQuery = failing === every ? everyQuery : pageQuery;
+  useFocusNotedAtRefusal(refusable, refusableQuery);
+  useNotReadable(refusable, refusableQuery, onNotReadable);
 
   const none = answer?.total === 0 ? answer : undefined;
   const listed = useStillListed(project, none);
@@ -223,21 +250,23 @@ export function useDoneIssues(
     () => (paging && shown !== undefined ? factsOf(shown.items) : NO_FACTS),
     [paging, shown]
   );
+  const read: ListingRead | undefined = enabled
+    ? {
+        ...readDrawn(source, settled, asked),
+        allIn: settled && whole,
+        data: settled ? rows : undefined,
+        refetch: (options) => {
+          void uncounted?.refetch(options);
+          return source.refetch(options);
+        },
+        total: answer?.total,
+      }
+    : undefined;
+  useHeldWhileRead(read, enabled ? hashKey([view]) : undefined);
   return {
     facts,
     factsServed: served,
-    read: enabled
-      ? {
-          ...readDrawn(source, settled, asked),
-          allIn: settled && whole,
-          data: settled ? rows : undefined,
-          refetch: (options) => {
-            void uncounted?.refetch(options);
-            return source.refetch(options);
-          },
-          total: answer?.total,
-        }
-      : undefined,
+    read,
     serverPage: rowCount === undefined ? undefined : { rowCount },
     turned: whole ? undefined : turnedPage(shown, asking, readOut(page)),
     uncounted,

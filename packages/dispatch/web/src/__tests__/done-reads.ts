@@ -58,6 +58,7 @@ export interface DoneServer {
   failing: boolean;
   failingProjects: boolean;
   hold: {
+    readonly builds?: Promise<void>;
     readonly pages?: Promise<void>;
     readonly projects?: Promise<void>;
     readonly wholes?: Promise<void>;
@@ -146,7 +147,8 @@ export function answerDoneReads(
     }),
     http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),
     http.get("/api/v1/me/state", () => Response.json({})),
-    http.get("/api/v2/dashboard-builds", () => {
+    http.get("/api/v2/dashboard-builds", async () => {
+      await server.hold.builds;
       return Response.json({
         items: server.builds.map((entry, index) => ({ entry, serving: index === 0 })),
         limit: 50,

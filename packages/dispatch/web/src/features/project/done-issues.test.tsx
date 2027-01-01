@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
@@ -506,26 +506,181 @@ test("the tab Open pressed in Done lists the open issues for a reader who prefer
   expect(screen.getByRole("tab", { name: "Open 1" })).toHaveFocus();
 });
 
-test.each(["the key Enter", "the mouse"] as const)(
-  "the tab Done, pressed with %s, gives the focus to Back to inbox when its first read is refused",
-  async (pressedWith) => {
+const openTab = () => screen.findByRole("tab", { name: /^Open/ });
+const doneTab = () => screen.findByRole("tab", { name: /^Done/ });
+const pressKeyOn = async (user: UserEvent, control: HTMLElement) => {
+  act(() => control.focus());
+  await user.keyboard("{Enter}");
+};
+const sortByTitle = () =>
+  within(screen.getByRole("columnheader", { name: /^Title/ })).getByRole("button", {
+    name: /^Title/,
+  });
+
+test.each([
+  {
+    from: "/projects/CORE/issues",
+    name: "the tab Done by key",
+    press: async (user: UserEvent) => pressKeyOn(user, await doneTab()),
+  },
+  {
+    from: "/projects/CORE/issues",
+    name: "the tab Done by mouse",
+    press: async (user: UserEvent) => user.click(await doneTab()),
+  },
+  {
+    before: async (user: UserEvent) => {
+      await user.click(await openTab());
+      await rowShown("CORE-99");
+    },
+    from: "/projects/CORE/issues?view=done",
+    name: "the tab Done by key, for rows that were read before",
+    press: async (user: UserEvent) => pressKeyOn(user, await doneTab()),
+  },
+  {
+    from: "/projects/CORE/issues?view=done",
+    name: "a sort by key",
+    press: async (user: UserEvent) => pressKeyOn(user, sortByTitle()),
+  },
+  {
+    from: "/projects/CORE/issues?view=done",
+    name: "a sort by mouse",
+    press: async (user: UserEvent) => user.click(sortByTitle()),
+  },
+  {
+    from: "/projects/CORE/issues?view=done",
+    name: "a page size",
+    press: async (user: UserEvent) => pickNamed(user, "Issues per page", "100 per page"),
+  },
+  {
+    from: "/projects/CORE/issues?view=done&page=2",
+    name: "Previous page",
+    press: async (user: UserEvent) =>
+      pressKeyOn(user, screen.getByRole("button", { name: /Previous/ })),
+  },
+  {
+    from: "/projects/CORE/issues?view=done",
+    name: "a pick in the filter Closed",
+    press: async (user: UserEvent) => {
+      await user.click(screen.getByRole("button", { name: "Filter Closed" }));
+      await user.click(await screen.findByRole("option", { name: /7 days/ }));
+    },
+  },
+  {
+    from: "/projects/CORE/issues?view=done",
+    name: "the filter Labels, opened",
+    press: async (user: UserEvent) =>
+      pressKeyOn(user, screen.getByRole("button", { name: "Filter Labels" })),
+  },
+])(
+  "a page of Done that a press asked for, refused long after it, gives the focus to Back to inbox: $name",
+  async ({ before, from, press }) => {
     const server = answerDoneReads({
-      issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+      issues: [...doneIssues(60), doneIssue(99, { closed_at: null, status: "todo" })],
     });
-    openProject("/projects/CORE/issues");
+    const stopFixup = emulateChromiumFocusFixup();
+    const deployment = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    openProject(from);
     const user = userEvent.setup();
-    await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
-    const tab = await screen.findByRole("tab", { name: "Done 1" });
-    server.access = { status: 403 };
-    if (pressedWith === "the mouse") await user.click(tab);
-    else {
-      act(() => tab.focus());
-      await user.keyboard("{Enter}");
+    try {
+      await waitFor(() => expect(keysShown()).not.toEqual([]));
+      await before?.(user);
+      server.access = { status: 403 };
+      server.hold = {
+        builds: deployment.promise,
+        pages: answer.promise,
+        wholes: answer.promise,
+      };
+      await press(user);
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      deployment.resolve();
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(screen.queryByRole("heading", { name: "Page not found" })).toBeNull();
+      expect(document.body, "the focus stays in the page while the read is out").not.toHaveFocus();
+      answer.resolve();
+      const back = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(back).toHaveFocus();
+    } finally {
+      deployment.resolve();
+      answer.resolve();
+      stopFixup();
     }
-    const back = await screen.findByRole("link", { name: "Back to inbox" });
-    await waitFor(() => expect(back).toHaveFocus());
   }
 );
+
+test.each([
+  { focused: () => screen.getByRole("tab", { name: /^Done/ }), name: "a tab" },
+  { focused: () => within(rowOf("CORE-60")).getAllByRole("link")[0], name: "a row" },
+])(
+  "a page of Done refused when it is read again by itself does not move the focus from $name",
+  async ({ focused }) => {
+    const server = answerDoneReads({ issues: doneIssues(60) });
+    const stopFixup = emulateChromiumFocusFixup();
+    const client = openProject();
+    try {
+      await rowShown("CORE-60");
+      await openCountAnswered(client);
+      act(() => focused()?.focus());
+      expect(document.body).not.toHaveFocus();
+      await afterFrameAndTasks();
+      server.access = { status: 403 };
+      await act(() => client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+      await screen.findByRole("heading", { name: "Page not found" });
+      await afterFrameAndTasks();
+      expect(screen.getByRole("link", { name: "Back to inbox" })).not.toHaveFocus();
+    } finally {
+      stopFixup();
+    }
+  }
+);
+
+test("a first read of the facts that is refused by itself does not move the focus from a row of Done", async () => {
+  const server = answerDoneReads({ issues: doneIssues(3) });
+  const answer = Promise.withResolvers<void>();
+  const stopFixup = emulateChromiumFocusFixup();
+  server.hold = { pages: answer.promise };
+  openProject("/projects/CORE/issues?view=done&sort=title");
+  try {
+    await rowShown("CORE-3");
+    await waitFor(() => expect(pagesWithFacts(server)).toHaveLength(1));
+    act(() => within(rowOf("CORE-3")).getAllByRole("link")[0]?.focus());
+    await afterFrameAndTasks();
+    server.access = { status: 403 };
+    answer.resolve();
+    const back = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(back).not.toHaveFocus();
+  } finally {
+    answer.resolve();
+    stopFixup();
+  }
+});
+
+test("a refusal does not take the focus of a reader who types in the box of a filter of Done", async () => {
+  const server = answerDoneReads({ issues: doneIssues(60) });
+  const answer = Promise.withResolvers<void>();
+  const stopFixup = emulateChromiumFocusFixup();
+  openProject();
+  const user = userEvent.setup();
+  try {
+    await rowShown("CORE-60");
+    server.access = { status: 403 };
+    server.hold = { wholes: answer.promise };
+    await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+    await user.type(await screen.findByRole("combobox", { name: /labels/i }), "ba");
+    answer.resolve();
+    const back = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(back).not.toHaveFocus();
+  } finally {
+    answer.resolve();
+    stopFixup();
+  }
+});
 
 test("the tab Open keeps the focus when the first read of the open issues is refused", async () => {
   const server = answerDoneReads({
