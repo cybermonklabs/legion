@@ -1719,9 +1719,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The write holds an issue's tree before it reads the issue's parent, children, blockers or plan to decide, also where that read finds nothing, and keeps it until its commit.
   So of two writes that would close a ring together, one waits for the other and then sees what it wrote, and two writes on unrelated trees do not wait for each other's dependency locks.
   The graph itself names the next tree to read, so a write locks what it knows, walks, and starts another round when the walk leaves those trees; after three rounds it answers `503 WRITE_CONFLICT` and has changed nothing.
+  It gives the same answer when a check under the locks meets an issue created after them; neither runs the write again, as a deadlock does.
   A create takes these locks in the queue and reads the graph again after each wait, so only its rounds without a wait count.
   A create with no parent and no blocker takes none of them, since nothing can name its issue before it commits.
-  It gives the same answer when a check under the locks meets an issue created after them; neither runs the write again, as a deadlock does.
   Every such write also takes the deployment's dependency lock shared, because an earlier build and the database functions that confirm or fence a rollout take that lock exclusive, and each must wait for the other.
 
 - The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.

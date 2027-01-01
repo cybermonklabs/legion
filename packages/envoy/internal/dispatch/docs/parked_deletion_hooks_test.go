@@ -27,7 +27,7 @@ func TestAParkedDeletionSettlesItsAskAfterTheRoomCatchesUp(t *testing.T) {
 	parkQuestionDeletion(t, pair, page)
 	requireParkedDeletionDebt(t, pair.taskA, pair.artifactID)
 	catchUpParkedQuestion(t, pair, release)
-	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles)
+	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles, 1)
 	if ask := blockAskOn(t, pair.taskA, pair.artifactID, "parked-question"); ask.Question != "Can we ship?" {
 		t.Fatalf("the resumed settlement left the ask's question %q, want %q", ask.Question, "Can we ship?")
 	}
@@ -67,7 +67,7 @@ func TestAParkedDeletionRepairsAnAnsweredBlockAfterTheCloseSweepEnds(t *testing.
 	}
 	requireParkedDeletionDebt(t, pair.taskA, pair.artifactID)
 	before := latestEventID(t, pair.database)
-	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles)
+	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles, 2)
 	if markdown := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(markdown, "\n"+parkedQuestion+"\n") {
 		t.Fatalf("the resumed settlement left the closed issue's answered block reading %q, want its decided question %q", markdown, parkedQuestion)
 	}
@@ -81,7 +81,7 @@ func TestAParkedDeletionRepairsAnAnsweredBlockAfterTheCloseSweepEnds(t *testing.
 	}
 }
 
-func TestAParkedDeletionWhoseTextNeverArrivesSettlesWithoutANewVersion(t *testing.T) {
+func TestAParkedDeletionOwesItsSettlementOnceItsTextArrives(t *testing.T) {
 	t.Parallel()
 	settles := clocktest.New(time.Now())
 	pair := newProcessPairOnClock(t, nil, settles)
@@ -91,16 +91,17 @@ func TestAParkedDeletionWhoseTextNeverArrivesSettlesWithoutANewVersion(t *testin
 	stopEditTimerBeforeResumption(pair.taskA, pair.artifactID)
 	number, markdown, _ := latestDocumentVersion(t, pair.database, pair.artifactID)
 	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 843)
-	docspeer.Transact(writer, typeParagraph(writer, "Text that never reaches storage."))
+	typed := docspeer.Transact(writer, typeParagraph(writer, "Text that comes later."))
 	text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "paragraph"))
-	deletion := docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Delete(tx, 0, len("Text")) })
+	deletion := docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Delete(tx, 0, len("Text ")) })
 	page.sendSync(ygsync.EncodeUpdate(deletion))
-	page.awaitAnsweredZero(1, "the deletion whose text never arrives")
+	page.awaitAnsweredZero(1, "the deletion whose text comes later")
 	if pending := pair.taskA.srv.GetDoc(pair.artifactID).PendingStats(); pending.DeleteRanges == 0 || pending.Guarded != 0 {
 		t.Fatalf("the room parks %+v, want an ordinary parked deletion", pending)
 	}
-	requireParkedDeletionDebt(t, pair.taskA, pair.artifactID)
-	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles)
+	if owed, err := settlementPending(testwait.Context(t), pair.database.Pool, pair.artifactID); err != nil || owed {
+		t.Fatalf("a deletion that changed no stored text left settlement debt=%t (%v), want none", owed, err)
+	}
 	now, saved, _ := latestDocumentVersion(t, pair.database, pair.artifactID)
 	if now != number || saved != markdown {
 		t.Fatalf("the unchanged document became version %d %q, want version %d %q", now, saved, number, markdown)
@@ -111,6 +112,16 @@ func TestAParkedDeletionWhoseTextNeverArrivesSettlesWithoutANewVersion(t *testin
 	report, err := CheckStoredOrder(testwait.Context(t), pair.database.Pool, pair.artifactID, time.Time{})
 	if err != nil || report.Refused != "" || len(report.Mismatches) != 0 || report.UpdatesAwaitingPredecessor != 1 {
 		t.Fatalf("the stored-order check = %+v (%v), want only one update awaiting its predecessor", report, err)
+	}
+
+	before := storedHead(t, pair.database, pair.artifactID)
+	page.sendSync(ygsync.EncodeUpdate(typed))
+	testwait.Eventually(t, "the deletion's text to be stored", func() bool { return storedHead(t, pair.database, pair.artifactID) > before })
+	stopEditTimerBeforeResumption(pair.taskA, pair.artifactID)
+	requireParkedDeletionDebt(t, pair.taskA, pair.artifactID)
+	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles, 1)
+	if _, saved, _ := latestDocumentVersion(t, pair.database, pair.artifactID); !strings.Contains(saved, "that comes later.") || strings.Contains(saved, "Text that") {
+		t.Fatalf("the version after the text came reads %q, want the text without its deleted word", saved)
 	}
 }
 
@@ -191,12 +202,14 @@ func catchUpParkedQuestion(t *testing.T, pair processPair, release func()) {
 	}
 }
 
-func resumeParkedDeletion(t *testing.T, service *Service, artifactID string, settles *clocktest.Fake) {
+func resumeParkedDeletion(t *testing.T, service *Service, artifactID string, settles *clocktest.Fake, tries int) {
 	t.Helper()
 	if err := service.resumeOwedSettlements(testwait.Context(t), 0); err != nil {
 		t.Fatal(err)
 	}
-	settles.AwaitArmedAt(t, "the parked deletion's resumed settlement", settles.Now().Add(service.settle))
-	settles.Advance(service.settle)
+	for range tries {
+		settles.AwaitArmedAt(t, "the parked deletion's resumed settlement", settles.Now().Add(service.settle))
+		settles.Advance(service.settle)
+	}
 	waitForNoPendingSettlement(t, service, artifactID, "the parked deletion's debt to settle")
 }
