@@ -696,21 +696,23 @@ func TestASlowValidatorLoadLeavesTheReadItsWholeRequestTimeout(t *testing.T) {
 }
 
 // D2 at the page ceiling, validatorPages's named limit: past validatorPages kept pages the count
-// evicts the page used least recently even where main's byte LRU, which charged each page its
-// answer, its key and conditionalEntryBytes, 256, would still have held it, so that page's next
-// read, on the listing's App JWT, is a full GET, 1 request and 1 charged, where main's was a 304,
-// 1 request and 0 charged. Here the ceiling is lowered to 4 pages through the validator's
+// evicts the partly filled page used least recently even where main's byte LRU, which charged each
+// page its answer, its key and conditionalEntryBytes, 256, would still have held it, so that page's
+// next read, on the listing's App JWT, is a full GET, 1 request and 1 charged, where main's was a
+// 304, 1 request and 0 charged. Here the ceiling is lowered to 4 pages through the validator's
 // maxPages, which ListingValidator sets to validatorPages, so that the store fills in 4 Saves, not
-// 65,536. A listener reads an earlier sweep's last page, partly filled (37 attempts), then 3 full
-// pages (100 attempts each), which fills the store to the ceiling, then one more full page, whose
-// Save evicts the last page, used least recently. Main's charge of the 5 pages must be within
-// 64 MiB, the least main's conditional reads kept (main's githubapp.conditionalReadsBound), so
-// main's cache would still have held the last page and answered its next read with a 304. A
-// listener started later, whose memory holds nothing, must then read the last page with 1 request
-// that sends no If-None-Match and is answered 200, and the newest full page with 1 request
-// answered 304. Fails with the control that raises the ceiling past the 4 pages the store is
-// filled with (controls/round4/validator-page-ceiling-past-the-filled-count.patch): nothing is
-// evicted, so the later listener sends the last page's ETag and is answered 304.
+// 65,536; the bytes stay validatorBytes, so each of these pages is within the share of a page,
+// validatorBytes/4, that the count may evict. A listener reads an earlier sweep's last page,
+// partly filled (37 attempts), then 3 full pages (100 attempts each), which fills the store to the
+// ceiling, then one more full page, whose Save evicts the last page, used least recently. Main's
+// charge of the 5 pages must be within 64 MiB, the least main's conditional reads kept (main's
+// githubapp.conditionalReadsBound), so main's cache would still have held the last page and
+// answered its next read with a 304. A listener started later, whose memory holds nothing, must
+// then read the last page with 1 request that sends no If-None-Match and is answered 200, and the
+// newest full page with 1 request answered 304. Fails with the control that raises the ceiling past
+// the 4 pages the store is filled with
+// (controls/round4/validator-page-ceiling-past-the-filled-count.patch): nothing is evicted, so the
+// later listener sends the last page's ETag and is answered 304.
 func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -745,7 +747,8 @@ func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) 
 	}
 
 	// The cause is the count, not the listener's byte bound: the index names the ceiling's count of
-	// pages, the last page not among them, while the 5 pages charge the listener within maxBytes.
+	// pages, the last page not among them, while the 5 pages charge the listener, as main charged
+	// them, within maxBytes.
 	entries := indexEntries(t, store)
 	lastPage := readID(saved[0].key)
 	evicted := !slices.ContainsFunc(entries, func(entry validatorEntry) bool { return entry.page == lastPage })
@@ -755,7 +758,7 @@ func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) 
 	}
 	var listenerCharged int64
 	for _, answer := range saved {
-		listenerCharged += int64(len(answer.key) + len(answer.value) + validatorEntryBytes)
+		listenerCharged += mainCharge(t, answer.key, answer.value)
 	}
 	if listenerCharged > store.maxBytes {
 		t.Fatalf("UNKNOWN: the 5 pages charge the listener %d bytes, past its maxBytes, %d: its byte bound, not its count, could evict the last page",
@@ -805,6 +808,175 @@ func TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull(t *testing.T) 
 	}
 	if want := (pageAsk{cursor: "full-4", sent: `"full-4"`, status: http.StatusNotModified}); len(asked) != 2 || asked[1] != want {
 		t.Errorf("UNKNOWN: the later listener's requests were %+v, want the last page's, then %+v: a page the store kept is revalidated for free", asked, want)
+	}
+}
+
+// The count of pages evicts a partly filled last page before a full page used less recently, so
+// it never evicts a full page main's cache would still have held (validatorPages's named limit).
+// Here the ceiling is lowered to 4 pages and the bytes to 4 times validatorBytes/validatorPages,
+// 16 KiB, the share of a page the count may evict at validatorPages and validatorBytes. A listener
+// reads a full page (100 attempts), then partly filled last pages of 3 other listings (10 attempts
+// each), which fills the store to the ceiling, then a fourth partly filled page, whose Save takes
+// the fifth place of four, with the full page used least recently. Each partly filled page must
+// charge main at most 16 KiB and the full page more, and the 5 pages within the 64 KiB, so the
+// bytes evict none and main's cache held them all. The index must then name 4 pages, the full page
+// among them and the first partly filled page not; a listener started later, whose memory holds
+// nothing, must read the full page with 1 request that sends its ETag and is answered 304, and the
+// first partly filled page with 1 request that sends none and is answered 200 (the named limit).
+// Fails with the control that evicts by recency alone
+// (controls/round5/validator-count-evicts-by-recency.patch): the count evicts the full page, whose
+// next read is a full GET, 1 request charged, where main's cache answered it 304.
+func TestTheCountEvictsAPartlyFilledPageBeforeAFullOneUsedLessRecently(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const ceiling = 4
+	const mainReadsFloor = 64 << 20
+	state, _ := validatorBucket(t)
+	open := func(context.Context) (bus.KeyValue, error) { return state, nil }
+	_, pemText := githubtest.Key(t)
+	github := newPagedListing(t, servedPage{"full", 100}, servedPage{"part-1", 10}, servedPage{"part-2", 10},
+		servedPage{"part-3", 10}, servedPage{"part-4", 10})
+	store := ListingValidator(open, "").(*listingValidator)
+	store.maxPages, store.maxBytes = ceiling, ceiling*int64(validatorBytes/validatorPages)
+	saves := &savedAnswers{DurableRead: store}
+	read := func(client *githubapp.Client, cursor string) {
+		t.Helper()
+		if _, err := client.DeliveryPage(ctx, github.server.URL+"/app/hook/deliveries?cursor="+cursor); err != nil {
+			t.Fatalf("the listing's page %s: %v", cursor, err)
+		}
+	}
+	first := listingReader(t, pemText, github.server.URL, saves)
+	for _, cursor := range []string{"full", "part-1", "part-2", "part-3", "part-4"} {
+		read(first, cursor)
+	}
+	saved := saves.all()
+	if len(saved) != 5 {
+		t.Fatalf("UNKNOWN: the listener kept %d answers of the 5 pages it read in full", len(saved))
+	}
+	share := store.maxBytes / ceiling
+	var total int64
+	for i, answer := range saved {
+		charge := mainCharge(t, answer.key, answer.value)
+		total += charge
+		if full := i == 0; full != (charge > share) {
+			t.Fatalf("UNKNOWN: page %d (full: %t) charges main %d bytes against the share of a page, %d: the test's pages are not full and partly filled as it needs",
+				i, full, charge, share)
+		}
+	}
+	if total > store.maxBytes || total > mainReadsFloor {
+		t.Fatalf("UNKNOWN: the 5 pages charge main %d bytes, past the store's %d or main's %d: the bytes, not the count, could evict",
+			total, store.maxBytes, mainReadsFloor)
+	}
+
+	entries := indexEntries(t, store)
+	names := func(key string) bool {
+		return slices.ContainsFunc(entries, func(entry validatorEntry) bool { return entry.page == readID(key) })
+	}
+	if len(entries) != ceiling || !names(saved[0].key) || names(saved[1].key) {
+		t.Errorf("after the fifth page the index names %d pages (the full page: %t, the first partly filled page: %t), want %d, the full page among them and the first partly filled page not",
+			len(entries), names(saved[0].key), names(saved[1].key), ceiling)
+	}
+	before := len(github.asked())
+	later := listingReader(t, pemText, github.server.URL, ListingValidator(open, ""))
+	read(later, "full")
+	read(later, "part-1")
+	want := []pageAsk{
+		{cursor: "full", sent: `"full"`, status: http.StatusNotModified},
+		{cursor: "part-1", sent: "", status: http.StatusOK},
+	}
+	if got := github.asked()[before:]; !slices.Equal(got, want) {
+		t.Errorf("the later listener's requests were %+v, want %+v: the full page, which main's cache held within %d bytes, revalidated for free, and the partly filled page the count evicted read in full",
+			got, want, total)
+	}
+}
+
+// A Save whose index write fails takes its page out of the bucket (withdraw) and then out of the
+// index, so the index names no page whose keys are gone. Here page X is saved, E1, and the index
+// names it at E1's revision; a second Save of X, E2, over that revision writes X's key, and its
+// index write fails once, a write that does not land, so the Save deletes X's key at E2's revision.
+// The Save must answer an error; the index must then name no page; the bucket must hold only the
+// index's key; and a Load of X must find no answer. Fails with the control that withdraws the page
+// and leaves the index as it is (controls/round5/validator-withdraw-leaves-the-index.patch): the
+// index still names X at E1's revision, which E2's Save replaced and its withdraw deleted.
+func TestAPageWithdrawnAfterItsIndexWriteFailedLeavesTheIndex(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, raw := validatorBucket(t)
+	read := "app\x00application/vnd.github+json\x00https://api.github.com/app/hook/deliveries?per_page=100"
+	var fail atomic.Bool
+	var failed atomic.Int64
+	index := ListingValidator(nil, "").(*listingValidator).indexKeys(0, 0)
+	handle := bus.NewKeyValue(state.Legacy(), faultyHeadWrites{KeyValue: state.WatchHandle(), head: index,
+		fault: func(write func() (uint64, error)) (uint64, error) {
+			if fail.CompareAndSwap(true, false) {
+				failed.Add(1)
+				return 0, errLostWriteReply
+			}
+			return write()
+		}}, state.Streams())
+	store := ListingValidator(func(context.Context) (bus.KeyValue, error) { return handle, nil }, "").(*listingValidator)
+	first, err := store.Save(ctx, read, []byte("E1"), 0)
+	if err != nil {
+		t.Fatalf("save E1: %v", err)
+	}
+	if entry := indexEntry(t, store, read); entry.revision != first {
+		t.Fatalf("UNKNOWN: the index names X at revision %d, want E1's, %d", entry.revision, first)
+	}
+	fail.Store(true)
+	if _, err := store.Save(ctx, read, []byte("E2"), first); err == nil {
+		t.Fatalf("the Save of E2 whose index write failed answered no error")
+	}
+	if got := failed.Load(); got != 1 {
+		t.Fatalf("UNKNOWN: %d index writes failed, want 1: the test injected no failure", got)
+	}
+	if entries := indexEntries(t, store); len(entries) != 0 {
+		t.Errorf("after the withdraw the index names %+v, want no page: X's keys are gone", entries)
+	}
+	if keys := validatorKeys(t, raw); len(keys) != 1 || keys[0] != validatorKey {
+		t.Errorf("the bucket holds the validator keys %q, want the index's alone, %q", keys, validatorKey)
+	}
+	if value, _, err := store.Load(ctx, read); err != nil || value != nil {
+		t.Errorf("a Load of X answered %q (%v), want no answer", value, err)
+	}
+}
+
+// A listing page GitHub redirects, a 307 within GitHub's origin to another URL that answers the
+// page with an ETag, keeps that URL's answer for a listener started later, as main's memory kept
+// it under the key of the URL that answered (main's conditionalRoundTrip keys each trip of a call
+// by the trip's own URL), so that main's Dispatch, which outlived a restart of the listener alone,
+// answered the page's next read 307, then 304: 1 request charged of 2. Here a listener reads the
+// page, and a listener started later, whose memory holds nothing, reads it again. GitHub must be
+// asked, in order: the page's URL with no If-None-Match, answered 307; the redirect's URL with
+// none, 200; the page's URL with none, 307; the redirect's URL with its ETag, 304. Fails with the
+// control that drops the durable step on a trip to another URL than the read's
+// (controls/round5/conditional-redirect-memory-only.patch): the first listener keeps the
+// redirect's answer in memory alone, so the later listener sends the redirect's URL unconditional,
+// a 200 that counts: 2 charged of 2.
+func TestARedirectedListingPageKeepsItsValidatorForALaterListener(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, raw := validatorBucket(t)
+	open := func(context.Context) (bus.KeyValue, error) { return state, nil }
+	_, pemText := githubtest.Key(t)
+	github := newRedirectedListing(t, `"moved-0"`)
+	if _, err := listingReader(t, pemText, github.server.URL, ListingValidator(open, "")).DeliveryPage(ctx, ""); err != nil {
+		t.Fatalf("the first listener's listing: %v", err)
+	}
+	if _, err := listingReader(t, pemText, github.server.URL, ListingValidator(open, "")).DeliveryPage(ctx, ""); err != nil {
+		t.Fatalf("the later listener's listing: %v", err)
+	}
+	want := []redirectAsk{
+		{path: redirectedFrom, sent: "", status: http.StatusTemporaryRedirect},
+		{path: redirectedTo, sent: "", status: http.StatusOK},
+		{path: redirectedFrom, sent: "", status: http.StatusTemporaryRedirect},
+		{path: redirectedTo, sent: `"moved-0"`, status: http.StatusNotModified},
+	}
+	if got := github.asked(); !slices.Equal(got, want) {
+		t.Fatalf("GitHub was asked %+v, want %+v: the later listener sent the redirect's URL without the validator the first listener read",
+			got, want)
+	}
+	if keys := validatorKeys(t, raw); len(keys) != 2 {
+		t.Errorf("UNKNOWN: the bucket holds the validator keys %q, want 2, the index and the page's", keys)
 	}
 }
 
@@ -953,6 +1125,72 @@ func (g *changingListing) answer(etag string) {
 }
 
 func (g *changingListing) asked() []listingAsk {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.asks)
+}
+
+// redirectedFrom is the listing's path, which redirectedListing redirects to redirectedTo.
+const (
+	redirectedFrom = "/app/hook/deliveries"
+	redirectedTo   = "/app/hook/deliveries/moved"
+)
+
+// redirectedListing answers the App webhook's listing as GitHub would with the listing moved within
+// its origin: each request for redirectedFrom a 307 to redirectedTo, with the request's query, and
+// redirectedTo in full, a 200 with its ETag, or 304 to a request whose If-None-Match names that
+// ETag. It keeps, in order, the path each request named, the If-None-Match it sent and the status
+// it answered.
+type redirectedListing struct {
+	server *httptest.Server
+	etag   string
+	mu     sync.Mutex
+	asks   []redirectAsk
+}
+
+type redirectAsk struct {
+	path, sent string
+	status     int
+}
+
+func newRedirectedListing(t *testing.T, etag string) *redirectedListing {
+	t.Helper()
+	g := &redirectedListing{etag: etag}
+	g.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ask := redirectAsk{path: r.URL.Path, sent: r.Header.Get("If-None-Match")}
+		switch {
+		case r.Method != http.MethodGet:
+			http.NotFound(w, r)
+			return
+		case r.URL.Path == redirectedFrom:
+			ask.status = http.StatusTemporaryRedirect
+			moved := *r.URL
+			moved.Path = redirectedTo
+			w.Header().Set("Location", moved.RequestURI())
+		case r.URL.Path == redirectedTo && ask.sent == g.etag:
+			ask.status = http.StatusNotModified
+			w.Header().Set("ETag", g.etag)
+		case r.URL.Path == redirectedTo:
+			ask.status = http.StatusOK
+			w.Header().Set("ETag", g.etag)
+			w.Header().Set("Content-Type", "application/json")
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		g.mu.Lock()
+		g.asks = append(g.asks, ask)
+		g.mu.Unlock()
+		w.WriteHeader(ask.status)
+		if ask.status == http.StatusOK {
+			_, _ = w.Write([]byte("[]"))
+		}
+	}))
+	t.Cleanup(g.server.Close)
+	return g
+}
+
+func (g *redirectedListing) asked() []redirectAsk {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.asks)

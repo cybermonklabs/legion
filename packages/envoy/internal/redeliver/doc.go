@@ -222,35 +222,43 @@
 //     the answer under, holds that key, the count of its keys, the generation of its later keys
 //     (8 random bytes each Save draws), the time of the Save, the SHA-256 of the packed answer and
 //     the answer's first validatorPartBytes; validator.<page>.<gen>.<part> holds each later share,
-//     up to validatorParts in all. validator is the index, binary: a version byte, 3, then for each
-//     page, most recently used first, its 8-byte ID, its charge, the revision of its first key and
-//     the minute of its last Save, at most validatorPages pages and validatorBytes charged;
-//     validator.index.<gen>.<part> holds each later share of it. The listener writes validator.<page>
-//     by compare-and-set over the revision it last read, so an answer saved from an older read never
-//     replaces a newer one, and only once that write won writes validator, by compare-and-set,
-//     naming the page at the revision its write answered, or a later Save's entry of the page the
-//     index names already; it deletes an evicted page's keys only where its first key is still at
-//     the revision the index named. It reads a page's keys before each page; after each full answer
-//     that carries an ETag, and after a 304 for a page the bucket holds no answer for, it reads the
-//     page's first key, writes the page's keys, reads and writes the index and deletes the keys of
-//     the pages it evicts: for pages of one key, 1 read a page and 2 reads and 2 writes for each page
-//     it saves. Dispatch and the operator's command neither read nor write them.
+//     up to validatorParts in all. validator is the index, binary: a version byte, 4, then for each
+//     page, most recently used first, its 8-byte ID, its charge, what main's conditional reads
+//     charged its answer (githubapp.DurableCharge), the revision of its first key and the minute of
+//     its last Save, at most validatorPages pages and validatorBytes charged; past validatorPages a
+//     Save evicts the least recently used page that charges at most validatorBytes/validatorPages, a
+//     partly filled last page. validator.index.<gen>.<part> holds each later share of it. A page
+//     GitHub redirected holds the answer of the URL that answered it, naming that URL. The listener
+//     writes validator.<page> by compare-and-set over the revision it last read, so an answer saved
+//     from an older read never replaces a newer one, and only once that write won writes validator,
+//     by compare-and-set, naming the page at the revision its write answered, or a later Save's
+//     entry of the page the index names already; where that index write fails it deletes the
+//     page's keys and writes validator without the page. It deletes an evicted page's keys only
+//     where its first key is still at the revision the index named. It reads a page's keys before
+//     each page; after each full answer that carries an ETag, and after a 304 for a page the bucket
+//     holds no answer for, it reads the page's first key, writes the page's keys, reads and writes
+//     the index and deletes the keys of the pages it evicts: for pages of one key, 1 read a page and
+//     2 reads and 2 writes for each page it saves. Dispatch and the operator's command neither read
+//     nor write them.
 //   - counted.<batch>: a report of the sweep's GitHub calls Dispatch claimed, then counted, on its
 //     GitHub rate counter (bus.DispatchRedeliveryRequest.Batch). Before it counts the report, an
 //     attempt of Dispatch's creates the key holding "claimed <token> <ms>", its own token and the
-//     time of the claim; once it has counted, it writes "counted" over the claim's revision. An
-//     attempt that finds the key counted counts nothing, so a report the sweep sends again counts
-//     once whichever Dispatch process takes it. An attempt whose create fails reads the key back
-//     and counts where it holds its own token; an attempt that finds another's claim counts
-//     nothing and answers not OK, unless the claim is a minute old or more, which it takes over by
-//     compare-and-set and counts. Where Dispatch can neither create nor read the key, it counts
-//     nothing and answers the request not OK, so the listener sends the report again. The count is
-//     exact but after two NATS failures in a row: a "counted" write that does not land, then an
-//     answer that does not reach the listener, which sends the report again, count it twice once
-//     its claim is a minute old (cmd/dispatch's redeliveryCallCounter, a named limit). The bucket's
-//     TTL removes it 72 hours after its last write; the listener drops a report it has kept for 71
-//     hours (maxReportAge), as it is about to send it, so it sends none again once its key may be
-//     gone. The listener neither reads nor writes it.
+//     time of the claim; right before it counts, it writes the claim again, with the time then, over
+//     the claim's revision, and counts nothing where another attempt took the claim over; once it
+//     has counted, it writes "counted" over the claim's revision. An attempt that finds the key
+//     counted counts nothing, so a report the sweep sends again counts once whichever Dispatch
+//     process takes it. An attempt whose create or check fails reads the key back and counts where
+//     it holds its own token; an attempt that finds another's claim counts nothing and answers not
+//     OK, unless the claim is a minute old or more, which it takes over by compare-and-set and
+//     counts. Where Dispatch can neither write nor read the key, it counts nothing and answers the
+//     request not OK, so the listener sends the report again. A report is counted once more, never
+//     lost, for each Dispatch process that stalls past the minute between its check and its count,
+//     and once more after two NATS failures in a row: a "counted" write that does not land, then an
+//     answer that does not reach the listener, which sends the report again (cmd/dispatch's
+//     redeliveryCallCounter, a named limit). The bucket's TTL removes it 72 hours after its last
+//     write; the listener drops a report it has kept for 71 hours (maxReportAge), as it is about to
+//     send it, so it sends none again once its key may be gone. The listener neither reads nor
+//     writes it.
 //
 // The rules the bytes do not carry:
 //

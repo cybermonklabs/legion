@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,33 +50,43 @@ const redeliveryCountedOrigin = "https://api.github.com"
 // reply was lost, so the attempt counts; where it holds another attempt's claim made less than
 // redeliveryClaimTimeout ago, which may be counting now, the attempt counts nothing and answers an
 // error; where that claim is older, its attempt died or stalled before it marked the key, so the
-// attempt takes the claim over by compare-and-set and counts. Where the bucket cannot be opened,
-// or the create and the read both fail, the counter counts nothing, logs it and answers the error
-// (fail-closed): Dispatch answers the request not OK, and the listener keeps it and sends it
-// again, to this process or another. So no single NATS failure, and no crash, loses a count. An
-// attempt that counts makes 2 NATS writes, the claim and the mark, and a read where its create
-// fails. The bucket's TTL removes the key 72 hours after its last write; the listener drops a
-// request it has kept for 71 hours (redeliver's maxReportAge), so it sends none again once its key
-// may be gone. The counter also remembers the last redeliveryBatchesKept batches it claimed or
-// found counted, which count nothing in this process with no read or write.
+// attempt takes the claim over by compare-and-set and counts. Right before it counts, the attempt
+// checks that it still holds the claim (holdClaim): it writes the claim again, with its token and
+// the time then, by compare-and-set over the claim's revision, so that the claim's minute runs from
+// the check, and counts nothing where another attempt took the claim over while it stalled, or
+// the key is counted. Where the bucket cannot be opened, or a write and the read after it both
+// fail, the counter counts nothing, logs it and answers the error (fail-closed): Dispatch answers
+// the request not OK, and the listener keeps it and sends it again, to this process or another. So
+// no single NATS failure, and no crash, loses a count. An attempt that counts makes 3 NATS writes,
+// the claim, its check and the mark, and a read where its create or its check fails. The bucket's
+// TTL removes the key 72 hours after its last write; the listener drops a request it has kept for
+// 71 hours (redeliver's maxReportAge), so it sends none again once its key may be gone. The
+// counter also remembers the last redeliveryBatchesKept batches it claimed or found counted, which
+// count nothing in this process with no read or write.
 //
-// Named limit, a reporting limit, the residual of the claims: a batch's count is exact except after
-// two NATS failures in a row in one request: the write that marks the batch counted (confirm) does
-// not land, then Dispatch's answer to the request does not reach the listener. The listener then
-// sends the report again, and the attempt that finds the claim, never marked, once it is
-// redeliveryClaimTimeout old takes it over and counts the batch a second time: one report doubled,
-// never lost, of at most bus.DispatchRedeliveryRequestBytes of calls, about 55
-// (TestAReportCountsTwiceOnlyWhenItsMarkAndItsAnswerAreBothLost). A lost create reply followed by a
-// lost mark reply, both writes landing, counts once: the read-back finds the attempt's own claim,
-// and the mark stands. The second count costs 0 GitHub requests on any credential: record replays
-// the calls over redeliveryAnswers, which sends nothing, githubrate's transports send only through
-// the transport they wrap, and the holds it adds again are the ones the first count added, with the
-// same starts and ends; it raises only the counted totals and receipts of that one batch. The same
-// double count follows a process that dies between its count and its mark (the crash limit: main's
-// Dispatch lost the counts its memory held on a crash) or stalls there for redeliveryClaimTimeout,
-// where the listener sends the report again. It cannot be zero here: the count is made in this
-// process's memory and the claim in the bucket, and no write commits both, so after a failure
-// between them no attempt can tell whether the count was made. Zero needs the count itself to be
+// Named limit, a reporting limit, the residual of the claims: a batch's count is exact except that
+// a report is counted once more (never lost) for each Dispatch process that stalls past the 60 s
+// takeover between its claim check and its count, and once more after two NATS failures in a row
+// in one request (the mark does not land, then Dispatch's answer does not reach the listener);
+// 0 GitHub requests on any credential. The stall: the listener's request ends at 3 s
+// (bus.RequestDispatchRedelivery) and the listener sends the report again; once the stalled
+// attempt's check is redeliveryClaimTimeout old, the attempt that finds it takes the claim over and
+// counts, and the stalled one, resuming, counts too, with nothing left to check
+// (TestAStalledClaimOwnerCountsOnceMoreOnlyAfterItsCheck). The count and the mark follow each
+// other with no step between them but the count, made in memory; a process that stalls there past
+// the minute, or dies there (the crash limit: main's Dispatch lost the counts its memory held on a
+// crash), counts the report once more the same way. The failures: the listener sends the report
+// again, and the attempt that finds the claim, never marked, once it is redeliveryClaimTimeout old
+// takes it over and counts the batch a second time, of at most bus.DispatchRedeliveryRequestBytes
+// of calls, about 55 (TestAReportCountsTwiceOnlyWhenItsMarkAndItsAnswerAreBothLost). A lost create
+// reply followed by a lost mark reply, both writes landing, counts once: the read-back finds the
+// attempt's own claim, and the mark stands. A count made once more costs 0 GitHub requests on any
+// credential: record replays the calls over redeliveryAnswers, which sends nothing, githubrate's
+// transports send only through the transport they wrap, and the holds it adds again are the ones
+// the first count added, with the same starts and ends; it raises only the counted totals and
+// receipts of that one batch. It cannot be zero here: the count is made in this process's memory
+// and the claim in the bucket, and no write commits both, so after a failure or a stall between
+// them no attempt can tell whether the count was made. Zero needs the count itself to be
 // idempotent where it lands, each call recorded under its batch and index and deduplicated there,
 // in githubrate's counter.
 type redeliveryCallCounter struct {
@@ -123,13 +134,14 @@ type redeliveryClaims interface {
 	UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error)
 }
 
-// redeliveryClaim is a batch's key an attempt holds claimed: the bucket it was written in, the key
-// and the claim's revision, over which the attempt marks the key counted. The zero claim, of a
-// counter that keeps its batches in this process alone or of a batch a sweep names none for,
-// marks nothing.
+// redeliveryClaim is a batch's key an attempt holds claimed: the bucket it was written in, the key,
+// the attempt's token and the claim's revision, over which the attempt checks the claim and marks
+// the key counted. The zero claim, of a counter that keeps its batches in this process alone or of
+// a batch a sweep names none for, checks and marks nothing.
 type redeliveryClaim struct {
 	kv       redeliveryClaims
 	key      string
+	token    string
 	revision uint64
 }
 
@@ -196,6 +208,20 @@ func (c *redeliveryCallCounter) remember(batch string) bool {
 	return true
 }
 
+// forget drops batch from the batches this process took, so that a request that names it again
+// claims it again: an attempt that could not check its claim (holdClaim) counted nothing.
+func (c *redeliveryCallCounter) forget(batch string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.counted[batch] {
+		return
+	}
+	delete(c.counted, batch)
+	if at := slices.Index(c.order, batch); at >= 0 {
+		c.order = slices.Delete(c.order, at, at+1)
+	}
+}
+
 // claimBatch claims batch's key for this attempt, under a token drawn for it, and reports whether
 // the attempt is to count the batch: true where its create wrote the key, and otherwise as
 // readClaim finds the key.
@@ -211,7 +237,7 @@ func (c *redeliveryCallCounter) claimBatch(ctx context.Context, hook, batch stri
 	token := rand.Text()
 	revision, err := kv.CreateWithin(ctx, key, redeliveryClaimValue(token, c.now()))
 	if err == nil {
-		return redeliveryClaim{kv: kv, key: key, revision: revision}, true, nil
+		return redeliveryClaim{kv: kv, key: key, token: token, revision: revision}, true, nil
 	}
 	return readClaim(ctx, kv, key, token, c.now(), err)
 }
@@ -236,7 +262,7 @@ func readClaim(ctx context.Context, kv redeliveryClaims, key, token string, now 
 	case !claimed:
 		return redeliveryClaim{}, false, nil
 	case holder == token:
-		return redeliveryClaim{kv: kv, key: key, revision: entry.Revision()}, true, nil
+		return redeliveryClaim{kv: kv, key: key, token: token, revision: entry.Revision()}, true, nil
 	case age < redeliveryClaimTimeout:
 		return redeliveryClaim{}, false, fmt.Errorf("%w %s ago", errRedeliveryClaimPending, age.Round(time.Millisecond))
 	}
@@ -244,7 +270,37 @@ func readClaim(ctx context.Context, kv redeliveryClaims, key, token string, now 
 	if err != nil {
 		return redeliveryClaim{}, false, fmt.Errorf("take over the claim another attempt made %s ago: %w", age.Round(time.Second), err)
 	}
-	return redeliveryClaim{kv: kv, key: key, revision: revision}, true, nil
+	return redeliveryClaim{kv: kv, key: key, token: token, revision: revision}, true, nil
+}
+
+// holdClaim checks, right before the count, that this attempt still holds claim: it writes the
+// claim again, with the attempt's token and the time now, by compare-and-set over the claim's
+// revision, and answers the claim at the revision written, so that the claim's minute runs from
+// the check. Where that write fails, it reads the key as a failed create does (readClaim): the
+// attempt counts where the key holds its token, the write having landed or not; counts nothing
+// and answers OK where the key is counted; and counts nothing and answers errRedeliveryClaimPending
+// where another attempt took the claim over while this one stalled, since that attempt counts the
+// batch. Where it cannot tell, it counts nothing, forgets the batch, logs it and answers the error,
+// so the listener sends the report again. A claim no bucket holds, of a counter that keeps its
+// batches in this process alone or of a batch a sweep names none for, needs no check.
+func (c *redeliveryCallCounter) holdClaim(ctx context.Context, hook, batch string, claim redeliveryClaim) (redeliveryClaim, bool, error) {
+	if claim.kv == nil {
+		return claim, true, nil
+	}
+	now := c.now()
+	revision, err := claim.kv.UpdateWithin(ctx, claim.key, redeliveryClaimValue(claim.token, now), claim.revision)
+	if err == nil {
+		claim.revision = revision
+		return claim, true, nil
+	}
+	held, first, err := readClaim(ctx, claim.kv, claim.key, claim.token, now, err)
+	if err != nil {
+		c.forget(batch)
+		slog.Warn("dispatch: webhook redelivery call report not counted: right before the count its claim was another attempt's or could not be read in the redelivery bucket, so the listener sends it again",
+			"hook", hook, "batch", batch, "error", err)
+		return redeliveryClaim{}, false, fmt.Errorf("check the claim of webhook redelivery call report %s: %w", batch, err)
+	}
+	return held, first, nil
 }
 
 // confirm marks claim's key counted, by compare-and-set over the claim's revision, once its batch
@@ -325,12 +381,17 @@ func (redeliveryAnswers) RoundTrip(request *http.Request) (*http.Response, error
 
 // count counts request's holds and calls, once for each batch; nil counts nothing. It sends no
 // request anywhere. Where it cannot claim the batch it counts nothing and answers the error
-// (firstCount); once it has counted it marks the batch counted (confirm).
+// (firstCount); right before it counts it checks that it still holds the claim (holdClaim); once it
+// has counted it marks the batch counted (confirm).
 func (c *redeliveryCallCounter) count(ctx context.Context, hook string, request bus.DispatchRedeliveryRequest) error {
 	if c == nil {
 		return nil
 	}
 	claim, first, err := c.firstCount(ctx, hook, request.Batch)
+	if err != nil || !first {
+		return err
+	}
+	claim, first, err = c.holdClaim(ctx, hook, request.Batch, claim)
 	if err != nil || !first {
 		return err
 	}
