@@ -46,7 +46,9 @@ var (
 	}
 	filteredBaseUsers = []string{
 		"TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss",
+		"TestAFilteredSearchsMarksTellNothingOfAStatusCommentsHiddenLines",
 		"TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead",
+		"TestAPrivateProjectsRowsChangeTheFilteredSearchMarksOfItsOwner",
 		"TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter",
 		"TestFilteredFallbackCannotRefreshItsAllowance",
 		"TestFilteredPassAndExactReadTimeoutsRecover",
@@ -74,6 +76,10 @@ var (
 		"TestTheRecordNamesOneListWithItsOwnTime",
 		"TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime",
 	}
+	readerCostUsers = []string{
+		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt",
+		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList",
+	}
 )
 
 func eagerTemplates() []storetest.Filled {
@@ -84,11 +90,12 @@ func eagerTemplates() []storetest.Filled {
 	hidden := filledInMain(func(t testing.TB) storetest.Filled { return walkTwinHiddenFilled(t, base) })
 	filtered := filledInMain(filteredBaseFilled)
 	kept := filledInMain(keptBaseFilled)
+	readerCost := filledInMain(readerCostFilled)
 	var made []storetest.Filled
 	for _, template := range []struct {
 		filled storetest.Filled
 		users  []string
-	}{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}, {kept, keptBaseUsers}} {
+	}{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}, {kept, keptBaseUsers}, {readerCost, readerCostUsers}} {
 		if slices.ContainsFunc(template.users, selectedTopLevel) {
 			made = append(made, template.filled)
 		}
