@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
@@ -696,16 +695,10 @@ func (c *ComparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 	slices.Sort(shas)
 	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.Deps.Store.Pool, slices.Compact(shas), Of(c.server).ResultsNow())
 	if err != nil {
-		warnUnread(ctx, err, "dispatch: read which result commits' pull requests a read of any process stored")
+		apirefusal.WarnUnread(ctx, err, "dispatch: read which result commits' pull requests a read of any process stored")
 		return
 	}
 	c.answeredElsewhere = answered
-}
-
-func warnUnread(ctx context.Context, err error, message string, read ...any) {
-	if !accesslog.ClientEnded(ctx) {
-		slog.Warn(message, append(read, apirefusal.LogFields(err)...)...)
-	}
 }
 
 func (c *ComparisonReader) answeredElsewhereHolds(repo, sha string) bool {
@@ -1058,7 +1051,7 @@ func (c *ComparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 	if c.eventsArrive == nil {
 		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.Deps.Store.Pool)
 		if err != nil {
-			warnUnread(ctx, err, "dispatch: read whether GitHub's pull request deliveries arrive")
+			apirefusal.WarnUnread(ctx, err, "dispatch: read whether GitHub's pull request deliveries arrive")
 			if ctx.Err() != nil {
 				return false
 			}
@@ -1156,7 +1149,7 @@ func (c *ComparisonReader) readThroughRepository(ctx context.Context, result dis
 func (c *ComparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
 	stored, unattributed, err = delivery.HeadStoredAt(c.server.Hooks.BeforeStoredHeadsRead(ctx, repo, sha), c.server.Deps.Store.Pool, repo, sha, issueKey, c.Answers)
 	if err != nil {
-		warnUnread(ctx, err, "dispatch: read the stored pull request heads of a commit", "repo", repo, "commit", sha)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read the stored pull request heads of a commit", "repo", repo, "commit", sha)
 	}
 	return stored, unattributed, err
 }

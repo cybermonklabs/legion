@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
@@ -1355,7 +1356,7 @@ func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitErr
 	for _, scope := range slices.Compact(scopes) {
 		wait, recorded, err := c.limitWait(ctx, scope, Limits.Wait)
 		switch {
-		case err != nil:
+		case err != nil && !accesslog.ClientEnded(ctx):
 			slog.Warn("dispatch githubapp: the shared GitHub GraphQL rate limit was not read; the query is sent", "scope", scope, "error", err)
 		case wait > 0:
 			return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}

@@ -822,7 +822,9 @@ func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) 
 	}
 	wait, recorded, err := c.limitWait(ctx, scope, read)
 	if err != nil {
-		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
+		if !accesslog.ClientEnded(ctx) {
+			slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
+		}
 		return nil, false
 	}
 	if wait > 0 {

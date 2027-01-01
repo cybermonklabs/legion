@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -163,7 +164,7 @@ func (c *ComparisonReader) linkedMergeCandidates(ctx context.Context, issueKey s
 	links, err := Of(c.server).LinkedRepositories(ctx, c.server.Deps.Store.Pool, issueKey)
 	answer := linkedMergesAnswer{read: err == nil}
 	if err != nil {
-		warnUnread(ctx, err, "dispatch: read linked repositories for merged work", "issue", issueKey)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read linked repositories for merged work", "issue", issueKey)
 	}
 	for _, link := range links {
 		set := c.mergesIn(ctx, issueKey, link.Repo, true)

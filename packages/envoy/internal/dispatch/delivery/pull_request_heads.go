@@ -3501,7 +3501,7 @@ func recordAnsweredRepositoryID(ctx context.Context, pool *store.Pool, payloads 
 			continue
 		}
 		if err := recordProjectRepositoryIDs(ctx, pool, repoFull, id); err != nil {
-			slog.Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
+			apirefusal.WarnUnread(ctx, err, "dispatch: save a repository's GitHub id", "repo", repoFull)
 		}
 		return
 	}

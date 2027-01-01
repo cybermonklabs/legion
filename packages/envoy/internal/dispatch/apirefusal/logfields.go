@@ -3,9 +3,12 @@ package apirefusal
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const maxChain = 16
@@ -55,6 +58,15 @@ func LogFields(err error) []any {
 	}
 	fields = append(fields, found.fields...)
 	return append(fields, "site", CallerSite())
+}
+
+// WarnUnread logs at WARN that what message names failed with err, under fields and LogFields(err). It
+// logs nothing once the client of the request that ctx belongs to has left (accesslog.ClientEnded): the
+// read ended with its client, so nothing failed.
+func WarnUnread(ctx context.Context, err error, message string, fields ...any) {
+	if !accesslog.ClientEnded(ctx) {
+		slog.Warn(message, append(fields, LogFields(err)...)...)
+	}
 }
 
 type chain struct {
