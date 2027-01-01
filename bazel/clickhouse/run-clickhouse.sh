@@ -144,6 +144,16 @@ else
 </clickhouse>
 XML
 fi
+if [[ -n ${CLICKHOUSE_REPLICA_STATE:-} && $LEGION_REPLICA == clickhouse-2 ]]; then
+  cat > "$dir/config.d/zz-stop-trace.xml" <<'XML'
+<clickhouse>
+    <logger>
+        <shutdown_level replace="1">debug</shutdown_level>
+        <shutdown_console_log_level replace="1">debug</shutdown_console_log_level>
+    </logger>
+</clickhouse>
+XML
+fi
 cd "$dir"
 if [[ -z $restore ]]; then
   exec "$runfiles/$CLICKHOUSE" server --config-file=config.xml
