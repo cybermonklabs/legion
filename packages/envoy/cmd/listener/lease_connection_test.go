@@ -82,7 +82,9 @@ func TestALinkBackAfterTwoSecondsEndsNoTerm(t *testing.T) {
 // ends with that connection, not with the lease's validity, so a link that goes silent right after
 // a renewal ends no term. Only the lease's own link is stalled here (testnats.StallRelay), so the
 // row measures the lease connection's detection alone. A renewal sent just before the stall may
-// still land, so the row waits for two renewals past the record it read.
+// still land, so the row waits for two renewals past the record it read. The store shows a renewal
+// before its answer reaches the holder, whose term runs on from the renewals it has counted, so
+// the row stalls the link only once the holder has counted one.
 func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -90,13 +92,11 @@ func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testin
 	var logs lockedBuffer
 	l := startOwnLease(t, []string{relay.URL()}, "pod-silent", &logs)
 	kv := watchListenerState(t, uri)
-	_, before := readLease(t, kv)
-	awaitLeaseLogged(t, "pod-silent's next renewal", 5*time.Second, &logs, func() bool {
-		_, entry := readLease(t, kv)
-		renewed := entry.Revision() > before.Revision()
-		before = entry
-		return renewed
+	acquired := l.Status().ValidUntil
+	awaitLeaseLogged(t, "pod-silent to count its next renewal", 5*time.Second, &logs, func() bool {
+		return l.Status().ValidUntil.After(acquired)
 	})
+	_, before := readLease(t, kv)
 
 	relay.Stall()
 	awaitLeaseLogged(t, "pod-silent's record renewed twice past its silent link", 10*time.Second, &logs, func() bool {
