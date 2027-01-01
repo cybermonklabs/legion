@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import type { TimelineRun, TimelineTask } from "@legion/contracts/dispatch-api-v2";
 
 import { HOUR, MINUTE } from "../plan-filter/gantt-time";
 import {
+  type AgentsAtOnce,
   agentCount,
   agentsAtOnce,
   changedAfter,
@@ -26,6 +28,7 @@ import {
   outputTimes,
   pullRequestMarks,
   runLanes,
+  runOpen,
   runSpan,
   sendsBack,
   sentBack,
@@ -1089,4 +1092,128 @@ test("hours words round to the nearest, or down when they follow at least", () =
   const words = (down: boolean) => spans.map((span) => hoursWords(span, down));
   expect(words(false)).toEqual(["12m", "10h", "12h"]);
   expect(words(true)).toEqual(["11m", "9.9h", "11h"]);
+});
+
+function sessionOf(run: TimelineRun): string | undefined {
+  return run.session_id || run.agent || undefined;
+}
+
+function referenceAgentsAtOnce(
+  tasks: readonly TimelineTask[],
+  from: number,
+  to: number,
+  now: number
+): AgentsAtOnce {
+  const spans = tasks.flatMap((task) =>
+    task.runs.flatMap((run) => {
+      const span = runSpan(run, now);
+      const session = sessionOf(run);
+      return span === undefined || session === undefined || span.to <= span.from
+        ? []
+        : [{ role: run.role, session, span }];
+    })
+  );
+  const points = [...new Set(spans.flatMap(({ span }) => [span.from, span.to]))].sort(
+    (a, b) => a - b
+  );
+  const moments = points.slice(0, -1).map((start, index) => {
+    const end = points[index + 1] ?? start;
+    const bySession = new Map<string, { role: TimelineRun["role"]; start: number }>();
+    for (const { role, session, span } of spans) {
+      if (span.from > start || span.to < end) continue;
+      const held = bySession.get(session);
+      if (held === undefined || span.from > held.start)
+        bySession.set(session, { role, start: span.from });
+    }
+    const roles = new Map<TimelineRun["role"], number>();
+    for (const { role } of bySession.values()) roles.set(role, (roles.get(role) ?? 0) + 1);
+    return { from: start, roles, to: end, total: bySession.size };
+  });
+  const open = new Set(
+    tasks.flatMap((task) =>
+      task.runs.flatMap((run) =>
+        runOpen(run) && (instant(run.started_at) ?? now) <= now ? (sessionOf(run) ?? []) : []
+      )
+    )
+  ).size;
+  const most = moments.reduce((highest, moment) => Math.max(highest, moment.total), open);
+  const bySession = new Map<string, { from: number; to: number }[]>();
+  for (const run of tasks.flatMap((task) => task.runs)) {
+    const span = runSpan(run, now);
+    const session = sessionOf(run);
+    if (span !== undefined && session !== undefined)
+      bySession.set(session, [...(bySession.get(session) ?? []), span]);
+  }
+  let hours = 0;
+  for (const held of bySession.values()) {
+    let reached = Number.NEGATIVE_INFINITY;
+    for (const span of [...held].sort((one, other) => one.from - other.from)) {
+      if (span.to <= reached) continue;
+      hours += span.to - Math.max(span.from, reached);
+      reached = span.to;
+    }
+  }
+  if (to <= from) return { hours, most, open, slices: [] };
+  const count = Math.min(160, Math.ceil((to - from) / (30 * MINUTE)));
+  const width = (to - from) / count;
+  const slices = Array.from({ length: count }, (_unused, index) => {
+    const start = from + index * width;
+    const end = start + width;
+    const highest = moments.reduce<(typeof moments)[number] | undefined>(
+      (held, moment) =>
+        Math.min(end, moment.to) > Math.max(start, moment.from) && moment.total > (held?.total ?? 0)
+          ? moment
+          : held,
+      undefined
+    );
+    return { from: start, roles: highest?.roles ?? new Map(), to: end, total: highest?.total ?? 0 };
+  });
+  return { hours, most, open, slices };
+}
+
+function plainAgents(agents: AgentsAtOnce) {
+  return {
+    ...agents,
+    slices: agents.slices.map((slice) => ({
+      ...slice,
+      roles: [...slice.roles.entries()].sort(([one], [other]) => one.localeCompare(other)),
+    })),
+  };
+}
+
+test("the agents at once give what the count of every moment against every run gave, on many runs with shared starts, ends and sessions", () => {
+  let seed = 7;
+  const random = (count: number) => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return Math.floor((seed / 2_147_483_648) * count);
+  };
+  const roles = ["plan", "implement", "test", "review", "merge", "accept"] as const;
+  const quarter = (hours: number) => Math.round(hours * 4) / 4;
+  for (let round = 0; round < 300; round += 1) {
+    const tasks = Array.from({ length: 1 + random(5) }, (_task, key) =>
+      timelineTask(`t${key}`, {
+        runs: Array.from({ length: random(12) }, () => {
+          const from = quarter(-48 + random(200) / 4);
+          const kind = random(6);
+          const to = kind === 0 ? null : quarter(from + random(40) / 4 - 1);
+          return timelineRun(
+            roles[random(roles.length)] ?? "implement",
+            kind === 1 ? 1 : from,
+            to,
+            {
+              agent: random(4) === 0 ? `agent-${random(3)}` : "",
+              result: kind === 2 ? "passed" : to === null ? null : "passed",
+              session_id: random(5) === 0 ? "" : `s${random(4)}`,
+              ...(kind === 3 ? { started_at: null } : {}),
+            }
+          );
+        }),
+      })
+    );
+    const from = at(-50 + random(60));
+    const to = random(8) === 0 ? from : at(-10 + random(12));
+    expect(plainAgents(agentsAtOnce(tasks, from, to, NOW))).toEqual(
+      plainAgents(referenceAgentsAtOnce(tasks, from, to, NOW))
+    );
+  }
 });

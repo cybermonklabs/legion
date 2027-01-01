@@ -719,33 +719,96 @@ interface AgentMoment extends Span {
   readonly total: number;
 }
 
-function agentMoments(tasks: readonly TimelineTask[], now: number): readonly AgentMoment[] {
-  const spans = tasks.flatMap((task) =>
-    task.runs.flatMap((run) => {
+interface AgentSpan {
+  readonly role: TimelineRole;
+  readonly session: string;
+  readonly span: Span;
+}
+
+function agentSpans(tasks: readonly TimelineTask[], now: number): readonly AgentSpan[] {
+  const spans: AgentSpan[] = [];
+  for (const task of tasks) {
+    for (const run of task.runs) {
       const span = runSpan(run, now);
       const session = agentOf(run);
-      return span === undefined || session === undefined || span.to <= span.from
-        ? []
-        : [{ role: run.role, session, span }];
-    })
-  );
+      if (span !== undefined && session !== undefined && span.to > span.from) {
+        spans.push({ role: run.role, session, span });
+      }
+    }
+  }
+  return spans;
+}
+
+function agentMoments(tasks: readonly TimelineTask[], now: number): readonly AgentMoment[] {
+  const spans = agentSpans(tasks, now);
   const points = [...new Set(spans.flatMap(({ span }) => [span.from, span.to]))].sort(
     (a, b) => a - b
   );
-  return points.slice(0, -1).map((from, index): AgentMoment => {
-    const to = points[index + 1] ?? from;
-    const bySession = new Map<string, { readonly role: TimelineRole; readonly start: number }>();
-    for (const { role, session, span } of spans) {
-      if (span.from > from || span.to < to) continue;
-      const held = bySession.get(session);
-      if (held === undefined || span.from > held.start) {
-        bySession.set(session, { role, start: span.from });
+  const starts = spans
+    .map((_span, index) => index)
+    .sort(
+      (one, other) => (spans[one]?.span.from ?? 0) - (spans[other]?.span.from ?? 0) || one - other
+    );
+  const ending = new Map<number, number[]>();
+  for (const [index, { span }] of spans.entries()) {
+    const held = ending.get(span.to);
+    if (held === undefined) ending.set(span.to, [index]);
+    else held.push(index);
+  }
+  const active = new Map<string, number[]>();
+  const chosen = new Map<string, TimelineRole>();
+  const roles = new Map<TimelineRole, number>();
+  const count = (role: TimelineRole, step: number) => {
+    const next = (roles.get(role) ?? 0) + step;
+    if (next === 0) roles.delete(role);
+    else roles.set(role, next);
+  };
+  const choose = (session: string) => {
+    const held = active.get(session) ?? [];
+    let best: number | undefined;
+    for (const index of held) {
+      const from = spans[index]?.span.from ?? 0;
+      const bestFrom = best === undefined ? undefined : (spans[best]?.span.from ?? 0);
+      if (bestFrom === undefined || from > bestFrom || (from === bestFrom && index < (best ?? 0))) {
+        best = index;
       }
     }
-    const roles = new Map<TimelineRole, number>();
-    for (const { role } of bySession.values()) roles.set(role, (roles.get(role) ?? 0) + 1);
-    return { from, roles, to, total: bySession.size };
-  });
+    const before = chosen.get(session);
+    const after = best === undefined ? undefined : spans[best]?.role;
+    if (before === after) return;
+    if (before !== undefined) count(before, -1);
+    if (after === undefined) chosen.delete(session);
+    else {
+      chosen.set(session, after);
+      count(after, 1);
+    }
+  };
+  const moments: AgentMoment[] = [];
+  let next = 0;
+  for (const [place, from] of points.entries()) {
+    const touched = new Set<string>();
+    for (const index of ending.get(from) ?? []) {
+      const session = spans[index]?.session ?? "";
+      const held = active.get(session) ?? [];
+      const at = held.indexOf(index);
+      if (at >= 0) held.splice(at, 1);
+      if (held.length === 0) active.delete(session);
+      touched.add(session);
+    }
+    while (next < starts.length && (spans[starts[next] ?? 0]?.span.from ?? 0) === from) {
+      const index = starts[next] ?? 0;
+      const session = spans[index]?.session ?? "";
+      const held = active.get(session);
+      if (held === undefined) active.set(session, [index]);
+      else held.push(index);
+      touched.add(session);
+      next += 1;
+    }
+    for (const session of touched) choose(session);
+    const to = points[place + 1];
+    if (to !== undefined) moments.push({ from, roles: new Map(roles), to, total: chosen.size });
+  }
+  return moments;
 }
 
 export function agentsAtOnce(
@@ -767,18 +830,30 @@ export function agentsAtOnce(
   if (to <= from) return { hours, most, open, slices: [] };
   const count = Math.min(MOST_SLICES, Math.ceil((to - from) / SLICE));
   const width = (to - from) / count;
-  const slices = Array.from({ length: count }, (_unused, index): AgentSlice => {
+  const slices: AgentSlice[] = [];
+  let first = 0;
+  for (let index = 0; index < count; index += 1) {
     const start = from + index * width;
     const end = start + width;
-    const highest = moments.reduce<AgentMoment | undefined>(
-      (held, moment) =>
-        Math.min(end, moment.to) > Math.max(start, moment.from) && moment.total > (held?.total ?? 0)
-          ? moment
-          : held,
-      undefined
-    );
-    return { from: start, roles: highest?.roles ?? new Map(), to: end, total: highest?.total ?? 0 };
-  });
+    while (first < moments.length && (moments[first]?.to ?? end) <= start) first += 1;
+    let highest: AgentMoment | undefined;
+    for (let at = first; at < moments.length; at += 1) {
+      const moment = moments[at];
+      if (moment === undefined || moment.from >= end) break;
+      if (
+        Math.min(end, moment.to) > Math.max(start, moment.from) &&
+        moment.total > (highest?.total ?? 0)
+      ) {
+        highest = moment;
+      }
+    }
+    slices.push({
+      from: start,
+      roles: highest?.roles ?? new Map(),
+      to: end,
+      total: highest?.total ?? 0,
+    });
+  }
   return { hours, most, open, slices };
 }
 
@@ -788,7 +863,9 @@ function agentHours(tasks: readonly TimelineTask[], now: number): number {
     const span = runSpan(run, now);
     const agent = agentOf(run);
     if (span === undefined || agent === undefined) continue;
-    bySession.set(agent, [...(bySession.get(agent) ?? []), span]);
+    const held = bySession.get(agent);
+    if (held === undefined) bySession.set(agent, [span]);
+    else held.push(span);
   }
   return [...bySession.values()].reduce((total, spans) => total + unionLength(spans), 0);
 }

@@ -606,8 +606,14 @@ function TimelineChart({
           columnsEnd,
           (room * (columnsEnd - axis.from)) / (axis.to - axis.from)
         );
-  const stripTasks = [...own, ...childRows.values(), ...foldedTasks(read)];
-  const agents = agentsAtOnce(stripTasks, axis.from, Math.min(now, axis.to), now);
+  const stripTasks = useMemo(
+    () => [...own, ...childRows.values(), ...foldedTasks(read)],
+    [childRows, own, read]
+  );
+  const agents = useMemo(
+    () => agentsAtOnce(stripTasks, axis.from, Math.min(now, axis.to), now),
+    [axis.from, axis.to, now, stripTasks]
+  );
   const box = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState<string | undefined>(kept?.focused);
   const [detailed, setDetailed] = useState<string | undefined>(kept?.detailed);
