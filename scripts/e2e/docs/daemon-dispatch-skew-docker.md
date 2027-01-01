@@ -1,6 +1,6 @@
 # daemon-dispatch-skew-docker.sh
 
-The `docker` that [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md) puts first on `PATH` for each run of [`daemon-dispatch-skew.sh`](daemon-dispatch-skew.md).
+The `docker` that [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md) puts first on `PATH` for each run of `daemon-dispatch-skew.sh`.
 It checks the script's PostgreSQL container before the script uses it, and records what it checked.
 The test Docker of a `--grade-docker` Job cannot start a process in a running container: `docker exec` fails there with `error executing setns process`.
 So the wrapper reads PostgreSQL only with `psql` over Docker's bridge network, as the user `postgres` with the password it kept, through `PGPASSWORD`.

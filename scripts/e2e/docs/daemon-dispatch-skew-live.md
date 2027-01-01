@@ -1,9 +1,23 @@
 # daemon-dispatch-skew-live.sh
 
 The launcher of `//scripts/skew-live:daemon_dispatch_skew_live_test`, a manual Bazel test for an isolated `--grade-docker` Job.
-It runs [`daemon-dispatch-skew.sh`](daemon-dispatch-skew.md) twice against a scratch PostgreSQL in the Job's test Docker:
+It runs `scripts/e2e/daemon-dispatch-skew.sh`, which runs the Go tests of `packages/daemon/internal/daemon` at one commit against a Dispatch built from another commit, twice against a scratch PostgreSQL in the Job's test Docker:
 the pass arm runs one named database test, which must pass, and the failure arm runs a selector that matches no test, which the script must reject.
-[The skew script's page](daemon-dispatch-skew.md#the-manual-bazel-test) gives the commands that make the test's two inputs and the flags of its Job.
+
+## The test's inputs
+
+The target is in a package of its own, `scripts/skew-live`, so that loading `//scripts` does not evaluate the `@daemon_dispatch_skew_packs` repository.
+The two commits reach the Job as two staged inputs named `daemon-pack` and `dispatch-pack`.
+From a local clone that has the two commits and their trees, make the input files with these commands.
+
+```sh
+scripts/e2e/make-daemon-dispatch-skew-pack.sh . a8d1243215896292303a83ca01ebe3213e20485f daemon-pack
+scripts/e2e/make-daemon-dispatch-skew-pack.sh . 05cdb479489f0cb6fca2362c549173e3d85161d2 dispatch-pack
+sha256sum daemon-pack dispatch-pack
+```
+
+Stage the packs as immutable objects and pass `--input "daemon-pack=$daemon_object#$daemon_generation@$daemon_sha256"` and `--input "dispatch-pack=$dispatch_object#$dispatch_generation@$dispatch_sha256"` to the Job.
+Use `--mem 32Gi --shm 1Gi` for the test container and its shared memory: the launcher refuses to run unless the memory limit of its container's cgroup is 32 GiB.
 
 ## Before the test starts
 
