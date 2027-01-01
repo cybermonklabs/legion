@@ -71,54 +71,63 @@ export function landingIn(
   }
 }
 
+interface AnswerFocus {
+  readonly source: HTMLTextAreaElement;
+  readonly selector: string;
+  readonly start: number;
+  readonly end: number;
+  readonly direction: "backward" | "forward" | "none";
+}
+
+function focusedAnswer(): (AnswerFocus & { readonly within: readonly Element[] }) | undefined {
+  const source = document.activeElement;
+  if (!(source instanceof HTMLTextAreaElement)) return undefined;
+  const card = source.closest("[data-ask-card]")?.getAttribute("data-ask-card");
+  const selector =
+    card !== undefined && card !== null && source.matches("[data-ask-answer]")
+      ? `[data-ask-answer-form="${CSS.escape(card)}"] [data-ask-answer]`
+      : source.matches(INBOX_REPLY_BOX)
+        ? INBOX_REPLY_BOX
+        : undefined;
+  if (selector === undefined) return undefined;
+  const within: Element[] = [];
+  for (let at = source.parentElement; at !== null; at = at.parentElement) within.push(at);
+  return {
+    direction: source.selectionDirection,
+    end: source.selectionEnd,
+    selector,
+    source,
+    start: source.selectionStart,
+    within,
+  };
+}
+
 export function useAnswerFocusAcrossInboxSplit(
   columns: boolean,
   openId: string | undefined,
   viewRef: RefObject<HTMLElement | null>
 ): void {
   const lastColumns = useRef(columns);
-  const pending = useRef<
-    | {
-        readonly openId: string;
-        readonly source: HTMLTextAreaElement;
-        readonly selector: string;
-        readonly start: number;
-        readonly end: number;
-        readonly direction: "backward" | "forward" | "none";
-      }
-    | undefined
-  >(undefined);
-
-  if (lastColumns.current !== columns) {
-    lastColumns.current = columns;
-    const source = document.activeElement;
-    pending.current = undefined;
-    if (
-      source instanceof HTMLTextAreaElement &&
-      viewRef.current?.contains(source) === true &&
-      openId !== undefined
-    ) {
-      const card = source.closest("[data-ask-card]")?.getAttribute("data-ask-card");
-      const selector =
-        card !== undefined && card !== null && source.matches("[data-ask-answer]")
-          ? `[data-ask-answer-form="${CSS.escape(card)}"] [data-ask-answer]`
-          : source.matches(INBOX_REPLY_BOX)
-            ? INBOX_REPLY_BOX
-            : undefined;
-      if (selector !== undefined) {
-        pending.current = {
-          direction: source.selectionDirection,
-          end: source.selectionEnd,
-          openId,
-          selector,
-          source,
-          start: source.selectionStart,
-        };
-      }
-    }
-  }
+  const lastView = useRef<HTMLElement | null>(null);
+  const pending = useRef<(AnswerFocus & { readonly openId: string }) | undefined>(undefined);
+  const answer = focusedAnswer();
 
   useLayoutEffect(() => {
+    if (lastColumns.current !== columns) {
+      lastColumns.current = columns;
+      pending.current = undefined;
+      const view = lastView.current;
+      if (
+        answer !== undefined &&
+        view !== null &&
+        answer.within.includes(view) &&
+        openId !== undefined
+      ) {
+        const { direction, end, selector, source, start } = answer;
+        pending.current = { direction, end, openId, selector, source, start };
+      }
+    }
+    lastView.current = viewRef.current;
     const held = pending.current;
     if (held === undefined) return;
     if (held.openId !== openId || held.source.isConnected) {
