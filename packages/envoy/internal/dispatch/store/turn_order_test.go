@@ -67,7 +67,7 @@ func (p *queuePlay) fail(format string, args ...any) {
 }
 
 func (p *queuePlay) come(step bool, calls string, works int) {
-	turn := &playTurn{turn: p.queue.join(nil, nil), name: "write", came: p.now, tries: p.now, works: works, triedFor: map[*playTurn]int{}}
+	turn := &playTurn{turn: p.queue.join(nil, 0, nil), name: "write", came: p.now, tries: p.now, works: works, triedFor: map[*playTurn]int{}}
 	if turn.step = step; step {
 		turn.name = "step"
 	}
@@ -490,7 +490,7 @@ func TestAWriteThatWaitsForTheLoadOfItsDocumentHoldsUpNoWriteOfTheItem(t *testin
 	t.Parallel()
 	queue, item, busy := newTurnQueue(TurnLimits{Places: 8}), playLock('x'), playLock('p')
 	load := TurnLoad{Owner: item.owner, Key: "the document"}
-	loads, waits := queue.join(nil, &load), queue.join(nil, &load)
+	loads, waits := queue.join(nil, 0, &load), queue.join(nil, 0, &load)
 	if !queue.claimKnown(loads, false) {
 		t.Fatal("the first write of the item may not go")
 	}
@@ -499,7 +499,7 @@ func TestAWriteThatWaitsForTheLoadOfItsDocumentHoldsUpNoWriteOfTheItem(t *testin
 		t.Fatal("two writes load one document at a time")
 	}
 	queue.giveBack(waits)
-	step := queue.join(nil, nil)
+	step := queue.join(nil, 0, nil)
 	step.step = true
 	try := func() {
 		for _, lock := range []turnLock{item, busy} {
@@ -511,7 +511,7 @@ func TestAWriteThatWaitsForTheLoadOfItsDocumentHoldsUpNoWriteOfTheItem(t *testin
 		queue.giveBack(step)
 	}
 	try()
-	write := queue.join(nil, nil)
+	write := queue.join(nil, 0, nil)
 	if !queue.claim(write, []turnLock{item}, turnExclusive, true, 0) {
 		queue.giveBack(write)
 		if !queue.claimKnown(step, false) {
@@ -533,7 +533,7 @@ func TestAWriteThatWaitsForTheLoadOfItsDocumentHoldsUpNoWriteOfTheItem(t *testin
 func TestTheLocksOfOneListStandWhereTheFirstListOfTheirKindStood(t *testing.T) {
 	t.Parallel()
 	queue := newTurnQueue(TurnLimits{Places: 8})
-	write := queue.join(nil, nil)
+	write := queue.join(nil, 0, nil)
 	const branches, heads = "hashtext('branch:' || $1)", "hashtext('head:' || $1)"
 	for _, call := range []struct {
 		key, arg string

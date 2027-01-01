@@ -1275,6 +1275,7 @@ go_test(
         "lease_start_rule_test.go",
         "lease_test.go",
         "left_out_cache_test.go",
+        "legacy_move_double_outage_hooks_test.go",
         "legacy_move_judged_test.go",
         "legacy_move_known_outage_test.go",
         "legacy_move_outage_test.go",
@@ -1468,7 +1469,6 @@ go_test(
         "registration_known_record_hooks_test.go",
         "registration_known_record_test.go",
         "registration_leaderless_hooks_test.go",
-        "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
         "registration_lost_answer_test.go",
@@ -1729,6 +1729,7 @@ go_test(
         "session_copy_test.go",
         "session_delivery_drain_test.go",
         "session_delivery_hooks_test.go",
+        "session_delivery_late_hooks_test.go",
         "session_delivery_late_test.go",
         "session_delivery_test.go",
         "session_deregister_hooks_test.go",
@@ -2673,7 +2674,10 @@ exports_files(
         "testdata/dispatch-role-sends.json",
         "testdata/send-maybe-stored-answers.json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/envoy:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/beside:__pkg__",
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
+    ],
 )
 
 # keep
