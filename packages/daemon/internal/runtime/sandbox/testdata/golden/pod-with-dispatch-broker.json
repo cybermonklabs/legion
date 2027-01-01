@@ -5,6 +5,7 @@
     "AGENT_SECRETS_MACHINE_TOKEN_FILE": "/var/run/legion/agent-secrets-exchange/token",
     "AGENT_SECRETS_URL": "https://secrets.internal.example",
     "BUN_INSTALL_CACHE_DIR": "/legion/scratch/bun/install/cache",
+    "CODEGRAPH_BUILD_LOCK": "/legion/scratch/state/.codegraph/build.lock",
     "DISPATCH_TOKEN_BROKER": "1",
     "DISPATCH_URL": "https://dispatch.internal.example",
     "ENVOY_NATS_URL": "nats://192.0.2.250:4222",

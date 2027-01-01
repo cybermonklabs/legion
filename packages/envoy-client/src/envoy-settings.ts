@@ -119,6 +119,16 @@ export type EnvoyInbound =
   | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
   | { readonly off: string; readonly noSessionNamed?: true };
 
+export function nativeInbound(
+  inbound: EnvoyInbound | undefined
+): Extract<EnvoyInbound, { readonly natsUrls: readonly string[] }> | undefined {
+  if (inbound === undefined || !("natsUrls" in inbound)) return undefined;
+  const { natsCredential } = inbound;
+  return natsCredential.kind === "broker" && natsCredential.broker.file === undefined
+    ? inbound
+    : undefined;
+}
+
 export interface EnabledEnvoySettings {
   readonly enabled: true;
   readonly url: string;

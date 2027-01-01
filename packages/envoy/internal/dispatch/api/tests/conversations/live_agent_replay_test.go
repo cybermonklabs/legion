@@ -209,7 +209,7 @@ func (r *replayRig) endByDrop(t *testing.T) {
 
 func (r *replayRig) endByOverflow(t *testing.T) {
 	t.Helper()
-	life := r.source.Disconnected()
+	life := r.source.Disconnected(apitest.PlannerSessionID)
 	requireLife := func() {
 		select {
 		case <-life:
@@ -269,7 +269,7 @@ func TestAnAgentViewSendsNoFrameOfTheSessionBeforeItsReplay(t *testing.T) {
 				t.Parallel()
 				rig := newReplayRig(t)
 				open.before(rig, t)
-				life := rig.source.Disconnected()
+				life := rig.source.Disconnected(apitest.PlannerSessionID)
 				test.run(t, rig)
 				select {
 				case <-life:

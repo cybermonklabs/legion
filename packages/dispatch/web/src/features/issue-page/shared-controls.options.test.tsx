@@ -453,10 +453,12 @@ test("the header variant draws the person and the priority bars on the trigger o
       const shown = select.querySelector(":scope > span > span");
       if (assignee === null) {
         expect(shown?.textContent).toBe(CONTROL_LABELS.unassigned);
-        expect(wrapper.querySelector("[data-initial]")).toBeNull();
+        expect(wrapper.querySelector("[data-person-avatar]")).toBeNull();
       } else {
-        expect(shown?.textContent).toBe(assignee);
-        expect(wrapper.querySelector("[data-initial]")?.getAttribute("data-initial")).toBe("A");
+        expect(shown?.textContent).toBe(`A${assignee}`);
+        const badge = wrapper.querySelector("[data-person-avatar]");
+        expect(badge?.textContent).toBe("A");
+        expect(badge?.getAttribute("aria-hidden")).toBe("true");
       }
       expectHeaderWrapper(wrapper);
     } finally {

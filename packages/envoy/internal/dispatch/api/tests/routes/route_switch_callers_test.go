@@ -136,8 +136,11 @@ func TestEveryCallerIsAnsweredAtASwitchAsAtTheRouteOfTheCase(t *testing.T) {
 			})
 		})
 	}
-	if held, all := len(run.held), len(switchedResults)*20; held < all {
-		t.Errorf("%d answers of callers were held to the table, want at least %d", held, all)
+	for row, answer := range want {
+		atACase := slices.ContainsFunc(switchedResults, func(result switchedResult) bool { return result.mount() == row.method+" "+row.pattern })
+		if atACase && row.hooks == callerSetting(false) && row.issueCreateScope == "" && row.projects == "" && !run.held[row] {
+			t.Errorf("%s: the table holds %s, and the switch was not asked", answer.where(), answer.Reply())
+		}
 	}
 	for _, pass := range slices.Sorted(maps.Keys(run.failures)) {
 		for _, failure := range slices.Sorted(slices.Values(run.failures[pass])) {

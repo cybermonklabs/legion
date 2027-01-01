@@ -109,16 +109,18 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 		t.Helper()
 		return rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil))
 	}
+	ending := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson)
+	apitest.SeedExec(t, rig.Database, "give the token an end", `update agent_tokens set expires_at = now() + interval '1 day' where owner = $1`, apitest.BrokerTestPerson)
 	undecodable := func(t *testing.T, old, here string) {
 		t.Helper()
-		for _, pair := range []string{"as_of=%zz", "as_of=" + cut.String() + ";x"} {
+		for _, pair := range []string{"as_of=%zz", "as_of=" + cut.String() + ";x", "as_of=%00", "as_of=%ff"} {
 			with := func(target string) string {
 				if strings.Contains(target, "?") {
 					return target + "&" + pair
 				}
 				return target + "?" + pair
 			}
-			requireRefused(t, pair+" of a person", read(with(here)), http.StatusBadRequest, "INVALID_AS_OF", "does not decode")
+			requireRefused(t, pair+" of a person", read(with(here)), http.StatusBadRequest, "INVALID_AS_OF")
 			if theirs, ours := read(with(old)), read(with(here)); answerOf(ours) != answerOf(theirs) {
 				t.Errorf("%s of a person: the switch answered %s\nthe address of the case %s", pair, answerOf(ours), answerOf(theirs))
 			}
@@ -135,6 +137,17 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 			same(t, "the removed document at the cut", read(testserver.WithAsOf(t, old+gone, cut)), read(testserver.WithAsOf(t, here(gone), cut)))
 			requireRefused(t, "a document written after the cut", read(testserver.WithAsOf(t, here(later), cut)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 			requireRefused(t, "a time that is none", read(testserver.WithAsOfValue(t, here(later), "yesterday")), http.StatusBadRequest, "INVALID_AS_OF")
+			yesterday := func(target string) *httptest.ResponseRecorder {
+				t.Helper()
+				return apitest.TokenRequest(t, rig.Handler, http.MethodGet, testserver.WithAsOfValue(t, target, "yesterday"), nil, ending, "")
+			}
+			if theirs, ours := yesterday(old+later), yesterday(here(later)); ours.Code != http.StatusBadRequest || ours.Header().Get(core.TokenExpiresHeaderForTest) == "" || answerOf(ours) != answerOf(theirs) {
+				t.Errorf("a time that is none, by a token that ends: the switch answered %s\nthe address of the case %s", answerOf(ours), answerOf(theirs))
+			}
+			head := httptest.NewRequest(http.MethodHead, here(later), strings.NewReader(`{"dry_run":true}`))
+			if answer := rig.Serve(apitest.WithPerson(head, apitest.BrokerTestPerson)); answer.Code != http.StatusOK {
+				t.Errorf("HEAD with a body: answered %d %s, want 200", answer.Code, answer.Body.String())
+			}
 			same(t, "a token with a cut at the removed document", byToken(old+gone), byToken(here(gone)))
 			undecodable(t, old+gone, here(gone))
 			if after, missing := answerOf(byToken(here(later))), answerOf(byToken(here(uuid.NewString()))); after != missing || !strings.HasPrefix(after, "404 ") {

@@ -71,6 +71,11 @@ go_library(
         "hold_timings.go",
         "image_links_fit.go",
         "ledger.go",
+        "ledger_commit.go",
+        "ledger_credit.go",
+        "ledger_pending.go",
+        "ledger_texts.go",
+        "ledger_versions.go",
         "livewrite.go",
         "logged_fault.go",
         "lostedit.go",
@@ -304,7 +309,10 @@ _EDIT_REBUILD_REFUSALS = [
 
 # These time work that the race detector makes many times slower.
 # keep
-_LARGE_TEXTS = ["TestTwoLargeTextsAreMatchedInSeconds"]
+_LARGE_TEXTS = [
+    "TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks",
+    "TestTwoLargeTextsAreMatchedInSeconds",
+]
 
 # keep
 MEASUREMENTS = ["TestMeasureLockHolds"]
@@ -410,6 +418,9 @@ _FIFTY_REWRITES_BY_PARAGRAPHS = ["TestFiftyRewritesByParagraphsKeepTheHistorySma
 
 # keep
 _FIFTY_REWRITES_WITH_PAGES = ["TestPagesKeepTheirTextAfterFiftyRewrites"]
+
+# keep
+_LARGE_REUPLOADS = ["TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks"]
 
 go_test(
     name = "docs_test",
@@ -529,6 +540,7 @@ go_test(
         "commit_classification_test.go",
         "commit_failure_test.go",
         "compaction_backoff_test.go",
+        "compaction_large_test.go",
         "compaction_owner_return_test.go",
         "compaction_queue_hooks_test.go",
         "compaction_queue_test.go",
@@ -867,6 +879,7 @@ go_test(
         "room_signals_test.go",
         "room_state_joined_test.go",
         "room_state_locks_test.go",
+        "room_state_request_pool_test.go",
         "room_sync_hooks_test.go",
         "room_sync_lane_test.go",
         "room_sync_lanes_test.go",
@@ -1020,6 +1033,7 @@ go_test(
         "waits_on_person_test.go",
         "websocket_hooks_test.go",
         "websocket_test.go",
+        "window_batches_test.go",
         "window_block_ids_test.go",
         "window_membership_repair_test.go",
         "window_source_test.go",
@@ -1029,7 +1043,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1268,6 +1282,21 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "docs_norace_compaction_large_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "docs_norace_rebuild_unreadable_test",
     size = "small",
     timeout = "short",
@@ -1402,6 +1431,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_FIFTY_REWRITES_WITH_PAGES),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_large_reuploads_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_LARGE_REUPLOADS),
         "-test.v",
     ],
     deadline = 60,

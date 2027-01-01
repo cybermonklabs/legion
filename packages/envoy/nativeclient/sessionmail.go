@@ -50,6 +50,10 @@ type SessionMailHost interface {
 //
 // IsNew says that the session's id starts for the first time: with an empty conversation, and with no list that the
 // service has stored for it.
+//
+// Replaced are the sessions that this one replaced, and those that these had replaced, the newest first, each with its
+// stored answer. The host stores the name of a session before it ends it, and keeps the newest 1,000. LeftOut is the
+// newest SessionNews.LeftOut.
 type SessionMail struct {
 	Changes           []TopicChange
 	List              *SavedList
@@ -59,6 +63,8 @@ type SessionMail struct {
 	ProjectRecord     string
 	ProjectRecordLost bool
 	IsNew             bool
+	Replaced          []ReplacedSession
+	LeftOut           LeftOutSessions
 }
 
 // TopicChange is one wish of the agent: to follow Topic, or with Ends to follow it no more. The host makes ID and
@@ -124,6 +130,11 @@ type SavedList struct {
 //
 // PathChangeSaved and ProjectRecord each take the place of the one before. The host reads nothing in them. Missing are
 // the times in which mail can be missing. The host tells of each once.
+//
+// Replaced are answers for sessions of SessionMail.Replaced. The host stores each with its session. It tells its agent
+// of ReplacedHeld, with By, and of ReplacedUnknown: then mail of that session can be missing since the last message
+// that it handled, or since it first connected. It tells nothing of a session that never connected. LeftOut takes the
+// place of the one before, and the agent hears of it.
 type SessionNews struct {
 	Answered        []string
 	List            *SavedList
@@ -138,6 +149,8 @@ type SessionNews struct {
 	PathChangeSaved string
 	ProjectRecord   string
 	Missing         []MissingMail
+	Replaced        []ReplacedSession
+	LeftOut         *LeftOutSessions
 }
 
 // TopicRefusal is a follow that the service refuses, with its reason and the topic to follow instead, if it names one.

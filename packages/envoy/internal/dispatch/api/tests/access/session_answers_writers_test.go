@@ -2064,13 +2064,13 @@ func otherWriterRows() []answersWriterRow {
 			})
 			secondReply := rig.startTitledReply(t, toSecond, crossedSecond)
 			var secondAnswer *httptest.ResponseRecorder
-			testwait.Until(t, "the second reply to commit, or to wait beside the first", func() (int, bool) {
+			testwait.Until(t, "the second reply to commit, or to wait for its issue's turn behind the first", func() (int, bool) {
 				select {
 				case secondAnswer = <-secondReply:
 					return 0, true
 				default:
 				}
-				waiters := waiting()
+				waiters := waiting() + rig.Database.Pool.WritersInMemoryForTest()
 				return waiters, waiters >= 2
 			})
 			if err := holder.Rollback(ctx); err != nil {

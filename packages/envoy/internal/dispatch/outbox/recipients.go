@@ -200,7 +200,8 @@ func unrecordedCopies(event *batchEvent) []unrecordedCopy {
 }
 
 // Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
-func (d *destinations) addRecipients(rows []eventRecipient) {
+func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
+	comment, _ := commentOf(event)
 	for _, row := range rows {
 		label, id := recipientLabels[row.Reason], row.Addressee
 		if (row.Kind == model.RecipientKindRole && row.Reason != model.RecipientReasonController) || row.Reason == model.RecipientReasonRoute {
@@ -214,6 +215,9 @@ func (d *destinations) addRecipients(rows []eventRecipient) {
 		}
 		if len(d.list) > added {
 			d.list[added].followsThread = row.Follows
+			if row.Undecided && comment.ID != "" {
+				d.list[added].undecided, d.list[added].postIntentComment = true, comment.ID
+			}
 		}
 	}
 }

@@ -15,10 +15,10 @@ import (
 // run it was minted for (api's withinProjectScope). Lost is whether it listed projects and may reach
 // none of them any more.
 //
-// Unseen is whether the person the credential acts for does not see the project it lists, so its
-// list lets it reach no private project. It is false for a credential of no person. For the two that
-// write by their list whoever their entry's person is (WritesByItsListAlone), the request holds the
-// project they list as seen (api's HoldListed), which leaves it false where the request holds one.
+// Unseen is whether the credential's reader does not see the project it lists, so its list lets it
+// reach no private project. It is false for a credential of no person, and for a results token, which
+// writes for the project it lists whoever its entry's person is. A Legion daemon's own token sees the
+// project it lists (DaemonProject).
 type Credential struct {
 	Listed     []string
 	Restricted bool
@@ -26,20 +26,15 @@ type Credential struct {
 	Lost       bool
 }
 
-// WritesByItsListAlone reports whether token writes for the project it lists and not for the person
-// its entry names: a CI run's results token and a Legion daemon's own token.
-func WritesByItsListAlone(token *model.Credential) bool {
-	return token != nil && (token.ResultsOnly || token.Holds(model.ScopeLegionStatus))
-}
-
-// CredentialOf is the credential of token, which lists the one project listed, for a person who
-// reads what viewer does.
-func CredentialOf(token *model.Credential, viewer model.Viewer, listed string) Credential {
-	return Credential{
-		Listed:     []string{listed},
-		Restricted: viewer.Restricted,
-		Unseen:     !WritesByItsListAlone(token) && !viewer.Reads(listed),
+// DaemonProject is the project of a Legion daemon's own token, and whether token is one: the
+// secrets broker proved its session, model.ScopeLegionStatus is its only scope, and it lists one
+// project. The token acts for that project and not for the person its entry names, so the project
+// counts as seen in every read and every write (VisibleProjectsSQL), and no other private one does.
+func DaemonProject(token *model.Credential) (string, bool) {
+	if token == nil || token.Session == "" || len(token.Projects) != 1 || !slices.Equal(token.Scopes, []string{model.ScopeLegionStatus}) {
+		return "", false
 	}
+	return token.Projects[0], true
 }
 
 // CredentialCovers is the one statement of what a credential's list decides (R3): whether cred's

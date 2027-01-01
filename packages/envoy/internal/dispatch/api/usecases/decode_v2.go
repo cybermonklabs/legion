@@ -60,7 +60,7 @@ func NewV2Decoder(route core.ApiRoute) (*V2Decoder, error) {
 		BodyType: reflect.TypeOf(route.Body.Type), BodyKind: route.Body.Kind,
 		Optional: route.Body.Optional, TextChecked: route.Body.TextChecked,
 		List: route.List, BodyLimit: route.BodyLimitForAPI(),
-		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry, SwitchReads: route.SwitchReads,
+		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry && requestkit.RouteWrites(route), SwitchReads: route.SwitchReads,
 	}, route.Body)
 }
 
@@ -125,7 +125,7 @@ func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.H
 
 func (s *Server) refuseBodyForTheSwitch(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet || r.Body == nil || r.Body == http.NoBody {
+		if r.Body == nil || r.Body == http.NoBody {
 			handler(w, r)
 			return
 		}

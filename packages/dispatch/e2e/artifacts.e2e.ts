@@ -1175,10 +1175,15 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
     spec: "# Spec\n\nThe visible issue body.\n",
     title: "Small first issue read",
   });
-  for (let version = 1; version <= 4; version++) {
+  const audit = await createIssueArtifact(issue.key, {
+    content: "# Audit\n\nRevision 1.\n",
+    name: "audit.md",
+  });
+  for (let version = 2; version <= 4; version++) {
     await createIssueArtifact(issue.key, {
       content: `# Audit\n\nRevision ${version}.\n`,
       name: "audit.md",
+      precondition: await documentBase(audit.artifact.id),
     });
   }
   const image = await uploadIssueFile(issue.key, {

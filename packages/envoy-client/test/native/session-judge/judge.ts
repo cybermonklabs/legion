@@ -267,14 +267,13 @@ export class Judge extends Sides {
     this.plays((facts) => placedFacts(facts, seq, level, seen));
   }
 
-  /** @internal With a connection, the host hears of a standstill only for a reason that shows from outside. `isListWithHost` says
-   * that the host has not answered a save or the question for its whole list. */
-  silent(isSilent: boolean, seen: Seen, isConnected = true, isListWithHost = false): void {
+  /** @internal With a connection, the host hears of a standstill only for a reason that shows from outside. */
+  silent(isSilent: boolean, seen: Seen, isConnected = true): void {
     if (isSilent === this.plain.isSilent)
       this.fail("silence: the host hears twice that its mail stands still, or that it moves again");
     this.plays((facts) => ({
       facts: { ...facts, isSilent },
-      faults: isSilent && isConnected ? toldFaults(facts, seen, isListWithHost) : [],
+      faults: isSilent && isConnected ? toldFaults(facts, seen) : [],
     }));
   }
 

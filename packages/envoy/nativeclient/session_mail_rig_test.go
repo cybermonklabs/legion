@@ -83,6 +83,7 @@ type readService struct {
 	requests  []mailRequest
 	treat     func(q mailRequest, n int) *mailTreatment
 	conn      *mailConnection
+	replaced  map[string]native.SessionReplaced
 }
 
 func newReadService(t testing.TB, roles *service) *readService {
@@ -352,7 +353,17 @@ func (s *readService) states(r native.SessionListRequest, rights nativeclient.Ri
 	if r.Start {
 		next.ListID = fmt.Sprint("sign-in-", s.lists)
 		result.PathChangeSaved, result.Gap, result.Added = s.path, s.answerGap, s.added
-		s.names, s.added = false, nil
+		s.names, s.added = s.names && r.Replaces == nil && !r.NewSession, nil
+	}
+	if r.Replaces != nil {
+		result.Replaced = map[string]native.SessionReplaced{}
+		for _, session := range r.Replaces {
+			word, isKnown := s.replaced[session]
+			if !isKnown {
+				word = native.SessionReplaced{Status: native.SessionReplacedStatusUnknown}
+			}
+			result.Replaced[session] = word
+		}
 	}
 	s.list, s.under, s.lastWrite = &next, rights.Context, next.Write
 	l := next
@@ -669,6 +680,14 @@ func (h *mailHost) writes(news nativeclient.SessionNews) {
 	}
 	if news.ProjectRecord != "" {
 		h.disk.ProjectRecord = news.ProjectRecord
+	}
+	h.disk.Replaced = slices.Clone(h.disk.Replaced)
+	for _, said := range news.Replaced {
+		at := slices.IndexFunc(h.disk.Replaced, func(r nativeclient.ReplacedSession) bool { return r.Session == said.Session })
+		h.disk.Replaced[at] = said
+	}
+	if news.LeftOut != nil {
+		h.disk.LeftOut = *news.LeftOut
 	}
 	for _, n := range news.TakenOff {
 		h.follows = slices.DeleteFunc(h.follows, func(t string) bool { return t == n.Topic })

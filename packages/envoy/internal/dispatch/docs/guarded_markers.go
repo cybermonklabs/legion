@@ -169,6 +169,49 @@ func (c *guardedCuts) guarded(ctx context.Context) ([]byte, error) {
 	return merged, nil
 }
 
+func (c *guardedCuts) keep(ctx context.Context, state []byte, holds crdt.StateVector) (kept []byte, landed []guardedRange, err error) {
+	waiting, err := c.guarded(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(waiting) > 0 {
+		rest, err := crdt.DiffUpdateV1(waiting, holds)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: take what the document holds from its guarded parts: %w", ErrDocumentUnloadable, err)
+		}
+		if state, err = mergeUpdates([][]byte{state, rest}); err != nil {
+			return nil, nil, fmt.Errorf("%w: keep the document's guarded parts: %w", ErrDocumentUnloadable, err)
+		}
+		if _, _, err := cutRanges(state, c.rangesPast(holds)); err != nil {
+			return nil, nil, fmt.Errorf("%w: read the document back with its guarded parts: %w", ErrDocumentUnloadable, err)
+		}
+	}
+	ends := make(map[crdt.ClientID]uint64)
+	for _, ranges := range c.rows {
+		for client := range ranges {
+			if holds[client] > 0 {
+				ends[client] = holds[client]
+			}
+		}
+	}
+	return state, rangesUpTo(ends), nil
+}
+
+func (c *guardedCuts) rangesPast(holds crdt.StateVector) map[crdt.ClientID][]crdt.ClockRange {
+	past := make(map[crdt.ClientID][]crdt.ClockRange)
+	for _, ranges := range c.rows {
+		for client, spans := range ranges {
+			for _, span := range spans {
+				if end := span.Clock + span.Len; end > holds[client] {
+					start := max(span.Clock, holds[client])
+					past[client] = append(past[client], crdt.ClockRange{Clock: start, Len: end - start})
+				}
+			}
+		}
+	}
+	return past
+}
+
 func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
 	guarded, err := c.guarded(ctx)
 	if err != nil {
@@ -244,28 +287,13 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 	if !slices.ContainsFunc(updates, func(update BrowserUpdate) bool { return len(update.guarded) > 0 }) {
 		return updates, nil
 	}
-	rows, err := q.Query(ctx, `select client, from_clock from doc_refused_clients where artifact_id = $1`, room)
-	if err != nil {
-		return nil, fmt.Errorf("read the document's refused clients under its lock: %w", err)
+	from, err := readRefusedSuffixes(ctx, q, room)
+	if err != nil || len(from) == 0 {
+		return updates, err
 	}
-	refused := make(map[crdt.ClientID][]crdt.ClockRange)
-	from := make(map[crdt.ClientID]uint64)
-	for rows.Next() {
-		var client, clock int64
-		if err := rows.Scan(&client, &clock); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("read the document's refused clients: %w", err)
-		}
-		id := crdt.ClientID(uint64(client))
-		refused[id] = refusedSuffix(uint64(clock))
-		from[id] = uint64(clock)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the document's refused clients: %w", err)
-	}
-	if len(refused) == 0 {
-		return updates, nil
+	refused := make(map[crdt.ClientID][]crdt.ClockRange, len(from))
+	for id, clock := range from {
+		refused[id] = refusedSuffix(clock)
 	}
 	kept := make([]BrowserUpdate, 0, len(updates))
 	for _, update := range updates {
@@ -318,24 +346,36 @@ const landedGuardRowsStatement = `
 	with landed as (
 		select client, int8range(clock, clock + length, '[)') as span
 		from unnest($2::bigint[], $3::bigint[], $4::bigint[]) as ranges(client, clock, length)
+	), moved as (
+		select retained.version,
+			array_agg(g.client order by g.client, piece.span) as clients,
+			array_agg(lower(piece.span) order by g.client, piece.span) as clocks,
+			array_agg(upper(piece.span) - lower(piece.span) order by g.client, piece.span) as lengths
+		from doc_guarded_ranges g
+		join landed l on l.client = g.client and int8range(g.clock, g.clock + g.length, '[)') && l.span
+		cross join lateral (select int8range(g.clock, g.clock + g.length, '[)') * l.span as span) piece
+		cross join lateral (
+			select version from doc_updates
+			where artifact_id = g.artifact_id and version >= g.version
+			order by version limit 1
+		) retained
+		where g.artifact_id = $1::uuid
+		group by retained.version
 	)
-	select retained.version, retained.update, g.client, lower(piece.span), upper(piece.span) - lower(piece.span)
-	from doc_guarded_ranges g
-	join landed l on l.client = g.client and int8range(g.clock, g.clock + g.length, '[)') && l.span
-	cross join lateral (select int8range(g.clock, g.clock + g.length, '[)') * l.span as span) piece
-	cross join lateral (
-		select version, update from doc_updates
-		where artifact_id = g.artifact_id and version >= g.version
-		order by version limit 1
-	) retained
-	where g.artifact_id = $1::uuid
-	order by retained.version`
+	select moved.version, stored.update, moved.clients, moved.clocks, moved.lengths
+	from moved
+	join doc_updates stored on stored.artifact_id = $1::uuid and stored.version = moved.version
+	order by moved.version`
 
 func throughTheEnds(landed []guardedRange) []guardedRange {
 	ends := make(map[crdt.ClientID]uint64)
 	for _, span := range landed {
 		ends[span.client] = max(ends[span.client], span.clock+span.length)
 	}
+	return rangesUpTo(ends)
+}
+
+func rangesUpTo(ends map[crdt.ClientID]uint64) []guardedRange {
 	ranges := make([]guardedRange, 0, len(ends))
 	for client, end := range ends {
 		ranges = append(ranges, guardedRange{client: client, length: end})
@@ -347,6 +387,7 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, land
 	if len(landed) == 0 {
 		return nil, nil
 	}
+	landed = throughTheEnds(landed)
 	clients, clocks, lengths := rangeColumns(landed)
 	rows, err := q.Query(ctx, landedGuardRowsStatement, room, clients, clocks, lengths)
 	if err != nil {
@@ -357,18 +398,17 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, land
 		update  []byte
 		ranges  map[crdt.ClientID][]crdt.ClockRange
 	}
-	var moved []*guardedRow
+	var moved []guardedRow
 	for rows.Next() {
-		var version, client, clock, length int64
-		var update []byte
-		if err := rows.Scan(&version, &update, &client, &clock, &length); err != nil {
+		row := guardedRow{ranges: make(map[crdt.ClientID][]crdt.ClockRange)}
+		if err := rows.Scan(&row.version, &row.update, &clients, &clocks, &lengths); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("read a row a guarded landing moves: %w", err)
 		}
-		if len(moved) == 0 || moved[len(moved)-1].version != version {
-			moved = append(moved, &guardedRow{version: version, update: update, ranges: make(map[crdt.ClientID][]crdt.ClockRange)})
+		for index, client := range clients {
+			addClockRange(row.ranges, client, clocks[index], lengths[index])
 		}
-		addClockRange(moved[len(moved)-1].ranges, client, clock, length)
+		moved = append(moved, row)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -389,13 +429,16 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, land
 			what: "move a landed guarded part out of its stored row",
 		})
 	}
-	clients, clocks, lengths = rangeColumns(throughTheEnds(landed))
-	statements = append(statements, writeStatement{
+	return append(statements, landedMarksDelete(room, landed)), nil
+}
+
+func landedMarksDelete(room string, landed []guardedRange) writeStatement {
+	clients, clocks, lengths := rangeColumns(landed)
+	return writeStatement{
 		sql:  deleteLandedRangesStatement,
 		args: []any{room, clients, clocks, lengths},
 		what: "delete the document update's landed markers",
-	})
-	return statements, nil
+	}
 }
 
 // same advisory lock as their appends. Only a client's first inserter rewrites or reports it (won).
@@ -550,7 +593,10 @@ func heldClocks(ctx context.Context, q store.Queryer, room string, refused map[c
 		if err != nil {
 			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
 		}
-		for client := range refused {
+		for _, client := range content.Inserts.Clients() {
+			if _, asked := refused[client]; !asked {
+				continue
+			}
 			for _, span := range content.Inserts.Ranges(client) {
 				stored.Add(client, span.Clock, span.Len)
 			}

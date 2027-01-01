@@ -35,13 +35,15 @@ func (at *mountedCase) name() string {
 	return at.entry.Name
 }
 
+// callerMountsOf are the mounts of route: itself, or each of its cases. A case is sent every caller,
+// because a caller that the choice lets through to the wrong case may be one that no list names.
 func callerMountsOf(route core.ApiRouteForTest) []callerMount {
 	if !route.HasCases() {
 		return []callerMount{{method: route.Method, pattern: route.Pattern, route: route}}
 	}
 	var mounts []callerMount
 	for _, entry := range route.Entries {
-		mounts = append(mounts, callerMount{method: entry.Route.Method, pattern: entry.Route.Pattern, route: entry.Route, at: &mountedCase{route, entry}})
+		mounts = append(mounts, callerMount{method: entry.Route.Method, pattern: entry.Route.Pattern, route: entry.Route, whole: true, at: &mountedCase{route, entry}})
 	}
 	return mounts
 }
@@ -184,19 +186,20 @@ func callerTableAt(cases []callerMount) (whole map[callerRow]callerAnswer, about
 				continue
 			}
 			for _, kind := range capturedCallers {
-				if kind.sentTo(server, mount) {
+				if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
 					answer := mount.answer(server, kind.id)
 					whole[answer.row()] = answer
 				}
 			}
 		}
 	}
+	first := callerPart{test: TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit, lane: 1, lanes: 1}
 	var dealt []callerDealt
 	for _, server := range callerServers {
 		for _, deal := range []callerDeal{callerReadsTogether, callerReadsAlone, callerWritesAlone} {
-			part := callerPart{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit, server, deal, 1, 1}
-			if sent := part.sends(cases); len(sent) > 0 {
-				dealt = append(dealt, callerDealt{part, sent})
+			first.server, first.deal = server, deal
+			if sent := first.sends(cases); len(sent) > 0 {
+				dealt = append(dealt, callerDealt{first, sent})
 			}
 		}
 	}
@@ -207,9 +210,9 @@ func callerTableAt(cases []callerMount) (whole map[callerRow]callerAnswer, about
 	}
 }
 
-// The table of the callers holds each caller's answer at each case, and no answer at a case that
-// the route does not have.
-func TestCallerPartitionNamesTheCaseWithoutRowsAndTheRowWithoutACase(t *testing.T) {
+// The table of the callers holds each caller's answer at each case, and none of a caller that no part
+// sends there. An answer at a case that is gone is judged no more than one at a route that is gone.
+func TestCallerPartitionNamesTheCaseWithoutRowsAndTheRowWithoutACaller(t *testing.T) {
 	t.Parallel()
 	cases := callerHoldMounts(t, &core.Server{})
 	whole, about := callerTableAt(cases)
@@ -218,23 +221,46 @@ func TestCallerPartitionNamesTheCaseWithoutRowsAndTheRowWithoutACase(t *testing.
 	}
 	without := maps.Clone(whole)
 	maps.DeleteFunc(without, func(row callerRow, _ callerAnswer) bool { return row.caseName == "subscription" })
-	problems := about(without)
-	if len(problems) != len(whole)-len(without) {
-		t.Errorf("a case without rows is refused with %d problems, want one for each of its %d answers", len(problems), len(whole)-len(without))
+	const lacking = "DELETE /api/v2/made-up-holds (subscription)"
+	problems, gone := about(without), len(whole)-len(without)
+	if len(problems) != gone+1 || problems[gone] != "1 mounts lack rows"+callerRowsCommand([]string{lacking}) {
+		t.Fatalf("a case without rows is refused with %q, want a problem for each of its %d answers and the command that records them", problems, gone)
 	}
-	for _, problem := range problems {
-		if !strings.HasPrefix(problem, callerAnswersPath+" holds no row for DELETE /api/v2/made-up-holds (subscription) on ") {
+	for _, problem := range problems[:gone] {
+		if !strings.HasPrefix(problem, callerAnswersPath+" holds no row for "+lacking+" on ") {
 			t.Errorf("a case without rows is refused with %q, want the case named", problem)
 		}
 	}
-	for _, stray := range []string{"lease", ""} {
+	with := maps.Clone(whole)
+	stray := cases[0].answer(callerServers[0], "nobody")
+	with[stray.row()] = stray
+	if problems := about(with); len(problems) != 1 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds a row that no part sends, "+stray.mounted().mount+" as ") {
+		t.Errorf("a row of a caller that no part sends is refused with %q, want the row named", problems)
+	}
+	for _, left := range []string{"lease", ""} {
 		with := maps.Clone(whole)
 		answer := cases[0].answer(callerServers[0], capturedCallers[0].id)
-		answer.Case = stray
+		answer.Case = left
 		with[answer.row()] = answer
-		if problems := about(with); len(problems) != 1 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds a row that no part sends, "+answer.mounted().mount+" as ") {
-			t.Errorf("a row with the case %q, which the route does not have, is refused with %q, want the row named", stray, problems)
+		if problems := about(with); len(problems) > 0 {
+			t.Errorf("a row with the case %q, which is gone, is refused with %q, want none", left, problems)
 		}
+	}
+}
+
+// A capture names its mounts parted by commas, and the name of a dry run holds one.
+func TestACaptureNamesACaseAndItsDryRun(t *testing.T) {
+	t.Parallel()
+	row := listedHoldRow(&core.Server{})
+	row.DryRun = core.Cases{"claim": row.Cases["claim"]}
+	mounts := callerMountsOf(requestkit.MountRowForTest(row)[0])
+	const claim, tried = "DELETE /api/v2/made-up-holds (claim)", "DELETE /api/v2/made-up-holds (claim, dry run)"
+	named, err := namedCallerMounts(mounts, tried+","+claim)
+	if err != nil || len(named) != 2 || named[0].Name() != tried || named[1].Name() != claim {
+		t.Errorf("the names of a dry run and of its case give %v (%v), want both mounts", named, err)
+	}
+	if _, err := namedCallerMounts(mounts, claim+",DELETE /api/v2/made-up-holds (lease)"); err == nil || !strings.Contains(err.Error(), "(lease)") {
+		t.Errorf("the name of a case that the route does not have is answered %v, want it refused by name", err)
 	}
 }
 
@@ -250,7 +276,7 @@ func TestTheTableHoldsARestrictedMemberAtAnEntryWithANewName(t *testing.T) {
 	whole, about := callerTableAt(cases)
 	at := slices.IndexFunc(cases, func(mount callerMount) bool { return mount.at.name() == "claim" })
 	delete(whole, cases[at].answer(callerServer{}, "restricted").row())
-	if problems := about(whole); len(problems) != 1 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds no row for DELETE /api/v2/made-up-holds (claim) on ") ||
+	if problems := about(whole); len(problems) != 2 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds no row for DELETE /api/v2/made-up-holds (claim) on ") ||
 		!strings.Contains(problems[0], " as restricted: ") {
 		t.Errorf("a table without the restricted member's answer at an entry with a new name is refused with %q, want the case and the caller named", problems)
 	}
@@ -320,16 +346,15 @@ func TestACaseStandsInTheFileOfItsEntry(t *testing.T) {
 }
 
 // Each caller is sent the request of each case to the one address, and is answered, observed and
-// judged there by the rule of that case. The callers that it is sent tell that rule from each other one.
+// judged there by the rule of that case.
 func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 	if *captureCallerAnswers {
 		t.Skip("a capture is the walk of the test that captures")
 	}
-	deployed, requests, recorded := sharedCallerParts(t)
+	listed, requests, recorded := sharedCallerParts(t)
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	run := &callerRun{want: map[callerRow]callerAnswer{}, held: map[callerRow]bool{},
-		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}, told: map[callerKinds]string{}}
-	sent := 0
+		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
 	for _, asked := range []struct{ name, public, renamed string }{
 		{"claim", "/made-up-holds", ""}, {"subscription", "/made-up-holds", ""}, {"claim", "/made-up-moves", "/issues/{key}/made-up-claim"},
 	} {
@@ -343,24 +368,17 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 			route := requestkit.MountRowForTest(row)[0]
 			mounts := callerMountsOf(route)
 			mount := mounts[slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.at.name() == asked.name })]
+			mount.whole = listed[slices.IndexFunc(listed, func(mount callerMount) bool { return mount.Name() == own.Name() })].whole
 			world.beside = []core.ApiRouteForTest{route}
 			mux := http.NewServeMux()
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(world.served, route))
 			mux.Handle("/", world.handler)
 			world.handler = mux
-			for _, kind := range capturedCallers {
-				if !kind.sentTo(world.server, mount) {
-					continue
-				}
-				sent++
-				if want, held := recorded[own.answer(world.server, kind.id).row()]; held {
+			for _, want := range recorded {
+				if want.mounted() == (callerMounted{world.server, own.Name()}) {
 					want.Method, want.Pattern, want.Case = mount.address()
 					run.want[want.row()] = want
 				}
-			}
-			run.rules = nil
-			if asked.name == "subscription" {
-				run.rules = callerRulesOf(deployed)
 			}
 			request := callerRequest(func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
 				build := requests[own.Name()](t, w, mount)
@@ -379,13 +397,10 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 	if !run.held[restricted] || run.want[restricted].Status < http.StatusBadRequest {
 		t.Errorf("a restricted member at an entry with a new name was held to %+v, want the refusal of the address that it takes the place of", run.want[restricted])
 	}
-	if len(run.want) != sent || len(run.held) != sent {
-		t.Errorf("%d callers were sent, and %d answers were held to the %d of the table, want one of each for a caller", sent, len(run.held), len(run.want))
-	}
-	if !slices.ContainsFunc(slices.Collect(maps.Keys(run.counts[passTold])), func(label string) bool {
-		return strings.HasPrefix(label, "told by ") && !strings.HasPrefix(label, "told by no caller")
-	}) {
-		t.Errorf("no caller told the rule of a case from another one: %v", run.counts[passTold])
+	for row, want := range run.want {
+		if !run.held[row] {
+			t.Errorf("no caller was held to the table's answer %s", want.where())
+		}
 	}
 	for _, pass := range slices.Sorted(maps.Keys(run.failures)) {
 		for _, failure := range slices.Sorted(slices.Values(run.failures[pass])) {

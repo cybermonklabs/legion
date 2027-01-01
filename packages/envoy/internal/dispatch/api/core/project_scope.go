@@ -68,13 +68,17 @@ func (tie ProjectTie) Named() string {
 }
 
 // Credential is what the binding covers for reader, the person of token as the request reads them. A
-// token that writes by its list alone (access.WritesByItsListAlone) reaches its project whether or not reader
-// sees it. Token is nil where reader already holds such a token's project (HoldListed).
+// results token reaches its project whether or not reader sees it. Token is nil where reader already holds
+// such a token's project (HoldListed).
 func (tie ProjectTie) Credential(reader model.Viewer, token *model.Credential) access.Credential {
 	if tie.gone {
 		return access.Credential{Lost: true, Restricted: reader.Restricted}
 	}
-	return access.CredentialOf(token, reader, tie.project)
+	return access.Credential{
+		Listed:     []string{tie.project},
+		Restricted: reader.Restricted,
+		Unseen:     (token == nil || !token.ResultsOnly) && !reader.Reads(tie.project),
+	}
 }
 
 func boundToItsList(projectScope string, resultsOnly bool) bool {
@@ -100,8 +104,7 @@ func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
 	return ProjectOfCaller(r, actor), nil
 }
 
-// ProjectOfCaller is CallerProject for a caller whom the request resolves and no gate has admitted
-// yet.
+// ProjectOfCaller is CallerProject for the caller of a request that carries no admitted one.
 func ProjectOfCaller(r *http.Request, actor model.Actor) ProjectTie {
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return ProjectTie{}

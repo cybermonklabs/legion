@@ -16,6 +16,7 @@ import (
 )
 
 type openAPIEmit struct {
+	emit    func() (*openAPIEmitter, *openapi31.Spec, error)
 	version int
 	root    string
 	path    string
@@ -25,19 +26,15 @@ type openAPIEmit struct {
 
 func openAPIDocuments() ([]openAPIEmit, error) {
 	documents := []openAPIEmit{
-		{version: int(core.ApiV1), root: core.VersionPrefix(core.ApiV1), path: openAPIDocumentPathOf(core.ApiV1)},
-		{version: int(core.ApiV2), root: core.VersionPrefix(core.ApiV2), path: openAPIDocumentPathOf(core.ApiV2)},
-		{root: core.InternalPrefix, path: OpenAPIInternalDocumentPath},
+		{emit: emitVersion(core.ApiV1), version: int(core.ApiV1), root: core.VersionPrefix(core.ApiV1), path: openAPIDocumentPathOf(core.ApiV1)},
+		{emit: emitVersion(core.ApiV2), version: int(core.ApiV2), root: core.VersionPrefix(core.ApiV2), path: openAPIDocumentPathOf(core.ApiV2)},
+		{emit: emitInternalCalls, root: core.InternalPrefix, path: OpenAPIInternalDocumentPath},
 	}
 	var failures []string
 	for index := range documents {
 		document := &documents[index]
 		var err error
-		if document.version == 0 {
-			document.emitter, document.spec, err = internalOpenAPIDocument(requestkit.ServedInternally(openAPITable()))
-		} else {
-			document.emitter, document.spec, err = openAPIDocument(core.ApiVersion(document.version))
-		}
+		document.emitter, document.spec, err = document.emit()
 		if err != nil {
 			return nil, fmt.Errorf("emit the %s OpenAPI document: %w", document.root, err)
 		}
@@ -78,24 +75,33 @@ func joinOpenAPIFailures(failures []string) string {
 	return strings.Join(slices.Compact(failures), "\n\t")
 }
 
-func openAPIDocument(version core.ApiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
-	return openAPIDocumentFor(version, openAPIRoutes(version))
+func emitVersion(version core.ApiVersion) func() (*openAPIEmitter, *openapi31.Spec, error) {
+	return func() (*openAPIEmitter, *openapi31.Spec, error) {
+		return openAPIDocumentFor(version, openAPIRoutes(version))
+	}
+}
+
+func emitInternalCalls() (*openAPIEmitter, *openapi31.Spec, error) {
+	return internalOpenAPIDocument(requestkit.ServedInternally(openAPITable()))
 }
 
 func renderV2OpenAPIDocument(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
 	emitter, spec, err := openAPIDocumentFor(core.ApiV2, routes)
-	return renderServedOpenAPI(emitter, spec, err, invocationsDeclared)
+	if err != nil {
+		return nil, err
+	}
+	return renderServedOpenAPI(emitter, spec, invocationsDeclared)
 }
 
 func renderInternalOpenAPIDocument(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
 	emitter, spec, err := internalOpenAPIDocument(routes)
-	return renderServedOpenAPI(emitter, spec, err, invocationsDeclared)
-}
-
-func renderServedOpenAPI(emitter *openAPIEmitter, spec *openapi31.Spec, err error, invocationsDeclared bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return renderServedOpenAPI(emitter, spec, invocationsDeclared)
+}
+
+func renderServedOpenAPI(emitter *openAPIEmitter, spec *openapi31.Spec, invocationsDeclared bool) ([]byte, error) {
 	if len(emitter.failures) > 0 {
 		return nil, fmt.Errorf("\n\t%s", joinOpenAPIFailures(emitter.failures))
 	}

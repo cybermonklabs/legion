@@ -21,8 +21,6 @@ import (
 
 var callerDaemonMounts = []string{
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-	"PUT /api/v1/issues/{key}/role-holders",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
 	"POST /api/v2/issues/{key}/role-failures",
@@ -44,8 +42,8 @@ type callerMount struct {
 	route           core.ApiRouteForTest
 	socket          bool
 	hook            bool
-	at              *mountedCase
 	whole           bool
+	at              *mountedCase
 }
 
 func (mount callerMount) address() (method, pattern, caseName string) {

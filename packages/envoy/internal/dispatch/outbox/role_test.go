@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -210,8 +209,6 @@ func (r *roleRig) registeredAt(t *testing.T, holder string, age time.Duration) {
 	}
 }
 
-// registerThenClaim registers holder before it claims role, as a session's plugin does, so a reader
-// that the claim wakes finds holder live. It reports what failed, as claimUnder does.
 func (r *roleRig) registerThenClaim(holder, role string) error {
 	if err := r.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		return fmt.Errorf("register %s: %w", holder, err)
@@ -262,7 +259,7 @@ func (r *roleRig) roleClaim(t *testing.T, role string) roleresolution.RoleClaim 
 
 func (r *roleRig) release(t *testing.T, role, holder string) {
 	t.Helper()
-	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, envoystore.RoleReleaseAuthority{Force: true}, nil); err != nil {
+	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, roleresolutiontest.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 	}
 }

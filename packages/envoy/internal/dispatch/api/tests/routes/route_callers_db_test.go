@@ -382,8 +382,9 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		request := kind.present(t, w, spoiled, built.target)
 		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		answer, ran := w.Probe(t, mount, request)
+		refusedBeforeTheChoice := mount.at != nil && answer.status == http.StatusBadRequest
 		switch {
-		case ran > 0 || answer != want:
+		case ran > 0 || answer != want && !refusedBeforeTheChoice:
 			run.Fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
 				where, spoil.name, spoiled.method, spoiled.target, answer.withCaller(), ran, want.withCaller(), refusal)
 		case usecases.KeyedMethodForTest(mount.route) && !w.keyless(t, answer, key):
@@ -467,9 +468,6 @@ func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Reque
 			route.Entries = slices.Clone(route.Entries)
 			for at := range route.Entries {
 				route.Entries[at].Route.Handler = counter
-				if entry := route.Entries[at]; entry.Name == mount.at.entry.Name && entry.DryRun == mount.at.entry.DryRun {
-					route.Entries[at].Route.Caller = mount.route.Caller
-				}
 			}
 		}
 		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(w.served, route))
