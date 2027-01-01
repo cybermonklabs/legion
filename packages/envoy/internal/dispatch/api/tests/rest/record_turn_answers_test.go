@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,8 +34,8 @@ const (
 	recordQuestion    = ":::ask{#r1 urgency=\"med\" multiple=\"false\"}\nIs every write idempotent?\n:::\n"
 	recordRemark      = "The first remark."
 	recordRemarks     = recordRemark + "\n\nThe second remark."
-	recordPremortem   = "# Pre-mortem\n\n## Verdict\n\nShip it.\n\n## " + core.PremortemWorldClassHeading + "\n\nNo write waits.\n\n## " +
-		core.PremortemFirstSliceHeading + "\n\nOne index.\n\n## The ten ways it goes wrong\n\n### 1. The migration locks the table\n\n" +
+	recordPremortem   = "# Pre-mortem\n\n## Verdict\n\nShip it.\n\n## " + documents.PremortemWorldClassHeading + "\n\nNo write waits.\n\n## " +
+		documents.PremortemFirstSliceHeading + "\n\nOne index.\n\n## The ten ways it goes wrong\n\n### 1. The migration locks the table\n\n" +
 		"- **Early warning:** Writes queue.\n- **Prevention:** Build the index concurrently.\n"
 )
 
@@ -161,7 +163,7 @@ func TestARecordWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 				return recordScene{
 					change: r.state(from.Address, graphstore.StateGone),
 					write: r.pointer(r.lens(t, "botec", &from.Address).Address, graphstore.TupleTriggeredBy,
-						core.PointerRetargetForTest, to.Address, &from.Address),
+						issuekit.PointerRetargetForTest, to.Address, &from.Address),
 				}
 			},
 		},
@@ -172,10 +174,10 @@ func TestARecordWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 					return recordMade[issues.ConstraintReadForTest](t, r, r.post("/constraints", map[string]any{"standard": standard, "reference": "its first section"})).Address
 				}
 				from, to, requirement := constraint("The old standard"), constraint("The new standard"), r.block("spec", "r1")
-				requireTurnsSucceed(t, r.process.send(t, r.pointer(requirement, graphstore.TupleConstrainedBy, core.PointerAppendForTest, from, nil)))
+				requireTurnsSucceed(t, r.process.send(t, r.pointer(requirement, graphstore.TupleConstrainedBy, issuekit.PointerAppendForTest, from, nil)))
 				return recordScene{
 					change: r.state(from, graphstore.StateGone),
-					write:  r.pointer(requirement, graphstore.TupleConstrainedBy, core.PointerRetargetForTest, to, &from),
+					write:  r.pointer(requirement, graphstore.TupleConstrainedBy, issuekit.PointerRetargetForTest, to, &from),
 				}
 			},
 		},
@@ -247,7 +249,7 @@ func TestARecordWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 				}))
 				return recordScene{
 					change: r.upload(t, "verification.md", apitest.CheckServing("k1", r.block("spec", "r1"))),
-					write:  r.pointer(risk.Address, graphstore.TuplePreventedBy, core.PointerAppendForTest, r.block("artifact/verification-md", "k1"), nil),
+					write:  r.pointer(risk.Address, graphstore.TuplePreventedBy, issuekit.PointerAppendForTest, r.block("artifact/verification-md", "k1"), nil),
 					stored: func(t *testing.T) { r.requirePrevented(t, risk.ID) },
 				}
 			},

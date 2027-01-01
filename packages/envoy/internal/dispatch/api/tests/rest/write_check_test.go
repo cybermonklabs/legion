@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,7 +85,7 @@ func TestTheFirstStoringTransactionUsesTheLastCredentialResolution(t *testing.T)
 						t.Fatalf("begin the first storing transaction: %v", err)
 					}
 					defer tx.Rollback(ctx)
-					fake.Advance(api.SignInCommitAgeForTest - row.beforeOpen)
+					fake.Advance(usecases.SignInCommitAgeForTest - row.beforeOpen)
 					if _, err := tx.Exec(ctx, `update people set email = email where email = $1`, apitest.CheckPerson); err != nil {
 						t.Fatalf("use the admitted transaction: %v", err)
 					}

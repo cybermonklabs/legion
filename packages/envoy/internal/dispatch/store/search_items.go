@@ -389,7 +389,7 @@ type bm25CountsFillBatchResult struct {
 // search_items_bm25_terms_of, and the fingerprint again, and their errors do not pass through it: a
 // missing search_items_bm25_min_bytes or search_items_bm25_terms_of, or a function dropped after
 // the reopen, fails the batch, which the fill logs and tries again at its next look, about a
-// minute later (api.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
+// minute later (search.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
 // which stops the fill.
 var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
@@ -431,7 +431,7 @@ const reopenStaleBM25CountsFillQuery = `
 // ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
 // another fingerprint: a server major version, a pg_textsearch version, a collation version or a
 // text-search configuration that changed since they were written. The boot of a process that runs the
-// BM25 counts fill calls it before it reads whether the fill is done (api.RunSearchCounts), so a
+// BM25 counts fill calls it before it reads whether the fill is done (search.RunSearchCounts), so a
 // fingerprint change repairs itself on the next such boot rather than waiting for an operator to reset
 // the record. The ordinary fill
 // then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A
