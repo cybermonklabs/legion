@@ -1504,6 +1504,19 @@ describe("a follow that waits for its answer", () => {
     expect(unfollowedLast.isOvertaken(TEAM)).toBe(true);
   });
 
+  test.each([
+    ["in the order in which they came", false],
+    ["the newer one first", true],
+  ] as const)("stands over two requests from before it that are settled %s", (_, isReversed) => {
+    const turns = createTopicTurns();
+    const waiting = turns.wait([TEAM], ASKED);
+    const older = { named: [TEAM], askedAt: ASKED - MINUTE_MS };
+    const requests = [turns.waitToRemove([TEAM], older), turns.waitToRemove([TEAM], older)];
+    if (isReversed) requests.reverse();
+    for (const { end } of requests) end([TEAM]);
+    expect([waiting.isOvertaken(TEAM), turns.isAwaited(TEAM)]).toEqual([false, true]);
+  });
+
   test("keeps its turn through what the session ends on its own, which still counts for the other topics", () => {
     const turns = createTopicTurns();
     turns.follow([topic, TEAM]);

@@ -251,7 +251,9 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       for (const follow of waitingFor(interest, session)) {
         if (follow.turn > asked) continue;
         if (!spares(follow, interest)) follow.turns.set(interest, 0);
-        else if (turnFor(follow, interest) > removed) follow.turns.set(interest, asked);
+        else if (turnFor(follow, interest) >= removed) {
+          follow.turns.set(interest, Math.max(removed, asked));
+        }
       }
       if (removed > asked) continue;
       wishes.set(interest, { followed, removed: asked });

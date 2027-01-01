@@ -1689,6 +1689,7 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     ["no request of a person came between them", "none"],
     ["a person's request between them ended the topic", "one"],
     ["a person ended the topic between them, and an older request arrives while it waits", "older"],
+    ["a person ended the topic between them, and two older requests arrive while it waits", "two"],
   ] as const)(
     "a follow that waits behind an open follow of the same topic stays where %s",
     async (_what, requests) => {
@@ -1721,7 +1722,9 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
         const isSaved = savedIn(entries).state?.topics.includes(topic) ?? false;
         await scheduler.advance(3_000);
         const { pending: second } = await subscribe(scheduler, host, "second", [topic]);
-        if (requests === "older") await request("older-request", 10, between + 100);
+        for (let sent = 0; sent < { none: 0, one: 0, older: 1, two: 2 }[requests]; sent += 1) {
+          await request(`older-request-${sent}`, 10 + sent, between + 100);
+        }
         held.release();
         const [, late] = await scheduler.settled("p1's calls", Promise.all([first, second]));
 
