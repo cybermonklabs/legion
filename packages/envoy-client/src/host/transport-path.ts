@@ -360,7 +360,8 @@ export function createTransportPath<Context>(
       discard: (token) => {
         if (ended.aborted) return;
         discardNatsToken(broker, token);
-        if (newest !== undefined && !selects(newest, current.path)) discardNatsToken(broker, newest);
+        if (newest !== undefined && !selects(newest, current.path))
+          discardNatsToken(broker, newest);
       },
       stood: (token) => {
         if (ended.aborted) return;
