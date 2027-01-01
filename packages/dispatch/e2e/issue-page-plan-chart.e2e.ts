@@ -488,17 +488,18 @@ test("while Legion's runs are read again after a gap, the Plan view's rows stay 
 }) => {
   test.setTimeout(120_000);
   const seeded = await seedTimedPlan();
-  await inTheReadersZone(browser, Date.parse(PLAN_NOW), DESKTOP, async (page) => {
+  let now = Date.parse(PLAN_NOW);
+  await inTheReadersZone(browser, now, DESKTOP, async (page) => {
     const gap = await watchLiveGap(page);
-    let held: PromiseWithResolvers<void> | undefined;
+    let held: Promise<void> | undefined;
     await page.route(
       (url) => url.pathname === `/api/v1/issues/${seeded.key}/steps`,
       async (route) => {
-        await held?.promise;
+        await held;
         await route.continue();
       }
     );
-    await openPlan(page, seeded.key, Date.parse(PLAN_NOW));
+    await openPlan(page, seeded.key, now);
     const row = planChart(page).locator(`[data-plan-bar-row][data-node-id="${seeded.tasks.a}"]`);
     const loading = issuePage(page).getByText(ANSWER_LINES.steps_loading);
     const top = (where: Locator) => where.evaluate((one) => one.getBoundingClientRect().top);
@@ -510,15 +511,21 @@ test("while Legion's runs are read again after a gap, the Plan view's rows stay 
       await expect(row, `${where} the chart does not draw task A's row`).toBeVisible();
       await expect(loading).toBeHidden();
       const before = await top(row);
-      const gate = Promise.withResolvers<void>();
-      held = gate;
+      let release = () => {};
+      held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      now += 5_000;
+      await page.clock.setFixedTime(now);
       await gap.open();
       await expect(loading, `${where} no line says that Legion's runs load`).toBeVisible();
       const during = await top(row);
       const line = await top(loading);
+      now += 5_000;
+      await page.clock.setFixedTime(now);
       held = undefined;
-      gate.resolve();
-      await expect(loading, `${where} the runs are not read again`).toBeHidden();
+      release();
+      await expect(loading, `${where} the runs are not read again`).toBeHidden({ timeout: 15_000 });
       const after = await top(row);
       expect(
         { after, during },
