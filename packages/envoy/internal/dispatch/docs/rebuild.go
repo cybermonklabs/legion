@@ -174,7 +174,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		case FromSavedVersion:
 			made.rendered.markdown, made.rendered.offsets, err = renderTreeWithOffsets(tree)
 		case FromMarkdown:
-			made.rendered, err = wholeDocumentRendering(tree, nil, working)
+			made.rendered, err = wholeDocumentRendering(tree, pmdoc.WrittenReadBack{}, working)
 		}
 		if err != nil {
 			return rebuiltDocument{}, err

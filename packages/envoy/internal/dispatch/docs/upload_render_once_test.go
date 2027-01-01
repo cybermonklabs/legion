@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -62,10 +63,11 @@ func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 		t.Fatalf("warm the room with a first upload: %v", err)
 	}
 
-	renders := countRenders(t)
+	renders := recordRenders(t)
+	testcleanup.Add(t, pmdoc.CountWriteRendersForTest(renders.record))
 	const uploadedText = "The quick brown dog.\n"
 	uploaded, err := joinedReplaceText(service, artifactID, uploadedText, model.Actor{Kind: "user", ID: "alice"})
-	rendered := renders()
+	rendered := renders.rendered()
 	if err != nil {
 		t.Fatalf("upload the replacement: %v", err)
 	}

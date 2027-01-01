@@ -85,9 +85,9 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 	l.flags = append(l.flags, flags)
 }
 
-func (l *Layout) finish(written *Node, r *renderer, blankEmptyCode bool) {
+func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
-		!blankEmptyCode && !r.spansCutShort
+		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
 	l.footnotes = r.footnoteLabels
 	l.compactStructure()
 }

@@ -30,12 +30,17 @@ type WrittenReadBack struct {
 	rendered *RenderedDocument
 }
 
-// RenderingOf returns the retained render when tree matches the tree that was
-// read back, including block IDs and attributes. The tree returned by the
-// parser must stay immutable while this rendering is used.
+// RenderingOf returns the checked rendering of a parsed document if upload
+// cleanup preserved its tree. Pass the cleaned copy, while the parsed tree is
+// still intact.
 func (read WrittenReadBack) RenderingOf(tree *Node) *RenderedDocument {
 	rendered := read.rendered
-	if rendered == nil || rendered.Schema != ServedSchema() || !rendered.Tree.EqualWithBlockIDs(tree) {
+	if rendered == nil || rendered.Schema != ServedSchema() {
+		return nil
+	}
+	if !equalNode(rendered.Tree, tree, func(a, b *Node) bool {
+		return attrsEqual(a.Attrs, b.Attrs) && sameRawAttrMap(a.Attrs.Block, b.Attrs.Block)
+	}) {
 		return nil
 	}
 	matched := *rendered
@@ -110,15 +115,11 @@ func MayHold(stamp *int, stored, rendering string) bool {
 }
 
 func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
-	schema := ServedSchema()
-	r, err := renderDocument(doc, spanCells, true, kept != nil)
+	r, err := render(doc, spanCells)
 	if err != nil {
 		return nil, err
 	}
 	read, err := readKept(doc, r.b.String(), kept)
-	if kept != nil && err == nil {
-		kept.keepRendering(doc, r, schema)
-	}
 	return read.Tree, err
 }
 
@@ -191,7 +192,9 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String(), nil)
+	markdown := r.b.String()
+	countWriteRender(markdown)
+	reading, refused, err := storedMisread(doc, markdown, nil)
 	if refused == nil && err == nil && reading.difference == "" {
 		reading.read.keepRendering(doc, r, schema)
 	}

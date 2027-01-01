@@ -215,16 +215,8 @@ func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 func TestAReadBackReusesTheFullRenderingOfTheSameTree(t *testing.T) {
 	t.Parallel()
 	const markdown = "Before.\n\n**New.**\n"
-	before, err := Parse("Before.\n")
+	after, _, kept, err := ParseWritten(markdown, nil)
 	if err != nil {
-		t.Fatal(err)
-	}
-	after, err := Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kept WrittenReadBack
-	if err := RefuseMisreadWrite(before, after, &kept); err != nil {
 		t.Fatal(err)
 	}
 	copy := after.Clone()
@@ -242,18 +234,31 @@ func TestAReadBackReusesTheFullRenderingOfTheSameTree(t *testing.T) {
 	}
 }
 
+func TestAReadBackRenderDistinguishesNullFromEmptyStringLists(t *testing.T) {
+	t.Parallel()
+	const markdown = ":::plan_task{#task skills=\"[]\"}\nBody.\n:::\n"
+	doc, _, kept, err := ParseWritten(markdown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := doc.Clone()
+	changed.Children[0].Attrs.Block["skills"] = []string(nil)
+	rendered, err := Render(changed)
+	if !doc.EqualWithBlockIDs(changed) || err != nil || !strings.Contains(rendered, `skills="null"`) || rendered == kept.Markdown {
+		t.Fatalf("the control must render an equal tree differently with null skills: %q, %v", rendered, err)
+	}
+	if reused := kept.RenderingOf(changed); reused != nil {
+		t.Fatalf("the null skills reused %q from the empty skills", reused.Markdown)
+	}
+}
+
 func TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	paragraph := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New."}}}
 	shortRow := spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 1}})
 	spanned := documentBesideSpannedTable(100, 60)
-	var kept WrittenReadBack
-	withParagraph := documentAdding(spanned, paragraph)
-	if err := RefuseMisreadWrite(spanned, withParagraph, &kept); err != nil {
+	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, paragraph), nil); err != nil {
 		t.Errorf("a paragraph beside a table spanning 5,940 cells: %v, want it stored", err)
-	}
-	if reused := kept.RenderingOf(withParagraph); reused != nil {
-		t.Fatal("the render used for read-back omitted spans and cannot be reused as the full rendering")
 	}
 	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, shortRow), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
 		t.Errorf("a short-rowed table beside a table spanning 5,940 cells: %v, want it refused as reading back otherwise", err)

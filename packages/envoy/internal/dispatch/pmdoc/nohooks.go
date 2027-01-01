@@ -14,6 +14,8 @@ func (*renderCounts) countRendered(int) {}
 
 func countReadBack(int) {}
 
+func countWriteRender(string) {}
+
 func countTreeWork(int) {}
 
 func countParseWork(int) {}

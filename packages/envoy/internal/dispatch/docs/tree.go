@@ -248,7 +248,6 @@ func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadRe
 	}
 	if rendering := upload.read.RenderingOf(stored.tree); rendering != nil {
 		stored.markdown, stored.offsets, stored.layout = rendering.Markdown, rendering.Offsets, rendering.Layout
-		countDocumentRender(stored.markdown)
 	} else if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
