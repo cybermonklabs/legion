@@ -25,6 +25,11 @@
 -- more can be left. The rows that still differ say what the next call has to do, so a save between two calls
 -- changes nothing about it.
 --
+-- All texts of one commit share half a second, since a save of a document can change the links of each question
+-- in it. Once their follows took longer, text_links_follow_row only marks each further text as to_build. The
+-- setting dispatch.table_copies_spent holds the milliseconds that a transaction has used, with their fraction. The
+-- triggers of every copy add to it, so a save that fills two new tables waits for half a second in all.
+--
 -- text_links_follow updates a row that stands and inserts only one that is missing. A row's insert runs its
 -- triggers before PostgreSQL looks for a conflict, and a row-security stamp locks the text there. A delete or
 -- a move of the text would hold that lock while it waits for the old rows that the save has changed.
@@ -231,8 +236,11 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   followed text := coalesce(current_setting('dispatch.text_links_followed', true), '');
+  most_milliseconds constant numeric := 500;
   texts text[];
   of_text text;
+  spent numeric;
+  began timestamptz;
 begin
   case tg_table_name
     when 'refs' then
@@ -254,7 +262,17 @@ begin
   foreach of_text in array texts loop
     continue when position(of_text || ',' in followed) > 0
       or of_text !~ '^(artifact|ask|comment|message) [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
-    perform public.text_links_follow(split_part(of_text, ' ', 1), split_part(of_text, ' ', 2)::uuid, false);
+    spent := coalesce(nullif(current_setting('dispatch.table_copies_spent', true), ''), '0')::numeric;
+    if spent > most_milliseconds then
+      insert into public.table_copy_open as held (copy, kind, id, why, detail)
+      values ('text_links', split_part(of_text, ' ', 1), split_part(of_text, ' ', 2), 'to_build', 'commit')
+      on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
+        where held.why <> 'differs';
+    else
+      began := clock_timestamp();
+      perform public.text_links_follow(split_part(of_text, ' ', 1), split_part(of_text, ' ', 2)::uuid, false);
+      perform set_config('dispatch.table_copies_spent', (spent + 1000 * extract(epoch from clock_timestamp() - began))::text, true);
+    end if;
     followed := case when length(followed) > 3600 then '' else followed end || of_text || ',';
     perform set_config('dispatch.text_links_followed', followed, true);
   end loop;

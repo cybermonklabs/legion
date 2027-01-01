@@ -311,7 +311,7 @@ func (w *linkWorld) compare(t *testing.T) (equal bool, counts map[string]int64) 
 
 func (w *linkWorld) requireEqual(t *testing.T, when string) map[string]int64 {
 	t.Helper()
-	if waiting := w.lines(t, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where why <> 'differs'`); len(waiting) > 0 {
+	if waiting := w.lines(t, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where why <> 'differs' and detail <> 'commit'`); len(waiting) > 0 {
 		t.Errorf("%s, the job still has to copy %q", when, waiting)
 	}
 	equal, counts := w.compare(t)

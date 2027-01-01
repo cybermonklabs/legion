@@ -28,6 +28,12 @@ func TestWhatHappensToATextDecidesItsMark(t *testing.T) {
 		{"a save makes it large", func(t *testing.T, w *linkWorld, id string) {
 			w.linkBlocks(t, linkedText{"message", id}, "LNK", 10, 2010)
 		}, [4]string{"to_build large", "to_build large", "to_build large", "differs created_at"}},
+		{"its commit has no time left", func(t *testing.T, w *linkWorld, id string) {
+			tx := w.begin(t)
+			w.exec(t, tx, `set local dispatch.table_copies_spent = '600'`)
+			w.exec(t, tx, link, id, "LNK-2")
+			w.commit(t, tx)
+		}, [4]string{"to_build commit", "to_build commit", "to_build commit", "differs created_at"}},
 		{"the fill leaves it for later", func(t *testing.T, w *linkWorld, id string) {
 			holder := w.begin(t)
 			w.exec(t, holder, `select from messages where id = $1 for key share`, id)

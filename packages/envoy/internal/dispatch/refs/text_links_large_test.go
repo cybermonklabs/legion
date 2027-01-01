@@ -79,6 +79,64 @@ func TestASaveLeavesALargeTextToTheJob(t *testing.T) {
 	}
 }
 
+// A trigger makes the copy of each text take 0.3 s, so the half second of a commit ends with the second text at the latest.
+//
+// Control: without the limit, the commit copies all eight texts, and so it does with one that looks at each text alone.
+func TestTheTextsOfOneCommitShareHalfASecond(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.save(t, `create function slow_link() returns trigger language plpgsql as $$ begin perform pg_sleep(0.3); return new; end $$`)
+	w.save(t, `create trigger slow_link before insert on text_links for each row execute function slow_link()`)
+	for _, target := range []string{"LNK-1", "LNK-2"} {
+		tx := w.begin(t)
+		for _, text := range w.texts {
+			w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', $3)`, text.Kind, text.ID, target)
+		}
+		w.commit(t, tx)
+		var copied, left int
+		if err := w.database.Pool.QueryRow(t.Context(), `select (select count(*) from text_links where to_id = $1), (select count(*) from table_copy_open where why = 'to_build' and detail = 'commit')`, target).Scan(&copied, &left); err != nil {
+			t.Fatal(err)
+		}
+		if copied < 1 || copied > 2 || copied+left != len(w.texts) {
+			t.Errorf("a commit with %d texts copied %d of them and left %d to the job, want one or two copied and each other one left", len(w.texts), copied, left)
+		}
+		w.requireEqualAfterTheJob(t, "after the job copied the others")
+	}
+}
+
+// Each copy of an old table adds its time to the same setting, so a commit that fills two new tables has half a second in
+// all. The setting ends with the transaction.
+func TestTheCopiesOfOneCommitAddUpTheirTime(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	comment := w.texts[4]
+	for _, c := range []struct {
+		spent  string
+		copied bool
+	}{{"500.125", false}, {"499.125", true}, {"", true}} {
+		w.save(t, `delete from refs`)
+		w.mustRun(t)
+		tx := w.begin(t)
+		if c.spent != "" {
+			w.exec(t, tx, `select set_config('dispatch.table_copies_spent', $1, true)`, c.spent)
+		}
+		w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, comment.ID)
+		w.exec(t, tx, `set constraints all immediate`)
+		var more bool
+		if err := tx.QueryRow(t.Context(), `select current_setting('dispatch.table_copies_spent')::numeric > coalesce(nullif($1, ''), '0')::numeric`, c.spent).Scan(&more); err != nil {
+			t.Fatal(err)
+		}
+		w.commit(t, tx)
+		mark := []string{"comment " + comment.ID + " to_build commit"}
+		if c.copied {
+			mark = nil
+		}
+		if rows, open := w.copiedRows(t, comment, "LNK"), w.open(t); (rows == 1) != c.copied || more != c.copied || !slices.Equal(open, mark) {
+			t.Errorf("with %q ms spent before, the save left %d rows and %q in table_copy_open and added its time: %t, want a copy: %t", c.spent, rows, open, more, c.copied)
+		}
+	}
+}
+
 // A step deletes 5,000 rows at most, and changes and adds 5,000 at most together. The next one goes on with the
 // same text at once. A save between two steps changes what is left to do.
 //

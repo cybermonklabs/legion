@@ -713,6 +713,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Otherwise it can deadlock with a delete or a move of the text, which holds that row while it waits for the links, because a row-security stamp on a table of links locks the same row when a link is added.
   A fault in that function refuses no save: it marks the text in `table_copy_open`, and the copy's job (`store.TableCopyJob`) does the text again.
   A save copies no large text (`text_links_large`), because its commit would wait for every link: it marks the text, and the job copies a part of it in each step.
+  One commit can change many texts, such as each question of a document, so their copies share half a second, and the save marks each further text.
+  A commit can take longer by the text that it was copying when the time ran out.
+  The triggers of every copy count the time in one setting of the transaction (`dispatch.table_copies_spent`), so two new tables share the same half second.
   A save also waits for a step of the job that holds its text, so a step writes a fixed number of rows at most and stops a statement that takes too long.
   The comparison (`refs.TextLinks.Compare`) states by itself what a row holds and shares no text with the function, because it has to find the function's mistakes.
 

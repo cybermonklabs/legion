@@ -321,7 +321,9 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 ### Copying old tables into a new one
 
 Where a new table takes the place of old ones, a release first makes both stand side by side.
-Triggers on the old tables copy each new write at its commit, except that they leave a large text to the job of the copy.
+Triggers on the old tables copy each new write at its commit.
+They leave a large text to the job of the copy, and also each further text of a commit whose copies took more than half a second together.
+A commit that fills two new tables has that half second once.
 That job also brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
 No answer reads the new table in that release.
 
@@ -332,7 +334,7 @@ No answer reads the new table in that release.
 Each process with the `worker` role runs the jobs.
 A job takes no lease: each of its steps is one short transaction that holds the copy's row of `table_copies`, where the copy goes on from.
 `DISPATCH_TABLE_COPIES=off` starts none of them.
-The triggers go on then, but each large text that a save changes waits until a job runs again.
+The triggers go on then, but each text that they leave to the job waits until a job runs again.
 
 The job fills the new table under the lock that a save of the same text takes, so a save waits for at most one batch.
 Then it compares every row in both directions, and once a day again.
@@ -349,7 +351,7 @@ To read where a copy stands:
 - `failed`: a trigger met an error, whose code is in `detail`, and the save went on.
   The job copies the text again each 30 seconds.
 
-- `to_build`: the job still has to copy the text, and `detail` says why: another transaction held it during the fill (`locked`), it moved to another issue during the fill (`moved`), it has more than 2,000 links (`large`), or its copy took longer than a save may wait (`slow`).
+- `to_build`: the job still has to copy the text, and `detail` says why: another transaction held it during the fill (`locked`), it moved to another issue during the fill (`moved`), it has more than 2,000 links (`large`), its copy took longer than a save may wait (`slow`), or the other texts of its commit had used the half second (`commit`).
   The job copies it again in the same way, a large text in parts of 5,000 rows.
 
 - `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
