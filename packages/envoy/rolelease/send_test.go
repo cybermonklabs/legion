@@ -263,24 +263,37 @@ func TestOutcomesAreReadWholeOrNotAtAll(t *testing.T) {
 			"a refused message that ended": {Answer: answer(rolelease.SendRefused, rolelease.SendTooLarge, nil), Mailbox: "stream-1", Ended: rolelease.EndExpired},
 			"another word for the end":     {Answer: answer(rolelease.SendStored, "", nil), Mailbox: "stream-1", Ended: "lost"},
 			"words that are no digest":     {Answer: answer(rolelease.SendStored, "", nil), Mailbox: "stream-1", Words: "these words"},
+			"a refusal with an event id":   {Answer: rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendTooLarge, EventID: "e-1"}, Mailbox: "stream-1"},
 			"a taken key":                  {Answer: answer(rolelease.SendRefused, rolelease.SendKeyTaken, nil), Mailbox: "stream-1"},
 			"a holder without an epoch":    {Answer: answer(rolelease.SendDelivered, "", &rolelease.AnswerHolder{Session: "s1", State: native.HolderLive}), Mailbox: "stream-1"},
 			"a holder in no state":         {Answer: answer(rolelease.SendDelivered, "", &rolelease.AnswerHolder{Session: "s1", Epoch: 9}), Mailbox: "stream-1"},
 		})
 }
 
-func TestAnOutcomeOfAnEarlierReleaseNamesNoWords(t *testing.T) {
-	want := rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: "stream-1", Words: said("these words")}
+func TestAnOutcomeOfAnEarlierReleaseNamesNeitherEventNorWords(t *testing.T) {
+	want := rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored, EventID: "e-1"}, Mailbox: "stream-1", Words: said("these words")}
 	text, err := rolelease.EncodeOutcome(want)
 	if err != nil {
 		t.Fatal(err)
 	}
-	earlier := strings.Replace(string(text), `,"words":"`+want.Words+`"`, "", 1)
-	for _, raw := range []string{string(text), earlier} {
-		if got, err := rolelease.DecodeOutcome([]byte(raw)); err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("%s is read as %+v (%v), want %+v", raw, got, err, want)
+	withoutEvent := strings.Replace(string(text), `,"event_id":"e-1"`, "", 1)
+	withoutWords := strings.Replace(withoutEvent, `,"words":"`+want.Words+`"`, "", 1)
+	for _, row := range []struct {
+		raw   string
+		lacks func()
+	}{
+		{string(text), func() {}},
+		{withoutEvent, func() { want.Answer.EventID = "" }},
+		{withoutWords, func() { want.Words = "" }},
+	} {
+		row.lacks()
+		if got, err := rolelease.DecodeOutcome([]byte(row.raw)); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s is read as %+v (%v), want %+v", row.raw, got, err, want)
 		}
-		want.Words = ""
+	}
+	repeat := rolelease.Send(sending(t, facts(heldBy(), seen(0)), fromDispatch, func(in *rolelease.SendInput) { in.Recorded, in.EventID = &want, "e-2" }))
+	if repeat.Answer.Result != rolelease.SendStored || repeat.Answer.EventID != "e-2" {
+		t.Errorf("a repeat of it hears %+v, want stored and the event of this try", repeat.Answer)
 	}
 }
 

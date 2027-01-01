@@ -189,15 +189,15 @@ func TestAnEventThatCannotBeCutWaitsWhileNobodyKnowsWhatToCut(t *testing.T) {
 	s, a := plainScene(t), agent(sessionA)
 	s.holds(a)
 	s.world.Private("SECRET", rolelease.Unknown)
-	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":7}`))
-	s.send(dispatch, "m-2", nil)
+	first := s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":7}`))
+	second := s.send(dispatch, "m-2", nil)
 	if page := s.page(a, 0); page.Result != native.RoleCatchupResultUnavailable {
 		t.Fatalf("while nobody can say which projects are private the page = %+v, want unavailable", page)
 	}
 	s.world.Private("SECRET", rolelease.Yes)
 	s.engine = s.world.Engine()
 	page := s.page(a, 0)
-	if len(page.Copies) != 2 || eventOf(t, page.Copies[0].Body) != "event-of-m-1" || eventOf(t, page.Copies[1].Body) != "event-of-m-2" || page.Next != 2 {
+	if len(page.Copies) != 2 || eventOf(t, page.Copies[0].Body) != first.EventID || eventOf(t, page.Copies[1].Body) != second.EventID || page.Next != 2 {
 		t.Errorf("once no project is private the page = %+v, want both in their order", page)
 	}
 }

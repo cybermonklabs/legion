@@ -36,7 +36,7 @@ func agent(session string) rolelease.Caller {
 type sent struct {
 	by     rolelease.Caller
 	change func(*roleservice.SendRequest)
-	answer roleservice.SendAnswer
+	answer rolelease.SendAnswer
 	at     time.Time
 }
 
@@ -53,6 +53,7 @@ type scene struct {
 	faults *storetest.Faults
 
 	sent     map[string]sent
+	tries    int
 	holders  []holder
 	copies   []native.RoleMailCopy
 	receipts map[string]bool
@@ -123,13 +124,15 @@ func (s *scene) release(by rolelease.Caller, mode string) native.RoleEndAnswer {
 	return s.engine.Release(s.Context(), by, native.RoleReleaseRequest{HeldRole: s.epochOf(by), Mode: mode})
 }
 
-func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) roleservice.SendAnswer {
+func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) rolelease.SendAnswer {
 	ask := roleservice.SendRequest{
 		Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send." + string(by.Kind) + ".x", Mode: rolelease.ModeOrdinary,
 		Envelope: envelopeOf(s.T, func(item *contracts.Envelope) {
 			item.DedupeKey, item.EventID, item.PayloadSummary = id, "event-of-"+id, "the text of "+id
 			if by.Kind == rolelease.CallerDispatch {
 				item.Source, item.Payload = "dispatch", eventOn("ACME-4", "comment.created", `{}`)
+				s.tries++
+				item.EventID = fmt.Sprintf("event-%d-of-%s", s.tries, id)
 			}
 		}),
 	}

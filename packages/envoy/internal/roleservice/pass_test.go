@@ -264,7 +264,7 @@ func TestAPartOfTheMailWithoutALeaderStopsItsOwnRolesAlone(t *testing.T) {
 		t.Error("a pass that cannot list a part of the mail is whole")
 	}
 	s.wants(oldestSeries, 7200)
-	send := func(role string) roleservice.SendAnswer {
+	send := func(role string) rolelease.SendAnswer {
 		got, err := s.engine.Send(t.Context(), sender, roleservice.SendRequest{
 			Role: role, Project: "ACME", ID: "new", Origin: "envoy.roles.v1.send.session.ses_sender.c", Mode: rolelease.ModeOrdinary,
 			Envelope: envelopeOf(t, func(item *contracts.Envelope) { item.DedupeKey = "new" }),

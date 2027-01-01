@@ -80,7 +80,7 @@ func chargeOf(limit ratelimit.Limit) func(session string) time.Duration {
 	}
 }
 
-func sendAnswer(publicationID string, answer roleservice.SendAnswer) native.RoleSendAnswer {
+func sendAnswer(publicationID string, answer rolelease.SendAnswer) native.RoleSendAnswer {
 	sent := native.RoleSendAnswer{
 		PublicationID: publicationID, Outcome: answer.Result, EventID: answer.EventID, Reason: answer.Reason, RetryAfterMS: answer.RetryAfterMs,
 	}

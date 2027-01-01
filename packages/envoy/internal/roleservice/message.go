@@ -106,6 +106,14 @@ func wordsOf(role rolelease.Role, text []byte) string {
 	return rolelease.WordsOf(role, item.PayloadSummary, item.Payload)
 }
 
+func storedText(body []byte) (item contracts.Envelope, err error) {
+	text := native.StatedEnvelope(body)
+	if text == nil {
+		text = body
+	}
+	return item, json.Unmarshal(text, &item)
+}
+
 func deliveryOf(payload string) rolelease.Delivery {
 	mode, err := native.DeliveryMode(payload)
 	return rolelease.Delivery{Asked: mode != "" || err != nil, Mode: mode}

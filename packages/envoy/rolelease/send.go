@@ -1,6 +1,7 @@
 package rolelease
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -35,21 +36,24 @@ const (
 )
 
 // SendInput is a send with what the stores say about it and its role. Found says that the copy is in the
-// mailbox already, which has to be looked for before a refusal counts. Words is WordsOf the message, and There
-// that of the copy that was found, or empty where it is the message itself or nobody can read it.
+// mailbox already, which has to be looked for before a refusal counts. Words is WordsOf the message and EventID its
+// event id, which Dispatch makes anew for each try. There and ThereEventID are those of the copy that was found,
+// or empty where it is the message itself or nobody can read it.
 type SendInput struct {
 	Facts
-	By       Caller
-	Copy     CopyRecord
-	Mode     string
-	Delivery Delivery
-	TooLarge bool
-	Found    bool
-	Words    string
-	There    string
-	Recorded *Outcome
-	Mailbox  string
-	Public   Public
+	By           Caller
+	Copy         CopyRecord
+	Mode         string
+	Delivery     Delivery
+	TooLarge     bool
+	Found        bool
+	Words        string
+	EventID      string
+	There        string
+	ThereEventID string
+	Recorded     *Outcome
+	Mailbox      string
+	Public       Public
 }
 
 // Delivery is how the payload of a message asks to be given to the holder. Mode is empty if it asks in a form
@@ -59,10 +63,12 @@ type Delivery struct {
 	Mode  string
 }
 
-// SendAnswer is the answer of a send.
+// SendAnswer is the answer of a send. EventID is that of the stored message, and only SendDelivered and
+// SendStored have one.
 type SendAnswer struct {
 	Result       string
 	Reason       string
+	EventID      string
 	Holder       *AnswerHolder
 	RetryAfterMs uint64
 }
@@ -93,7 +99,8 @@ type SendDecision struct {
 // A message with other words than the first one under its id is another message, and is refused with SendKeyTaken
 // where its sender sees the project. It leaves no outcome, since the one that is there tells of the first message.
 // A copy that is there decides before an outcome, which another try can have left. Dispatch takes a taken key for a
-// message that is stored, so it hears of the first one.
+// message that is stored, so it hears of the first one. Dispatch knows the notice of the end by the event id, so a
+// repeat hears that of the stored message. An outcome of an earlier release names none, and then this try's counts.
 func Send(in SendInput) SendDecision {
 	if !in.By.Reaches(in.Lease.Role.Project) {
 		return SendDecision{Answer: refuseSend(SendNotInProject, nil)}
@@ -109,7 +116,7 @@ func Send(in SendInput) SendDecision {
 	case other:
 		answer = refuseSend(SendKeyTaken, nil)
 	case recorded:
-		return SendDecision{Answer: in.Recorded.repeat()}
+		return SendDecision{Answer: in.named(in.Recorded.repeat())}
 	default:
 		answer = in.choose()
 	}
@@ -119,6 +126,7 @@ func Send(in SendInput) SendDecision {
 	if answer.Result == SendRefused && in.Found {
 		answer = SendAnswer{Result: SendStored}
 	}
+	answer = in.named(answer)
 	d := SendDecision{Answer: answer, Store: answer.Result != SendRefused && !in.Found}
 	if !recorded {
 		d.Record = &Outcome{Answer: answer, Mailbox: in.Mailbox, Words: in.Words}
@@ -137,6 +145,13 @@ func (in SendInput) otherWords() bool {
 		first = in.Recorded.Words
 	}
 	return first != "" && first != in.Words
+}
+
+func (in SendInput) named(answer SendAnswer) SendAnswer {
+	if answer.Result == SendStored || answer.Result == SendDelivered {
+		answer.EventID = cmp.Or(in.ThereEventID, answer.EventID, in.EventID)
+	}
+	return answer
 }
 
 func (in SendInput) choose() SendAnswer {

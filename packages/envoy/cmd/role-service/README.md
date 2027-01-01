@@ -475,11 +475,15 @@ Such a caller is served as when it calls itself, but for these points:
 
 - A caller whom nobody verified (`on_behalf_of` is `unverified`) never counts as the same person as another one, so its session follows no other session in a role.
 
+- A repeat of a send is answered with the `event_id` of the message that is stored.
+  That also holds for Dispatch, which gives each try an event id of its own, and after the holder has confirmed the message.
+  The notice that the message ended names the same one.
+
 - A send for a caller that names no session has the kind `unnamed`.
   Nobody hears that such a message ended unread.
   Without a holder that runs it is refused with `no_source_session`, also where the listener has `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`: that setting has an effect only on a role that a listener serves.
   The service knows a repeat by the sender and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
-  So a second text under the same id hears the first one's answer, `delivered` for example, and is not stored.
+  So a second text under the same id is refused with `key_taken`, also if it comes from another of them.
   Whoever passes such a send on puts a digest of the text into the id.
 
 ## HTTP routes
