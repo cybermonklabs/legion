@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -215,12 +214,17 @@ func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBoun
 	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, graphkit.NearCopyCheckNotMadeForTest(bound); check != want {
 		t.Errorf("near_copy_check = %q, want %q", check, want)
 	}
-	page := nearCopyChecksOf(t, handler, url.Values{"project": {"SCHEMA"}})
-	if len(page.Checks) != 1 {
-		t.Fatalf("rows = %+v, want the one create's", page.Checks)
+	page := nearCopyChecksOf(t, handler, "SCHEMA", nil)
+	if len(page.Items) != 1 {
+		t.Fatalf("rows = %+v, want the one create's", page.Items)
 	}
+<<<<<<< refs/x/p316f
 	if row := page.Checks[0]; row.Outcome != graphkit.NearCopyNotMade || core.Deref(row.Reason) != graphkit.NearCopyNotMadeBound ||
 		core.Deref(row.Issue) != created.Key || core.Deref(row.ReadStage) != graphkit.NearCopyStageTerms {
+=======
+	if row := page.Items[0]; row.Outcome != core.NearCopyNotMade || core.Deref(row.Reason) != core.NearCopyNotMadeBound ||
+		core.Deref(row.Issue) != created.Key || core.Deref(row.ReadStage) != core.NearCopyStageTerms {
+>>>>>>> refs/x/c2real10
 		t.Errorf("row = %+v (reason %q, read_stage %q), want %s not made, bound, at %q",
 			row, core.Deref(row.Reason), core.Deref(row.ReadStage), created.Key, graphkit.NearCopyStageTerms)
 	}

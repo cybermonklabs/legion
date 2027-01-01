@@ -1,20 +1,19 @@
 package documents
 
 import (
-	"encoding/json"
-	"fmt"
 	"net/http"
 
+<<<<<<< refs/x/p316f
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+=======
+>>>>>>> refs/x/c2real10
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
+<<<<<<< refs/x/p316f
 type blockSchemaRead struct {
 	Version    int                     `json:"version"`
 	Nodes      installedSchemaElements `json:"nodes,omitempty"`
@@ -93,6 +92,8 @@ func (s *Server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
+=======
+>>>>>>> refs/x/c2real10
 func (s *Server) getBlockSchemaBytes(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(pmdoc.SchemaJSON())

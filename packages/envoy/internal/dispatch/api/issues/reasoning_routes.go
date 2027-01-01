@@ -140,7 +140,7 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 	for index, text := range input.Findings {
 		input.Findings[index] = lineending.ToLF(text)
 	}
-	if err := LensInvocationRefusal(input.Kind, input.On, input.Findings, core.RequestAPIVersion(r)); err != nil {
+	if err := LensInvocationRefusal(input.Kind, input.On, input.Findings); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -192,10 +192,17 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
+<<<<<<< refs/x/p316f
 func LensInvocationRefusal(kind, on string, findings []string, version core.ApiVersion) error {
 	if issuekit.BlankText(kind) {
 		return core.InputErrorf("kind", apicode.LensKindRequired,
 			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", issuekit.LensCatalogueRead(version))
+=======
+func LensInvocationRefusal(kind, on string, findings []string) error {
+	if core.BlankText(kind) {
+		return core.InputErrorf("kind", apicode.LensKindRequired,
+			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", core.LensCatalogueRead)
+>>>>>>> refs/x/c2real10
 	}
 	if issuekit.BlankText(on) {
 		return core.InputErrorf("on", apicode.LensInput,

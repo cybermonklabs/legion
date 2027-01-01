@@ -25,11 +25,10 @@ var searchEngineReadingStatement = apitest.StatementOf(`\bfrom\s+\(select\s+webs
 	`from\s+\(select\s+` + regexp.QuoteMeta(searchkit.SearchWebsearchTextForTest) + `\s+as\s+text\)\s+r\)`)
 
 var ReadRowDrives = map[string]apitest.RowDrive{
-	"GET /api/v1":               {Target: "/api/v1", FromMemory: "the route index is built in memory when the table is registered"},
-	"GET /api/v1/schema/blocks": {Target: "/api/v1/schema/blocks", FromMemory: "the block schema is a constant of the document package"},
-	"GET /api/v1/limits":        {Target: "/api/v1/limits", FromMemory: "the limits are constants"},
-	"GET /api/v1/deploys":       {Target: "/api/v1/deploys?repo=$githubOwner/$githubRepo", Statement: apitest.StatementOf(`\bfrom\s+deploys\b`)},
-	"GET /api/v1/projects":      {Target: "/api/v1/projects", Statement: apitest.StatementOf(`\bcoalesce\(open_asks\.total\b`)},
+	"GET /api/v1":          {Target: "/api/v1", FromMemory: "the route index is built in memory when the table is registered"},
+	"GET /api/v1/limits":   {Target: "/api/v1/limits", FromMemory: "the limits are constants"},
+	"GET /api/v1/deploys":  {Target: "/api/v1/deploys?repo=$githubOwner/$githubRepo", Statement: apitest.StatementOf(`\bfrom\s+deploys\b`)},
+	"GET /api/v1/projects": {Target: "/api/v1/projects", Statement: apitest.StatementOf(`\bcoalesce\(open_asks\.total\b`)},
 	"GET /api/v2/legion/admission-blocks": {Target: "/api/v2/legion/admission-blocks",
 		Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
 	"GET /api/v1/request-keys/{key}/received": {Target: "/api/v1/request-keys/drive-upload/received",
@@ -40,10 +39,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Statement: apitest.StatementOf(`\bfrom\s+request_invocations\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {Target: "/api/v1/projects/$project/artifacts",
 		Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
-	"GET /api/v1/projects/{key}/controller": {
-		Target:    "/api/v1/projects/$project/controller",
-		Statement: apitest.ProjectControllerReadStatement,
-	},
 	"GET /api/v2/projects/{key}/controller": {
 		Target:    "/api/v2/projects/$project/controller",
 		Statement: apitest.ProjectControllerReadStatement,
@@ -223,9 +218,11 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 			{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
 			{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},
 		}},
+<<<<<<< refs/x/p316f
 	"GET " + going.GoingCataloguePathForTest:   {Target: going.GoingCataloguePathForTest, FromMemory: "the catalogue is built from the table when it is registered"},
+=======
+>>>>>>> refs/x/c2real10
 	"GET /api/v1/related-checks":               {Target: "/api/v1/related-checks", Statement: apitest.StatementOf(`\bfrom\s+related_checks\b`)},
-	"GET /api/v1/near-copy-checks":             {Target: "/api/v1/near-copy-checks?project=$project", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
 	"GET /api/v1/going/capability":             {Target: "/api/v1/going/capability", FromMemory: "it answers whether the deployment configured a model"},
 	"GET /api/v1/agents":                       {Target: "/api/v1/agents", Statement: apitest.StatementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
 	"GET /api/v1/agents/known":                 {Target: "/api/v1/agents/known?id=$session", Statement: apitest.StatementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},

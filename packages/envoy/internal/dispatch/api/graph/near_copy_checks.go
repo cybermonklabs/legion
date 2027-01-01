@@ -3,23 +3,15 @@ package graph
 import (
 	"context"
 
-	"errors"
-	"fmt"
-
-	"net/http"
-	"strings"
-	"time"
-
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+<<<<<<< refs/x/p316f
 const nearCopyChecksPageQuery = `
 select ` + graphkit.NearCopyCheckColumns + `, null::text
   from near_copy_checks
@@ -115,6 +107,8 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, page)
 }
 
+=======
+>>>>>>> refs/x/c2real10
 func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {
 	var checks [1]model.NearCopyCheck
 	err := graphkit.ScanNearCopyCheck(q.QueryRow(ctx, `

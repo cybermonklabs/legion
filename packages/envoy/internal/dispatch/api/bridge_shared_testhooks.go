@@ -63,7 +63,27 @@ import (
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+<<<<<<< refs/x/p316f
 const BackgroundExitWarningForTest = backgroundExitWarning
+=======
+var AllowedStepForTest = allowedStep
+
+type AskRewriteRunForTest = askRewriteRun
+
+const AuthSecondsMetricForTest = authSecondsMetric
+
+const BodyNoneForTest = bodyNone
+
+var CallerHeaderValueForTest = callerHeaderValue
+
+var CallerRuleAuthForTest = callerRuleAuth
+
+var CallerRuleScopesForTest = callerRuleScopes
+
+type CapabilityCheckAnswerForTest = capabilityCheckAnswer
+
+func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
+>>>>>>> refs/x/c2real10
 
 type CommentRelayFieldsForTest struct {
 	Actor   model.Actor
@@ -290,8 +310,6 @@ var ServerGateCallerScopesForTest = func(s *server, route apicore.ApiRoute, next
 var ServerGoingBodiesForTest = func(apiMoveServer *server, arg0 string, arg1 apiMoveModel.Actor) func(apiMoveContext.Context, []going.Hit) (map[string]going.Body, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingBodies(arg0, arg1)
 }
-
-func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
 
 var ServerGoingSearchForTest = func(apiMoveServer *server, arg0 searchorigin.Origin, arg1 string, arg2 apiMoveModel.Actor, arg3 apiMoveModel.Actor) func(apiMoveContext.Context, string) (going.Found, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingSearch(arg0, arg1, arg2, arg3)
