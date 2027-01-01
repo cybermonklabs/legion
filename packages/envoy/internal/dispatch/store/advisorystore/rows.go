@@ -425,7 +425,8 @@ var (
 		KeyCapturedAt: "4a975a39f108",
 		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
-	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
+	// An ordinary move takes one project's IssueRank key, waiting. A create only tries that key, after
+	// its last owner lock (boardrank.LockLast). A move between equal
 	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
 	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
 	// were captured.
