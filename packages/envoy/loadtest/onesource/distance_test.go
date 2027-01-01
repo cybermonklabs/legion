@@ -96,7 +96,7 @@ func TestNoMigrationBeginsBeforeTheAttendantWrites(t *testing.T) {
 	conn := connected(t)
 	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 	defer stop()
-	mustExec(t, conn, `drop schema public cascade; create schema public; create table projects (key text, visibility text); create table issues (project_key text)`)
+	mustExec(t, conn, `alter schema public rename to aside; create schema public; create table projects (key text, visibility text); create table issues (project_key text)`)
 	distant, _ := attended(t, &onesource.Station{Database: conn.Config().Copy()}, io.Discard)
 	began := false
 	_, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoBeside, Server: "http://127.0.0.1:1"}, func(context.Context) error { began = true; return nil })

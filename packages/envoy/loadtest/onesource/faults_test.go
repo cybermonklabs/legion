@@ -48,7 +48,7 @@ func TestTheOldMessagesAreWaitedForUntilEachHasItsNode(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)
 	const nodes = `create table graph_nodes (kind text, id text); create table comments (id uuid, node_kind text, node_address text);`
-	mustExec(t, conn, `drop schema public cascade; create schema public;`+nodes)
+	mustExec(t, conn, `alter schema public rename to aside; create schema public;`+nodes)
 	settle := func(within time.Duration) (string, error) {
 		var log bytes.Buffer
 		err := onesource.Settle(t.Context(), onesource.NewLog(&log, time.Now), conn, within, time.Millisecond)

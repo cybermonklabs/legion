@@ -92,7 +92,7 @@ func (s *besideServer) times(is func(asked string) bool) (n int) {
 func besideAMigration(t *testing.T) (*besideServer, *onesource.Station, *onesource.Client, *bytes.Buffer) {
 	t.Helper()
 	db := connected(t)
-	mustExec(t, db, `drop schema public cascade; create schema public;
+	mustExec(t, db, `alter schema public rename to aside; create schema public;
 		create table projects (key text, visibility text); insert into projects values ('BUSY', 'public'), ('PROBEA', 'public'), ('HIDDEN', 'private');
 		create table issues (project_key text); insert into issues select 'BUSY' from generate_series(1, 9);
 		create table artifacts (id uuid, ref_key text); create table asks (id uuid, block_artifact_id uuid, anchor jsonb);
@@ -260,7 +260,7 @@ func TestTheQueuesOfTheSearchAreWaitedForUntilTheyAreAsShortAsBefore(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = writer.Close(context.Background()) })
-	mustExec(t, conn, `drop schema public cascade; create schema public; create table search_items_queue (id int); create table embedding_queue (id int);
+	mustExec(t, conn, `alter schema public rename to aside; create schema public; create table search_items_queue (id int); create table embedding_queue (id int);
 		insert into search_items_queue select generate_series(1, 6)`)
 	before := map[string]int64{"search_items_queue": 2, "embedding_queue": 0}
 	wait := func(within, still time.Duration) (time.Duration, string) {
