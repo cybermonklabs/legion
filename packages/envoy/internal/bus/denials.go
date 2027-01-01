@@ -565,17 +565,25 @@ func (c *Client) afterAnswer(subjects []string, err error, always bool) error {
 var errNoDefiniteAnswer = errors.New("bus: the connection for a definite answer answered nothing")
 
 func answeredDefinitely[T any](ctx context.Context, owner *Client, value T, err error, repeat func(context.Context, *nats.Conn) (T, error)) (T, error) {
+	if answer, definite, verdict := definiteRepeat(ctx, owner, err, repeat); definite {
+		return answer, verdict
+	}
+	return value, err
+}
+
+func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat func(context.Context, *nats.Conn) (T, error)) (T, bool, error) {
+	var none T
 	if repeat == nil || owner == nil || !errors.Is(err, ErrPublishUncertain) {
-		return value, err
+		return none, false, nil
 	}
-	answer, definite := definiteCall(ctx, owner, repeat)
-	if errors.Is(definite, errNoDefiniteAnswer) {
-		return value, err
+	answer, verdict := definiteCall(ctx, owner, repeat)
+	if errors.Is(verdict, errNoDefiniteAnswer) {
+		return none, false, nil
 	}
-	if errors.Is(definite, ErrPublishDenied) {
-		owner.backOffBucketRefusal(definite)
+	if errors.Is(verdict, ErrPublishDenied) {
+		owner.backOffBucketRefusal(verdict)
 	}
-	return answer, definite
+	return answer, true, verdict
 }
 
 func probedRefusal(ctx context.Context, owner *Client, write *nats.Msg, err error) error {

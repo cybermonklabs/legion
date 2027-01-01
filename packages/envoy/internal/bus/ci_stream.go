@@ -44,12 +44,13 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 	reads := refusalReads{owner: clientOwning(conn), conn: conn}
 	epoch, err = askLeader(ctx, reads.owner, leadersAnswer[int64], func(ctx context.Context) (int64, error) {
 		asked = time.Now()
-		reply, err := refusalCall(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
-			reply, err := refusedByContext(reads.owner, ctx, conn, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
+		reply, err := refusalCallThen(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
+			return refusedByContext(reads.owner, ctx, conn, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
 				armOpenPublish(ctx)
 				return conn.RequestWithContext(ctx, subject, nil)
 			})
-			return requestedDefinitely(ctx, reads.owner, &nats.Msg{Subject: subject}, reply, err)
+		}, func(sent error) (*nats.Msg, bool, error) {
+			return definiteAfterRequest(ctx, reads.owner, &nats.Msg{Subject: subject}, sent)
 		})
 		if err != nil {
 			return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)

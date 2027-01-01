@@ -1168,13 +1168,18 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 }
 
 func requestedDefinitely(ctx context.Context, owner *Client, msg *nats.Msg, reply *nats.Msg, err error) (*nats.Msg, error) {
-	if !sendsSafelyTwice(msg) {
-		if denial := probedRefusal(ctx, owner, msg, err); denial != nil {
-			return nil, denial
-		}
-		return reply, err
+	if answer, definite, verdict := definiteAfterRequest(ctx, owner, msg, err); definite {
+		return answer, verdict
 	}
-	return answeredDefinitely(ctx, owner, reply, err, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+	return reply, err
+}
+
+func definiteAfterRequest(ctx context.Context, owner *Client, msg *nats.Msg, err error) (*nats.Msg, bool, error) {
+	if !sendsSafelyTwice(msg) {
+		denial := probedRefusal(ctx, owner, msg, err)
+		return nil, denial != nil, denial
+	}
+	return definiteRepeat(ctx, owner, err, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
 		return askDefinitely(ctx, nc, msg, nil)
 	})
 }

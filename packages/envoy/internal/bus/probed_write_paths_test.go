@@ -155,37 +155,37 @@ func TestEachCallerPathSendsAnUncertainWriteOnceAndItsProbeAloneOnAConnectionOfI
 	purge := nats.StreamPurgeRequest{Subject: "notifications." + writtenMark}
 	unnamed := nats.ConsumerConfig{AckPolicy: nats.AckExplicitPolicy, FilterSubject: probedSubject, Description: writtenMark}
 	paths := []probedWritePath{
-		{name: "refusalReads.AddStream", subject: jsAPI("STREAM.CREATE", "PROBED_ADDED"), write: func(_ context.Context, r *probedWriteRig) error {
-			_, err := r.reads.AddStream(marked("PROBED_ADDED", "probed.added.>"))
+		{name: "refusalReads.AddStream", subject: jsAPI("STREAM.CREATE", "PROBED_ADDED"), write: func(ctx context.Context, r *probedWriteRig) error {
+			_, err := r.reads.AddStream(marked("PROBED_ADDED", "probed.added.>"), nats.Context(ctx))
 			return err
 		}},
 		{name: "refusalReads.createStream", subject: jsAPI("STREAM.CREATE", "PROBED_CREATED"), write: func(_ context.Context, r *probedWriteRig) error {
 			_, err := createStream(r.reads, marked("PROBED_CREATED", "probed.created.>"))
 			return err
 		}},
-		{name: "refusalReads.UpdateStream", subject: updated, write: func(_ context.Context, r *probedWriteRig) error {
-			_, err := r.reads.UpdateStream(marked(Stream, "notifications.>"))
+		{name: "refusalReads.UpdateStream", subject: updated, write: func(ctx context.Context, r *probedWriteRig) error {
+			_, err := r.reads.UpdateStream(marked(Stream, "notifications.>"), nats.Context(ctx))
 			return err
 		}},
-		{name: "refusalReads.updateStreamServed", subject: updated, write: func(_ context.Context, r *probedWriteRig) error {
-			_, err := r.reads.updateStreamServed(marked(Stream, "notifications.>"), servedSettings{allowBatched: true})
+		{name: "refusalReads.updateStreamServed", subject: updated, write: func(ctx context.Context, r *probedWriteRig) error {
+			_, err := r.reads.updateStreamServed(marked(Stream, "notifications.>"), servedSettings{allowBatched: true}, nats.Context(ctx))
 			return err
 		}},
-		{name: "refusalReads.PurgeStream", subject: purged, write: func(_ context.Context, r *probedWriteRig) error {
-			return r.reads.PurgeStream(Stream, &purge)
+		{name: "refusalReads.PurgeStream", subject: purged, write: func(ctx context.Context, r *probedWriteRig) error {
+			return r.reads.PurgeStream(Stream, nats.Context(ctx), &purge)
 		}},
-		{name: "refusalReads.UpdateConsumer", subject: keptCreate, write: func(_ context.Context, r *probedWriteRig) error {
+		{name: "refusalReads.UpdateConsumer", subject: keptCreate, write: func(ctx context.Context, r *probedWriteRig) error {
 			config := consumer(probedConsumer)
-			_, err := r.reads.UpdateConsumer(Stream, &config)
+			_, err := r.reads.UpdateConsumer(Stream, &config, nats.Context(ctx))
 			return err
 		}},
-		{name: "refusalReads.AddConsumer of a consumer the stream does not hold", subject: jsAPI("CONSUMER.CREATE", Stream, "absent", probedSubject), reads: 1, write: func(_ context.Context, r *probedWriteRig) error {
+		{name: "refusalReads.AddConsumer of a consumer the stream does not hold", subject: jsAPI("CONSUMER.CREATE", Stream, "absent", probedSubject), reads: 1, write: func(ctx context.Context, r *probedWriteRig) error {
 			config := consumer("absent")
-			_, err := r.reads.AddConsumer(Stream, &config)
+			_, err := r.reads.AddConsumer(Stream, &config, nats.Context(ctx))
 			return err
 		}},
-		{name: "refusalReads.DeleteConsumer", subject: deleted, bare: true, write: func(_ context.Context, r *probedWriteRig) error {
-			return r.reads.DeleteConsumer(Stream, probedConsumer)
+		{name: "refusalReads.DeleteConsumer", subject: deleted, bare: true, write: func(ctx context.Context, r *probedWriteRig) error {
+			return r.reads.DeleteConsumer(Stream, probedConsumer, nats.Context(ctx))
 		}},
 		{name: "updateStream of a stream the bus does not keep", subject: jsAPI("STREAM.UPDATE", probedOther), write: func(_ context.Context, r *probedWriteRig) error {
 			return r.updateMarked(probedOther)
@@ -288,5 +288,27 @@ func TestEachCallerPathSendsAnUncertainWriteOnceAndItsProbeAloneOnAConnectionOfI
 				})
 			}
 		})
+	}
+}
+
+func TestARefusalReadWhoseRepeatGivesNoVerdictBeforeTheCallersDeadlineStaysUncertain(t *testing.T) {
+	t.Parallel()
+	read := jsAPI("STREAM.INFO", probedOther)
+	s := startProbedWriteServer(t, read)
+	r := s.connect(t, probedUnansweredWait)
+	var dials atomic.Int64
+	stalled := func(ctx context.Context) {
+		dials.Add(1)
+		<-ctx.Done()
+	}
+	r.client.definiteDialIn.Store(&stalled)
+	ctx, cancel := context.WithTimeout(t.Context(), probedUnansweredWait)
+	defer cancel()
+	_, err := r.reads.StreamInfo(probedOther, nats.Context(ctx))
+	if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the read of %s = %v, want ErrPublishUncertain: its repeat gave no verdict before the caller's deadline", read, err)
+	}
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("the read of %s dialed %d connections for a definite answer, want 1, its repeat's", read, got)
 	}
 }
