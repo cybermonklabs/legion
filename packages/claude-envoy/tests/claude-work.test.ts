@@ -858,21 +858,68 @@ test("a subagent's own subagent in the background ends at the notice in the suba
   expect(states()).toEqual(["child-g running", "grandchild-g completed"])
 })
 
+const nestedStates = (view: ReturnType<typeof watching>): string[] =>
+  view.last().subagents.map(({ title, state }) => `${title} ${state}`)
+
 test("a nested subagent whose end was queued before its launch was read stays listed until that notice is delivered", () => {
   const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
   const queued = nestedParent.findLastIndex((row) => row["operation"] === "enqueue")
   const delivered = nestedParent.findLastIndex((row) => row["type"] === "user")
   view.feed(nestedParent.slice(0, queued + 1))
   for (const row of nestedChild) view.work.child("a1086db7cc924ddaf", row)
-  const states = () => view.last().subagents.map(({ title, state }) => `${title} ${state}`)
-  expect(states()).toEqual(["child-g completed", "grandchild-g completed"])
+  expect(nestedStates(view)).toEqual(["child-g completed", "grandchild-g completed"])
   view.feed(nestedParent.slice(queued + 1, delivered))
-  expect(states()).toContain("grandchild-g completed")
+  expect(nestedStates(view)).toContain("grandchild-g completed")
   view.feed(nestedParent.slice(delivered))
-  expect(states()).toEqual(["grandchild-g completed"])
+  expect(nestedStates(view)).toEqual(["grandchild-g completed"])
   view.feed([{ ...nestedParent[delivered], message: { content: "Go on.", role: "user" } } as Row])
-  expect(states()).toEqual([])
+  expect(nestedStates(view)).toEqual([])
 })
+
+const launchedChild = nestedParent.findIndex((row) => row["toolUseResult"] !== undefined)
+const firstNotice = nestedParent.findIndex(
+  (row) => row["operation"] === "enqueue" && String(row["content"]).includes("<status>"),
+)
+const later = (seconds: number, row: Row): Row => ({
+  ...row,
+  timestamp: new Date(Date.parse("2026-12-19T19:00:00.000Z") + seconds * 1000).toISOString(),
+})
+const turn = (seconds: number): Row =>
+  later(seconds, { message: { content: "Go on.", role: "user" }, type: "user" })
+const killed = later(1, { subtype: "agents_killed", type: "system" })
+
+test.each([
+  ["both notices are delivered", nestedParent],
+  [
+    "the history ends with both notices queued",
+    [...nestedParent.slice(0, firstNotice + 2), "history read"],
+  ],
+  ["the agents are killed", [...nestedParent.slice(0, firstNotice), killed]],
+  ["a later turn starts before any end", [...nestedParent.slice(0, firstNotice), turn(0)]],
+] as const)(
+  "the list is the same wherever the subagent's record is read among the session's rows, where %s",
+  (_label, told) => {
+    const steps = [...told, turn(2), turn(4)]
+    for (const startedAt of ["2026-12-19T18:00:00.000Z", "2026-12-19T20:00:00.000Z"]) {
+      const lists = (read: number) => {
+        const view = watching(Date.parse(startedAt))
+        return steps.map((step, index) => {
+          if (step === "history read") view.work.historyRead()
+          else view.feed([step as Row])
+          if (index === read)
+            for (const row of nestedChild) view.work.child("a1086db7cc924ddaf", row)
+          return index < launchedChild ? [] : nestedStates(view)
+        })
+      }
+      const first = lists(launchedChild)
+      expect(first[launchedChild]?.[1]).toContain("grandchild-g")
+      for (let read = launchedChild + 1; read < steps.length; read += 1)
+        expect(lists(read).slice(read), `read after step ${read}, started ${startedAt}`).toEqual(
+          first.slice(read),
+        )
+    }
+  },
+)
 
 test("a queued notice that Claude Code removes counts as delivered, so its row leaves at the next turn", () => {
   const view = watching(BEFORE_ROWS)

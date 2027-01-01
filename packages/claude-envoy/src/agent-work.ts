@@ -257,17 +257,26 @@ export class Subagents {
     this.#rows.set(id, recorded(child.row, child, record))
   }
 
-  queued(id: string): void {
-    if (this.ended(id)) this.#endedIn.set(id, Number.POSITIVE_INFINITY)
+  runs(id: string): boolean {
+    return this.#rows.get(id)?.row.state === "running"
+  }
+
+  endingTurn(): number {
+    return this.#turnRunning ? this.#turn : this.#turn + 1
+  }
+
+  endsIn(id: string, turn: number): boolean {
+    const child = this.#rows.get(id)
+    if (child === undefined || !agentStreamSubagentEnded(child.row)) return false
+    this.#endedIn.set(id, turn)
+    if (turn >= this.#turn) return false
+    this.#leave(id)
+    return true
   }
 
   historyRead(): void {
     for (const [id, turn] of this.#endedIn)
       if (turn === Number.POSITIVE_INFINITY) this.#endedNow(id)
-  }
-
-  delivered(id: string): void {
-    if (this.ended(id)) this.#endedNow(id)
   }
 
   stop(at: number): boolean {
@@ -314,7 +323,7 @@ export class Subagents {
   }
 
   #endedNow(id: string): void {
-    this.#endedIn.set(id, this.#turnRunning ? this.#turn : this.#turn + 1)
+    this.#endedIn.set(id, this.endingTurn())
   }
 
   #live(at: number | undefined): boolean {

@@ -42,7 +42,7 @@ interface NoticeEnd {
   readonly state: AgentStreamSubagentState
   readonly at: number | undefined
   readonly toolCount: number | undefined
-  readonly queued: boolean
+  readonly turn: number
 }
 
 const WATCHED_TOOLS = new Set([
@@ -281,6 +281,8 @@ export class ClaudeWork {
   readonly #childApplied = new Set<string>()
   readonly #noticeEnds = new Map<string, NoticeEnd>()
   #stoppedAt: number | undefined
+  #stoppedIn = 0
+  #turnAt: number | undefined
   #state = noTasks()
   #changes: LoggedChange[] = []
   #changed = false
@@ -311,11 +313,13 @@ export class ClaudeWork {
             if (state === "running") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
           }
           this.#stoppedAt = at
+          this.#stoppedIn = this.#subagents.endingTurn()
           this.#mark(this.#subagents.stop(at))
         }
         break
       case "queue-operation":
-        if (row["operation"] === "enqueue") this.#notified(text(row["content"]) ?? "", at, true)
+        if (row["operation"] === "enqueue")
+          this.#notified(text(row["content"]) ?? "", at, Number.POSITIVE_INFINITY)
         if (row["operation"] === "remove") this.#notified(text(row["content"]) ?? "", at)
         break
     }
@@ -345,6 +349,9 @@ export class ClaudeWork {
 
   historyRead(): void {
     this.#subagents.historyRead()
+    const turn = this.#subagents.endingTurn()
+    for (const [id, end] of this.#noticeEnds)
+      if (end.turn === Number.POSITIVE_INFINITY) this.#noticeEnds.set(id, { ...end, turn })
   }
 
   followed(): string[] {
@@ -409,6 +416,7 @@ export class ClaudeWork {
     this.#resumes.clear()
     this.#halted.clear()
     this.#stoppedAt = undefined
+    this.#turnAt = undefined
     this.#launches.clear()
     this.#planUpdates.clear()
     this.#childCalls.clear()
@@ -506,7 +514,7 @@ export class ClaudeWork {
     if (row["type"] === "assistant") this.#assistant(row, at, true)
     const content = row["type"] === "user" ? fields(row["message"])?.["content"] : undefined
     if (fields(row["origin"])?.["kind"] === "task-notification") {
-      this.#notified(promptText(content) ?? "", at)
+      this.#notified(promptText(content) ?? "", at, this.#turnOf(at))
     }
     for (const block of Array.isArray(content) ? content : []) {
       const result = fields(block)
@@ -516,8 +524,36 @@ export class ClaudeWork {
       const agentId = AGENT_TASK.exec(rowTexts(result["content"]).join("\n"))?.[1]
       const outcome =
         call.input?.["run_in_background"] === true ? { agentId } : { status: "completed" }
+      const ended = id !== undefined && this.#subagents.ended(id)
       this.#result(result, outcome, text(row["toolDenialKind"]) !== undefined, at)
+      if (id !== undefined && !ended && this.#subagents.ended(id))
+        this.#mark(this.#subagents.endsIn(id, this.#turnOf(at)))
     }
+  }
+
+  #turnOf(at: number | undefined): number {
+    return at !== undefined && this.#turnAt !== undefined && at < this.#turnAt
+      ? Number.NEGATIVE_INFINITY
+      : this.#subagents.endingTurn()
+  }
+
+  #heardBefore(id: string, at: number | undefined): void {
+    const end = this.#noticeEnds.get(id)
+    const stoppedAt = this.#stoppedAt
+    const killed = at !== undefined && stoppedAt !== undefined && at <= stoppedAt
+    let turn = this.#turnOf(at)
+    if (end !== undefined) {
+      this.#noticeEnds.delete(id)
+      this.#noticeEnd(id, end)
+      turn = end.turn
+    } else if (killed && !this.#subagents.runs(id)) {
+      turn = Math.min(turn, this.#stoppedIn - 1)
+    } else if (killed) {
+      rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+      this.#mark(this.#subagents.end(id, "incomplete", stoppedAt))
+      turn = this.#stoppedIn
+    }
+    this.#mark(this.#subagents.endsIn(id, turn))
   }
 
   #assistant(row: Fields, at: number | undefined, child = false): void {
@@ -535,12 +571,7 @@ export class ClaudeWork {
       const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
       rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
       this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
-      const end = this.#noticeEnds.get(id)
-      if (end !== undefined) {
-        this.#noticeEnds.delete(id)
-        this.#noticeEnd(id, end)
-        this.#noticeTaken(id, end.queued)
-      }
+      if (child) this.#heardBefore(id, at)
       for (const [agentId, useId] of this.#waiting) {
         if (useId === id && !this.#agents.has(agentId)) {
           this.#waiting.delete(agentId)
@@ -576,6 +607,7 @@ export class ClaudeWork {
     this.#subagents.turnEnded()
     this.#notified(prompt, at)
     this.#mark(this.#subagents.turnStarted())
+    this.#turnAt = at
     this.#change({ kind: "turn" }, at)
   }
 
@@ -657,7 +689,8 @@ export class ClaudeWork {
     )
   }
 
-  #notified(prompt: string, at: number | undefined, queued = false): void {
+  #notified(prompt: string, at: number | undefined, turn = this.#subagents.endingTurn()): void {
+    const queued = turn === Number.POSITIVE_INFINITY
     if (!prompt.includes(NOTIFICATION_OPEN)) return
     for (const notification of prompt.split(NOTIFICATION_OPEN).slice(1)) {
       const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
@@ -669,12 +702,14 @@ export class ClaudeWork {
             : this.#resumes.get(named)
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
       if (id === undefined && named !== undefined && state !== undefined) {
-        const end = this.#noticeEnds.get(named) ?? {
-          at,
+        const known = this.#noticeEnds.get(named)
+        const end = {
+          at: known?.state === state ? known.at : at,
           state,
           toolCount: notifiedToolCount(notification),
+          turn,
         }
-        rememberBoundedEntry(this.#noticeEnds, named, { ...end, queued }, WORK_ROWS_MAX)
+        rememberBoundedEntry(this.#noticeEnds, named, end, WORK_ROWS_MAX)
       }
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
       const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
@@ -684,16 +719,11 @@ export class ClaudeWork {
         if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
         this.#noticeEnd(id, { at, state, toolCount: notifiedToolCount(notification) })
       }
-      this.#noticeTaken(id, queued)
+      if (this.#subagents.ended(id)) this.#mark(this.#subagents.endsIn(id, turn))
     }
   }
 
-  #noticeTaken(id: string, queued: boolean): void {
-    if (queued) this.#subagents.queued(id)
-    else this.#subagents.delivered(id)
-  }
-
-  #noticeEnd(id: string, { at, state, toolCount }: Omit<NoticeEnd, "queued">): void {
+  #noticeEnd(id: string, { at, state, toolCount }: Omit<NoticeEnd, "turn">): void {
     if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
     const record = state === "incomplete" ? undefined : { at }
     this.#mark(this.#subagents.end(id, state, at, { toolCount }, record))
