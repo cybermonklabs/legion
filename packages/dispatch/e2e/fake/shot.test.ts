@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { missingHeader } from "./required-headers";
 import {
   claimStart,
   failures,
@@ -434,6 +435,20 @@ test("an answer whose body the tool could not read counts as checked by the fake
     "the fake or the page's proxy to it failed, with no body the tool could read: GET /api/v1/projects 500",
     "none of this page's answers could be checked against the API contract, so nothing was checked",
   ]);
+});
+
+test("a size names an answer without a header the page needs, in the words of the fake's report", () => {
+  const lacking = (headers: Record<string, string>) =>
+    [
+      ...answerChecks([{ ...answer("/api/v2/me/inbox", 200, {}), headers }], NOTHING_FRESH)
+        .offContract,
+    ].filter((entry) => entry.includes("header"));
+
+  const words = missingHeader("GET", "/api/v2/me/inbox", 200, new Headers()) ?? "";
+
+  expect(words).toStartWith("GET /api/v2/me/inbox 200: the answer has no Dispatch-As-Of header");
+  expect(lacking({})).toEqual([words]);
+  expect(lacking({ "dispatch-as-of": "2027-01-01T00:00:00Z" })).toEqual([]);
 });
 
 test("each failure names its size, and a failure of the report names the run", () => {

@@ -15,6 +15,7 @@ import { dispatchProxy } from "../../web/dev-proxy";
 import { coveredByContract, isJsonMediaType, mediaTypeOf, offContract } from "./contract";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { oneColour } from "./png";
+import { missingHeader } from "./required-headers";
 
 export type SizeName = "desktop" | "phone";
 
@@ -348,6 +349,7 @@ interface Socket {
 export interface Answer {
   readonly body: Buffer | undefined;
   readonly contentType: string | undefined;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly method: string;
   readonly name: string;
   readonly path: string;
@@ -374,6 +376,7 @@ async function readAnswer(response: Response, data: Set<string>): Promise<Answer
   return {
     body,
     contentType: response.headers()["content-type"],
+    headers: response.headers(),
     method,
     name: `${method} ${url.pathname}${url.search}`,
     path: url.pathname,
@@ -584,6 +587,13 @@ export function answerChecks(answers: readonly Answer[], fresh: Fresh): Answered
       continue;
     }
     if (!coveredByContract(answer.path)) continue;
+    const lacking = missingHeader(
+      answer.method,
+      answer.path,
+      answer.status,
+      new Headers(answer.headers ?? {})
+    );
+    if (lacking !== undefined) off.add(lacking);
     if (answer.body === undefined) {
       unread.push(answer);
       if (answer.status < 500) checked += 1;
