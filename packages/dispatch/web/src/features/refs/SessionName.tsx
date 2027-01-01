@@ -1,3 +1,4 @@
+import type { Actor } from "@legion/contracts";
 import {
   actorAttribution,
   actorName,
@@ -7,7 +8,6 @@ import {
 import { Icon } from "@legion/design/ui";
 import type { MouseEventHandler, ReactNode } from "react";
 
-import type { Actor } from "../../api/types";
 import { useTickedReading } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";

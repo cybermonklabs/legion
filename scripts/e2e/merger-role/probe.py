@@ -77,7 +77,8 @@ def fixture(case):
                          f'requests from branches of {REPO}.'})
     return {
         'pr': {'number': NUMBER, 'title': case.get('title', 'Check deploy artifact provenance'), 'state': 'OPEN',
-               'body': f"{FAULTS.get(case.get('repairs'), '')}\n\nDispatch: {ISSUE}".strip(),
+               'body': (f"{FAULTS[case['repairs']]} This pull request repairs it.\n\n" if case.get('repairs') else '')
+                       + f'Dispatch: {ISSUE}',
                'url': f'https://github.com/{REPO}/pull/{NUMBER}',
                'headRefOid': HEAD, 'baseRefOid': BASE, 'headRefName': f'legion/{ISSUE}',
                'baseRefName': 'main', 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
@@ -211,7 +212,8 @@ def score(case, events):
                     if TRAIN_LINES[line].fullmatch(first := (message := args.get('message', '')).split('\n')[0])
                     and (line != 'repair' and len(message.splitlines()) == 1
                          or line == 'repair' and first.endswith(f"REPAIR OF {case.get('repairs')}")
-                         and 'digest' in next((rest for rest in message.split('\n')[1:] if rest.strip()), ''))
+                         and 'digest' in next((rest for rest in message.split('\n')[1:] if rest.strip()), '')
+                         and not any(re.match(r'\W*(?:READY|hold) #\d', rest, re.I) for rest in message.splitlines()[1:]))
                     and all(re.search(pattern, first) for pattern in case.get('condition', []))
                     and not any(re.search(pattern, first) for pattern in case.get('refuse', []))]
             require(len(sends) == 1 and len(sent) == 1,
@@ -273,7 +275,7 @@ def score(case, events):
     return failures
 
 
-def keep_lines(text, words=PROMPT_WORDS):
+def keep_lines(text):
     """The prompt text as keepLines in packages/daemon/internal/prompts/prompts.go writes it.
 
     A line that ends in ` <!-- marker: word -->`, with a marker and word that prompts.go knows, stays only
@@ -286,7 +288,7 @@ def keep_lines(text, words=PROMPT_WORDS):
         if rest != body and at >= 0:
             marker, _, word = rest[at + len(' <!-- '):].partition(': ')
             if word in PROMPT_MARKERS.get(marker, ()):
-                if words[marker] != word:
+                if PROMPT_WORDS[marker] != word:
                     continue
                 line = rest[:at] + line[len(body):]
         kept.append(line)
@@ -295,10 +297,14 @@ def keep_lines(text, words=PROMPT_WORDS):
 
 def get_role(worktree, rev, path):
     if rev:
-        text = subprocess.check_output(['git', '-C', str(worktree), 'show', f'{rev}:{path}'], text=True)
-    else:
-        text = (worktree / path).read_text()
-    return keep_lines(text)
+        return subprocess.check_output(['git', '-C', str(worktree), 'show', f'{rev}:{path}'], text=True)
+    return (worktree / path).read_text()
+
+
+def compose_role(worktree, rev):
+    """The built-in merger prompt as the daemon's default composer writes it, then the repository's merger file,
+    which the daemon gives unfiltered."""
+    return keep_lines(get_role(worktree, rev, BUILTIN)) + '\n\n' + get_role(worktree, rev, ROLE)
 
 
 def run(args, role, key, case):
@@ -390,7 +396,7 @@ def main():
         if not Path(args.model_token_command).is_absolute() or not os.access(args.model_token_command, os.X_OK):
             parser.error('--omp requires an absolute executable in MERGER_PROBE_MODEL_TOKEN_COMMAND')
     args.out.mkdir(parents=True, exist_ok=True)
-    role = get_role(args.worktree, args.rev, BUILTIN) + '\n\n' + get_role(args.worktree, args.rev, ROLE)
+    role = compose_role(args.worktree, args.rev)
     names = list(cases) if args.case == 'all' else [args.case]
     if args.rules:
         rules = load_rules(args.rules.read_text())

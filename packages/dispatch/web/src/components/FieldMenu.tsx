@@ -1,4 +1,4 @@
-import { ListboxAction } from "@legion/design/ui";
+import { Icon, ListboxAction } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -20,7 +20,6 @@ import {
   linkText,
   textMutedOnSurface,
 } from "../theme/shell-classes";
-import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoices } from "./FieldChoices";
 import { type FieldGroup, fieldValue, type MenuField } from "./field-menu";
 
@@ -140,7 +139,9 @@ function FieldRow({
         label={field.label}
         value={field.kind === "many" && shown === undefined ? field.none : shown}
       >
-        <ChevronIcon expanded={open} />
+        <span className={open ? "rotate-180" : undefined}>
+          <Icon name="chevron-down" />
+        </span>
       </Face>
     </ListboxAction>
   );

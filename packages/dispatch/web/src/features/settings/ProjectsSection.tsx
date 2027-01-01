@@ -36,7 +36,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
@@ -103,6 +103,7 @@ export function ProjectsSection(): ReactNode {
       {projects.isError ? (
         <div className="mt-6">
           <QueryError
+            error={projects.error}
             message="Couldn't load projects."
             onRetry={() => projects.refetch()}
             retrying={projects.isFetching}
@@ -161,6 +162,7 @@ export function ProjectsSection(): ReactNode {
           {defaults.isError ? (
             <div className="mt-4">
               <QueryError
+                error={defaults.error}
                 message="Couldn't load the default assignees."
                 onRetry={() => defaults.refetch()}
                 retrying={defaults.isFetching}
@@ -354,9 +356,8 @@ function useProjectSettingWrite<TValue, TRows>({
     refusal:
       error === null
         ? null
-        : error instanceof SendStoppedError
-          ? stoppedWriteNote(what, "saved", { method, stopped: error })
-          : apiErrorMessage(error, `Couldn't update ${what}.`),
+        : (stoppedNote({ error, method }, what, "saved") ??
+          apiErrorMessage(error, `Couldn't update ${what}.`)),
     retry: () => {
       const newestSave = findMutations(queryClient, { exact: true, mutationKey }).at(-1) as
         | SettingSave<TValue>

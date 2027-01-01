@@ -23,6 +23,18 @@ an edit to `web/src` redraws the open page in about a second. The fake answers f
 stubbed browser rows use. It answers a request it does not model with 501 and lists it, with any
 answer the API contract does not hold, at the `/__fake/report` address it prints.
 
+A scenario lists its endpoints in order, and the first one whose method and path take a request
+answers it, even where that endpoint then refuses the request's query. To answer with a
+scenario's own endpoint in place of one from a shared group, list
+`...replacing(shellEndpoints, ownInbox)` where the scenario would list `...shellEndpoints`
+(`e2e/fake/hidden.ts`): the scenario's own endpoints come first, and a shared one that answers
+paths they do not take still answers those. The report's `hidden` list names each endpoint that
+never answers because one listed before it takes every request it would, with the position and
+the group or scenario of each and how to fix it; the fake also prints each one when it starts.
+`offContract` also names a successful or 304 answer without a header the page needs and the
+contract does not declare: `Dispatch-As-Of` on `GET /api/v2/me/inbox`, or a strong `ETag` on
+`GET /api/v2/comments/{id}/body`.
+
 `bun run dev` runs the same Vite server against the Dispatch that `DISPATCH_API` names, such as
 the one `bun run dispatch:local` prints; unset, it is `http://127.0.0.1:8766`. The proxy
 (`web/dev-proxy.ts`) keeps the page on the Vite origin: dev sign-in returns there, and the live

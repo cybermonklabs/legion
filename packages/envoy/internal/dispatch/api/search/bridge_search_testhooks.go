@@ -4,6 +4,8 @@ package search
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,6 +45,26 @@ func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndex
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
+
+const (
+	SearchPagesWarmLineForTest        = searchPagesWarmLine
+	SearchPagesWarmFailedLineForTest  = searchPagesWarmFailedLine
+	SearchPagesWarmGivenUpLineForTest = searchPagesWarmGivenUpLine
+)
+
+var (
+	LoadSearchPagesForTest      = loadSearchPages
+	SearchPagesWarmLimitForTest = searchPagesWarmLimit
+)
+
+func WarmSearchPagesForTest(ctx context.Context, c clock.Clock, database *store.Store, started time.Time) (done bool, blocks int64, err error) {
+	return (&searchPagesWarmer{logger: slog.Default()}).pass(ctx, c, database, started)
+}
+
+// SearchPagesWarmerForTest is one process's turn at the pass over the search pages, as its loop takes one each minute.
+func SearchPagesWarmerForTest(logger *slog.Logger) func(context.Context, clock.Clock, *store.Store) int64 {
+	return (&searchPagesWarmer{logger: logger}).turn
+}
 
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
 	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
@@ -91,6 +113,8 @@ const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 var SweepSearchRecordsForTest = SweepSearchRecords
 
 const SearchDegradedMetricForTest = searchDegradedMetric
+
+var VersionWordsLoopForTest = versionWordsLoop
 
 type SearchRecordReadForTest = searchRecordRead
 

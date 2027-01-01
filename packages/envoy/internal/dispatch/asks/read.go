@@ -16,8 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Stored is an ask with what a write of it, or a check of whether that write would be refused, reads
-// beside it.
+// Stored is an ask with what a write of it reads beside it.
 type Stored struct {
 	Ask Ask
 	// Scope is the document that the ask belongs to, or "".
@@ -92,7 +91,7 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 	var read storedRead
 	b := &pgx.Batch{}
 	b.Queue(storedStatement(ctx), id).QueryRow(read.scan)
-	keep, err := u.queueReads(b, id)
+	keep, err := u.queueReads(ctx, b, id)
 	if err != nil {
 		return Stored{}, err
 	}
@@ -108,20 +107,6 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 	keep()
 	u.writes.SeedNow(read.now)
 	read.ask = u.latest(read.ask)
-	return read.stored(), nil
-}
-
-// StoredUnchecked reads what Locked reads of an ask, its row's state among it, for a check of whether the
-// ask would refuse a write. Its caller has found that the request may see the ask. It asks for no lock of
-// the owner and knows of no write that a transaction queued. It fails with pgx.ErrNoRows where no ask has the id.
-func StoredUnchecked(ctx context.Context, q store.Queryer, id string) (Stored, error) {
-	var read storedRead
-	if err := read.scan(q.QueryRow(ctx, storedStatement(ctx), canonicalID(id))); err != nil {
-		return Stored{}, err
-	}
-	if read.ask.opened == nil {
-		return Stored{}, missingOpening(read.ask.ask.ID)
-	}
 	return read.stored(), nil
 }
 
@@ -236,6 +221,9 @@ func OpenRequest(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactI
 		return nil, fmt.Errorf("read open approval ask: %w", err)
 	}
 	if len(read) == 0 {
+		if newest == nil {
+			u.keepRequestless(artifactIDs)
+		}
 		return newest, nil
 	}
 	if ask := read[0].bare(); newest == nil || isNewerRequest(ask, *newest) {

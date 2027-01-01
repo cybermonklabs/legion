@@ -488,7 +488,7 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 
 // No answer of the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is on can make,
 // change or remove a stream, but the topology service's, which keeps the create and update of its
-// table's streams and nothing else: a session's and every other service kind's grant holds no
+// table's streams, the update of the log, and nothing else: a session's and every other service kind's grant holds no
 // publish entry that reaches a stream create, update, delete or restore, by nats-server's own
 // reading of two subjects (server.SubjectsCollide), except that the two audit drills keep the delete
 // of audit/drill, a stream that cannot exist. A create or an update carries a configuration of the
@@ -548,7 +548,7 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 			}
 		}
 	}
-	var kept []string
+	kept := []string{"topology/" + topologyAccount + ": $JS.API.STREAM.UPDATE." + bus.Stream}
 	for _, store := range topology.Declared() {
 		for _, verb := range []string{"CREATE", "UPDATE"} {
 			kept = append(kept, "topology/"+topologyAccount+": $JS.API.STREAM."+verb+"."+store.Name())
@@ -1144,7 +1144,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
 	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
-	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
+	require.Contains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)

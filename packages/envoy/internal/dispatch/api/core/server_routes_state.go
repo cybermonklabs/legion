@@ -12,7 +12,7 @@ type ServerRouteState struct {
 	RouteIndex       []RouteIndexEntry   `json:"-" dispatch:"private"`
 	RouteIndexV2     []RouteIndexV2Entry `json:"-" dispatch:"private"`
 
-	CapabilityRoutes []ApiRoute       `json:"-" dispatch:"private"`
+	V2Routes         []ApiRoute       `json:"-" dispatch:"private"`
 	OpenAPIV2Handler http.HandlerFunc `json:"-" dispatch:"private"`
 
 	OpenAPIInternalHandler http.HandlerFunc `json:"-" dispatch:"private"`

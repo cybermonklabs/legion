@@ -213,7 +213,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			a.RouteAuthorization.SecretKey = "a/b"
 		}, "routeAuthorization.secretKey", []string{`routeAuthorization.secretKey "a/b"`}},
 		{"no route stage", func(a *A) { a.RouteAuthorization = routeAuthorization("") }, "routeAuthorization.stage",
-			[]string{`routeAuthorization.stage "" must be one of env, routes, authorization, in that order, one apply each`}},
+			[]string{`routeAuthorization.stage "" must be one of env, routes, authorization: `, "a new hub with accounts starts with authorization"}},
 		{"a route stage of another case", func(a *A) { a.RouteAuthorization = routeAuthorization("Authorization") }, "routeAuthorization.stage",
 			[]string{`routeAuthorization.stage "Authorization"`}},
 

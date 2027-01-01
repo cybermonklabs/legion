@@ -8,15 +8,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 	t.Parallel()
 	background := context.Background()
 	system, request := openRequestProbe(t)
-	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "POST /probe", []OwnerRule{probeRule})
+	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "POST /probe", []ownerrule.Rule{probeRule})
 	for name, open := range map[string]func(*testing.T) (pgx.Tx, error){
 		"begin": func(*testing.T) (pgx.Tx, error) { return request.Begin(ctx) },
 		"begin in turn": func(*testing.T) (pgx.Tx, error) {
@@ -153,8 +154,7 @@ func requireOwnerRules(t *testing.T, ctx context.Context, begin func(*testing.T)
 	t.Run("failed SQL rolls back", func(t *testing.T) {
 		tx := begin(t)
 		err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, `select 1/0`); return err })
-		var failed *pgconn.PgError
-		if !errors.As(err, &failed) || failed.Code != "22012" {
+		if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 			t.Errorf("AsOwner answered %v, want the statement's own error", err)
 		}
 		if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); !errors.Is(err, pgx.ErrTxClosed) {
@@ -275,7 +275,7 @@ type ownerCountingTx struct {
 	count *int
 }
 
-func (q ownerCountingTx) WithOwnerReads(ctx context.Context, rule OwnerRule, fn func(Queryer) error) error {
+func (q ownerCountingTx) WithOwnerReads(ctx context.Context, rule ownerrule.Rule, fn func(Queryer) error) error {
 	return AsOwnerIn(ctx, q.Tx, rule, func(authorized Queryer) error {
 		return fn(ownerCountingReader{Queryer: authorized, count: q.count})
 	})
@@ -285,7 +285,7 @@ func TestOwnerReadProviderPreservesTransactionDecorator(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, request := openRequestProbe(t)
-	ctx = WithOwnerRules(WithViewer(ctx, Viewer{Sees: []string{"PUB"}}), "GET /decorated", []OwnerRule{probeRule})
+	ctx = WithOwnerRules(WithViewer(ctx, Viewer{Sees: []string{"PUB"}}), "GET /decorated", []ownerrule.Rule{probeRule})
 	tx, err := request.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

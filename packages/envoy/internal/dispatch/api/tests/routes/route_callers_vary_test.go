@@ -100,7 +100,7 @@ var callerValueChecks = []callerValueCheck{
 			return v.Send(t, v.built.send, v.built.target)
 		}},
 	{code: apicode.ActorSessionMismatch, check: "core.Server.BearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
-		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
+		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session, and a person's token as no Legion daemon; the body names another",
 		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
 		layer: func(mount callerMount, credential callerCredential) bool {
 			switch kind := mount.rule().Kind; {
@@ -238,7 +238,7 @@ var callerValueChecks = []callerValueCheck{
 	{code: apicode.RunReportForbidden, check: "the exact session bound to the requested task launch (authorizeTaskLaunchSession)",
 		value:   "the stored launch's worker session",
 		why:     "a proved session can receive work for a launch bound to that session",
-		mounts:  []string{apitest.TaskLaunchReadRow, apitest.TaskTextReadRow},
+		mounts:  []string{apitest.TaskLaunchReadRow},
 		witness: callerMounted{mount: apitest.TaskLaunchReadRow},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
@@ -255,6 +255,21 @@ var callerValueChecks = []callerValueCheck{
 			v.Exec(t, bind, issue, run, number, session)
 			defer v.Exec(t, bind, issue, run, number, bound)
 			return v.Send(t, built.send, built.target)
+		}},
+	{code: apicode.RunReportForbidden, check: "a session's hold of its task to itself (agentTask)",
+		value:   "the session the path names",
+		why:     "the rule admits every proven session, and each reads the task of its own session alone",
+		mounts:  []string{apitest.AgentTaskReadRow},
+		witness: callerMounted{mount: apitest.AgentTaskReadRow},
+		vary: func(t *testing.T, v callerVary) (reply callerReply) {
+			session := v.credentialActor(t, v.built).ID
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": session}, nil)
+			v.w.whileDriveProjectIsPublic(t, func() {
+				v.w.drive.SeedAgentTask(t, session)
+				reply = v.Send(t, send, v.built.target)
+			})
+			return reply
 		}},
 	{code: apicode.RunReportForbidden, check: "the daemon of the team that took the exact task attempt (RecordTaskLaunchExecution)",
 		value:   "the attempt's stored team project",
@@ -362,6 +377,10 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 		return "a 2xx", false
 	}
 	if call.admission(v.w, v.mount) != callerRefusesLate {
+		_, next, listed := v.mount.handlerCheck(moved)
+		if listed && next.admit(t, v).succeeded() {
+			return "a 2xx past " + next.check, true
+		}
 		return "a 2xx", false
 	}
 	name := v.mount.CodeName(code)
@@ -515,11 +534,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerReply {
 	t.Helper()
-	at := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "daemon" })
+	at := slices.IndexFunc(capturedCallers(), func(kind capturedCaller) bool { return kind.id == "daemon" })
 	if at < 0 {
 		t.Fatalf("no issue daemon caller for the admission control of %s", v.mount.Name())
 	}
-	v.kind = capturedCallers[at]
+	v.kind = capturedCallers()[at]
 	built := v.fresh(t)
 	return v.Send(t, built.send, built.target)
 }

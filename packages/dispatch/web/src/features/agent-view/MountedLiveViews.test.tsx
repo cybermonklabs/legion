@@ -1035,7 +1035,7 @@ describe("a subagent's transcript in the workspace", () => {
     const child = await oneView();
     await userEvent.click(await within(child).findByText("The relay passes pages through."));
     let closed = false;
-    render(
+    const help = render(
       <KeymapProvider>
         <MemoryRouter>
           <ShortcutHelp
@@ -1054,6 +1054,7 @@ describe("a subagent's transcript in the workspace", () => {
     });
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(closed).toBe(true));
+    help.unmount();
     expect(childOf(PLANNER)).not.toBeNull();
   });
 
