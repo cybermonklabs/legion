@@ -68,6 +68,7 @@ _ONE_SOURCE = [
     "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
     "TestOneSourceFactsStartNoFunctionForAnotherItem",
     "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+    "TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers",
     "TestOneSourceFactsWaitForNoWriterOfAnItemOrItsNode",
     "TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow",
 ]

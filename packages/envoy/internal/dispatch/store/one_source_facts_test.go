@@ -1035,12 +1035,12 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 				t.Fatalf("change one side: %v", err)
 			}
 			_, err = tx.Exec(t.Context(), string(comparison))
-			requireCompared(t, err, test.want)
+			requireCompared(t, err, "command_bar_follows_graph", test.want)
 		})
 	}
 }
 
-func requireCompared(t *testing.T, err error, stopsAt string) {
+func requireCompared(t *testing.T, err error, comparison, stopsAt string) {
 	t.Helper()
 	if stopsAt == "" {
 		if err != nil {
@@ -1048,7 +1048,7 @@ func requireCompared(t *testing.T, err error, stopsAt string) {
 		}
 		return
 	}
-	if want := "command_bar_follows_graph: " + stopsAt + " (SQLSTATE"; err == nil || !strings.Contains(err.Error(), want) {
+	if want := comparison + ": " + stopsAt + " (SQLSTATE"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("the comparison answered %v, want it to stop and list %q alone", err, stopsAt)
 	}
 }
@@ -1076,7 +1076,7 @@ func TestOneSourceFactsMigrateAStoredCommandBar(t *testing.T) {
 			if after := commandBarOf(t, database); after != stored {
 				t.Errorf("the comparison left\n%s\nwant\n%s", after, stored)
 			}
-			requireCompared(t, err, test.want)
+			requireCompared(t, err, "command_bar_follows_graph", test.want)
 		})
 	}
 }
@@ -1088,6 +1088,13 @@ func TestOneSourceFactsAreComparedBesideWrites(t *testing.T) {
 	if err := database.migrate(t.Context(), migrationsThrough(t, commandBarFollowsGraph)); err != nil {
 		t.Fatal(err)
 	}
+	requireComparedBesideWrites(t, database, commandBarCompared, "going_events", factsOlderServerWrites+runNodeSQL(factsNewRun, factsNewRun))
+}
+
+// requireComparedBesideWrites holds read, a table that the comparison reads, and requires that the waiting comparison
+// lets the write commit.
+func requireComparedBesideWrites(t *testing.T, database *Store, comparison int, read, write string) {
+	t.Helper()
 	holder, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -1097,17 +1104,17 @@ func TestOneSourceFactsAreComparedBesideWrites(t *testing.T) {
 	if err := holder.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := holder.Exec(t.Context(), `lock table going_events in access exclusive mode`); err != nil {
+	if _, err := holder.Exec(t.Context(), `lock table `+read+` in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
 	compared := make(chan error, 1)
 	go func() {
-		compared <- database.migrate(context.WithoutCancel(t.Context()), migrationsThrough(t, commandBarCompared))
+		compared <- database.migrate(context.WithoutCancel(t.Context()), migrationsThrough(t, comparison))
 	}()
-	testwait.Until(t, "the comparison to wait for going_events", func() (struct{}, bool) {
+	testwait.Until(t, "the comparison to wait for "+read, func() (struct{}, bool) {
 		select {
 		case err := <-compared:
-			t.Fatalf("the comparison ended while going_events was held: %v", err)
+			t.Fatalf("the comparison ended while %s was held: %v", read, err)
 		default:
 		}
 		var waiting bool
@@ -1129,7 +1136,7 @@ func TestOneSourceFactsAreComparedBesideWrites(t *testing.T) {
 	}
 	var written, waiting bool
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `set local lock_timeout = '1s';`+factsOlderServerWrites+runNodeSQL(factsNewRun, factsNewRun)); err != nil {
+		if _, err := tx.Exec(t.Context(), `set local lock_timeout = '1s';`+write); err != nil {
 			return err
 		}
 		written = true

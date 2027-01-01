@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const itemsFactsCorrected, itemsFollowGraph = 20270101000000, 20270101000100
+const itemsFactsCorrected, itemsFollowGraph, itemsCompared = 20270101000000, 20270101000100, 20270101000200
 
 const (
 	factsAnsweredAsk = "90000000-0000-4000-8000-000000000005"
@@ -314,4 +314,131 @@ func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
 	if want := stored(capital) + " " + stored(plain); nodes != want {
 		t.Errorf("the nodes of the posts are %s, want %s", nodes, want)
 	}
+}
+
+const factsResolvedAsk = "90000000-0000-4000-8000-000000000006"
+
+// seedAnswers marks each comment and each question as the server does, and stores an answered question with a follower
+// and a resolved one.
+func seedAnswers(t *testing.T, database *Store) {
+	t.Helper()
+	ask := func(id, state string) string {
+		return itemNodeSQL("ask", id) + statedDocumentSQL("ask", id, "owned_by") + askRowSQL(id, authorAndTimeGiven) + answerFactSQL(id, "answer_state", state, 1, true)
+	}
+	execFixture(t, t.Context(), database, "seed the answers", ask(factsAnsweredAsk, "answered")+
+		answerFactSQL(factsAnsweredAsk, "answer", "yes", 1, true)+answerFactSQL(factsAnsweredAsk, "selected", `["a"]`, 1, true)+
+		answerFactSQL(factsAnsweredAsk, "answered_at", "2026-12-01T10:01:00.123456789Z", 1, true)+answerFactSQL(factsAnsweredAsk, "answer_act", factsFirstAct, 1, true)+
+		linkSQL("ask", factsAnsweredAsk, "answered_by", "person", "alice@example.com")+
+		answeredRowSQL(factsAnsweredAsk, `{"user":"\u2003Alice@Example.com ","selected":["a"],"text":"yes","at":"2026-12-01T10:01:00.123456789Z","act":`+factsFirstAct+`}`)+
+		linkSQL("ask", factsAnsweredAsk, "followed_by", "session", "reader")+`
+		insert into ask_followers (ask_id, session_id, since, node_kind, node_address) values
+			('`+factsAnsweredAsk+`', 'reader', '`+factsAskedAt+`', 'ask', '`+factsAnsweredAsk+`');`+
+		ask(factsResolvedAsk, "resolved")+answerFactSQL(factsResolvedAsk, "resolution", `{"kind":"withdrawn","at":"2026-12-01T10:01:00.123456789Z"}`, 1, true)+`
+		update asks set state = 'resolved', resolution = '{"at":"2026-12-01T10:01:00.123456789Z","kind":"withdrawn"}' where id = '`+factsResolvedAsk+`';
+		update comments set node_kind = 'comment', node_address = id::text;
+		update asks set node_kind = 'ask', node_address = id::text`)
+}
+
+func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	seedAnswers(t, database)
+	const comment, ask, answered, resolved = ` where id = '` + factsComment + `'`, ` where id = '` + factsAsk + `'`, ` where id = '` + factsAnsweredAsk + `'`, ` where id = '` + factsResolvedAsk + `'`
+	const commentDiffers, askDiffers = `comment ` + factsComment + ` differs from the graph: `, `question ` + factsAsk + ` differs from the graph: `
+	const otherwise, follower = `question ` + factsAnsweredAsk + ` is answered otherwise in the graph: `, `follower reader of question ` + factsAnsweredAsk
+	otherDocument := func(id string) string {
+		return ` set anchor = jsonb_set(anchor, '{artifact_id}', '"` + id + `"')`
+	}
+	answer := func(change string) string { return `update asks set answer = answer ` + change + answered }
+	requireStops(t, database, itemsCompared, []stoppedMigration{
+		{"every row equal to the graph", `select 1`, ``},
+		{"a comment without a node", `update comments set node_kind = null, node_address = null` + comment + `; delete from graph_nodes` + comment,
+			`comment ` + factsComment + ` has no node; comment ` + factsComment + ` has no node_kind`},
+		{"another author of a comment", `update comments set author = '{}'` + comment, commentDiffers + `author`},
+		{"another time of a comment", `update comments set created_at = now()` + comment, commentDiffers + `created_at`},
+		{"another document of a comment", `update comments set artifact_id = '` + factsOtherDocument + `' where id = '` + factsDocumentComment + `'`,
+			`comment ` + factsDocumentComment + ` differs from the graph: artifact_id`},
+		{"another quoted document of a comment", `update comments` + otherDocument(factsOtherDocument) + comment, commentDiffers + `anchor`},
+		{"everything of a comment", `update comments set author = '{}', created_at = now(), artifact_id = '` + factsDocument + `', issue_key = null, anchor = null` + comment,
+			commentDiffers + `author, created_at, artifact_id, anchor`},
+		{"a comment that is not marked", `update comments set node_kind = null, node_address = null` + comment, `comment ` + factsComment + ` has no node_kind`},
+		{"a question without a node", `update asks set node_kind = null, node_address = null` + ask + `; delete from graph_nodes` + ask,
+			`question ` + factsAsk + ` has no node; question ` + factsAsk + ` has no node_kind`},
+		{"another author of a question", `update asks set author = '{}'` + ask, askDiffers + `author`},
+		{"another time of a question", `update asks set created_at = now()` + ask, askDiffers + `created_at`},
+		{"another state of a question", `update asks set state = 'resolved', resolution = '{}'` + ask, askDiffers + `state; question ` + factsAsk + ` is answered otherwise in the graph: resolution`},
+		{"another document of a question", `update asks set artifact_id = '` + factsOtherDocument + `' where id = '` + factsBlockAsk + `'`, `question ` + factsBlockAsk + ` differs from the graph: artifact_id`},
+		{"another document of the block of a question", `update asks set block_artifact_id = '` + factsDocument + `' where id = '` + factsQuotingBlockAsk + `'`,
+			`question ` + factsQuotingBlockAsk + ` differs from the graph: block_artifact_id`},
+		{"another quoted document of a question", `update asks` + otherDocument(factsOtherDocument) + ask, askDiffers + `anchor`},
+		{"a quoted document that is no id", `update asks` + otherDocument("elsewhere") + ` where id = '` + factsQuotingBlockAsk + `'`,
+			`question ` + factsQuotingBlockAsk + ` differs from the graph: anchor`},
+		{"another quoted document of a question in a block that quotes nothing", documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true), ``},
+		{"a question that is not marked", `update asks set node_kind = null, node_address = null` + ask, `question ` + factsAsk + ` has no node_kind`},
+		{"another person who answered", answer(`|| '{"user":"bob@example.com"}'`), otherwise + `user`},
+		{"a login with a letter that the database lowers and the server does not", answer(`|| '{"user":"\u00c9LODIE@Example.com"}'`) +
+			`; update graph_tuples set to_id = 'Élodie@example.com' where kind = 'answered_by'`, ``},
+		{"another selected option", answer(`|| '{"selected":["b"]}'`), otherwise + `selected`},
+		{"another text of an answer", answer(`|| '{"text":"no"}'`), otherwise + `text`},
+		{"an answer without a text", answer(`- 'text'`), otherwise + `text`},
+		{"a time of an answer that differs below a microsecond", answer(`|| '{"at":"2026-12-01T10:01:00.123456780Z"}'`), otherwise + `at`},
+		{"another act", answer(`|| '{"act":` + factsSecondAct + `}'`), otherwise + `act`},
+		{"an act that the row lacks", answer(`|| '{"act":null}'`), otherwise + `act`},
+		{"everything of an answer", `update asks set answer = '{}'` + answered, otherwise + `user, selected, text, at, act`},
+		{"no selected option in the graph and an empty list in the row", answer(`|| '{"selected":[]}'`) + `;` + answerFactSQL(factsAnsweredAsk, "selected", `null`, 2, true), ``},
+		{"no selected option in the row and an empty list in the graph", answer(`- 'selected'`) + `;` + answerFactSQL(factsAnsweredAsk, "selected", `[]`, 2, true), ``},
+		{"no act on both sides", answer(`|| '{"act":null}'`) + `;` + answerFactSQL(factsAnsweredAsk, "answer_act", factsFirstAct, 2, false), ``},
+		{"another time of the state", answerFactSQL(factsAnsweredAsk, "answer_state", "answered", 9, true), ``},
+		{"a time of a resolution that differs below a microsecond", `update asks set resolution = resolution || '{"at":"2026-12-01T10:01:00.123456780Z"}'` + resolved,
+			`question ` + factsResolvedAsk + ` is answered otherwise in the graph: resolution`},
+		{"a follower whom the graph lacks", `update graph_tuples set asserted = false where kind = 'followed_by'`, follower + ` is not in the graph`},
+		{"a follower whom the table lacks", `delete from ask_followers`, follower + ` is in the graph alone`},
+		{"another time of a follower", `update ask_followers set since = now()`, follower + ` differs from the graph: since`},
+		{"a follower who is not marked", `update ask_followers set node_kind = null, node_address = null`, follower + ` has no node_kind`},
+		{"two rows", `update comments set author = '{}'` + comment + `; delete from ask_followers`, commentDiffers + `author; ` + follower + ` is in the graph alone`},
+	})
+}
+
+func TestOneSourceFactsMigrateStoredItems(t *testing.T) {
+	t.Parallel()
+	before := migrationBefore(t, itemsFactsCorrected)
+	for _, test := range []struct{ name, write, want string }{
+		{"every row equal to the graph", `select 1`, ``},
+		{"an act that the graph lacks", `delete from graph_tuples where kind = 'answer_act'`, ``},
+		{"a follower whom the table lacks", `delete from ask_followers`, `follower reader of question ` + factsAnsweredAsk + ` is in the graph alone`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := openMigratedTestStore(t, before)
+			seedCommandBar(t, database)
+			seedItems(t, database)
+			seedAnswers(t, database)
+			execFixture(t, t.Context(), database, "change one side", test.write)
+			if err := database.migrate(t.Context(), migrationsThrough(t, itemsFollowGraph)); err != nil {
+				t.Fatalf("the correction and the guards: %v", err)
+			}
+			stored := itemsOf(t, database)
+			err := database.migrate(t.Context(), migrationsThrough(t, itemsCompared))
+			if after := itemsOf(t, database); after != stored {
+				t.Errorf("the comparison left\n%s\nwant\n%s", after, stored)
+			}
+			requireCompared(t, err, "items_follow_graph", test.want)
+		})
+	}
+}
+
+func TestOneSourceFactsOfItemsAreComparedBesideWrites(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	seedAnswers(t, database)
+	if err := database.migrate(t.Context(), migrationsThrough(t, itemsFollowGraph)); err != nil {
+		t.Fatal(err)
+	}
+	requireComparedBesideWrites(t, database, itemsCompared, "ask_followers",
+		itemNodeSQL("comment", factsNewComment)+statedDocumentSQL("comment", factsNewComment, "owned_by")+commentRowSQL(factsNewComment, authorAndTimeGiven)+`
+		update comments set node_kind = 'comment', node_address = id::text where id = '`+factsNewComment+`'`)
 }
