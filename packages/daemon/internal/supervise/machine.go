@@ -3961,7 +3961,7 @@ func (m *Machine) endWhileChildrenWait(ctx context.Context) (bool, error) {
 	return true, m.ended(ctx, exitEnd, releaseAfter)
 }
 
-func (m *Machine) died(ctx context.Context, observation runtime.Observation) error {
+func (m *Machine) died(ctx context.Context, observation runtime.Observation, endRecorded bool) error {
 	m.log.Warn("supervise: process died", "incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind),
 		"detail", observation.Detail, "podEnd", observation.PodEnd, "chargedBefore", m.claim.DeathCharged)
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(observation), m.deps.Clock.Now()
@@ -3988,7 +3988,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		// (startTaskProcess), and it drops the machine's armed relaunch (letGo).
 		ownTask := m.claim.Role != claim.RoleArchitect && holdsMachineTask(m.claim.Pending)
 		if err != nil || exact && !ownTask {
-			return errors.Join(err, m.taskProcessDied(ctx, observation.Cause.Kind))
+			return errors.Join(err, m.taskProcessDied(ctx, observation.Cause.Kind, endRecorded))
 		}
 	}
 	if ended, err := m.endWhileChildrenWait(ctx); ended {
@@ -4013,8 +4013,20 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	return errors.Join(m.persist(ctx), m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) }))
 }
 
-func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind) error {
+// taskProcessDied ends the process of an exact task claim that holds no task of its own. endRecorded says that the
+// claim had recorded the end of that process (its locator, the same incarnation) before this observation.
+func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind, endRecorded bool) error {
 	m.finishTaskProcessEnd()
+	if endRecorded && m.claim.State == StateLaunching {
+		// The claim launches over a process whose end it had already recorded: a daemon restart or a rebuild of its
+		// machine dropped that launch (launchDropped), and a look at the process (the boot timer's first look, say)
+		// finds it gone. The end was counted when it was recorded, and the launch made no process, so no start failed
+		// now: a failed start here (below) would count the one end a second time and could fill the claim's failed
+		// launch hour. The claim is queued for the task roster, as after that end, and nothing is charged or reported.
+		m.log.Info("supervise: the process whose end this task claim had recorded is gone; its launch made no process, so "+
+			"nothing is charged, and the claim is queued for the task roster", "incarnation", m.claim.ProcessEnded.Incarnation)
+		return m.queueEndedTaskProcess(ctx)
+	}
 	if cause == runtime.DeathMissingCheckout {
 		return m.finishTaskLaunchFailure(ctx, runtime.OutcomeLaunchFailed)
 	}
@@ -4315,7 +4327,16 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	return after
 }
 
+// endRecordedBefore reports whether the claim has already recorded the end of the observed process: the claim's own
+// locator, the same incarnation.
+func (m *Machine) endRecordedBefore(observation runtime.Observation) bool {
+	c := m.claim
+	return c.Locator != nil && !c.ProcessEndedAt().IsZero() && c.ProcessEnded.Incarnation == c.Locator.Incarnation &&
+		observesProcess(*c.Locator, observation)
+}
+
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {
+	endRecorded := m.endRecordedBefore(observation)
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
 	cleared, delivery, outlived := m.recordProcessVerdict(observation)
 	marked := processReadOf(observation.Kind) == ProcessGone && m.markObservedProcessEnd(observation)
@@ -4372,7 +4393,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		if (m.claim.recordedDisplaced() || m.podReplacementHolds()) && !m.claim.judgedDeath() {
 			return m.displaced(ctx, observation)
 		}
-		return m.died(ctx, observation)
+		return m.died(ctx, observation, endRecorded)
 	case runtime.StaleAddress:
 		if observation.AfterTurn && m.claim.State == StateWorking {
 			m.holdRepoint(observation)
