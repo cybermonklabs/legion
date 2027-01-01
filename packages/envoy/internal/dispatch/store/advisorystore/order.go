@@ -1,5 +1,6 @@
 package advisorystore
 
+<<<<<<< eecca7cac251d97c1755a615d107c04b984b7bf1
 import (
 	"bufio"
 	"cmp"
@@ -430,6 +431,8 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 	return records, binaries, nil
 }
 
+=======
+>>>>>>> 65532ff19fe49e5c794f238bd8c5996eea9bdd86
 // Order is the published lock order, every row of the registry once each: a transaction takes a
 // row only after each row it holds that comes before it here, but for a known cycle's exempt
 // edges. The recorded edges decide where a row that they name stands; a

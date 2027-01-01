@@ -426,7 +426,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Each transaction that moves the head or replaces the history writes the row, and publishes on the room bus after commit.
   A room compares the history generation before applying relayed rows, so an equal version number cannot apply an edit to a replaced history.
   Readers also keep the stored-history bounds check and read the history wherever its head differs from the recorded head.
+<<<<<<< eecca7cac251d97c1755a615d107c04b984b7bf1
   `readHistoryHead` in `docs/persistence.go` does so in one statement: it takes the head from the stored history, and only the generation from the row.
+=======
+>>>>>>> 65532ff19fe49e5c794f238bd8c5996eea9bdd86
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
   Deploy the compatible bridge to every serving process before applying the cutover, and keep rollback targets at a release that holds the bridge or later.
 
