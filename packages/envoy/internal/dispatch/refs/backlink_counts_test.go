@@ -125,9 +125,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		graphstore.AskPlaces{Anchor: notesRef, Owner: notesRef})
 	nodes = append(nodes, graphstore.SessionNode("session-stored", alice, stated, graphstore.NoEvent))
 	tuples = append(tuples,
-		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.TupleFollowedBy,
+		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.LinkFollowedBy,
 			ToKind: graphstore.KindSession, ToID: "session-stored", At: stated, Who: alice, Asserted: true},
-		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: "shaped",
+		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.LinkShaped,
 			ToKind: BlockNodeKind, ToID: notesRef + "#b1", At: stated, Who: alice, Asserted: true})
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		t.Fatalf("state the ask the store holds: %v", err)
@@ -312,7 +312,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		execFixture(t, tx, "state spec block b2's membership of the spec", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('block', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-		`, specRef+"#b2", TupleInDocument, specRef, asserted)
+		`, specRef+"#b2", graphstore.TupleInDocument, specRef, asserted)
 	}
 
 	storedComment := scanFixture(t, tx, "create the comment the store holds", `
@@ -421,7 +421,7 @@ func TestAFollowWithoutItsRowIsAnEdgeAndABacklink(t *testing.T) {
 	stated := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
 	nodes, facts := graphstore.AskFacts(ask, "CORE", nil, alice, stated, graphstore.NoEvent, graphstore.AskPlaces{})
 	nodes = append(nodes, graphstore.SessionNode(session, alice, stated, graphstore.NoEvent))
-	follow := graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TupleFollowedBy,
+	follow := graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.LinkFollowedBy,
 		ToKind: graphstore.KindSession, ToID: session, At: stated, Who: alice, Asserted: true}
 	ended := follow
 	ended.At, ended.Asserted = stated.Add(time.Hour), false
@@ -569,7 +569,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	if err != nil {
 		t.Fatalf("count the documents' backlinks: %v", err)
 	}
-	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = $1`, TupleInDocument); err != nil || tag.RowsAffected() == 0 {
+	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = $1`, graphstore.TupleInDocument); err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("take the in_document tuples away: %d rows, %v", tag.RowsAffected(), err)
 	}
 	unstated, err := BacklinkCounts(ctx, tx, model.Actor{}, "artifact", documents, nil)

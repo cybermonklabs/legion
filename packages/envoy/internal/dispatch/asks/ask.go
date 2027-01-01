@@ -202,7 +202,7 @@ func NamedDocumentsUnchecked(ctx context.Context, q store.Queryer, ids []string)
 		from `+rows.Judged(rows.ID,
 		rows.AnchorDocumentProject, rows.AnchorDocumentSlug, rows.AnchorDocumentName, rows.AnchorDocumentPrimary,
 		rows.RequestDocumentProject, rows.RequestDocumentSlug, rows.RequestDocumentName, rows.RequestDocumentPrimary)+` a
-		where a.id::text = any($1)`, ids)
+		where a.id = any(array(select `+store.CastableUUID("named.id")+` from unnest($1::text[]) named(id)))`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents that asks name: %w", err)
 	}

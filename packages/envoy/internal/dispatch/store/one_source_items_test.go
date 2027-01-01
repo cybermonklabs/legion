@@ -47,13 +47,6 @@ func actsOf(t *testing.T, database *Store, ask string) string {
 	return acts
 }
 
-func migrateOlderRows(t *testing.T, database *Store) {
-	t.Helper()
-	if err := database.migrate(t.Context(), migrationsThrough(t, migrationBefore(t, itemsFactsCorrected))); err != nil {
-		t.Fatalf("migrate rows that are older than the graph: %v", err)
-	}
-}
-
 type stoppedMigration struct{ name, write, want string }
 
 func requireStops(t *testing.T, database *Store, version int, cases []stoppedMigration) {
