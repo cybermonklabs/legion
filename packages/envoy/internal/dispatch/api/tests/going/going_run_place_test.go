@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"net/http"
 	"strings"
 	"testing"
@@ -56,31 +54,39 @@ func TestAPlaceItsPersonLostIsGivenToNoRunAndNamedByNoRoute(t *testing.T) {
 	}
 
 	w.LeaveVault(t, private)
-	for _, path := range places {
+	for _, path := range []string{apitest.GoingConversations, meInboxPath} {
 		if body := read(path); strings.Contains(body, "VAULT") {
 			t.Errorf("after alice lost VAULT, %s names it: %s", path, body)
 		}
 	}
-	if body := read(apitest.CommandBarRuns + "/" + first); strings.Contains(body, answered) || !strings.Contains(body, core.GoingWordsHiddenForTest) {
-		t.Errorf("after alice lost VAULT, the answer given on its page reads %s; want only the sentence that she can no longer see something it was made from", body)
+	for _, path := range []string{apitest.GoingConversations + "/" + first, apitest.CommandBarRuns + "/" + first} {
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+		if body := res.Body.String(); res.Code != http.StatusNotFound || !strings.Contains(body, "GOING_RUN_NOT_FOUND") || strings.Contains(body, answered) {
+			t.Errorf("after alice lost VAULT, %s answers %d %s; want 404 GOING_RUN_NOT_FOUND, as for a run that is not there", path, res.Code, body)
+		}
+	}
+	before := apitest.CountRows(t, w.Db, `select count(*) from going_runs`)
+	refused := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns,
+		apiMoveGoing.GoingRunInputForTest{Words: "And what should I do about that?", Line: "ask", Continues: first, Context: place}, "")
+	if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), "GOING_RUN_NOT_FOUND") {
+		t.Errorf("after alice lost VAULT, a follow-up of its run answers %d %s; want 404 GOING_RUN_NOT_FOUND", refused.Code, refused.Body)
+	}
+	if after := apitest.CountRows(t, w.Db, `select count(*) from going_runs`); after != before {
+		t.Errorf("%d runs began as the follow-up of a run that alice may no longer read", after-before)
 	}
 	c.Script.Store(&apitest.ScriptedDecisions{})
 	c.Writer.Say("Ask the owner of the project.")
 	asked := c.Writer.Count()
-	follow := testserver.StartBarRun(t, w.Alice, apiMoveGoing.GoingRunInputForTest{Words: "And what should I do about that?", Line: "ask", Continues: first, Context: place})
+	fresh := testserver.AskAndWait(t, w.Alice, apiMoveGoing.GoingRunInputForTest{Words: "And what should I do about that?", Line: "ask", Context: place})
 	var stored *string
-	if err := w.Db.Pool.QueryRow(t.Context(), `select context::text from going_runs where id = $1::uuid`, follow).Scan(&stored); err != nil {
+	if err := w.Db.Pool.QueryRow(t.Context(), `select context::text from going_runs where id = $1::uuid`, fresh).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != nil {
-		t.Errorf("the follow-up is stored with the place %s, which alice can no longer read", *stored)
+		t.Errorf("a new run on the page of %s is stored with the place %s, which alice can no longer read", private, *stored)
 	}
-	testwait.Until(t, "the follow-up to end", func() (string, bool) {
-		state := apitest.DecodeBody[struct{ State string }](t, apitest.DispatchRequest(t, w.Alice, http.MethodGet, apitest.CommandBarRuns+"/"+follow, nil, "")).State
-		return state, state == "done" || state == "failed" || state == "stopped"
-	})
 	if given := c.Writer.Since(asked); strings.Contains(given, "VAULT") {
-		t.Errorf("after alice lost VAULT, the model of the follow-up is given it:\n%s", given)
+		t.Errorf("after alice lost VAULT, the model of a new run on its page is given it:\n%s", given)
 	}
 }
 
@@ -108,7 +114,7 @@ func TestAPlaceNamingAnIssueNotYetCreatedIsJudgedByItsProject(t *testing.T) {
 	}{
 		{"an issue of a project alice reads", ferry, true},
 		{"a key of that project that no issue holds yet", apitest.CommandWitnessProject + "-9000", true},
-		{"a key of a project that does not exist", "NOWHERE-1", true},
+		{"a key of a project that does not exist", "NOWHERE-1", false},
 		{"an issue of a project alice lost", private, false},
 		{"a key of that project that no issue holds", "VAULT-9000", false},
 		{"a key whose issue moved to a project alice cannot see", moved, false},
