@@ -5,7 +5,11 @@ export const CARD_ASKED = "You answer one question from the items";
 
 export const WRITER_ASKED = "You answer a person's question about the work in Dispatch";
 
-export const NOT_WORDS = /[{}[\]<>]|"\w+"\s*:|\b[a-z]+_[a-z_]+\b|\/api\/|\b[1-5]\d\d\b/u;
+/** Text that is not words in a step a person reads: a brace, bracket or angle bracket, a JSON
+ *  key, a snake_case name, an upper-case code such as MODEL_REFUSED, a camelCase name such as a
+ *  tool's (searchIssues), an API path, an HTTP status, or a numbered marker such as "(1)". */
+export const NOT_WORDS =
+  /[{}[\]<>]|"\w+"\s*:|\b[a-z]+_[a-z_]+\b|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b|\b[a-z]+[A-Z][A-Za-z0-9]*\b|\/api\/|\b[1-5]\d\d\b|\(\d+\)/u;
 
 export interface RunBody {
   readonly context?: { readonly issue?: string; readonly path?: string; readonly project?: string };
