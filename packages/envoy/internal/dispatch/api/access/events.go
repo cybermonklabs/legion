@@ -130,7 +130,7 @@ const directConversationEventSQL = `(e.issue_key is null and (e.type like 'messa
 // reader to (directConversationEventVisibleSQL).
 const directConversationEventsText = "A credential that names a person and lacks the person scope - a personal token " +
 	"without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a " +
-	"direct conversation (a message event on no issue) with a session a secrets-broker token proved last for another " +
+	"direct conversation (a message event on no issue) with a session that now acts for another " +
 	"person, as it may not read the conversation itself (GET /api/v1/messages/{id}), unless its own session took part " +
 	"in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached " +
 	"it. A credential with the person scope, the shared token and a service-account token read every such event."

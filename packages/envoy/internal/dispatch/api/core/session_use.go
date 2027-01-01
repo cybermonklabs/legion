@@ -222,41 +222,42 @@ func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.Sessi
 	return settled, nil
 }
 
-func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string) error {
+func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string, proof access.SessionProof) (bool, error) {
 	ctx = store.AsideFromRequest(asof.WithoutCut(ctx))
-	err := writeSessionTie(ctx, pool, sessionUseSettings, session, person)
+	newest, err := writeSessionTie(ctx, pool, sessionUseSettings, session, person, proof)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return err
+		return newest, err
 	}
 	ctx, cancel := BoundedTransaction(ctx)
 	defer cancel()
-	err = writeSessionTie(ctx, pool, "", session, person)
+	newest, err = writeSessionTie(ctx, pool, "", session, person, proof)
 	if stoppedBeforeCommit(ctx, err) {
-		return Errorf(apicode.TransactionTimeout,
+		return false, Errorf(apicode.TransactionTimeout,
 			"the session's person could not be recorded within %s, so the request was not applied; retry the request",
 			ServerTransactionBound)
 	}
-	return err
+	return newest, err
 }
 
-func writeSessionTie(ctx context.Context, pool *store.Pool, settings, session, person string) error {
+func writeSessionTie(ctx context.Context, pool *store.Pool, settings, session, person string, proof access.SessionProof) (bool, error) {
 	tx, err := pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, settings)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
 	if err := limitToTransactionBound(ctx, tx); err != nil {
-		return err
+		return false, err
 	}
 	if underTransactionBound(ctx) {
 		if _, err := tx.Exec(ctx, sessionTieRetry); err != nil {
-			return err
+			return false, err
 		}
 	}
-	if err := access.TieSessionIn(ctx, tx, session, person); err != nil {
-		return err
+	newest, err := access.TieSessionIn(ctx, tx, session, person, proof)
+	if err != nil {
+		return false, err
 	}
-	return tx.Commit(ctx)
+	return newest, tx.Commit(ctx)
 }
 
 func (records *sessionRecords) recorded(use store.SessionUse) bool {
