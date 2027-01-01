@@ -218,6 +218,7 @@ func TestLiveMailOfANameThatTheBackupLacksReachesTheSessionThatReplacedIt(t *tes
 	r.replacedAfterTheBackup(oldest, next)
 	r.replacedAfterTheBackup(next, newest)
 	place := r.list(newest)
+	r.row(newest)
 	ran := r.compares()
 	reaches := func(when string) {
 		t.Helper()
