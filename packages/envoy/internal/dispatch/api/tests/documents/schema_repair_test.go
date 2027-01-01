@@ -5,7 +5,6 @@ package documents_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -172,13 +171,8 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			if repaired.Code != http.StatusCreated {
 				t.Fatalf("repair document upload: status=%d body=%s", repaired.Code, repaired.Body.String())
 			}
-			for _, counter := range []struct {
-				name string
-				want int
-			}{{documents.DocumentRepairsMetricForTest, 1}, {documents.UnguardedReplacementsMetricForTest, 0}} {
-				if sample, want := apitest.CounterSampleLine(t, registry, counter.name), fmt.Sprintf("%s %d", counter.name, counter.want); sample != want {
-					t.Errorf("after the repair the counter reads %q, want %q", sample, want)
-				}
+			if sample, want := apitest.CounterSampleLine(t, registry, documents.DocumentRepairsMetricForTest), documents.DocumentRepairsMetricForTest+" 1"; sample != want {
+				t.Errorf("after the repair the counter reads %q, want %q", sample, want)
 			}
 			text = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 			if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"repaired\n"`) {

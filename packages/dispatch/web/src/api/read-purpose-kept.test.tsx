@@ -209,7 +209,7 @@ test("the text and the name of a document with kept edits keep the purpose of th
 
     expect(sent.map(({ path, read }) => [path, read])).toEqual([
       [`/api/v1/artifacts/${id}/text`, "background"],
-      [`/api/v1/artifacts/${id}`, "background"],
+      [`/api/v2/artifacts/${id}`, "background"],
     ]);
   } finally {
     view.unmount();

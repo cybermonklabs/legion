@@ -50,6 +50,11 @@ type SessionMailHost interface {
 //
 // IsNew says that the session's id starts for the first time: with an empty conversation, and with no list that the
 // service has stored for it.
+//
+// Replaced are the sessions that this one replaced, and those that these had replaced, the newest first, each with its
+// stored answer. The host stores the name of a session before it starts the new one, and keeps the newest 1,000. A
+// Config.PreviousSession that is missing here counts as the first of them, without an answer. LeftOut is the newest
+// SessionNews.LeftOut.
 type SessionMail struct {
 	Changes           []TopicChange
 	List              *SavedList
@@ -59,6 +64,8 @@ type SessionMail struct {
 	ProjectRecord     string
 	ProjectRecordLost bool
 	IsNew             bool
+	Replaced          []ReplacedSession
+	LeftOut           LeftOutSessions
 }
 
 // TopicChange is one wish of the agent: to follow Topic, or with Ends to follow it no more. The host makes ID and
@@ -124,6 +131,12 @@ type SavedList struct {
 //
 // PathChangeSaved and ProjectRecord each take the place of the one before. The host reads nothing in them. Missing are
 // the times in which mail can be missing. The host tells of each once.
+//
+// Replaced are answers for sessions of SessionMail.Replaced, and for Config.PreviousSession. The host stores each with
+// its session, which it adds where it has none of that name. It tells its agent of ReplacedHeld, with By, and of
+// ReplacedUnknown: then mail of that session can be missing since the last message that it handled, or since it first
+// connected. It tells nothing of a session that never connected. LeftOut takes the place of the one before, and the
+// agent hears of it.
 type SessionNews struct {
 	Answered        []string
 	List            *SavedList
@@ -138,6 +151,8 @@ type SessionNews struct {
 	PathChangeSaved string
 	ProjectRecord   string
 	Missing         []MissingMail
+	Replaced        []ReplacedSession
+	LeftOut         *LeftOutSessions
 }
 
 // TopicRefusal is a follow that the service refuses, with its reason and the topic to follow instead, if it names one.
@@ -169,7 +184,9 @@ type SessionItem struct {
 	Gap        *SessionGap
 }
 
-// SessionMessage is a copy as the service names it, and what its text says.
+// SessionMessage is a copy as the service names it, and what its text says. Mail.Session is the session in whose
+// mailbox it lies: this one, or one that it replaced. Mail.HandledElsewhere says whether another session has handled
+// it, and is empty for a copy that came live.
 type SessionMessage struct {
 	Mail     native.SessionMailCopy
 	Envelope listenerwire.Envelope
@@ -214,6 +231,7 @@ type SessionMailStatus struct {
 //
 // CameLive and CameByPage count the copies that went on from a live text and from a page, and Reads the reads that
 // went out, by their reason. Where no live text arrives, all mail still comes, by reads: only these numbers show it.
+// One read is for every mailbox, so Reads stands with the session's own one alone.
 type MailboxStatus struct {
 	Number          uint64
 	Reach           uint64

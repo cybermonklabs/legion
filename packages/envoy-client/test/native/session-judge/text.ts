@@ -2,7 +2,7 @@ import { repeatUntil, saysAgain } from "./confirming";
 import { LONGEST_PART } from "./elsewhere";
 import { type Facts, PUT_OFF_MS, UNANSWERED_MS, UNREAD } from "./facts";
 import { isUnread } from "./mailbox";
-import type { Row } from "./overtaken";
+import type { ListsInRow, Row } from "./overtaken";
 import { isPassed } from "./page-place";
 import { type Moment, savedSince } from "./removals";
 import { callKey } from "./types";
@@ -19,6 +19,12 @@ const rowText = (row: Row): unknown => ({
   ...row,
   tries: Math.min(row.tries, 5),
   least: Math.min(row.least, 5),
+});
+
+const inRowText = ({ answers, rests, since = Infinity }: ListsInRow, now: number): unknown => ({
+  answers: Math.min(answers, 3),
+  rests: Math.min(rests, 3),
+  since: since + LONGEST_PAUSE_MS * 1.25 <= now ? 0 : since,
 });
 
 /** @internal All facts enter the key; running call numbers stand by their order among calls still referenced. */
@@ -56,6 +62,7 @@ export function textOf(
       known: [...facts.overtaken.known].sort(),
       changed: rowText(facts.overtaken.changed),
       lost: rowText(facts.overtaken.lost),
+      inRow: inRowText(facts.overtaken.inRow, now),
     },
     doubts: [...facts.doubts].sort(byName).map(([name, at]) => [name, newerThan(at)]),
     reached: facts.reached < facts.highestHeard && facts.reached,
@@ -282,6 +289,7 @@ export function textOf(
       open: [...facts.lacking.open].sort(),
       saved: [...facts.lacking.saved].sort(),
       due: facts.lacking.due,
+      lost: [...facts.lacking.lost].sort(),
     },
     burst:
       facts.burst.at === now

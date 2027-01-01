@@ -315,8 +315,8 @@ func (r *architectWaitRig) wokenOnce(waiter *architectWaiter) {
 			waiter.issue, got[0].Target, waiter.session, claim.ControllerToken("legion"))
 	}
 	if got[0].Text != want || got[0].SourceSession != dispatch.DaemonSession("LEGION") || !got[0].LiveOnly ||
-		got[0].IdempotencyKey != record.OutboxPublishKey(waiter.row.ID, waiter.row.CreatedAt) {
-		r.t.Fatalf("the deadline message of %s's architect is %+v, want the text %q from the daemon, live only, keyed by its row", waiter.issue, got[0], want)
+		got[0].IdempotencyKey != "legion-task-wait/"+waiter.waitID {
+		r.t.Fatalf("the deadline message of %s's architect is %+v, want the text %q from the daemon, live only, keyed by its wait", waiter.issue, got[0], want)
 	}
 	wantEnd := report.TaskWaitEnd{TaskWaitProof: report.TaskWaitProof{Task: "@plan", Attempt: waiter.attempt, Launch: 1, Session: waiter.session,
 		TeamRun: waiter.take.TeamRun, BindingID: waiter.launch.BindingID}, EndReason: "deadline"}

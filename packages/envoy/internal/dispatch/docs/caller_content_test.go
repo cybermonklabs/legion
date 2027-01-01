@@ -44,7 +44,14 @@ func contentWrites() []contentWrite {
 				return pageDocument(t, database, service, number, "Notes.\n")
 			},
 			write: func(ctx context.Context, service *Service, artifactID string, precondition *model.EditPrecondition) error {
-				_, err := service.ReplaceText(ctx, artifactID, "Notes, replaced whole.\n", pageActor, precondition)
+				named, err := replacementPrecondition(context.Background(), service, artifactID)
+				if err != nil {
+					return err
+				}
+				if precondition != nil {
+					named.DeleteCount = precondition.DeleteCount
+				}
+				_, err = service.ReplaceText(ctx, artifactID, "Notes, replaced whole.\n", pageActor, named)
 				return err
 			},
 		},

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/rolecaller"
@@ -159,6 +160,7 @@ type runsAs struct {
 	old       chains.Old
 	ahead     time.Duration
 	unready   bool
+	oneClock  bool
 }
 
 func (h *mailHub) run(with runsAs) *replica {
@@ -170,7 +172,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	}
 	c.Advance(with.ahead)
 	h.clocks = append(h.clocks, c)
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
+	r := &replica{clock: c, list: clocktest.Held(), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
 	r.waits.limitBy(clock.Real())
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
@@ -180,6 +182,9 @@ func (h *mailHub) run(with runsAs) *replica {
 		settings.NATSURLs, settings.NativeNATSURLs = strings.Split(cmp.Or(with.logURL, h.log.url), ","), settings.NATSURLs
 	}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
+	if !with.oneClock {
+		r.service.ListPrivateBy(r.list)
+	}
 	r.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
 	if with.old != nil {
 		r.service.ReadOldBy(with.old, with.mayFollow)
@@ -202,6 +207,7 @@ func (h *mailHub) run(with runsAs) *replica {
 				return
 			case <-time.After(10 * time.Millisecond):
 				c.Advance(0)
+				r.list.Advance(0)
 			}
 		}
 	})
@@ -228,6 +234,15 @@ func (h *mailHub) awaitCallsHeard() {
 		require.NoError(h.t, err)
 		h.store.AwaitInterest(h.t, subject)
 	}
+}
+
+func (r *replica) knowsList(t *testing.T, state visible.ListState, projects ...string) {
+	t.Helper()
+	r.list.Advance(time.Second)
+	testwait.Until(t, "the replica to know the list of private projects", func() (visible.PrivateList, bool) {
+		list := r.service.PrivateList(testnats.Context(t))
+		return list, list.State == state && slices.Equal(list.Projects, projects)
+	})
 }
 
 func (r *replica) keepsItsLogins(t *testing.T) {

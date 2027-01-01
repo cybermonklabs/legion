@@ -13,6 +13,7 @@ import {
   signInForRead,
   withoutTry,
 } from "./follows";
+import { confirmGiven } from "./given-again";
 import { takeAnswer, withNamed } from "./list-answer";
 import { isQuestion, NO_LIST_ROW, rowAnswered, rowTooLarge, withOwnStart } from "./list-row";
 import { acknowledge, complete, giveUpRead, isReadHeard, outdateReads } from "./mailbox";
@@ -327,8 +328,10 @@ function receiptAnswered(
   const isOfPresent = mailbox.store === result.mailbox_id;
   const known = { mailbox, others: turn.state.others };
   const next = isOfPresent ? acknowledgeOthers(known, request, result.places, turn.now) : known;
+  const { again, calls } = turn.state;
   update(turn, {
     ...next,
+    ...(isOfPresent ? { again: confirmGiven(again, request.given_again, calls) } : {}),
     handledAnswered: request.handled ?? turn.state.handledAnswered,
     receipts: turn.state.receipts + 1,
     movedAt: allOf(next).some((one) => (one.answered?.seq ?? 0n) > (before.get(one.session) ?? 0n))
