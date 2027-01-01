@@ -26,6 +26,154 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func TestAnAttestersSeparatePullDoesNotHoldDelivery(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	for _, tc := range []struct {
+		name          string
+		resultPull    int
+		waitsForMerge bool
+	}{
+		{name: "separate pull", resultPull: apitest.SettlementPull + 1},
+		{name: "attested pull", resultPull: apitest.SettlementPull, waitsForMerge: true},
+		{name: "waiting for the report", waitsForMerge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := []map[string]any{
+				{"id": "work", "role": "implementer", "merges": true},
+				{"id": "check", "role": "reviewer", "attests": []string{"work"}, "merges": true},
+			}
+			f := testserver.NewTaskSettlementFixture(t, current...)
+			apitest.ActivateQualifiedNeedFixture(t, f.Database)
+			p := nextChangeWork{head: apitest.TaskWorkflowHead, merge: strings.Repeat("a", 40), pull: apitest.SettlementPull}
+			openNextChangePulls(t, f, p)
+			consumer := testserver.NewDependencyPlanIssue(t, f.RouteTour, "from-check", "from-issue")
+			source := "dispatch://" + f.Issue.Key
+			apitest.WantStatus(t, "select consumers of the check's result and the issue's delivery",
+				f.Serve(consumer.Selection(t, uuid.NewString(), 1,
+					apitest.GraphTask("from-check", source+"/tasks/default/check"), apitest.GraphTask("from-issue", source))), http.StatusOK)
+
+			work, binding, writer := p.launch(t, f, "work", "session-merge-duty-writer")
+			f.ReportFor(t, work, binding, writer, p.published("Published the work"))
+			check, checkBinding, reviewer := p.launch(t, f, "check", "session-merge-duty-reviewer")
+			if tc.resultPull != 0 {
+				f.ServeTaskPullIdentity(apitest.SettlementRepo, tc.resultPull)
+				f.ReportFor(t, check, checkBinding, reviewer, report.Facts{Summary: "The work passes",
+					Commit: p.head, Verdict: "pass", Body: "{}",
+					PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: tc.resultPull}})
+				standing := apitest.TaskAttemptIn(t, f.Workflow(t), check)
+				if !standing.PassStands || !slices.Contains(standing.Independent, "default/work") {
+					t.Fatalf("the report did not independently pass the published work: %+v", standing)
+				}
+			}
+			p.merged(t, f)
+			workflow := f.Workflow(t)
+			if !apitest.TaskAttemptIn(t, workflow, work).Delivered {
+				t.Fatal("the work did not receive protected delivery")
+			}
+			delivery := apitest.TaskSlotIn(t, workflow, "check").DeliveryReady
+			if (delivery != nil) != tc.waitsForMerge || delivery != nil && *delivery {
+				t.Errorf("check delivery readiness = %+v, want an undelivered merge duty %t", delivery, tc.waitsForMerge)
+			}
+			consumed := *testserver.ReadDependencyWorkflow(t, consumer.TaskWorkflowRig).TaskWorkflow
+			for _, name := range []string{"from-check", "from-issue"} {
+				if slot := apitest.TaskSlotIn(t, consumed, name); slot.Ready == tc.waitsForMerge {
+					t.Errorf("consumer %s ready = %t, want %t", name, slot.Ready, !tc.waitsForMerge)
+				}
+			}
+			if !tc.waitsForMerge {
+				listAfterMergeCheck(t, f)
+				passAfterMerge(t, f, "d1", p.merge)
+			}
+			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			closed := close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t))
+			if tc.waitsForMerge {
+				testserver.WantCloseRefused(t, closed, apicode.CloseDeliveryMissing, "check")
+				return
+			}
+			testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
+
+			apitest.SetIssueStatus(t, f.Handler, f.Issue.Key, "todo")
+			selectReopenedPlan := func(tasks []map[string]any) {
+				t.Helper()
+				apitest.WantStatus(t, "select the reopened issue's plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon,
+					map[string]any{"source": "default", "generation": 2, "tasks": tasks}), http.StatusOK)
+			}
+			reopened := append(slices.Clone(current), map[string]any{"id": "late", "role": "reviewer", "attests": []string{"work"}})
+			selectReopenedPlan(reopened)
+			apitest.SetIssueStatus(t, f.Handler, f.Issue.Key, "in_progress")
+			late, reviewer := f.Take(t, "late", f.Team), f.Worker(t, "session-merge-duty-late-review")
+			defect := f.ReportFor(t, late, f.ConfirmRevision(t, late, reviewer, p.head), reviewer,
+				report.Facts{Summary: "Found a defect after delivery", Commit: p.head, Verdict: "fail", Body: "{}"})
+			testserver.CloseReportedTask(t, f, "late", late)
+			if !slices.Contains(f.Workflow(t).Defects, report.TaskDefect{Attempt: work, Receipt: defect.ID}) {
+				t.Fatal("the late review did not record a defect of the delivered work")
+			}
+			selectReopenedPlan(append(reopened,
+				map[string]any{"id": "next", "role": "implementer", "merges": false, "fixes_defect": defect.ID},
+				map[string]any{"id": "next-check", "role": "reviewer", "attests": []string{"next"}}))
+			workflow = f.Workflow(t)
+			if !apitest.TaskAttemptIn(t, workflow, work).Delivered || !apitest.TaskAttemptIn(t, workflow, check).PassStands {
+				t.Fatal("reopening lost the work's delivery or the check's passing report")
+			}
+			if next := apitest.TaskSlotIn(t, workflow, "next"); !next.Ready {
+				t.Fatalf("the checker with no merge duty held the next change after reopen: %+v", next)
+			}
+			f.Take(t, "next", f.Team)
+		})
+	}
+}
+
+func TestAcceptanceUsesTheAttestersResultWithoutWaitingForItsSeparatePull(t *testing.T) {
+	t.Parallel()
+	p := nextChangeWork{head: apitest.TaskWorkflowHead, merge: strings.Repeat("a", 40), pull: apitest.SettlementPull}
+	q := nextChangeWork{head: p.head, pull: p.pull + 1}
+	r := nextChangeWork{head: p.head, merge: strings.Repeat("c", 40), pull: p.pull + 2}
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": true},
+		map[string]any{"id": "check", "role": "reviewer", "attests": []string{"work"}, "merges": true},
+		map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"check", "after"}},
+		map[string]any{"id": "inspect", "role": "reviewer"},
+		map[string]any{"id": "follow", "role": "implementer", "needs": []string{"check"}, "merges": true},
+		map[string]any{"id": "follow-check", "role": "reviewer", "attests": []string{"follow"}},
+		map[string]any{"id": "after", "role": "implementer", "needs": []string{"follow"}, "merges": false},
+		map[string]any{"id": "after-check", "role": "reviewer", "attests": []string{"after"}})
+	openNextChangePulls(t, f, p, q, r)
+	q.launch(t, f, "inspect", "session-inspect-separate-pull")
+	work, binding, writer := p.launch(t, f, "work", "session-acceptance-work")
+	f.ReportFor(t, work, binding, writer, p.published("Published the work"))
+	check, binding, reviewer := p.launch(t, f, "check", "session-acceptance-review")
+	f.ReportFor(t, check, binding, reviewer, report.Facts{Summary: "Independent pass", Commit: p.head, Verdict: "pass", Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: q.pull}})
+	p.merged(t, f)
+
+	follow, binding, writer := r.launch(t, f, "follow", "session-acceptance-follow")
+	f.ReportFor(t, follow, binding, writer, r.published("Published the follow-on work"))
+	followCheck, binding, reviewer := r.launch(t, f, "follow-check", "session-acceptance-follow-review")
+	f.ReportFor(t, followCheck, binding, reviewer, report.Facts{Summary: "Independent pass on the follow-on work", Commit: r.head, Verdict: "pass", Body: "{}"})
+	gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	state, err := gate.ResultsAt(t.Context(), f.Issue.Key, r.head, apitest.SettlementRepo, "", r.pull)
+	if err != nil || !state.Read || !state.AcceptancePassed || len(state.Failing) != 0 {
+		t.Errorf("an acceptance that needs the follow-on delivery held its merge: %+v, err=%v", state, err)
+	}
+	before := f.Workflow(t)
+	if apitest.TaskSlotIn(t, before, "after").Ready || apitest.TaskSlotIn(t, before, "accept").Ready {
+		t.Fatal("the downstream work or its acceptance became ready before the follow-on delivery")
+	}
+	r.merged(t, f)
+	after, writer := f.Take(t, "after", f.Team), f.Worker(t, "session-acceptance-after")
+	f.ReportFor(t, after, f.ConfirmRevision(t, after, writer, r.merge), writer,
+		report.Facts{Summary: "Completed the work after delivery", Commit: r.merge, Body: "{}"})
+
+	architect := f.Worker(t, "session-acceptance-architect")
+	apitest.WantStatus(t, "assign the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+	accept := f.Take(t, "accept", f.Team)
+	f.ReportFor(t, accept, f.ConfirmRevision(t, accept, architect, r.merge), architect, report.Facts{Summary: "Accepted the review", Verdict: "pass"})
+	if standing := apitest.TaskAttemptIn(t, f.Workflow(t), accept); !standing.PassStands {
+		t.Errorf("the open pull named by the review prevented acceptance from standing: %+v", standing)
+	}
+}
+
 // R22 (spec.md:187): "Dispatch records a failed check after delivery as a defect for a new task. ...
 // The next change does not interrupt current tasks. It does not start while any current task is
 // unfinished, including a waiting task." The current change's join is delivered (its pull request

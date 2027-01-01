@@ -109,7 +109,7 @@ func (w *TaskWorkflow) UntracedTestFailures() []UntracedTestFailure {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		latest := a.LatestLaunch()
-		if !a.Current || a.Report == nil || len(a.Report.FailedTasks) != 0 || !PlanTask(a.Definition).Testing() ||
+		if !a.Current || a.Report == nil || len(a.Report.FailedTasks) != 0 || !w.TaskForAttempt(a).Testing() ||
 			latest == nil || latest.Placement == nil || latest.Retired || uint64(latest.Number) != a.Report.Launch ||
 			w.HeldRetro(a) || w.testingDecisionFinal(a) || !w.testingInputsMatchPlan(a) {
 			continue
@@ -136,7 +136,7 @@ func (w *TaskWorkflow) reportFailureTargets(a *TaskAttempt) ([]string, bool) {
 		return slices.Clone(saved.Targets), true
 	}
 	launch := a.LatestLaunch()
-	if !PlanTask(a.Definition).Testing() || launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
+	if !w.TaskForAttempt(a).Testing() || launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
 		return TaskFailureTargets(w, a, a.Report.FailedTasks)
 	}
 	_, _, tested := w.TestingDecision(a, launch.Placement, testedHead(a, launch.Placement))
@@ -222,7 +222,13 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	if err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return err
 	}
-	return TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(a.TaskKey).ID})
+	if err := TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(a.TaskKey).ID}); err != nil {
+		return err
+	}
+	if decision == report.TaskPass {
+		return w.syncMergeDutySlots(ctx, tx, a)
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) recordDeliveredDefect(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, receipt string) (bool, error) {

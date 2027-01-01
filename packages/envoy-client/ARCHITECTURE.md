@@ -178,6 +178,7 @@ This package has no `AGENTS.md`.
   An issue read takes the links in texts from the server's short form, which bounds the mentions alone, and every link set on purpose to the issue from the graph read, so no number of mentions hides one.
   Where the server has no short form, the read prints the whole list.
   Where the short form runs past the server's time limit, the read asks for it once more without the mentions, and says that they were not read.
+  The links that end at a part of the issue, such as a check, come from the graph read with `within=true`; a server that refuses it leaves the read as it was.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
@@ -627,6 +628,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for this client and the Go one (`packages/envoy/natscred`), and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
   A path-selecting host is the exception: "Transport selection" and "Credentials" above say which token it does not present again, and when it presents an admitted one again.
+
+- The `dispatch` command writes each answer, refusal and warning through one pair of writers, which show a control character as its escape.
+  Two things go past them: the part of an answer that its command names as a stored text, where standard output is no terminal, and a body that is not JSON.
 
 ## Role mail
 

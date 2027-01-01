@@ -29,7 +29,7 @@ func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.
 	implementer := f.Worker(t, "session-implementer")
 	reportWork := func(id, sha string) report.Receipt {
 		t.Helper()
-		return f.ReportFor(t, id, f.Confirm(t, id, f.Team, implementer), implementer, report.Facts{Summary: "Made the input", Commit: sha, Body: "{}"})
+		return f.ReportFor(t, id, f.ConfirmRevision(t, id, implementer, sha), implementer, report.Facts{Summary: "Made the input", Commit: sha, Body: "{}"})
 	}
 	produced := reportWork(firstInput, strings.Repeat("a", 40))
 	attempt := f.Take(t, "join", f.Team)

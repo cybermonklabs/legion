@@ -215,7 +215,8 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		if input == nil {
 			return false
 		}
-		if !PlanTask(input.Definition).ProducesWork() {
+		pull := w.ReportedPull(input)
+		if !w.suppliesPullOutput(input, pull) {
 			continue
 		}
 		hasProducer = true

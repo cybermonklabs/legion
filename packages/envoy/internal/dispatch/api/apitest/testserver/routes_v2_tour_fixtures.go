@@ -162,6 +162,12 @@ func NewRouteTour(t *testing.T) *RouteTour {
 	return newRouteTourOn(t, nil, nil)
 }
 
+// NewRouteTourOnStore serves the normal routes on a populated test store.
+func NewRouteTourOnStore(t *testing.T, database *store.Store) *RouteTour {
+	t.Helper()
+	return newRouteTourOnStore(t, nil, nil, database)
+}
+
 func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
 	t.Helper()
 	return newRouteTourOn(t, register, nil)

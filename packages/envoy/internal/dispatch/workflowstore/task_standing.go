@@ -1,11 +1,17 @@
 package workflowstore
 
 import (
+	"cmp"
+	"context"
 	"iter"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 func (w *TaskWorkflow) InputsCurrent(a *TaskAttempt) bool {
@@ -101,9 +107,9 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
 		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
-		pull := w.DeliveryPull(a)
+		pull := w.mergeDeliveryCandidate(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && PlanTask(a.Definition).ProducesWork() && pull != nil && w.DeliveryMerge(pull) != "" &&
+		a.Delivered = !generated && pull != nil && w.DeliveryMerge(pull) != "" &&
 			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report)
 	}
 	w.holdJoinedDeliveries()
@@ -120,7 +126,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 			a.Decision = report.TaskWaiting
 			continue
 		}
-		if a.Report == nil || !PlanTask(a.Definition).Testing() || state.decision != report.TaskPass {
+		if a.Report == nil || !w.TaskForAttempt(a).Testing() || state.decision != report.TaskPass {
 			continue
 		}
 		if a.CheckSerial > 0 && !w.testingInputsMatchPlan(a) {
@@ -155,6 +161,25 @@ func (w *TaskWorkflow) deriveAttempts() {
 			}
 		}
 	}
+}
+
+func (w *TaskWorkflow) mergeDeliveryCandidate(attempt *TaskAttempt) *TaskPull {
+	pull := w.DeliveryPull(attempt)
+	if pull != nil && (w.TaskForAttempt(attempt).ProducesWork() || legacyProtectedProducer(attempt, pull) ||
+		pull.Protected && w.attesterOwnsOutput(attempt, pull) && w.attemptPassStands(attempt)) {
+		return pull
+	}
+	return nil
+}
+
+func legacyProtectedProducer(attempt *TaskAttempt, pull *TaskPull) bool {
+	if attempt.Report == nil || attempt.Report.PullRequest == nil ||
+		pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" {
+		return false
+	}
+	launch := reportingTaskLaunch(attempt)
+	return launch != nil && launch.RoleType == "" &&
+		report.IsProducerTask(attempt.Definition.Role, attempt.Definition.Type, nil)
 }
 
 func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
@@ -309,7 +334,7 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 		case a != nil && (a.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady):
 		case a == nil || !a.PassStands:
 			held = true
-		case w.SeparatelyMerges(*task):
+		case w.EffectiveSeparatelyMerges(*task):
 			held, merging = true, append(merging, *task)
 		}
 	}
@@ -356,24 +381,54 @@ func (w *TaskWorkflow) heldForNextChange(slot *TaskSlot) bool {
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
-	if contribution == nil || check.Report == nil {
-		return false
+	independent, _ := w.independentOf(check, contribution)
+	return independent
+}
+
+func (w *TaskWorkflow) independentOf(check, contribution *TaskAttempt) (bool, *TaskAttempt) {
+	if contribution == nil {
+		return false, nil
 	}
-	launch := check.LatestLaunch()
+	launch := reportingTaskLaunch(check)
 	if launch == nil || launch.Agent == "" {
-		return false
+		return false, check
 	}
-	agent := canonicalTaskAgent(launch.Agent)
+	contributors := w.MergeContributors(contribution)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if a.TaskKey == contribution.TaskKey && PlanTask(a.Definition).ProducesWork() && a.Report != nil {
-			if source := a.LatestLaunch(); source == nil || source.Agent == "" ||
-				canonicalTaskAgent(source.Agent) == agent || source.Session == launch.Session {
-				return false
+		if a.Report == nil {
+			continue
+		}
+		task, ambiguous := w.classifyAttempt(a)
+		source := reportingTaskLaunch(a)
+		if contributors[a.TaskKey] != nil && (task.ProducesWork() || w.attesterOwnsOutput(a, w.DeliveryPull(a))) {
+			if source == nil || source.Agent == "" {
+				return false, a
+			}
+			if w.sameTaskAuthor(a, source, check, launch) {
+				return false, nil
+			}
+		}
+		if ambiguous && a.ID != check.ID && source != nil && w.sameTaskAuthor(a, source, check, launch) &&
+			contribution.Report != nil && a.Report.Commit == contribution.Report.Commit {
+			if pull := w.ReportedPull(a); pull != nil && pull == w.ReportedPull(contribution) {
+				return false, nil
 			}
 		}
 	}
-	return true
+	return true, nil
+}
+
+func reportingTaskLaunch(attempt *TaskAttempt) *AttemptLaunch {
+	if attempt.Report != nil {
+		for i := range attempt.Launches {
+			launch := &attempt.Launches[i]
+			if uint64(launch.Number) == attempt.Report.Launch && launch.Session == attempt.Report.Session {
+				return launch
+			}
+		}
+	}
+	return nil
 }
 
 func canonicalTaskAgent(agent string) string {
@@ -381,6 +436,61 @@ func canonicalTaskAgent(agent string) string {
 		return "architect"
 	}
 	return agent
+}
+
+func (w *TaskWorkflow) sameTaskAuthor(a *TaskAttempt, first *AttemptLaunch, b *TaskAttempt, second *AttemptLaunch) bool {
+	issue := cmp.Or(a.TeamIssue, w.Issue)
+	return first.Session != "" && first.Session == second.Session ||
+		a.TeamProject == b.TeamProject && issue == cmp.Or(b.TeamIssue, w.Issue) && sameTaskAgent(first.Agent, second.Agent, issue)
+}
+
+func sameTaskAgent(first, second, issue string) bool {
+	if first == "" || second == "" {
+		return false
+	}
+	firstProject, firstIssue, firstAgent, firstClaim := legionclaim.CutClaimToken(first)
+	secondProject, secondIssue, secondAgent, secondClaim := legionclaim.CutClaimToken(second)
+	if firstClaim && firstIssue != issue || secondClaim && secondIssue != issue || firstClaim && secondClaim && firstProject != secondProject {
+		return false
+	}
+	return canonicalTaskAgent(cmp.Or(firstAgent, first)) == canonicalTaskAgent(cmp.Or(secondAgent, second))
+}
+
+// ReportAuthorMatches identifies the producer or possible producer of a result pull in any of its agent's sessions.
+func (w *TaskWorkflow) ReportAuthorMatches(ctx context.Context, q store.Queryer, a *TaskAttempt, session string) (bool, error) {
+	task, ambiguous := w.classifyAttempt(a)
+	source := reportingTaskLaunch(a)
+	if source == nil || !task.ProducesWork() && !ambiguous || ResultPullRequest(a) == nil {
+		return false, nil
+	}
+	if source.Session == session {
+		return true, nil
+	}
+	for i := range w.Attempts {
+		other := &w.Attempts[i]
+		for j := range other.Launches {
+			launch := &other.Launches[j]
+			if launch.Session == session && w.sameTaskAuthor(a, source, other, launch) {
+				return true, nil
+			}
+		}
+	}
+	if source.Agent == "" {
+		return false, nil
+	}
+	issue := cmp.Or(a.TeamIssue, w.Issue)
+	rows, err := q.Query(ctx, `select claim from issue_role_session_holders
+		where issue_key = $1 and session = $2 and daemon_proven and claim <> ''`, issue, session)
+	if err != nil {
+		return false, err
+	}
+	claims, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(claims, func(token string) bool {
+		return sameTaskAgent(source.Agent, token, issue)
+	}), nil
 }
 
 func (task PlanTask) Testing() bool {
@@ -392,14 +502,74 @@ func (task PlanTask) Checking() bool {
 	return task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
 }
 
-func (task PlanTask) Joins() bool { return task.Role == "joiner" || task.Type == "joining" }
+func (task PlanTask) Joins() bool {
+	return len(task.Attests) == 0 && (task.Role == "joiner" || task.Type == "joining")
+}
 
 func (task PlanTask) ProducesWork() bool {
-	return task.Role == "implementer" || task.Type == "implementation" || task.Joins()
+	return report.IsProducerTask(task.Role, task.Type, task.Attests)
+}
+
+// TaskForAttempt reads the reporting launch, or the latest launch while the attempt is running.
+func (w *TaskWorkflow) TaskForAttempt(attempt *TaskAttempt) PlanTask {
+	task, _ := w.classifyAttempt(attempt)
+	return task
+}
+
+func (w *TaskWorkflow) classifyAttempt(attempt *TaskAttempt) (PlanTask, bool) {
+	launch := attempt.LatestLaunch()
+	if attempt.Report != nil {
+		launch = reportingTaskLaunch(attempt)
+	}
+	if launch != nil {
+		return TaskForLaunch(attempt, launch.RoleType)
+	}
+	return PlanTask(attempt.Definition).withRoleTypeFrom(attempt), false
+}
+
+// TaskForLaunch classifies a launch from its saved assignment. Ambiguous history counts as a check
+// and bars its possible author from passing or carrying a pass over that work.
+func TaskForLaunch(attempt *TaskAttempt, roleType string) (task PlanTask, ambiguous bool) {
+	task = PlanTask(attempt.Definition)
+	if isGeneratedMergeOrRetro(attempt.TaskKey) {
+		return task, false
+	}
+	task.Type = cmp.Or(task.Type, roleType)
+	ambiguous = len(task.Attests) != 0 && (report.IsProducerTask("", roleType, nil) ||
+		roleType == "" && report.IsProducerTask(task.Role, task.Type, nil))
+	return task, ambiguous
+}
+
+func (task PlanTask) withRoleTypeFrom(attempt *TaskAttempt) PlanTask {
+	if task.Type == "" && task.Role == attempt.Definition.Role && !isGeneratedMergeOrRetro(attempt.TaskKey) {
+		task.Type = attempt.RoleType
+	}
+	return task
+}
+
+func isGeneratedMergeOrRetro(key string) bool {
+	duty, generated := generatedTaskOf(key)
+	return generated && (duty.role == generatedMerger || duty.role == generatedRetro)
 }
 
 func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {
 	return w.Plan.SeparatelyMerges(task)
+}
+
+// EffectiveSeparatelyMerges reports the selected task's merge duty after applying its saved attestation result.
+func (w *TaskWorkflow) EffectiveSeparatelyMerges(task PlanTask) bool {
+	legacyDelivery := func(task PlanTask) bool {
+		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+		return attempt != nil && attempt.Delivered && legacyProtectedProducer(attempt, w.DeliveryPull(attempt))
+	}
+	if len(task.Attests) != 0 && !legacyDelivery(task) {
+		if attempt := w.TaskResultAttempt(w.Slot(task.TaskKey())); attempt != nil && attempt.Report != nil {
+			return w.sourceSeparatelyMerges(task)
+		}
+	}
+	return w.Plan.separatelyMerges(task, func(task PlanTask) bool {
+		return task.ProducesWork() || len(task.Attests) != 0 && legacyDelivery(task)
+	})
 }
 
 func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
