@@ -82,8 +82,16 @@ type Options struct {
 	Rescue *Rescue
 	// ProvisionBound overrides provisionBound, for tests.
 	ProvisionBound time.Duration
+	Tokens         ProvisionTokens
 	Log            *slog.Logger
 	Now            func() time.Time
+}
+
+// ProvisionTokens mints the token an issue actor's workspace provision clones and fetches its
+// repository with: the project's scoped GitHub identity, as a pod's provisioning Secret holds it.
+// The adoption carries it to the actor's launcher; a runtime with none refuses an issue's spawn.
+type ProvisionTokens interface {
+	Token(ctx context.Context, repo ghrepo.Repository) (string, error)
 }
 
 // Runtime runs each issue's roles, and its project's controller, in Agent Substrate actors. See the
@@ -107,6 +115,7 @@ type Runtime struct {
 	probeInterval  time.Duration
 	rescue         *Rescue
 	provisionBound time.Duration
+	tokens         ProvisionTokens
 	adoptionWait   time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -163,7 +172,7 @@ func New(opts Options) (*Runtime, error) {
 		substrate: opts.Substrate, owners: opts.Owners, verifier: opts.Verifier, actors: opts.Actors, rules: rules,
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
-		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
+		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
 		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},

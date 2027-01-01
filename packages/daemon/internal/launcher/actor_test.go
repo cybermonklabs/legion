@@ -885,3 +885,28 @@ func TestAnActorsLauncherKeepsTheCipherTokenWhereEachRolesLoginReadsIt(t *testin
 		return err == nil && tokenFetch(t, token) == 2
 	})
 }
+
+// An actor's workspace provision reads the GitHub token its adoption carries: the launcher writes
+// the token into the store-token directory under its roles directory and names that file to the
+// provision in ProvisionTokenFileEnv, since the daemon cannot name the actor's roles directory.
+// The control is a launcher that names no file: the provision reads no token and the test fails.
+func TestAnActorsProvisionReadsTheTokenItsAdoptionCarries(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	mark := filepath.Join(t.TempDir(), "provision-env")
+	adoption := shimwire.LauncherAdopt{ID: "adopt-1", Issue: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main",
+		Workspace: "/legion/acme/widgets/acme-7", Actor: true,
+		InitArgv:  []string{"/bin/sh", "-c", `printf '%s\n%s\n' "$` + ProvisionTokenFileEnv + `" "$(cat "$` + ProvisionTokenFileEnv + `")" > "$MARK"`},
+		InitEnv:   []string{"PATH=/usr/bin:/bin", "MARK=" + mark},
+		Provision: map[string]string{ProvisionTokenFile: "ghs-provision-acme/widgets"},
+		Roles:     map[string]shimwire.LauncherAdoptRole{"architect": {}}}
+	p := newActorLink(Config{RolesDir: t.TempDir(), Actor: true}, &pidGuard{})
+	if answer := p.adopt(ctx, adoption); !answer.OK {
+		t.Fatalf("an actor's adoption with a provisioning token = %+v, want OK", answer)
+	}
+	file := filepath.Join(p.cfg.RolesDir, StoreTokenDirName, ProvisionTokenFile)
+	body, err := os.ReadFile(mark)
+	if want := file + "\nghs-provision-acme/widgets\n"; err != nil || string(body) != want {
+		t.Fatalf("the actor's provision read %q, %v; want the token file %s and the adoption's token", body, err, file)
+	}
+}

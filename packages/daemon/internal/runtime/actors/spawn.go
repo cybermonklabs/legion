@@ -257,7 +257,7 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 // launcher token (each role says hello with the actor token), the cipher token route, from which
 // the launcher keeps the actor token for Cipher's audience where each role's login reads a pod's
 // projected token, and the issue's workspace and its provision, or the controller's tree root.
-func (r *Runtime) adoption(owner Owner, spec runtime.SpawnSpec) (shimwire.LauncherAdopt, error) {
+func (r *Runtime) adoption(ctx context.Context, owner Owner, spec runtime.SpawnSpec) (shimwire.LauncherAdopt, error) {
 	roles := map[string]shimwire.LauncherAdoptRole{}
 	for _, slot := range r.slots(owner.Kind) {
 		roles[string(slot)] = shimwire.LauncherAdoptRole{}
@@ -275,13 +275,21 @@ func (r *Runtime) adoption(owner Owner, spec runtime.SpawnSpec) (shimwire.Launch
 	frame.InitArgv = []string{r.start.Legion, "workspace-init", "provision", "--issue", spec.Issue, "--repo", spec.Repository.String(),
 		"--default-branch", spec.DefaultBranch, "--root", rolestart.TreeRoot, "--credential-helper", workspace.GitHubCredentialHelper}
 	frame.InitEnv = []string{"PATH=" + provisionPath, "HOME=" + launcher.Home, "TMPDIR=/tmp"}
+	if r.tokens == nil {
+		return shimwire.LauncherAdopt{}, fmt.Errorf("the workspace provision of %s has no GitHub token: the actor runtime was built with no token source", spec.Issue)
+	}
+	token, err := r.tokens.Token(ctx, spec.Repository)
+	if err != nil {
+		return shimwire.LauncherAdopt{}, fmt.Errorf("mint the provisioning token for %s: %w", spec.Repository, err)
+	}
+	frame.Provision = map[string]string{launcher.ProvisionTokenFile: token}
 	return frame, nil
 }
 
 // adopt sends the actor its adoption for spec, unless its launcher took the same one on this
 // connection, and waits for the provision of its workspace.
 func (r *Runtime) adopt(ctx context.Context, link *launcherconn.Link, owner Owner, spec runtime.SpawnSpec) error {
-	frame, err := r.adoption(owner, spec)
+	frame, err := r.adoption(ctx, owner, spec)
 	if err != nil {
 		return err
 	}

@@ -165,6 +165,35 @@ type rig struct {
 	rolesUp    map[string]chan struct{}
 	activation string
 	options    Options
+	tokens     *fakeTokens
+}
+
+type fakeTokens struct {
+	mu    sync.Mutex
+	asked []string
+	err   error
+}
+
+func (f *fakeTokens) Token(_ context.Context, repo ghrepo.Repository) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, repo.String())
+	if f.err != nil {
+		return "", f.err
+	}
+	return "ghs-provision-" + repo.String(), nil
+}
+
+func (f *fakeTokens) fail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *fakeTokens) repositories() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.asked...)
 }
 
 type alertSpy struct {
@@ -249,7 +278,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 
 	g := &rig{
 		t: t, ctx: testwait.Context(t), ate: ate, client: substrate.New(conn), issuer: newTestIssuer(t), actors: testActorsConfig(),
-		owners: newFakeOwners(testProject), alerts: &alertSpy{}, agent: "/opt/omp/bin/omp",
+		owners: newFakeOwners(testProject), alerts: &alertSpy{}, agent: "/opt/omp/bin/omp", tokens: &fakeTokens{},
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
@@ -269,7 +298,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 			DaemonURL: "https://" + streamHost, EnvoyURL: "https://envoy.legion.example", NATSURLs: []string{"wss://nats.legion.example:443"},
 			DispatchURL: "https://dispatch.legion.example",
 		},
-		StopGrace: testStopGrace, Alerts: g.alerts, ProbeInterval: 50 * time.Millisecond, ProvisionBound: time.Minute,
+		StopGrace: testStopGrace, Alerts: g.alerts, ProbeInterval: 50 * time.Millisecond, ProvisionBound: time.Minute, Tokens: g.tokens,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, opt := range opts {

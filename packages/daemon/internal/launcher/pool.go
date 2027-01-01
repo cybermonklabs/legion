@@ -46,6 +46,16 @@ const (
 	CipherTokenDirName       = ".cipher-token"
 )
 
+// ProvisionTokenFile is the store-token file that holds the GitHub token the workspace provision
+// clones and fetches with, and ProvisionTokenFileEnv the variable that names its path to `legion
+// workspace-init provision`. An actor's adoption carries the token; its launcher writes it under
+// its own roles directory, which the actor's template sets and the daemon cannot name, so the
+// launcher adds that variable to the provision's environment.
+const (
+	ProvisionTokenFile    = "LEGION_PROVISION_TOKEN"
+	ProvisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
+)
+
 // cipherTokenCheck is how often the actor's launcher reads the cipher token again: a read before the
 // token's renewal answers the token it holds, and one after it fetches a fresh token and writes it.
 const cipherTokenCheck = time.Minute
@@ -572,6 +582,9 @@ func (p *poolLink) provision(ctx context.Context, f shimwire.LauncherAdopt) erro
 	defer cancel()
 	cmd := exec.CommandContext(bounded, f.InitArgv[0], f.InitArgv[1:]...)
 	cmd.Env = slices.Clone(f.InitEnv)
+	if _, carried := f.Provision[ProvisionTokenFile]; carried && p.actor {
+		cmd.Env = append(cmd.Env, ProvisionTokenFileEnv+"="+filepath.Join(p.cfg.RolesDir, StoreTokenDirName, ProvisionTokenFile))
+	}
 	cmd.Stdout, cmd.Stderr = p.stderr, p.stderr
 	killed := procgroup.Configure(cmd)
 	err := procgroup.Run(cmd, p.guard.starter())

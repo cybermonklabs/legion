@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -235,6 +237,61 @@ func TestAnActorsAdoptionNamesTheCipherTokenRoute(t *testing.T) {
 		if adoption.CipherTokenURL != "https://cipher-token.legion.example" {
 			t.Errorf("the adoption %s names the cipher token route %q, want the block's https://cipher-token.legion.example", adoption.ID, adoption.CipherTokenURL)
 		}
+	}
+}
+
+// An issue actor's adoption carries the project's GitHub token for the spawn's repository in the
+// store-token file that its launcher names to the workspace provision (launcher.ProvisionTokenFile),
+// as a pod's provisioning Secret carries it. A token source that fails, and a runtime built with
+// none, refuse the spawn and send no adoption. The control is a runtime whose adoption carries no
+// token: the test fails at the first adoption.
+func TestAnIssueActorsAdoptionCarriesTheProvisioningToken(t *testing.T) {
+	t.Parallel()
+	adoptions := func(g *rig) []shimwire.LauncherAdopt {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		var all []shimwire.LauncherAdopt
+		for _, frames := range g.adoptions {
+			all = append(all, frames...)
+		}
+		return all
+	}
+	g := newRig(t)
+	spec := g.spec(testIssue, claim.RoleTester, 1)
+	if _, err := g.r.Spawn(g.ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	sent := testwait.Until(t, "the adoption of "+g.owner(testIssue).Name, func() ([]shimwire.LauncherAdopt, bool) {
+		all := adoptions(g)
+		return all, len(all) > 0
+	})
+	want := map[string]string{launcher.ProvisionTokenFile: "ghs-provision-" + spec.Repository.String()}
+	for _, adoption := range sent {
+		if !maps.Equal(adoption.Provision, want) {
+			t.Errorf("the adoption %s carries the provision files %v, want %v", adoption.ID, adoption.Provision, want)
+		}
+	}
+	if got := g.tokens.repositories(); len(got) == 0 || slices.ContainsFunc(got, func(repo string) bool { return repo != spec.Repository.String() }) {
+		t.Errorf("the token source was asked for %q, want %s alone", got, spec.Repository)
+	}
+
+	failing := newRig(t)
+	failing.tokens.fail(errors.New("the GitHub App answered 503"))
+	_, err := failing.r.Spawn(failing.ctx, failing.spec(testIssue, claim.RoleTester, 1))
+	if err == nil || !strings.Contains(err.Error(), "mint the provisioning token for "+spec.Repository.String()) || !strings.Contains(err.Error(), "503") {
+		t.Errorf("a spawn whose token source fails = %v, want a refusal naming the repository and the failure", err)
+	}
+	if sent := adoptions(failing); len(sent) != 0 {
+		t.Errorf("a spawn whose token source fails sent the adoptions %+v, want none", sent)
+	}
+
+	none := newRig(t, func(o *Options) { o.Tokens = nil })
+	_, err = none.r.Spawn(none.ctx, none.spec(testIssue, claim.RoleTester, 1))
+	if err == nil || !strings.Contains(err.Error(), "has no GitHub token") {
+		t.Errorf("a spawn in a runtime with no token source = %v, want a refusal naming the missing token", err)
+	}
+	if sent := adoptions(none); len(sent) != 0 {
+		t.Errorf("a spawn in a runtime with no token source sent the adoptions %+v, want none", sent)
 	}
 }
 

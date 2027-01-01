@@ -102,7 +102,7 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		return nil
 	}
 	p.actorOperators = reads.operators
-	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods}
+	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -121,9 +121,11 @@ type actorFactory struct {
 	log       *slog.Logger
 	agentRuns *taskwayRuns
 	ownJob    *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
+	serving   func(ghrepo.Repository) ghrepo.Repository
+	tokens    actors.ProvisionTokens
 }
 
-func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
+func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, apps appauth.Source, _ appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	_ func() bool) (runtime.Runtime, error) {
 	client, conn, err := substrate.DialControl(ctx, f.reads.block.APIAddress, f.reads.block.APIAudience)
@@ -134,6 +136,9 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		<-ctx.Done()
 		_ = conn.Close()
 	}()
+	if apps != nil {
+		f.tokens = newImplementTokens(apps, f.serving)
+	}
 	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
 	if err != nil {
 		return nil, err
@@ -168,6 +173,7 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		Alerts:        alerts,
 		ProbeInterval: f.cfg.ProbeInterval,
 		Log:           f.log,
+		Tokens:        f.tokens,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns
