@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -188,11 +189,14 @@ func TestTheForwardReadDoesNotGoOnFromTheExpiryReadsSearch(t *testing.T) {
 // state, on the post's owner, by the outbox's own actor, published once its record has committed,
 // and the sent one states the session's node in the graph store. The forward is recorded in
 // kept_delivery_forwards and the forward notices' cursor moves past it. Beside the carried
-// attempt, eight are left as they are in every order: one failed for another reason under the
-// copy's envelope, one failed with the expiry's own words and no kept_expiry_envelope_id, one a
-// holder answered, one queued with a session pinned, one queued under another copy's envelope,
-// one another copy's expiry failed, one a reply answered, and another role's. Both notices read
-// again from their cursors' starts settle nothing more and append nothing.
+// attempt, seven are left as they are in every order: one failed for another reason under the
+// copy's envelope, one failed with the expiry's own words and no kept_expiry_envelope_id, one
+// queued with a session pinned, one queued under another copy's envelope, one another copy's
+// expiry failed, one a reply answered, and another role's. One more was sent to a session under
+// the copy's envelope, and no reply records its read. The forward read first leaves it sent; the
+// expiry read first fails it with rolesend.UnreadCause, and the forward then settles it sent to
+// the forward's session, as TestAKeptDeliverysExpiryEndsTheSendToTheSessionThatHeldItsRole holds.
+// Both notices read again from their cursors' starts settle nothing more and append nothing.
 //
 // Once for each kind, since neither depends on the order: a forward notice stored for another
 // role, whose post holds no delivery to that role, is passed over, with only the cursor moved;
@@ -218,17 +222,17 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 			receipts                  int
 		}{
 			{name: "forward only", receipts: 1},
-			{name: "expiry then forward", expiryBefore: true, cause: listenerwire.KeptExpiryCauseExpired, failure: hourEnded, receipts: 2},
+			{name: "expiry then forward", expiryBefore: true, cause: listenerwire.KeptExpiryCauseExpired, failure: hourEnded, receipts: 4},
 			{name: "forward then expiry", expiryAfter: true, cause: listenerwire.KeptExpiryCauseExpired, receipts: 1},
 			{name: "forward read fails after expiry", expiryBefore: true, forwardReadFails: true,
-				cause: listenerwire.KeptExpiryCauseExpired, failure: hourEnded, receipts: 2},
-			{name: "expiry of an earlier listener, with no cause, then forward", expiryBefore: true, failure: hourEnded, receipts: 2},
+				cause: listenerwire.KeptExpiryCauseExpired, failure: hourEnded, receipts: 4},
+			{name: "expiry of an earlier listener, with no cause, then forward", expiryBefore: true, failure: hourEnded, receipts: 4},
 			{name: "expiry whose forward may have reached the holder, then forward", expiryBefore: true,
-				forwardUnconfirmed: true, cause: listenerwire.KeptExpiryCauseExpired, failure: unconfirmed, receipts: 2},
+				forwardUnconfirmed: true, cause: listenerwire.KeptExpiryCauseExpired, failure: unconfirmed, receipts: 4},
 			{name: "delivery mode expiry then forward", expiryBefore: true,
-				cause: listenerwire.KeptExpiryCauseDeliveryMode, mode: "steer", failure: deliveryMode, receipts: 2},
+				cause: listenerwire.KeptExpiryCauseDeliveryMode, mode: "steer", failure: deliveryMode, receipts: 4},
 			{name: "key conflict expiry then forward", expiryBefore: true,
-				cause: listenerwire.KeptExpiryCauseKeyConflict, failure: keyConflict, receipts: 2},
+				cause: listenerwire.KeptExpiryCauseKeyConflict, failure: keyConflict, receipts: 4},
 		} {
 			t.Run(kind.post+"/"+tc.name, func(t *testing.T) {
 				ctx := context.Background()
@@ -292,7 +296,7 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 					} else {
 						passExpiries(t, outbox)
 					}
-					want := []roleAttempt{expiredAttemptWith(carried, tc.failure), failed, answered, pinned, another, expiryWords, otherFailed, replied}
+					want := []roleAttempt{expiredAttemptWith(carried, tc.failure), failed, expiredAttemptWith(answered, rolesend.UnreadCause), pinned, another, expiryWords, otherFailed, replied}
 					if kind.post == listenerwire.DispatchPostComment {
 						want = append(want, untouched)
 					}
@@ -313,7 +317,14 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 					passExpiries(t, outbox)
 				}
 
+				sentTo := []roleAttempt{carried}
+				if tc.expiryBefore {
+					sentTo = append(sentTo, answered)
+				}
 				want := []roleAttempt{deliveredAttempt(carried, holder), failed, answered, pinned, another, expiryWords, otherFailed, replied}
+				if tc.expiryBefore {
+					want[2] = deliveredAttempt(answered, holder)
+				}
 				if kind.post == listenerwire.DispatchPostComment {
 					want = append(want, untouched)
 				} else if got := roleAttempts(t, rig.database, untouchedPost); !slices.Equal(got, []roleAttempt{untouched}) {
@@ -327,14 +338,19 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 					t.Fatalf("%s %s has %d receipts %+v, want %d for the attempts' state changes", post.Kind, post.ID, len(receipts), receipts, tc.receipts+1)
 				}
 				receipts = receipts[1:]
+				byAttempt := func(a, b model.Event) int { return receiptAttempt(a) - receiptAttempt(b) }
 				if tc.expiryBefore {
-					checkExpiredReceipts(t, receipts[:1], post, role, []roleAttempt{carried}, tc.failure)
+					expired := slices.SortedFunc(slices.Values(receipts[:2]), byAttempt)
+					checkExpiredReceipts(t, expired[:1], post, role, []roleAttempt{carried}, tc.failure)
+					checkExpiredReceipts(t, expired[1:], post, role, []roleAttempt{answered}, rolesend.UnreadCause)
 				}
-				wantPayload := deliveredReceipt(post, role, carried, holder)
-				if receipt := receipts[len(receipts)-1]; columnText(receipt.IssueKey) != "T-1" || !reflect.DeepEqual(receipt.Actor, graphWriter) || receipt.Notify ||
-					!reflect.DeepEqual(receipt.Payload, wantPayload) {
-					t.Fatalf("receipt %d is on %s by %+v, notify %t, with %+v; want one on T-1 by %+v, notifying nobody, with %+v",
-						receipt.ID, columnText(receipt.IssueKey), receipt.Actor, receipt.Notify, receipt.Payload, graphWriter, wantPayload)
+				for i, receipt := range slices.SortedFunc(slices.Values(receipts[len(receipts)-len(sentTo):]), byAttempt) {
+					wantPayload := deliveredReceipt(post, role, sentTo[i], holder)
+					if columnText(receipt.IssueKey) != "T-1" || !reflect.DeepEqual(receipt.Actor, graphWriter) || receipt.Notify ||
+						!reflect.DeepEqual(receipt.Payload, wantPayload) {
+						t.Fatalf("receipt %d is on %s by %+v, notify %t, with %+v; want one on T-1 by %+v, notifying nobody, with %+v",
+							receipt.ID, columnText(receipt.IssueKey), receipt.Actor, receipt.Notify, receipt.Payload, graphWriter, wantPayload)
+					}
 				}
 				if published := publishedReceipts(subscription, receiptTypeOf(post)); !slices.Equal(published, receiptIDs(receipts)) {
 					t.Fatalf("the pass published %s receipts %v, want the ones it appended, %v", receiptTypeOf(post), published, receiptIDs(receipts))
