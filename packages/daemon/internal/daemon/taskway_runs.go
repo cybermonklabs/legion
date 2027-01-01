@@ -755,7 +755,6 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	}
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
-	sup.deps.TaskWorkerKeyReady = p.agentRuns.readsIssuesOf
 	p.agentRuns.decide(st)
 	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.claimReady(c) }}
 	if w.taskIssues == nil {
