@@ -156,10 +156,21 @@ func TestATableStatementIsRefused(t *testing.T) {
 		checkStatementProblems(t, row.name, strings.Join([]string{row.line, old, posts}, "\n"), standing, relations, row.want)
 	}
 
-	relations["recent"] = statedRelation{Name: "recent"}
-	checkStatementProblems(t, "two new tables that replace the same one, which stands between them",
-		strings.Join([]string{"added text | the posts of before | replaces old", old, posts, "recent text | the posts of before | replaces old"}, "\n"),
-		standing, relations, "added and recent hold the same thing")
+	delete(relations, "added")
+	for _, row := range []struct {
+		name         string
+		added, lines []string
+		want         string
+	}{
+		{"two new tables that replace the one between them", []string{"added", "recent"}, []string{"added text | the posts of before | replaces old", old, posts, "recent text | the posts of before | replaces old"}, "added and recent hold the same thing"},
+		{"a new table that replaces the one that replaces the oldest", []string{"recent", "third"}, []string{old, posts, "recent text | the posts of before | until third holds its rows, then ABC-2 deletes it | replaces old", "third text | the posts of before | replaces recent"}, "old and third hold the same thing"},
+	} {
+		tables := maps.Clone(relations)
+		for _, added := range row.added {
+			tables[added] = statedRelation{Name: added}
+		}
+		checkStatementProblems(t, row.name, strings.Join(row.lines, "\n"), standing, tables, row.want)
+	}
 }
 
 func TestARefusedTableIsShownTheTablesNamedLikeIt(t *testing.T) {
