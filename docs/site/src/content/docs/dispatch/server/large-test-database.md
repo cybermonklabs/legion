@@ -5,7 +5,7 @@ title: A large test database
 
 Use an empty, disposable database for the seed: it writes fixed keys, so it refuses a database that already holds a project or an issue.
 Do not start a server to migrate the measurement database: its text tree fill can end on the empty database and pass over the seeded rows.
-For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which needs a schema of migration `20261224033128` or later, or fails partway.
+For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which needs the schema of `legion-envoy-v88.0.0` or a later release and refuses an older one.
 Keep the profile, the scale and the seed's build the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
 The seed's Legion counts follow production's for each issue that Legion worked, so that the largest project's admission page at `--scale 1` is at least as large as production INFRA's was.
 
@@ -57,7 +57,6 @@ For write measurements of a document, create one through the API and overwrite i
 
 The profile's block and version counts come from a production census; its issue and thread distributions are synthetic, not measured production percentiles.
 
-With `--no-migrate`, use a schema that already includes project access.
 From the repository root, run the reduced profile test against a private test Postgres:
 
 ```sh
