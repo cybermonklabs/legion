@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session no longer gets a message again after a deploy where it had answered the message while its
+  relay was paused on it. Before, a listener that stopped while it was confirming that answer to the
+  server dropped the confirmation, and the next listener sent the message again. A clean stop now
+  waits up to 125 ms for it.
+time: 2027-01-01T06:05:00Z
+custom:
+    Issue: INFRA-8516

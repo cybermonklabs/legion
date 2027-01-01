@@ -22,7 +22,7 @@ func (r *durableReceiver) end(ctx context.Context) {
 	r.subscribed.Store(nil)
 	r.mu.Unlock()
 	relayWrites := handBackRelayWritesWait
-	if ctx.Err() != nil && (r.lease == nil || r.holds(t)) {
+	if ctx.Err() != nil && r.holds(t.leaseTerm) {
 		began := time.Now()
 		r.relays.settleAnsweredProbes(r.stopTime(), handBackProbesWait)
 		relayWrites = max(relayWrites-time.Since(began), 0)
@@ -52,11 +52,6 @@ func (r *durableReceiver) end(ctx context.Context) {
 	}
 	t.cancel(nil)
 	close(t.stopped)
-}
-
-func (r *durableReceiver) holds(t *receiveTerm) bool {
-	status := r.lease.Status()
-	return status.Holding && status.Term == t.leaseTerm
 }
 
 func (r *durableReceiver) stopTime() context.Context {

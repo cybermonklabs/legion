@@ -187,3 +187,15 @@ func TestAnEventOnTheOtherFormOfAFollowedTopicComesAgainInAProbeAndAfterARestart
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", followed))
 	requireFrames(t, standIn.receive(t, 1), event)
 }
+
+func awaitRelayPassEnd(t *testing.T, relays *sessionRelays) {
+	t.Helper()
+	for _, pass := range []string{"begin a pass", "end that pass, with its list, and begin the next"} {
+		relays.enqueue("ses_beside_no_session", relayResume, 0, relayConsumerFloor{})
+		testwait.Until(t, "the relays to "+pass, func() (int, bool) {
+			relays.eventsMu.Lock()
+			defer relays.eventsMu.Unlock()
+			return len(relays.events), len(relays.events) == 0
+		})
+	}
+}

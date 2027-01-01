@@ -357,6 +357,20 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 	}
 }
 
+func (m *sessionDelivery) noteLostTopics(sessionID string, steps []bus.SessionConsumerStep, held, follows []string) {
+	for _, step := range steps {
+		lost := step.LostTopics(held, follows)
+		if len(lost) == 0 {
+			continue
+		}
+		m.logger.Warn("a session's consumer had stopped following topics of its interest row; the session is told that messages may be missing",
+			slog.String("session_id", sessionID), slog.Any("topics", lost))
+		m.gaps.oweTopicGap(sessionID)
+		m.registrations.mark(sessionID)
+		return
+	}
+}
+
 func (m *sessionDelivery) relockAfterReconnect(ctx context.Context, sessionID string, unlock *func(), err error) bool {
 	if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 		return false
@@ -476,6 +490,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			look.by = lookRepairAfterDelete
 		}
 		m.looks.look(sessionID, look)
+		m.noteLostTopics(sessionID, start.Steps, want.filter, want.filter)
 		result.confirmed = err == nil
 		result.created = result.created || start.Created
 		switch {
@@ -668,11 +683,11 @@ func (m *sessionDelivery) drain(ctx context.Context) {
 	}
 }
 
-func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, plan store.InterestPlan, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refusal, unlock := m.consumerFor(ctx, d, body, topics, wasStopped, told)
+	outcome, refusal, unlock := m.consumerFor(ctx, d, body, plan, told)
 	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
@@ -831,7 +846,7 @@ func versionPart(version string, i int) (int, bool) {
 //
 // Whether a start or a resume point below the stream's first sequence is a gap is for
 // sessionRelays.frontGap to say, as it is for every other place that compares the two.
-func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (result sessionDeliveryOutcome, refused *deliveryRefusal, release func()) {
+func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, plan store.InterestPlan, told *session.ToldResumePoint) (result sessionDeliveryOutcome, refused *deliveryRefusal, release func()) {
 	delivery := subscribeDelivery(body)
 	if !delivery.Consumer && !readsUnaskedRelay(body) {
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
@@ -879,7 +894,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	defer func() {
 		result.streamFirst = gapFirst
 		result.streamLast = lastSeq
-		result.wasStopped = wasStopped
+		result.wasStopped = plan.WasStopped
 	}()
 	relays := m.expiryRelays()
 	var startSeq uint64
@@ -914,7 +929,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		}
 		return m.consumerAnswer(body.SessionID, streamID, epoch, creating.start, gap, true, toldResume), nil, unlock
 	}
-	filter := sessionConsumerFilter(body.SessionID, topics)
+	filter, held := sessionConsumerFilter(body.SessionID, plan.Topics), sessionConsumerFilter(body.SessionID, plan.Held)
 	kept := m.keptStart(body.SessionID)
 	if m.consumers.CreateUnderWay(body.SessionID) {
 		look, cancelLook := clock.WithShownTimeout(m.clk(), ctx, consumerCreateGrace)
@@ -936,8 +951,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	mayHaveWritten := false
 	var look *consumerLook
 	prepare := func() (err error) {
-		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, plan.WasStopped)
 		look = &consumerLook{by: lookRegistration, steps: start.Steps}
+		m.noteLostTopics(body.SessionID, start.Steps, held, filter)
 		if err != nil {
 			m.unregistered(body.SessionID, look)
 		}

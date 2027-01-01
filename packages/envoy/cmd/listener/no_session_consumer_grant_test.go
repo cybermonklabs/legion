@@ -158,18 +158,6 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	return &grantedListener{deps: deps, mux: mux, relays: relays, reaper: reaper, reapClock: reapClock}
 }
 
-func awaitRelayPassEnd(t *testing.T, relays *sessionRelays) {
-	t.Helper()
-	for _, pass := range []string{"begin a pass", "end that pass, with its list, and begin the next"} {
-		relays.enqueue("ses_beside_no_session", relayResume, 0, relayConsumerFloor{})
-		testwait.Until(t, "the relays to "+pass, func() (int, bool) {
-			relays.eventsMu.Lock()
-			defer relays.eventsMu.Unlock()
-			return len(relays.events), len(relays.events) == 0
-		})
-	}
-}
-
 func (l *grantedListener) register(t *testing.T, sessionID, machine string) {
 	t.Helper()
 	if err := l.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: machine, Delivery: session.DeliveryConsumer}); err != nil {
@@ -324,7 +312,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					_, refused, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
 						SessionID: prefix + "registered", SelfSubscribed: true,
 						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
-					}, nil, false, nil)
+					}, store.InterestPlan{}, nil)
 					unlock()
 					if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
 						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refused, refusal.NoGrant)

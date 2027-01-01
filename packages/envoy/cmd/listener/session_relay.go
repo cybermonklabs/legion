@@ -1914,6 +1914,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	}
 	newLoss = m.looked(ctx, run, start, err)
+	m.delivery.noteLostTopics(sessionID, start.Steps, filter, filter)
 	if err == nil {
 		run.missingUntil = time.Time{}
 	}
@@ -3058,6 +3059,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if notice != nil && notice.front {
 			m.frontFramed(run, notice.key)
 		}
+		if m.gaps.owesTopicGap(sessionID) {
+			gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRetention)
+		}
 		source := frameSource{role: frame.role, streamID: streamID, judgedBy: frame.verdict.judgedBy}
 		gapOwed, err := m.publishFrame(ctx, run, frame.msg, source, gap, gapReason, owed, notice)
 		if err != nil {
@@ -3467,6 +3471,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	frame.gapTold = !frame.gapLeftOut
 	if frame.gapTold {
 		run.clamped = nil
+		if gap && gapReason == bus.RelayGapRetention {
+			m.gaps.topicGapTold(run.sessionID)
+		}
 	}
 	m.gaps.frameSent(run.sessionID, gap && (frame.gapTold || frame.gapMark != ""))
 	m.framePublished(frame, whole)
