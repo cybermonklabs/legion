@@ -83,7 +83,6 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 			return err
 		}
 		if told.After(ready) {
-			// The controller heard of the root's architect since then, and that notice stands.
 			if _, err := record.PodTroubleTold(ctx, tx, f.Issue, told, nil); err != nil {
 				return err
 			}
@@ -119,7 +118,6 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	unlessAfter := &ready
 	switch {
 	case count.inRow >= limit:
-		// No issue stops without a word, so a stop is told also after another notice.
 		unlessAfter = nil
 		if err := record.StopPodTries(ctx, tx, f.Issue, f.At); err != nil {
 			return err
@@ -146,8 +144,6 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	return w.tellController(ctx, tx, f.Issue, f.At, unlessAfter, claim.Role(slot), notice)
 }
 
-// tellRootArchitectCannotStart tells the project's controller of a root issue's architect whose starts fail,
-// because no architect above it can hear of it.
 func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	return w.tellController(ctx, tx, c.Issue, w.clockNow(), &c.LastReady, c.Role, fmt.Sprintf(
 		"The architect of %s cannot start: its last %d starts failed. No other architect hears of it. The last error: %s\n\n"+
@@ -157,8 +153,6 @@ func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx p
 		c.Issue, c.Budgets.LaunchFailures, storetext.FarSideError(cmp.Or(c.LastStartFailure, c.LastDeathCause, "none"))))
 }
 
-// tellController queues a notice of an issue whose pod or whose root architect cannot start, unless the
-// controller got one after unlessAfter.
 func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue string, at time.Time, unlessAfter *time.Time, role claim.Role, reason string) error {
 	if first, err := record.PodTroubleTold(ctx, tx, issue, at, unlessAfter); err != nil || !first {
 		return err

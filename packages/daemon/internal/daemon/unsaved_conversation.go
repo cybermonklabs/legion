@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
-// The sources under which processed_events keeps each failure that somebody was told of, the beginning of
-// each failure, and the failures that belong to a notice which the controller got.
 const (
 	unsavedNoticeSource     = "conversation-unsaved"
 	unsavedBeganSource      = "conversation-unsaved-began"
@@ -30,8 +28,6 @@ const (
 
 const unsavedNoticesApart = time.Hour
 
-// When the saves of more than unsavedArchitectsHear agents begin to fail within unsavedTogether, the cause is
-// not in one issue: the project's controller hears of them once, and no further architect does.
 const (
 	unsavedTogether       = 5 * time.Minute
 	unsavedArchitectsHear = 5
@@ -173,8 +169,6 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 	return held, nil
 }
 
-// keepForController queues one notice of the failures in together. A later failure among them belongs to that
-// notice, and other failures wait until the last notice is an hour old.
 func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx, issue, event string, together []string, unsaved shimwire.LauncherUnsaved) (held, kept bool, err error) {
 	var told, recent bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = any($2)),
@@ -200,8 +194,6 @@ func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx,
 	return false, true, u.records.Enqueue(ctx, tx, row)
 }
 
-// failingTogether keeps that the failure named event began at since. It returns the most failures, one of
-// each agent, that began within one period of unsavedTogether with it.
 func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, event string, since time.Time) ([]string, error) {
 	since = since.Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < $2`,
