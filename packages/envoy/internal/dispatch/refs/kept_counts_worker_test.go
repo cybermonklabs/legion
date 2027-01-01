@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A transaction the worker opens runs under keptCountBegin's two bounds from its first statement.
+// A transaction the worker opens runs under keptCountSettings' two bounds from its first statement.
 // Control: a begin that sets neither leaves the session's own values.
 func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	t.Parallel()
@@ -175,7 +175,7 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	holderPID := int32(holder.Conn().PgConn().PID())
+	holderPID := int32(store.BackendPID(holder))
 	if _, err := holder.Exec(w.ctx, `lock table refs in access exclusive mode`); err != nil {
 		t.Fatalf("hold refs: %v", err)
 	}

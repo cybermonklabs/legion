@@ -1,0 +1,23 @@
+# nats-stores-draw-without-its-time: an identity does not say when fan-out's store took its value, so each loss counts as one since the move.
+# package: ./internal/catchup/stores/
+# must fail: TestAStoreHasNoIdentityUntilFanoutHasDrawnItsValue
+# package: ./internal/catchup/calls/
+# must fail: TestOnlyALossSinceTheMoveBringsAGap
+--- a/packages/envoy/internal/catchup/stores/identity.go
++++ b/packages/envoy/internal/catchup/stores/identity.go
+@@ -73,7 +73,7 @@
+ 
+ func (s *Store) readIdentity(ctx context.Context, stream string) (Identity, error) {
+ 	connection := s.connection()
+-	drawn, loss, err := s.ReadFanoutLoss(ctx, recoveryStore(stream))
++	_, loss, err := s.ReadFanoutLoss(ctx, recoveryStore(stream))
+ 	if err != nil {
+ 		return Identity{}, fmt.Errorf("%w for %s: %w", ErrLossUnread, stream, err)
+ 	}
+@@ -87,5 +87,5 @@
+ 	if err := s.sameConnection(connection); err != nil {
+ 		return Identity{}, err
+ 	}
+-	return Identity{Name: info.ID + "." + loss.Value, Info: info, Loss: loss, Drawn: drawn.Value.StoredAt}, nil
++	return Identity{Name: info.ID + "." + loss.Value, Info: info, Loss: loss}, nil
+ }

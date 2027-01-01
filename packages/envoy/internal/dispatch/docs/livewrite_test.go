@@ -37,6 +37,8 @@ type lostCommitAnswerTx struct {
 	send     chan struct{}
 }
 
+func (tx lostCommitAnswerTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx lostCommitAnswerTx) Commit(ctx context.Context) error {
 	if tx.atCommit != nil {
 		close(tx.atCommit)
@@ -84,7 +86,7 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 // Control: roomTx.Commit that answers the error before it reads the tag.
 func TestARoomWritersStoredCommitAnswersNoError(t *testing.T) {
 	t.Parallel()
-	fault, _, left := faultAfterCommit(pgerrcode.QueryCanceled)
+	fault, answered, left := faultAfterCommit(pgerrcode.QueryCanceled)
 	close(left)
 	database := storetest.Reopened(t, storetest.Open(t), fault.Configure)
 	artifactID := createDocument(t, database, "First.")
@@ -96,6 +98,11 @@ func TestARoomWritersStoredCommitAnswersNoError(t *testing.T) {
 		return tx.Commit(ctx)
 	}); err != nil {
 		t.Errorf("the room writer's commit = %v, want nil: PostgreSQL answered COMMIT", err)
+	}
+	select {
+	case <-answered:
+	default:
+		t.Fatal("the fault met no COMMIT of the room writer")
 	}
 	var name string
 	if err := database.Pool.QueryRow(context.Background(), `select name from artifacts where id = $1`, artifactID).Scan(&name); err != nil || name != "Stored.md" {
