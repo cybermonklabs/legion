@@ -7,6 +7,7 @@ import {
   type NamedCase,
   SETUPS,
   type Setup,
+  setupNamed,
   setupsOf,
 } from "./referenced-by-model-catalogue-fixture";
 import {
@@ -397,6 +398,13 @@ export function testNamedCases(maker: DriverMaker, group: NamedCase["group"]): v
       expect(verdict(maker, report)).toBe("");
     });
   }
+}
+
+export function testSteps(maker: DriverMaker, setup: string, steps: readonly string[]): void {
+  withFakeTime();
+  test(`${setup}: ${steps.join(", ")} holds the model's invariants after each event (${maker.name})`, async () => {
+    expect(verdict(maker, await explore(maker, setupNamed(setup), 0, steps))).toBe("");
+  });
 }
 
 export function testRandomWalks(

@@ -175,6 +175,7 @@ class ListDriver implements Driver {
       mismatch("the rows", `[${rows.join(",")}]`, `the rows [${expected.join(",")}]`);
     }
     const footer = drawn.footer;
+    const retryAlone = footer?.kind === "retry" && expected.length === 0;
     const retryText = (busy: boolean) => (busy ? "Retrying…" : "Retry");
     const parts = [
       ...(drawn.loading ? ["the loading line"] : []),
@@ -183,14 +184,16 @@ class ListDriver implements Driver {
         : [`the line: ${LINE}${retryText(drawn.unavailable.retrying)}`]),
       ...(drawn.empty ? ["the empty line"] : []),
       ...(expected.length > 0 ? ["the rows"] : []),
-      ...(footer?.kind === "retry" ? [`Retry in Show more's place: ${LINE}Retry`] : []),
+      ...(footer?.kind === "retry"
+        ? [`${retryAlone ? "the line" : "Retry in Show more's place"}: ${LINE}Retry`]
+        : []),
       ...(footer?.kind === "more" ? ["Show more"] : []),
     ];
     const drawnParts = [...list.children].map(partOf);
     if (drawnParts.join(" | ") !== parts.join(" | ")) {
       mismatch("the parts", `[${drawnParts.join(" | ")}]`, `[${parts.join(" | ")}]`);
     }
-    const footerRetry = footerRetryOf(list);
+    const footerRetry = retryAlone ? retriesOf(list)[0] : footerRetryOf(list);
     const lineRetry = retriesOf(list).find((button) => button !== footerRetry);
     if (
       lineRetry !== undefined &&

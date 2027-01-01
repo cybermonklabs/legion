@@ -66,7 +66,7 @@ export function setupsOf(surface: Form["surface"], group: ListGroup): readonly S
   return SETUPS.filter((setup) => setup.form.surface === surface && setup.group === group);
 }
 
-function setupNamed(name: string): Setup {
+export function setupNamed(name: string): Setup {
   const setup = SETUPS.find((each) => each.name === name);
   if (setup === undefined) throw new Error(`no setup is named "${name}"`);
   return setup;
