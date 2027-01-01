@@ -553,7 +553,6 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		}
 	}
 	o.e.removeCall(o.sid, o.call, rec.Output)
-	o.collected()
 	return nil
 }
 
@@ -573,16 +572,7 @@ func (o *output) awaitRetained(rec *toolwrap.Record) error {
 	}
 	defer s.unlock()
 	o.e.removeCall(o.sid, o.call, rec.Output)
-	o.collected()
 	return nil
-}
-
-// collected tells Reconcile that this call's result is in the log and its record is gone. Only a
-// follower started without a Run says so: a Run's caller is answered by the Run itself.
-func (o *output) collected() {
-	if o.resumed {
-		o.e.markCollected(o.sid, o.call)
-	}
 }
 
 func (o *output) text(total, stored int64, chunks int) (string, error) {

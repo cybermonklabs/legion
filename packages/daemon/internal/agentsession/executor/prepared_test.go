@@ -116,7 +116,7 @@ func TestAPreparedExecutorFollowsACallToItsResult(t *testing.T) {
 	_ = r.e.Close()
 	prepared, err := PrepareRegistration(ctx, Config{
 		ID: "executor-test", URL: "http://127.0.0.1:1", Token: "test",
-		Dir: r.dir, Toolwrap: toolwrapBin, Reaper: reaperBin,
+		Dir: r.dir, Toolwrap: toolwrapBin, Reaper: reaperBin, TrustReadOnlyUnmapped: true,
 		Resolve: shell, Log: r.log, Start: procgroup.NoReaper, Logf: t.Logf,
 	})
 	if err != nil {

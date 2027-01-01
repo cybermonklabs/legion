@@ -1148,3 +1148,14 @@ func auditProcessRelation(t *testing.T, pid int) (parent, group int) {
 	}
 	return parent, group
 }
+
+// auditProcessName is the kernel's name for pid, its comm, which holds the first 15 bytes of the
+// program's file name.
+func auditProcessName(t *testing.T, pid int) string {
+	t.Helper()
+	comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(comm))
+}

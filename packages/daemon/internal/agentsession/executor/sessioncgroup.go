@@ -120,6 +120,12 @@ func recordedInstances(head sessionlog.Head, wait sessionlog.EvidenceWait) []uin
 	return out
 }
 
+// recordedInstance is the cgroup instance the log recorded for the generation wait names, 0 for
+// none. It is the identity the log checks a generation's report against.
+func recordedInstance(head sessionlog.Head, wait sessionlog.EvidenceWait) uint64 {
+	return head.Reapers[wait.Incarnation.ExecutorID+"/"+wait.Incarnation.Incarnation.String()].CgroupIDs[wait.Generation]
+}
+
 func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, reporter sessionlog.ExecutorCredential, wait sessionlog.EvidenceWait, instance uint64) error {
 	pinned, err := e.pinRecorded(instance)
 	if err != nil {

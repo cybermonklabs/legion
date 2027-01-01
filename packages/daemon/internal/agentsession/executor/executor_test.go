@@ -1186,9 +1186,22 @@ func TestReconcileFromRecords(t *testing.T) {
 		}
 		testwait.Eventually(t, "toolwrap to record the exit", func() bool { return r.record("ended").State == toolwrap.StateExited })
 		r.e = r.open()
+		// Opening the executor resumes a follower for the record, and it may collect the call
+		// before Reconcile reads it: the follower writes the result first, then drops the record
+		// under the session lock. Reconcile then finds no record and answers missing, as the
+		// model's reconciliation does after a forgotten record; the result is already durable,
+		// which is what the driver reads next. Either answer is right, and no other is.
 		got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"ended"}})
-		if err != nil || len(got.Exited) != 1 {
-			t.Fatalf("Reconcile answered %+v, %v; want ended exited", got, err)
+		switch {
+		case err != nil:
+			t.Fatalf("Reconcile answered %v; want ended exited, or missing once collected", err)
+		case len(got.Exited) == 1 && len(got.Missing) == 0:
+		case len(got.Missing) == 1 && len(got.Exited) == 0:
+			if _, n, _ := r.log.result(t, r.sid, "ended"); n != 1 {
+				t.Fatalf("Reconcile answered ended missing with %d results in the log; missing is right only once the follower collected it", n)
+			}
+		default:
+			t.Fatalf("Reconcile answered %+v; want ended exited, or missing once collected", got)
 		}
 		if res := r.result("ended"); text(res) != "done\n" || res.Status != event.StatusOK {
 			t.Fatalf("result %+v, want the collected output and exit", res)

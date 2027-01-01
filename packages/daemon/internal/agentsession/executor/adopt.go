@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -29,8 +28,13 @@ var ErrUnrecordedInstance = errors.New("executor: the reaper names an instance t
 //
 // The adopted generation is read from the reaper rather than assumed: the reaper names the cgroup
 // instance it bound, and that is what the readings and the evidence are about. Its socket is the
-// incarnation's own, and the instance it names must be one the log recorded for that
-// incarnation, checked before anything is sealed or killed through it.
+// incarnation's own, and the instance it names must be the one the log recorded for that
+// incarnation's generation — the same identity the log checks the report against — before
+// anything is sealed or killed through it.
+//
+// There is no lookup under an older socket layout. No released build started this reaper, so no
+// reaper of an older layout exists to find; and a reaper that does not answer here is handled as
+// unreachable, which ends its generation through the recorded cgroup instead.
 func (e *Executor) adopt(ctx context.Context, session uuid.UUID, wait sessionlog.EvidenceWait) (*generation, error) {
 	socket, err := socketPath(e.cfg.Dir, session, wait.Incarnation.Incarnation, wait.Generation)
 	if err != nil {
@@ -51,8 +55,8 @@ func (e *Executor) adopt(ctx context.Context, session uuid.UUID, wait sessionlog
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("executor: read the instances recorded for %s: %w", wait.Incarnation.Incarnation, err), client.Close())
 	}
-	if recorded := recordedInstances(head, wait); !slices.Contains(recorded, instance) {
-		return nil, errors.Join(fmt.Errorf("%w: it names %d, the log records %v", ErrUnrecordedInstance, instance, recorded), client.Close())
+	if recorded := recordedInstance(head, wait); recorded == 0 || instance != recorded {
+		return nil, errors.Join(fmt.Errorf("%w: it names %d, the log records %d for generation %d", ErrUnrecordedInstance, instance, recorded, wait.Generation), client.Close())
 	}
 	// The reaper binds the generation's instance in either scope, so the number alone says
 	// nothing about whose cgroup it is. The incarnation's registered evidence does: only one that

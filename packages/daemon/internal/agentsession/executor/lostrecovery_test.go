@@ -188,15 +188,16 @@ func TestLostIncarnationRecovery(t *testing.T) {
 			t.Fatalf("the replacement's generation is %+v; want a delegated one", gen)
 		case gen.cgroupID == f.instance:
 			t.Fatalf("the replacement launched into the retired instance %d", f.instance)
-		case !ok || started.CgroupID != gen.cgroupID || started.ExecutorIncarnation != f.r.e.incarnation:
-			t.Fatalf("the log started call two as %+v; want it in the replacement's instance %d", started, gen.cgroupID)
+		case !ok || started.CgroupID != gen.cgroupID || started.ExecutorIncarnation != f.r.e.incarnation || started.AttemptID == nil:
+			t.Fatalf("the log started call two as %+v; want it in the replacement's instance %d under an attempt", started, gen.cgroupID)
 		}
-		// The kernel's own answer, read by the tool: it ran in the replacement's leaf for this
-		// generation, not in the retired one, whose directory is still there to be found.
-		leaf := fmt.Sprintf("/legion-%s-%s-%d", f.r.sid, f.r.e.incarnation, gen.number)
+		// The kernel's own answer, read by the tool: it ran in its call's leaf, which the reaper
+		// makes under the replacement's leaf for this generation and names by the attempt the log
+		// recorded, and not under the retired leaf, whose directory is still there to be found.
+		leaf := fmt.Sprintf("/legion-%s-%s-%d/call-%s", f.r.sid, f.r.e.incarnation, gen.number, *started.AttemptID)
 		placed := strings.TrimSpace(text(res))
-		if !strings.HasPrefix(placed, "0::") || !strings.HasSuffix(placed, leaf) {
-			t.Fatalf("call two ran in cgroup %q; want the replacement's leaf %s", placed, leaf)
+		if !strings.HasPrefix(placed, "0::/") || !strings.HasSuffix(placed, leaf) {
+			t.Fatalf("call two ran in cgroup %q; want its call leaf %s under the replacement's leaf", placed, leaf)
 		}
 		if strings.Contains(placed, f.prior.String()) {
 			t.Fatalf("call two ran in cgroup %q, a leaf of the recovered incarnation %s", placed, f.prior)
