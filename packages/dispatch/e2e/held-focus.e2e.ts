@@ -246,10 +246,15 @@ function pendingMachineLogin(): RecordResponse {
   };
 }
 
-for (const [label, busy] of [
-  ["Look up", /Looking up/],
-  ["Approve", /Approving/],
-  ["Deny", /Denying/],
+for (const [label, busy, method, url] of [
+  ["Look up", /Looking up/, "POST", /\/api\/v2\/machine-login-lookups$/],
+  [
+    "Approve",
+    /Approving/,
+    "POST",
+    new RegExp(`/api/v1/credential-requests/${machineRecord}/approve$`),
+  ],
+  ["Deny", /Denying/, "PUT", new RegExp(`/api/v2/credential-requests/${machineRecord}/state$`)],
 ] as const) {
   test(`Machine login ${label} keeps keyboard focus during its request`, async ({ page }) => {
     await setMachineLogins([{ code: "WXYZ-4321", record: pendingMachineLogin() }]);
@@ -258,11 +263,7 @@ for (const [label, busy] of [
     await code.fill("wxyz4321");
     await expect(code, `${label}: machine code is normalized`).toHaveValue("WXYZ-4321");
     if (label !== "Look up") await button(page, "Look up").press("Enter");
-    const url =
-      label === "Look up"
-        ? /\/api\/v1\/credential-requests\/machine-lookup$/
-        : new RegExp(`/api/v1/credential-requests/${machineRecord}/${label.toLowerCase()}$`);
-    await checkPress(button(page, label), `Machine login ${label}`, busy, "POST", url);
+    await checkPress(button(page, label), `Machine login ${label}`, busy, method, url);
   });
 }
 
@@ -289,8 +290,8 @@ test("Expired credential Dismiss keeps keyboard focus during dismissal", async (
     button(page, "Dismiss expired secret request RETIRED_API_KEY"),
     "Expired credential Dismiss",
     /Dismissing/,
-    "POST",
-    new RegExp(`/api/v1/credential-requests/${record}/dismiss$`)
+    "PUT",
+    new RegExp(`/api/v2/credential-requests/${record}/state$`)
   );
 });
 
@@ -335,7 +336,7 @@ for (const label of ["Save", "What changed?", "Name toolbar opener"] as const) {
   });
 }
 
-test("Rebuild from the latest version keeps keyboard focus while rebuilding", async ({ page }) => {
+test("Rebuild this document keeps keyboard focus while rebuilding", async ({ page }) => {
   const issue = await seedIssue("Rebuild document", "The original text.\n");
   await page.route(/\/api\/v1\/artifacts\/[^/]+\/text$/, (route) =>
     route.request().method() === "GET"
@@ -348,7 +349,7 @@ test("Rebuild from the latest version keeps keyboard focus while rebuilding", as
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${issue.key}/spec`);
   await checkPress(
-    button(page, "Rebuild from the latest version"),
+    button(page, "Rebuild this document"),
     "Rebuild",
     /Rebuilding/,
     "POST",
@@ -366,7 +367,7 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const opener = button(page, "Request changes");
     const reason = dialog.getByLabel("Reason");
-    const url = new RegExp(`/api/v1/artifacts/${artifact}/reviews$`);
+    const url = new RegExp(`/api/v1/artifacts/${artifact}/versions/\\d+/reviews$`);
     if (label === "Request changes opener") {
       await checkOpener({
         opener,

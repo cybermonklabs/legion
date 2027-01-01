@@ -11,7 +11,10 @@
 // main's. Rule 6 holds the blocks each arm reads under the head's statement at a cut to the blocks
 // the same arm reads under main's statement of the same search at the same cut, both measured in
 // the same run (cutReadsCostProblems). It holds the fixtures each test adds, and the reads of each
-// side's statement those tests compare.
+// side's statement those tests compare. cutMainMeaningBody holds a hit by meaning to its own
+// visibility and not to the projects its reader may read, which main's program and the head's hold
+// it to as well: TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds a search to those with the
+// vector arms off, and TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers with them on.
 package search_test
 
 import (
@@ -49,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -211,7 +215,9 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // statements in the same database, in the same run and under the same scan settings
 // (cutReadsSampler). Counting whole arms includes both the ordered walk and the tests of windows
 // that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
-// in two changed after the cut, each for every reader and for a reader who may see few. With
+// in two changed after the cut, each for every reader and for a reader who may see few, whose
+// graph nodes it plants and takes out with the triggers off whose marks no search reads
+// (cutReadsWriteNodes: backlinks, question revisions, comment lists). With
 // nothing changed and every reader, it plants the two controls of rule 6 that read every arm
 // (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
 // cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case the control that makes
@@ -251,7 +257,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // is among the hundred of its kind that a page can show. The rest reach the page as a number.
 func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
 	ctx, database := t.Context(), built.database
 	var at time.Time
 	if err := database.Pool.QueryRow(ctx, `select percentile_disc(0.85) within group (order by created_at) from corpus.events`).Scan(&at); err != nil {
@@ -268,13 +274,13 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 	if changed == 0 || replaced == 0 {
 		t.Fatalf("after the time asked for %d issues change and %d texts get a newer version, want some of both", changed, replaced)
 	}
-	for _, few := range []bool{false, true} {
-		if few {
-			cutReadsFewItems(t, database, true)
+	for _, half := range []bool{false, true} {
+		if half {
+			cutReadsShowOneItemIn(t, database, 2)
 		}
 		raw := map[string]map[string]map[string]int{}
 		for _, project := range []string{"", built.project} {
-			label := fmt.Sprintf("a search of project %q by a reader who may see few items %t:", project, few)
+			label := fmt.Sprintf("a search of project %q by a reader who may see half the items %t:", project, half)
 			search := cutSearchAt(t, database, cut, (&apitest.FakeEmbedder{}).Identity(), "", raw,
 				*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "absentword OR -otherabsentword", Project: project,
 					Limit: apiMoveSearch.SearchMaxLimitForTest, Who: model.BrowserActor("alice"), Viewer: apitest.EveryProjectViewer}))
@@ -288,7 +294,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 				beyond[others.kind] += len(others.ids)
 			}
 			for _, kind := range core.SearchIndexedKindsForTest {
-				if want := !few || kind == "comment"; want && beyond[kind] == 0 {
+				if want := !half || kind == "document" || kind == "issue"; want && beyond[kind] == 0 {
 					t.Errorf("%s every text of kind %s can reach the page, want more of one rank than it takes: %v", label, kind, beyond)
 				}
 			}
@@ -473,9 +479,6 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 		*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
 	if controls {
 		kinds := searchKindsAsked(core.SearchMeaningUnindexedKindsForTest)
-		if crossing {
-			kinds = []string{"message"}
-		}
 		for _, kind := range kinds {
 			var windows int
 			for _, count := range scoped.raw[kind] {
@@ -613,6 +616,10 @@ func fillCutScenario(t *testing.T, database *store.Store, crossing bool, every i
 		return cutReadsCutNowWith(t, database, fillOfflineTextVersionsPast)
 	}
 	written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
+	if crossing && every == 0 {
+		seedCutIssueWalk(t, database, embedder, project)
+		seedCutAskWalk(t, database, embedder, project, written.documentAsk)
+	}
 	if crossing {
 		written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project, every, cutNow)
 	} else {
@@ -982,13 +989,41 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 	}
 }
 
+var (
+	cutReadsNodeMarks       = []string{"graph_nodes_question_revisions_inserted", "graph_nodes_question_revisions_deleted"}
+	cutReadsNodeMarksAlways = []string{
+		"backlink_mark_graph_nodes_insert", "backlink_mark_graph_nodes_delete",
+		"graph_nodes_scope_marks_insert", "graph_nodes_scope_marks_delete",
+	}
+)
+
+func cutReadsWriteNodes(t *testing.T, database *store.Store, write func()) {
+	t.Helper()
+	setTableTriggers(t, t.Context(), database, "graph_nodes", "disable", slices.Concat(cutReadsNodeMarks, cutReadsNodeMarksAlways)...)
+	write()
+	setTableTriggers(t, t.Context(), database, "graph_nodes", "enable", cutReadsNodeMarks...)
+	setTableTriggers(t, t.Context(), database, "graph_nodes", "enable always", cutReadsNodeMarksAlways...)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
-	if !few {
+	if few {
+		cutReadsShowOneItemIn(t, database, 10)
+		return
+	}
+	cutReadsWriteNodes(t, database, func() {
 		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
 			t.Fatal(err)
 		}
-	} else {
+	})
+}
+
+func cutReadsShowOneItemIn(t *testing.T, database *store.Store, items int) {
+	t.Helper()
+	cutReadsWriteNodes(t, database, func() {
 		for _, part := range []struct{ kind, from string }{
 			{"issue", "select key as id from public.issues"},
 			{"artifact", "select ref_key as id from public.artifacts"},
@@ -997,16 +1032,13 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 			{"message", "select id::text from public.messages"},
 		} {
 			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				select $1, s.id, $1, case when hashtext('visibility:' || s.id) % 10 = 0 then 'project' else 'author' end,
-				       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
-				  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind); err != nil {
+			select $1, s.id, $1, case when hashtext('visibility:' || s.id) % $2 = 0 then 'project' else 'author' end,
+			       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
+			  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind, items); err != nil {
 				t.Fatal(err)
 			}
 		}
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
-		t.Fatal(err)
-	}
+	})
 }
 
 func cutWalkLimit(kind string) int {
@@ -1595,6 +1627,69 @@ unpaged_ranked as (
 	return statement
 }
 
+func seedCutIssueWalk(t *testing.T, database *store.Store, embedder *apitest.FakeEmbedder, project string) {
+	t.Helper()
+	var last, windows int
+	if err := database.Pool.QueryRow(t.Context(), `select
+		(select max(number) from public.issues where project_key = $1),
+		(select count(*) from public.embeddings where kind = 'issue' and project_key = $1
+		   and model = $2 and embedding is not null and embedded_at is not null)`, project, embedder.Identity()).Scan(&last, &windows); err != nil {
+		t.Fatalf("read the issue walk's input in %s: %v", project, err)
+	}
+	added := cutWalkLimit("issue") + 1 - windows
+	if added <= 0 {
+		return
+	}
+	const title = "Another issue in the search project"
+	apitest.SeedExec(t, database, "extra issues for the cut walk", `
+		with extra as (
+			insert into public.issues (key, project_key, number, title, created_by, rank)
+			select $1 || '-' || n, $1, n, $4, '{"kind":"user","id":"alice"}', 'V' || n
+			  from generate_series($2::int, $3::int) n
+			returning key, number, title, created_by, rank, created_at, updated_at
+		)
+		insert into public.events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+		select key, 1, 'issue.created', created_by,
+		       jsonb_build_object('key', key, 'number', number, 'project', $1, 'title', title, 'status', 'triage',
+		                          'rank', rank, 'created_at', created_at, 'updated_at', updated_at),
+		       false, created_at, created_at
+		  from extra`, project, last+1, last+added, title)
+	vectors := make([]string, added)
+	for at := range vectors {
+		vectors[at] = embed.Literal(apitest.AngledVector(0.1+0.1*float64(at)/float64(added), 2))
+	}
+	apitest.SeedExec(t, database, "extra issue windows for the cut walk", `
+		insert into public.embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, project_key)
+		select 'issue', $1 || '-' || ($2::int + n), $3, md5($3), md5($3), $4, v::vector, now(), $1
+		  from unnest($5::text[]) with ordinality as windows(v, n)
+		on conflict (kind, id) do update set
+			text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
+			embedded_hash = excluded.embedded_hash, model = excluded.model, embedding = excluded.embedding,
+			embedded_at = excluded.embedded_at, project_key = excluded.project_key`,
+		project, last, title, embedder.Identity(), vectors)
+	t.Logf("seeded %d issue windows above the existing %d", added, windows)
+}
+
+func seedCutAskWalk(t *testing.T, database *store.Store, embedder *apitest.FakeEmbedder, project, ask string) {
+	t.Helper()
+	owner := refs.ItemAsk.WindowOwnerKey(ask)
+	var windows int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from public.embeddings
+		where kind = 'ask_part' and project_key = $1 and model = $2 and embedding is not null and embedded_at is not null`,
+		project, embedder.Identity()).Scan(&windows); err != nil {
+		t.Fatalf("read the ask walk's input in %s: %v", project, err)
+	}
+	added := cutWalkLimit("ask") + 1 - windows
+	apitest.SeedExec(t, database, "extra ask windows for the cut walk", `
+		insert into public.embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+		select src.kind, $1 || '#tail' || n, src.text_snapshot, src.content_hash, src.embedded_hash, src.model,
+		       $2::vector, now(), src.covers, src.project_key
+		  from public.embeddings src cross join generate_series(1, $3::int) n
+		 where src.kind = 'ask_part' and src.id = $1 || '#c1'`,
+		owner, embed.Literal(apitest.AngledVector(0.2, 2)), added)
+	t.Logf("seeded %d ask windows above the existing %d", max(0, added), windows)
+}
+
 func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *apitest.FakeEmbedder, project string, every int, cutNow func() asof.Cut) (asof.Cut, string) {
 	t.Helper()
 	if every > 0 {
@@ -1758,10 +1853,8 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 	for _, block := range []struct{ ask, id, document string }{
 		{row.blockHere, "shoal-chart", here}, {row.blockElsewhere, "lagoon-chart", elsewhere}, {row.otherAsk, "reef-chart", here},
 	} {
-		if _, err := database.Pool.Exec(ctx, `update public.asks set block_id = $2, block_artifact_id = $3::uuid where id = $1::uuid`,
-			block.ask, block.id, block.document); err != nil {
-			t.Fatalf("put the block of the ask %s in the document %s: %v", block.ask, block.document, err)
-		}
+		facts.ExecItems(t, database.Pool, `update public.asks set block_id = $2, block_artifact_id = $3::uuid where id = $1::uuid`,
+			block.ask, block.id, block.document)
 	}
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.SafeHorizon(t, served)
@@ -1940,8 +2033,6 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 	}
 }
 
-// Each reader keeps its own transaction but shares the same statistics fence.
-// SHARE UPDATE EXCLUSIVE keeps maintenance out without blocking routed writes.
 func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	t.Helper()
 	ctx := t.Context()

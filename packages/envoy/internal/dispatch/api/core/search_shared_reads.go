@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -28,11 +29,6 @@ const (
 	searchBesideWait = 10 * time.Millisecond
 
 	searchDocumentsAlone = SearchNoKind &^ (1 << searchDocumentKind)
-
-	searchNearestColumns = `kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r`
-	searchNearestTypes = `kind text, list text, issue_key text, owner_artifact_id uuid, artifact_id uuid, id text, block_id text, window_id text, covers text[],
-         issue_title text, issue_status text, owner_project text, owner_slug text, owner_name text, updated_at timestamptz, own boolean, r double precision`
 )
 
 var searchTypedParams = []int{searchTextParam, searchTermParam, searchOwnKeysParam}
@@ -63,11 +59,7 @@ type (
 	sharedRead   func(ctx context.Context, tx pgx.Tx, vector searchVector) error
 )
 
-func (s *Server) shareSearchReads(ctx, apart context.Context, tx pgx.Tx, parameters SearchParameters, embedding *queryEmbedding, identity string, left func() time.Duration) (*sharedReads, error) {
-	var snapshot string
-	if err := tx.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
-		return nil, err
-	}
+func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, parameters SearchParameters, embedding *queryEmbedding, identity string, left func() time.Duration) (*sharedReads, error) {
 	shared := &sharedReads{server: s, parameters: parameters, left: left, stop: func() {}}
 	handedOver := false
 	defer func() {
@@ -94,15 +86,11 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, tx pgx.Tx, paramet
 	shared.second.Go(func() error {
 		defer func() { shared.panicked = recover() }()
 		return shared.readOn(apart, shared.beside, func(ctx context.Context) ([]float32, error) {
-			select {
-			case <-embedding.done:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-			if embedding.err != nil || embedding.panicked != nil {
+			vector, err := embedding.vectorFor(ctx)
+			if err != nil && !errors.Is(err, ctx.Err()) {
 				return nil, errNoSearchVector
 			}
-			return embedding.vector, nil
+			return vector, err
 		})
 	})
 	handedOver = true
@@ -112,7 +100,7 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, tx pgx.Tx, paramet
 func (r *sharedReads) begin(ctx context.Context, wait time.Duration, snapshot string) (outcome string, err error) {
 	acquire, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	if r.beside, err = r.server.Deps.Store.Pool.BeginReadBeside(ctx, acquire, snapshot); err == nil {
+	if r.beside, err = asof.BeginImportAtOnce(ctx, acquire, r.server.Deps.Store.Pool, snapshot); err == nil {
 		err = r.server.setSearchScanAtACut(ctx, r.beside, searchScanSettings(r.parameters.readScan(searchMeaningScan), r.left()))
 	}
 	switch {
@@ -220,7 +208,10 @@ func (r *sharedReads) join(ctx context.Context, own pgx.Tx) (page pgx.Tx, err er
 	if r.pageTx == r.beside {
 		unused = own
 	}
-	return r.pageTx, unused.Rollback(context.WithoutCancel(ctx))
+	if err := store.RollbackDetached(ctx, unused); err != nil {
+		slog.WarnContext(ctx, "dispatch search: a search at a past time did not end the connection that its page does not need", "error", err)
+	}
+	return r.pageTx, nil
 }
 
 func (r *sharedReads) readPage(ctx context.Context, words rankedWords) (pgx.Rows, error) {
@@ -232,7 +223,7 @@ func (r *sharedReads) end(ctx context.Context) {
 		return
 	}
 	defer func() {
-		_ = r.beside.Rollback(context.WithoutCancel(ctx))
+		store.RollbackDetached(ctx, r.beside)
 		r.beside = nil
 	}()
 	r.stop()
@@ -259,7 +250,7 @@ func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectSco
 	lists := make([]string, len(read))
 	for at, kind := range read {
 		lists[at] = `
-         '` + kind + `', (select coalesce(json_agg(n), '[]') from (select * from meaning_` + kind + ` found(` + searchNearestColumns + `)) n)`
+         '` + kind + `', (select coalesce(json_agg(n), '[]') from (select * from meaning_` + kind + ` found(` + meaningArmColumnNames + `)) n)`
 	}
 	return searchQOpener(searchOwnKeysParam, true) + "text_versions as not materialized " + versions.SQL() + ",\n" +
 		searchAsOfMeaningArms(searchAsOfLiteral(versions), scope, searchMeaningSeenParam, kinds.candidateKinds()) + `nearest as not materialized (
@@ -273,7 +264,7 @@ func searchAsOfHeldPageQuery(versions store.TextVersions, kinds SearchKinds) str
 	for _, read := range searchNearestParts(kinds) {
 		for _, kind := range read {
 			held.WriteString("meaning_" + kind + ` as (
-  select n.* from json_to_recordset(` + searchParam(searchNearestParam) + `::json->'` + kind + `') as n(` + searchNearestTypes + `)
+  select n.* from json_to_recordset(` + searchParam(searchNearestParam) + `::json->'` + kind + `') as n(` + meaningArmColumns + `)
 ),
 `)
 		}

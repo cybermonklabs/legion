@@ -137,6 +137,7 @@ func newNoticeIsolationRig(t *testing.T, url string, limit int64, bare bool) *no
 	fake := clocktest.New(time.Unix(0, 0))
 	owner := newEdgeRigServingOn(t, []string{"PRIV"}, relay, window.configure, shortenEdgeNakLadder, func(relays *sessionRelays) { relays.clock = fake })
 	owner.tick(t)
+	owner.copyReachesEveryMessage(t)
 	socket := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: held})
 	met := metrics.New()
 	at := time.Now()

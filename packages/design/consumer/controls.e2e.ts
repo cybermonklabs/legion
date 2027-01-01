@@ -5,6 +5,7 @@ import {
   choiceLabel,
   controlTarget,
   expectedRoles,
+  forceColours,
   measureOwnLookTargets,
   measureTargets,
   openControls as open,
@@ -274,8 +275,33 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
+  test("a checkbox with a hidden label and a press square takes a tap on 44 px, and no room beyond its box", async ({
+    page,
+  }) => {
+    await open(page, 1440);
+    const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+    const other = page.getByRole("checkbox", { name: "Select INFRA-2" });
+    expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    const inset = await box.evaluate((face) => {
+      const cell = face.closest("td");
+      if (cell === null) throw new Error("the box stands in no cell");
+      const own = face.getBoundingClientRect();
+      return (
+        own.left -
+        cell.getBoundingClientRect().left -
+        parseFloat(getComputedStyle(cell).paddingLeft)
+      );
+    });
+    expect(inset, "the room beside the box in its cell").toBe(0);
+    await box.tap({ position: { x: 28, y: 28 } });
+    await expect(box).toBeChecked();
+    await box.tap({ position: { x: -14, y: -14 } });
+    await expect(box).not.toBeChecked();
+    await expect(other).not.toBeChecked();
+  });
+
   for (const width of [1280, 390]) {
-    test(`at ${width} px no press area lies over a neighbour, the words beside it or a scroll box's side`, async ({
+    test(`at ${width} px no press area lies over a neighbour or a scroll box, and over words only its own note, error or group heading by up to 8 px`, async ({
       page,
     }) => {
       await open(page, width);
@@ -350,6 +376,50 @@ test.describe("with a touch screen", () => {
       expect(read.hits, `${name} takes no press above its face`).toBe(true);
     }
   });
+
+  for (const { found, gap, height, title } of [
+    { found: [], gap: 0, height: 28, title: "a press area 8 px over its own note is allowed" },
+    {
+      found: ['Subject: it lies over the words "Note obscured"'],
+      gap: -21,
+      height: 28,
+      title: "a button over the whole of its own note is reported",
+    },
+    {
+      found: [
+        'Subject: its press area reaches more than 8 px past its face over the words "Note obscured"',
+      ],
+      gap: 0,
+      height: 20,
+      title: "a press area 12 px over its own note is reported",
+    },
+  ]) {
+    test(`at 1280 px ${title}`, async ({ page }) => {
+      await open(page, 1280);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      await textButtons(page)
+        .getByRole("button", { name: SHORT_NAME, exact: true })
+        .evaluate(
+          (shared, { gap, height }) => {
+            const button = shared.cloneNode(true) as HTMLButtonElement;
+            button.textContent = "Subject";
+            button.setAttribute("aria-describedby", "planted-note");
+            button.style.height = `${height}px`;
+            const note = document.createElement("p");
+            note.id = "planted-note";
+            note.textContent = "Note obscured";
+            note.style.cssText = `font: 12px/14px sans-serif; margin: ${gap}px 0 0`;
+            const place = document.createElement("div");
+            place.style.cssText = "display: grid; justify-items: start; padding: 40px";
+            place.append(button, note);
+            document.querySelector("main")?.append(place);
+          },
+          { gap, height }
+        );
+      expect(await targetsKeepOff(page)).toEqual(found);
+    });
+  }
 
   for (const [font, target] of TARGET_AT_ROOT_FONT) {
     test(`with a root font of ${font} px a button is pressed ${target} px high, and no press area lies over a neighbour`, async ({
@@ -1030,12 +1100,6 @@ for (const scheme of SCHEMES) {
   });
 }
 
-async function forceColours(page: Page): Promise<void> {
-  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
-  const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
-  expect(forced, "UNKNOWN: (forced-colors: active) does not match").toBe(true);
-}
-
 test("focus stays visible under forced colours", async ({ page }) => {
   await open(page, 1440);
   await forceColours(page);
@@ -1113,6 +1177,31 @@ for (const [width, face] of [
   });
 }
 
+test("a small button that wraps stays inside a place narrower than its words, and its words inside it, also in a font of 32 px", async ({
+  page,
+}) => {
+  await open(page, 390);
+  const place = page.locator('[data-case="wrapped-small"]');
+  for (const font of [16, 32]) {
+    await page.addStyleTag({ content: `html { font-size: ${font}px; }` });
+    const past = await place.evaluate((line) => {
+      const button = line.querySelector("button");
+      if (button === null) throw new Error("the small button is not drawn");
+      const drawn = document.createRange();
+      drawn.selectNodeContents(button);
+      const [frame, box, words] = [line, button, drawn].map((one) => one.getBoundingClientRect());
+      if (frame === undefined || box === undefined || words === undefined)
+        throw new Error("no box");
+      const sides = [box.right - frame.right, words.right - box.right, box.left - words.left];
+      return { lines: Math.round(words.height), px: Math.max(0, Math.round(Math.max(...sides))) };
+    });
+    expect(past.lines, `the words stand on one line in a font of ${font} px`).toBeGreaterThan(
+      font * 3
+    );
+    expect(past.px, `px past its place in a font of ${font} px`).toBe(0);
+  }
+});
+
 test("each control stays inside its row in order on a narrow screen", async ({ page }) => {
   await open(page, 1440);
   const wide = await rowItems(page, ROWS);
@@ -1134,4 +1223,21 @@ test("each control stays inside its row in order on a narrow screen", async ({ p
     }
   }
   expect(outside).toEqual([]);
+});
+
+test("the Colour roles page draws each role in the value the package expects, light and dark", async ({
+  page,
+}) => {
+  for (const scheme of SCHEMES) {
+    await openPage(page, { hash: "theme", heading: "Colour roles", scheme });
+    const drawn = await page.evaluate(() =>
+      Object.fromEntries(
+        [...document.querySelectorAll<HTMLElement>("[data-role]")].map((swatch) => [
+          swatch.getAttribute("data-role"),
+          getComputedStyle(swatch).backgroundColor,
+        ])
+      )
+    );
+    expect(drawn, `the roles in ${scheme}`).toEqual(await expectedRoles(page, scheme));
+  }
 });

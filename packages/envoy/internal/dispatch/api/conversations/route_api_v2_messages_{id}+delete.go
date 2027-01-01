@@ -39,6 +39,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, core.NotAuthorRefusal, correctionOfDirectRefusal, core.PostDeletedRefusal,
 			deleteRacedSendRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

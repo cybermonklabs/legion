@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `events.stage_visits` uses one timestamp to attach check results to an open visit and calculate the
+  visit's age and claim times.
+time: 2026-12-31T01:26:03Z
+custom:
+  Issue: INFRA-9347

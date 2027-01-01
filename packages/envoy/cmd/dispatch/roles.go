@@ -109,6 +109,7 @@ const (
 	jobBootRepairs
 	jobCIIntake
 	jobChangePlanner
+	jobTesterWaitNotices
 )
 
 const (
@@ -144,7 +145,7 @@ var jobs = [...]struct {
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobEventWakes:                     {"event wakes", roles.All, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
-	jobKeywordFill:                    {"keyword fill", workerRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
+	jobKeywordFill:                    {"keyword fill", workerRole, textversions.LeaseCallers(), []string{textversions.HoldName}},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
@@ -207,6 +208,7 @@ var jobs = [...]struct {
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
+	jobTesterWaitNotices:              {"tester wait notices", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

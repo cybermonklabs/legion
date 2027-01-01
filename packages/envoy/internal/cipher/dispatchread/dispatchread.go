@@ -78,6 +78,10 @@ func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) 
 	request.Header.Set("User-Agent", r.program+"/"+commit)
 	response, err := r.http.Do(request)
 	if err != nil {
+		var sent *url.Error
+		if errors.As(err, &sent) {
+			err = sent.Err
+		}
 		if transportAnswers(err) {
 			return Answer{}, fmt.Errorf("dispatchread: ask dispatch %s: %w", path, err)
 		}

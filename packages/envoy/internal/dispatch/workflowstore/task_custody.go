@@ -21,6 +21,7 @@ var (
 	ErrTaskExecutionConflict  = errors.New("the launch already holds a different execution observation")
 	ErrTaskScopeInput         = errors.New("scope evidence requires a stopped generation or a launch that never started")
 	ErrTaskScopeConflict      = errors.New("the launch already holds different scope evidence")
+	ErrTaskIssueClosed        = errors.New("the issue is closed, so its closed task stays closed")
 )
 
 // PlanningTaskKey identifies the issue's plan independently of its selected version.
@@ -319,7 +320,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return false
 	}
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
-		return true
+		return w.retroMayLaunch(a)
 	}
 	if !w.Open && !retainedOutside {
 		return false
@@ -328,7 +329,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return w.Plan == nil || a.LatestLaunch() != nil
 	}
 	slot, task := w.MatchTask(a.TaskKey)
-	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
+	if task == nil || task.TaskKey() != a.TaskKey || w.heldForNextChange(slot) {
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)
@@ -393,13 +394,18 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
+	// Run again on the same inputs, the test would read the same closed pull requests and wait for ever.
+	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) && w.testReadsClosedPulls(a) {
+		return false
+	}
 	// A waiting decision settles only while its inputs stand (SettleReviewChecks), or as an
 	// unreleased member of an open failure round, which waits for it (FinishFailureRounds). Past
-	// both it can never settle, so it no longer holds the slot.
+	// both it can never settle, so it no longer holds the slot. A changed check also releases it to
+	// run again.
 	member := slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
 		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID)
 	})
-	return !a.Delivered && (a.Decision != report.TaskWaiting || !w.InputsCurrent(a) && !member)
+	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a) || !w.InputsCurrent(a) && !member)
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {
@@ -575,6 +581,11 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if slot.ClosedAt == nil {
 		return result, false, nil
 	}
+	held := w.Attempt(slot.Attempt)
+	outsideOnCancelledIssue := w.cancelledClose && held != nil && held.TeamIssue != "" && held.TeamIssue != w.Issue
+	if !w.Open && !outsideOnCancelledIssue {
+		return result, false, ErrTaskIssueClosed
+	}
 	retired := w.retiredOutsideLaunchesWithoutEnd(slot)
 	if !personAttested && len(retired) != 0 {
 		return result, false, fmt.Errorf("%w: a retired outside launch needs an exact recorded end", ErrTaskStale)
@@ -620,9 +631,11 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		return result, false, err
 	}
 	kept := w.byTaskKey[slot.Key].resultAttempt
-	// The releasing team's view of dependencies cannot erase an accepted result.
-	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil && (w.byAttempt[a.ID].decision == report.TaskPass || a.Delivered) {
-		kept = a.ID
+	// The releasing team's view of dependencies cannot erase an accepted result, nor a passing review
+	// that waits only for its checks: SettleReviewChecks decides that exact receipt.
+	if slot.Key != PlanningTaskKey && held != nil &&
+		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
+		kept = held.ID
 	}
 	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
 		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {

@@ -220,19 +220,25 @@ func (s *Server) SettleSideQuestion(claim SideQuestionClaim, sent bool) error {
 	return err
 }
 
-func (s *Server) ResumeSideQuestion(ctx context.Context, id string) error {
-	send, cancel := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
+func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) error {
+	send, cancel := context.WithTimeout(sending, dispatchenvoy.CallWindow)
 	defer cancel()
-	claim, err := s.ClaimSideQuestion(send, id)
+	deadline, _ := send.Deadline()
+	claiming, stopClaiming := context.WithDeadline(ctx, deadline)
+	defer stopClaiming()
+	claim, err := s.ClaimSideQuestion(claiming, id)
 	if err != nil || claim.at.IsZero() {
 		return err
+	}
+	if SweepStopped(ctx) {
+		return cmp.Or(ctx.Err(), ErrSweepCutoff)
 	}
 	err = s.sendSystemFrame(send, sideQuestionFrame(id, claim.writer, claim.question))
 	if err != nil {
 		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer}, apirefusal.LogFields(err)...)...)
 	}
 	if err := s.SettleSideQuestion(claim, err == nil); err != nil {
-		return fmt.Errorf("settle definition %s's side question: %w", id, err)
+		return ownTimeError{fmt.Errorf("settle definition %s's side question: %w", id, err)}
 	}
 	return nil
 }

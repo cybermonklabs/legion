@@ -93,24 +93,27 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, scoped, err := s.CallerProject(r)
+	covers, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if scoped && project != "" {
-		private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if project != "" {
+		// What is about a hidden project isn't there for its own asker, so a project that nobody made is refused too, or a
+		// caller who asked about both could tell which of them exists. The list of a token limited to one project counts while
+		// its person sees that project. A private project's daemon alone goes by its list whoever its person is.
 		viewer, err := s.ViewerAt(r.Context(), caller)
+		unseen := viewer.AnyPrivate && !viewer.Reads(project)
+		if err == nil && covers.Tied() {
+			var private, found bool
+			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
+			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
+		}
+		if err == nil && unseen {
+			err = core.ErrProjectNotFound()
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) {
-			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}
 	}
@@ -124,7 +127,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	origin := searchorigin.ForAnswerRun(r)
-	request, err := s.RecordGoingRequest(r.Context(), caller.Recorded(), project, words)
+	request, err := s.RecordGoingRequest(r.Context(), caller, project, words)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -302,7 +305,7 @@ func (s *Server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		WriteGoingRequestNotFound(w, r)
 		return GoingRequest{}, model.Actor{}, false
 	}
-	request, err := s.ReadGoingRequest(r.Context(), id.String())
+	request, err := s.ReadGoingRequest(r.Context(), id.String(), actor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		WriteGoingRequestNotFound(w, r)
 		return GoingRequest{}, model.Actor{}, false

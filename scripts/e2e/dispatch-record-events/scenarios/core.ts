@@ -1,6 +1,6 @@
 import { frames, streamCounts } from "../driver/bus";
 import { iso } from "../driver/clock";
-import { type Answer, asDaemon, daemon, type Json, must, req, signIn } from "../driver/http";
+import { type Answer, asDaemon, daemon, type Json, req, signIn } from "../driver/http";
 import { options } from "../driver/options";
 import {
   issueEvents,
@@ -9,6 +9,7 @@ import {
   logAfter,
   logHead,
   markRead,
+  stepRecords,
   withoutChanged,
 } from "../driver/reads";
 import { recordTypes } from "../driver/records";
@@ -269,10 +270,8 @@ export async function core(): Promise<void> {
   }
 
   {
-    const steps = await must("GET", `/api/v1/issues/${key}/steps`, { cookie: sessions.alice });
     const fromApi = new Map<string, Json>();
-    for (const task of steps.tasks ?? [])
-      for (const runRecord of task.steps ?? []) fromApi.set(runRecord.id, runRecord);
+    for (const runRecord of await stepRecords(key)) fromApi.set(runRecord.id, runRecord);
     const fromBus = new Map<string, Json>();
     for (const frame of frames()
       .filter(

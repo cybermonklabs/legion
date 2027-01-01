@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -262,7 +263,7 @@ func main() {
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
 	defer login.Close()
-	pathPool, holdPool := login.Pool, login.Pool
+	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
 	if cfg.NATS.Enabled() {
 		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
 		fatal(err)
@@ -272,6 +273,11 @@ func main() {
 		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 		fatal(err)
 		defer holdPool.Close()
+	}
+	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
+		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
+		fatal(err)
+		defer endsPool.Close()
 	}
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
@@ -407,9 +413,10 @@ func main() {
 	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
+	member := projectaccess.Members(projectAccess, cfg.WorkspaceDomains())
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
-		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp}
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, Member: member,
+		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	var holdGate *hold.Gate
@@ -452,7 +459,7 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
+	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
@@ -530,6 +537,7 @@ func main() {
 			}
 		},
 		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
+		NATSEnds:     endRoutes(cfg.NATS, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	if airlockCA != nil {
@@ -618,9 +626,20 @@ func main() {
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+			Member:              member,
 		}
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+		}
+		var cut *connectionCut
+		if cfg.NATS.ServerNames != nil {
+			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEnded
+			cut, err = newConnectionCut(cfg.NATS, login, endsPool, registry)
+			fatal(err)
+			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
+		} else {
+			slog.Info("NATS connection cut", "state", "off",
+				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
@@ -639,6 +658,9 @@ func main() {
 			}
 			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
 				"login_level", level)
+			if cut != nil {
+				cut.run(ctx)
+			}
 		}()
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
@@ -1447,8 +1469,9 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
 // holds the one pointer, which typeMinters' copies keep. kms is the broker's one Cloud KMS
-// (newKMS), which the GitHub App minter signs for each github-app-kms secret with, nil for a
-// machine that mints none. dispatch is the broker's one read of Dispatch (judgeDispatch), nil where
+// (newKMS), which the GitHub App minter signs with for each github-app-kms secret and the Google
+// session minter for each google-session one, nil for a machine that mints neither. dispatch is the
+// broker's one read of Dispatch (judgeDispatch), nil where
 // BROKER_JUDGE_DISPATCH_URL is unset; where it is set it also names a Legion pod's issue's
 // assignee, whose Inbox lists that pod's request for a shared secret.
 // groupReader is the broker's one reader of group members (newGroupReader), which the machine's
@@ -1464,9 +1487,14 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		slackLogin.Sealer = (&kmssign.Client{}).Sealer(cfg.SlackChainKMSKey)
 	}
 	sourcePrefix, secondSourcePrefix := cfg.Secrets.SourcePrefixes()
+	googleSession := secrets.GoogleSession{KeyVersions: cfg.GoogleSessionSecrets, PersonDomain: cfg.SignIn.Domain}
+	if kms != nil {
+		googleSession.Signers = kms.Signers
+	}
 	minters := typeMinters(
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
+		googleSession,
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
 		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.PolicyConfiguration.GoogleMintSources, Retry: retry},
 		&secrets.AnthropicFederation{
@@ -1859,18 +1887,19 @@ func issuerKeys(arm oidc.WaitArm) identityboot.KeysFunc {
 // all mints no secret of that type. The google-service-account, anthropic-federation and userdata
 // minters are pointers: a method value would otherwise copy the credentials each caches away from
 // the minter every later mint reads. The Slack login minter is a pointer too: it tracks background
-// stores on its instance. The other four are copied, and each Retry and the GitHub App listing
+// stores on its instance. The other five are copied, and each Retry and the GitHub App listing
 // cache they hold are pointers, so minters given one Retry still draw from its one budget and
 // read one cache. The GitHub App minter's KMS is a pointer too, so every copy reuses the one token
 // KMS keeps for each App. The github-installations minter takes no setting and calls no endpoint:
 // it reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, tailscaleFederation secrets.TailscaleFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.TypeMinter {
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, googleSession secrets.GoogleSession, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, tailscaleFederation secrets.TailscaleFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.TypeMinter {
 	installations := secrets.GitHubInstallations{}
 	return map[string]requests.TypeMinter{
 		policy.TypeGitHubApp:            {Mint: githubApp.Mint, Metadata: githubApp.Metadata},
 		policy.TypeGitHubAppKMS:         {Mint: githubApp.MintKMS, Metadata: githubApp.MetadataKMS},
 		policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
 		policy.TypeGoogleLogin:          {Mint: googleLogin.Mint, Metadata: googleLogin.Metadata},
+		policy.TypeGoogleSession:        {Mint: googleSession.Mint, Metadata: googleSession.Metadata},
 		policy.TypeAzureLogin:           {Mint: azureLogin.Mint, Metadata: azureLogin.Metadata},
 		policy.TypeGoogleServiceAccount: {Mint: googleServiceAccount.Mint, Metadata: googleServiceAccount.Metadata},
 		policy.TypeAnthropicFederation:  {Mint: anthropicFederation.Mint, Metadata: anthropicFederation.Metadata},
@@ -1880,9 +1909,8 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 	}
 }
 
-// newKMS is the broker's one Cloud KMS, which signs each github-app-kms secret's App JSON Web Token
-// with the key version its value names. Its client is made at the first signature, with the pod's
-// own Workload Identity credential, so a broker that serves no such secret never dials Cloud KMS.
+// newKMS supplies one lazy Cloud KMS signing client to the GitHub App and Google
+// session minters. It connects with the broker pod's Workload Identity credential.
 func newKMS() *secrets.KMS {
 	return &secrets.KMS{Signers: &kmssign.Client{}}
 }

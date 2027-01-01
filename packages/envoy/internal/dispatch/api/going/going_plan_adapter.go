@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,8 +16,9 @@ import (
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	Plan     *goingplan.Plan `json:"plan,omitempty"`
-	Undoable bool            `json:"undoable"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
+	Plan      *goingplan.Plan          `json:"plan,omitempty"`
+	Undoable  bool                     `json:"undoable"`
 }
 
 func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -37,8 +39,7 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
 	ctx, pool := r.Context(), s.Deps.Store.Pool
-	login := model.CanonicalLogin(caller.ID)
-	run, err := goingrun.Read(ctx, pool, id, login)
+	run, err := goingrun.Read(ctx, pool, id, caller)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
@@ -47,7 +48,7 @@ func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
-	plan, err := goingplan.PlanOf(ctx, pool, id, login)
+	plan, err := goingplan.PlanOf(ctx, pool, id, model.CanonicalLogin(caller.ID))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false

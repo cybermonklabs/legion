@@ -46,7 +46,7 @@ func TestBootLeavesTheUnstartedLaunchASuccessorBoundDuringItsProcessLookup(t *te
 	hook := &successorBoundDuringBootLookup{Runtime: f.rig.rt}
 	hook.take = func() { f.reconcile("the repair that binds the successor while the boot looks up its process") }
 	boot := supervision{supervisor: f.rig.sup, runtime: hook}
-	exact, err := boot.recoverUnfinishedTaskProcess(f.ctx, f.m)
+	exact, err := boot.recoverUnfinishedTaskProcess(f.ctx, f.m, true)
 
 	if !exact || err != nil {
 		t.Fatalf("the boot of the claim whose launch moved on answered exact=%t %v, want it to leave that launch as it stands", exact, err)

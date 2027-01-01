@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
 func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
@@ -56,7 +57,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newClaudeBridgeCommand(stdout, stderr),
 		newCodexBridgeCommand(stdout, stderr),
 		newModelTokenCommand(stdout, own),
-		newProbeImageCommand(stdout, own),
+		newProbeImageCommand(stdout, own, sandbox.VWSDBinary),
 		newWorkspaceInitCommand(stdout, own, ws),
 		newReviewReadCommand(stdout, ws),
 		newCIHistoryCommand(stdout, own),

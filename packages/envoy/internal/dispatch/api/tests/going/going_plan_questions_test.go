@@ -290,7 +290,7 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 				req.Proposal = &agentwire.PlanProposal{Summary: "Claim the first issue and edit the second", Changes: []agentwire.PlanChange{e4Claim(t, first), edit}}
 				reply, err := client.Call(testwait.Context(t), req)
 				e4RequirePlanRefusal(t, reply, err, apicode.AgentCallFailed.FrameName(), "")
-				if answered := fmt.Sprintf("%+v %v", reply, err); strings.Contains(answered, failingListenerWords) {
+				if answered := fmt.Sprintf("%+v %#v", reply, err); strings.Contains(answered, failingListenerWords) {
 					t.Errorf("the plan call's refusal repeats the listener's words: %s", answered)
 				}
 				e4RequirePlanCounts(t, w.Db, id, e4PlanCounts{})

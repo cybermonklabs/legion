@@ -69,7 +69,7 @@ func newRunIDWorld(t *testing.T) runIDWorld {
 		embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = vector
 		key := apitest.CreateSearchIssue(t, handler, "RUNS", title, spec)
 		w.names[key] = name
-		w.names[apitest.ReadTestIssue(t, handler, key).PrimaryArtifactID] = name + "'s spec"
+		w.names[apitest.ReadIssue(t, handler, key, "alice").PrimaryArtifactID] = name + "'s spec"
 		return key
 	}
 	issue("chosen 1", "Heron census", "Tide tables for the north quay.", apitest.AngledVector(0.95, 3))
@@ -371,7 +371,7 @@ func TestAnIssueWithoutABareRunIDStandsBehindTheItemsThatHoldIt(t *testing.T) {
 		held := apitest.CreateSearchIssue(t, handler, "RUNS", "Turnstone watch notes",
 			strings.Repeat("The watch logged wind, tide and visibility at each marker. ", 12)+"Run "+searchedRunID+" closed the survey.")
 		w.names[held] = "held"
-		w.names[apitest.ReadTestIssue(t, handler, held).PrimaryArtifactID] = "held's document"
+		w.names[apitest.ReadIssue(t, handler, held, "alice").PrimaryArtifactID] = "held's document"
 		apitest.DrainSearchItems(t, t.Context(), database)
 		var holds bool
 		if err := database.Pool.QueryRow(t.Context(), `select position($1 in text) > 0 from search_items where kind = 'issue' and id = $2`,
@@ -498,10 +498,15 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 	}](t, askResponse).ID
 	w.names[referenceAsk] = "reference description ask"
 	referenceIssue := apitest.CreateSearchIssue(t, handler, "LINKS", "Sandpiper\nreference ledger", "Daily entries.")
-	referenceDocument := apitest.ReadTestIssue(t, handler, referenceIssue).PrimaryArtifactID
+	referenceDocument := apitest.ReadIssue(t, handler, referenceIssue, "alice").PrimaryArtifactID
 	w.names[referenceIssue], w.names[referenceDocument] = "leading reference issue", "leading reference document"
+	documents, ok := testserver.DocumentServiceOf(served.Deps.Docs)
+	if !ok {
+		t.Fatalf("the server's document service is a %T, want *docs.Service", served.Deps.Docs)
+	}
 	storeVersion := func(document, markdown string) {
 		t.Helper()
+		apitest.SettleNow(t, documents, database, document)
 		if written, err := database.Pool.Exec(t.Context(), `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			select artifact_id, max(number) + 1, $2, '[]'::jsonb
@@ -528,7 +533,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 		{"ask without an address", ":::ask{#choice}\nRun " + searchedRunID + " passed?\n\n- Keep\n- Drop\n:::\n"},
 	} {
 		issue := apitest.CreateSearchIssue(t, handler, "LINKS", row.name+" ledger", "Daily entries.")
-		document := apitest.ReadTestIssue(t, handler, issue).PrimaryArtifactID
+		document := apitest.ReadIssue(t, handler, issue, "alice").PrimaryArtifactID
 		w.names[issue], w.names[document] = row.name+" issue", row.name+" document"
 		matches := row.name != "ask without an address"
 		markdown := row.markdown
@@ -760,7 +765,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 			filters url.Values
 		}{
 			{"by its time", false, nil},
-			{"by its project, issue and author", true, url.Values{"project": {"LINKS"}, "author": {"alice"}, "status": {apitest.ReadTestIssue(t, handler, host).Status}}},
+			{"by its project, issue and author", true, url.Values{"project": {"LINKS"}, "author": {"alice"}, "status": {apitest.ReadIssue(t, handler, host, "alice").Status}}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				if row.cleared {
@@ -855,7 +860,7 @@ func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testi
 		searchedRunID:             apitest.QueryVector(),
 		`"` + searchedRunID + `"`: apitest.QueryVector(),
 	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	w := runIDWorld{handler: handler, names: map[string]string{}}
 	host := apitest.CreateInteractionIssue(t, handler, "MISSING", "Harbour logbook", "Daily entries.").Key
 	literal := searchIssueMessage(t, handler, host, "alice", "Run "+searchedRunID+" passed.")
@@ -901,6 +906,10 @@ func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testi
 		t.Errorf("quoted results = %q, want %q", got, want)
 	}
 	requireCounts(t, quoted, 1)
+	served.Deps.SearchOneKeywordList = true
+	if got, want := w.named(search(url.Values{"q": {searchedRunID}, "author": {"alice"}, "keywords_only": {"true"}})), []string{"literal"}; !slices.Equal(got, want) {
+		t.Errorf("keyword results = %q from one keyword list, want %q from the index of every kind", got, want)
+	}
 }
 
 func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {

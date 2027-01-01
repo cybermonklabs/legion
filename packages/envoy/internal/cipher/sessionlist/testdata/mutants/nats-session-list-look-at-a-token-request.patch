@@ -1,0 +1,14 @@
+# nats-session-list-look-at-a-token-request: a request for a token of another list starts a look, although no program of the session tries to sign in.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestAnotherListConsumesOnlyAnUnchangedFinishedLook/a-token-request-asks-for-no-look
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -132,7 +132,7 @@
+ // Differs answers the parts in which l differs from the list that is held now, nil where none is
+ // held or the same one is.
+ func (s Store) Differs(ctx context.Context, session string, l List) ([]string, error) {
+-	return s.differs(ctx, s.differsStatement(), session, l)
++	return s.differs(ctx, s.refuseStatement(), session, l)
+ }
+ 
+ func (s Store) refuse(ctx context.Context, session string, l List) ([]string, error) {

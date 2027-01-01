@@ -15,6 +15,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -71,6 +72,8 @@ import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstandin
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -3260,7 +3263,7 @@ test("a document that cannot be read falls back to the card, with Open page at t
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
     expect(openPage()).toBeDefined();
     expect(opened).toEqual([]);
-    expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rebuild this document/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -3342,6 +3345,35 @@ test("a decision whose document's text cannot be read names the document and rea
   }
 });
 
+test("a decision whose document was refused while an older text of it was cached opens it on Retry", async () => {
+  const user = userEvent.setup();
+  getArtifactText.mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "the history cannot load" })
+  );
+  const getBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const { runtime, view } = renderPane({
+    ask: decisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("Could not open spec.md.");
+    getArtifactText.mockResolvedValue({
+      markdown: "",
+      token: "",
+      unsettled: true,
+      version: null,
+    });
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await drawnAt(runtime, "ship_it");
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    view.unmount();
+    getBlocks.mockRestore();
+  }
+});
+
 test("a reply to a decision whose document cannot be read says so in the decision's card with Retry, which draws the document", async () => {
   const user = userEvent.setup();
   const ask = decisionAsk({
@@ -3414,9 +3446,55 @@ test("a document the editor is refused admission to leaves the column on the car
     expect(
       screen.queryByText(/Upload markdown to replace and repair this document/)
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rebuild this document/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This document is outside the Proof schema/)).not.toBeInTheDocument();
     expect(opened).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a question whose document Dispatch is too busy to open says so in its card, and Retry, the next question or the question's move to another document opens the document", async () => {
+  const user = userEvent.setup();
+  const { opened, rerender, runtime, view } = renderPane({
+    ask: decisionAsk({ id: "ask-1" }),
+    seed: (client) => {
+      seedDocument(client, document());
+      seedDocument(client, document({ id: "artifact-2", name: "notes.md", slug: "notes" }));
+    },
+  });
+
+  try {
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => runtime.callbacks[0]?.onBusy(true));
+    const failure = screen.getByRole("alert");
+    expect(screen.getByTestId("ask-ask-1")).toContainElement(failure);
+    expect(failure).toHaveTextContent("Could not open spec.md.");
+    expect(runtime.connections[0]?.destroyed).toBe(true);
+
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    act(() => runtime.callbacks[1]?.onBusy(true));
+    expect(screen.getByRole("alert")).toBeDefined();
+    rerender(decisionAsk({ id: "ask-2" }));
+    await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1", "artifact-1"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    act(() => runtime.callbacks[2]?.onBusy(true));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not open spec.md.");
+    rerender(
+      decisionAsk({
+        block_artifact: { id: "artifact-2", primary: false, slug: "notes" },
+        id: "ask-2",
+      })
+    );
+    await waitFor(() =>
+      expect(opened).toEqual(["artifact-1", "artifact-1", "artifact-1", "artifact-2"])
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
   }
@@ -3831,6 +3909,31 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
   }
 });
 
+test("a comment thread whose document Dispatch is too busy to open shows the thread alone, with its quote", async () => {
+  const getComment = mockCommentThreadReads([]);
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const { runtime, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  });
+  try {
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
+    expect((await paneBody()).hasAttribute("data-inbox-pane-fallback")).toBe(false);
+
+    act(() => runtime.callbacks[0]?.onBusy(true));
+    const body = await paneBody();
+    expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
+    expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
+    expect(runtime.connections[0]?.destroyed).toBe(true);
+  } finally {
+    view.unmount();
+    getComment.mockRestore();
+  }
+});
+
 test("a comment thread in a document does not fall back while earlier batches are drawn without its block, and falls back once the whole build finishes without it", async () => {
   const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
@@ -3923,7 +4026,13 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     const nextCard = screen.getByTestId("ask-ask-y");
     expect(within(nextCard).queryByRole("alert")).toBeNull();
 
-    await user.click(within(nextCard).getByLabelText("Your answer"));
+    await user.pointer([
+      {
+        coords: { clientX: 300, clientY: 200 },
+        keys: "[MouseLeft]",
+        target: within(nextCard).getByLabelText("Your answer"),
+      },
+    ]);
     await user.paste("YAML");
     await user.click(within(nextCard).getByRole("button", { name: "Answer" }));
     await user.click(await within(nextCard).findByRole("button", { name: "Retry" }));
