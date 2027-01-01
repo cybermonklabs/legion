@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The sources under which processed_events keeps the failures of an issue's pod, and what the daemon did of
-// them. The pod of an issue has one count, and no agent is charged for a failure of it.
 const (
 	// PodStartFailedSource keeps each failed start, as ISSUE/CLAIM/POD/TIME. POD is the pod that the start
 	// waited in, and empty when the start got none.
@@ -30,8 +28,6 @@ const (
 	PodCountSinceSource = "pod-count-since"
 )
 
-// stoppedPods selects the issues that the daemon starts nothing of. An agent that was ready after
-// the stop ends it: it started in a way that the stop did not hold.
 const stoppedPods = `select stop.event_id from processed_events stop where stop.source = '` + PodTriesStoppedSource + `' and not exists (
 		select 1 from claims where claims.issue = stop.event_id and claims.last_ready > stop.processed_at)`
 

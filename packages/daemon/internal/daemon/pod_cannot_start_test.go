@@ -96,7 +96,6 @@ func (r *failedPodRig) record(f runtime.PodFailure) {
 	}
 }
 
-// failedAnHourAgo gives the failure of a start whose record comes later. The agents were last ready before it.
 func (r *failedPodRig) failedAnHourAgo() runtime.PodFailure {
 	r.t.Helper()
 	at := r.now.Add(-time.Hour)
@@ -104,7 +103,6 @@ func (r *failedPodRig) failedAnHourAgo() runtime.PodFailure {
 	return runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(r.t, "LEGION-1", claim.RoleTester), WaitedIn: "uid-stuck", At: at}
 }
 
-// overlap starts second while the transaction of first is open, and ends first when second is over or waits for it.
 func (r *failedPodRig) overlap(first, second func(context.Context, pgx.Tx) error) {
 	r.t.Helper()
 	over := make(chan error, 1)
@@ -138,7 +136,6 @@ func (r *failedPodRig) startFailsIn(pod string, role claim.Role) runtime.PodFail
 	return r.fails(runtime.PodFailure{Claim: mustClaimToken(r.t, "LEGION-1", role), PodUID: pod, WaitedIn: pod, Node: "node-7"})
 }
 
-// freezes records that the pod, which was made a minute ago, stopped answering.
 func (r *failedPodRig) freezes(pod string) runtime.PodFailure {
 	r.t.Helper()
 	return r.fails(runtime.PodFailure{PodUID: pod, Node: "node-7", Frozen: true, Created: r.now})
@@ -166,8 +163,6 @@ type letsLaunch struct{ supervise.Store }
 
 func (letsLaunch) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
-// stopped says whether the daemon starts nothing of an issue. It asks a workflow of its own, as a daemon does
-// after a restart, and wants both kinds of start held alike.
 func (r *failedPodRig) stopped(issue string) bool {
 	r.t.Helper()
 	w := &workflowRuntime{log: quietLogger(), pool: r.pool, records: record.NewStore(), limits: r.w.limits}
@@ -360,7 +355,6 @@ func TestAStoppedPodGoesOnWhenSomebodyLetsItOrAnAgentIsReady(t *testing.T) {
 			if r.stopped("LEGION-2") {
 				t.Fatal("the starts of LEGION-2 are stopped too")
 			}
-			// A start that was on its way at the stop fails after it.
 			r.startFails(claim.RoleImplementer)
 			r.startFails(claim.RoleTester)
 			r.want(1, true, "after two late failed starts")
@@ -405,7 +399,6 @@ func TestAFailureFromBeforeTheIssueWentOnIsNotInTheNewCountHoweverLateItsRecordC
 	}
 }
 
-// The record of the only failure can still be on its way when somebody stops the issue, or when it leaves the workflow.
 func TestAFailureFromBeforeTheIssueStoppedDoesNotCountAlsoWhenNoOtherWasRecorded(t *testing.T) {
 	t.Parallel()
 	for name, leaves := range map[string]func(context.Context, pgx.Tx, *failedPodRig) error{

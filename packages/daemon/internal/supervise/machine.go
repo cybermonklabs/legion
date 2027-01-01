@@ -3780,7 +3780,6 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 	})
 }
 
-// deathOutcome charges no agent for the end of a pod that did not answer: the daemon counts it for the pod.
 func (m *Machine) deathOutcome(cause runtime.DeathCauseKind) runtime.Outcome {
 	if cause == runtime.DeathPodFroze {
 		return runtime.OutcomePodFailed

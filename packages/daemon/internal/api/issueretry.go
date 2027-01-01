@@ -59,9 +59,6 @@ func (s *server) retryIssues(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerIssueRetry, http.StatusOK, IssueRetryResponse{Issues: issues})
 }
 
-// letPodTriesGoOn ends the stop of issue, or of every issue of the project when issue is empty, and answers the
-// issues that had one. Their agents start again at their next check, and at once where the workflow reads the
-// tasks of the issue.
 func (s *server) letPodTriesGoOn(ctx context.Context, issue string, by supervise.Asker) ([]string, error) {
 	issues := []string{}
 	if s.pool == nil {

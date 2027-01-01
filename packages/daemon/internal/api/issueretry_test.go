@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// stoppedPodsHarness holds LEGION-209 and LEGION-210, whose pods the daemon stopped starting, and OTHER-7 of
-// another project in the same state.
 func stoppedPodsHarness(t *testing.T) (*harness, *[]string) {
 	t.Helper()
 	h := newHarness(t)

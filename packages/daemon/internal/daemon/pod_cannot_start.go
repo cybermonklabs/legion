@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// podFreezesCountFor is how long a pod that stopped answering counts although its agents finished turns.
 const podFreezesCountFor = 24 * time.Hour
 
 // podFailures hands what the runtime says of failed pods to the workflow, which is built after it.
@@ -59,13 +58,8 @@ func (p *podFailures) failed(ctx context.Context, f runtime.PodFailure) error {
 	return nil
 }
 
-// podCount is what the failures of an issue's pod amount to: the failures in a row, the tries in a row of an
-// update, and the pods that stopped answering within a day.
 type podCount struct{ inRow, updates, freezes int }
 
-// recordPodFailure counts a failure of an issue's pod. No agent of the issue can act on it, so the project's
-// controller is told at the limit. After that many failures in a row, the daemon also starts nothing of the
-// issue until somebody lets the tries go on. A failure of one agent in a pod that runs never comes here.
 func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f runtime.PodFailure) error {
 	limit := w.limits.LaunchFailures
 	if f.Issue == "" || limit <= 0 {
@@ -85,7 +79,6 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		return fmt.Errorf("read what the agents of %s did since its pod failed: %w", f.Issue, err)
 	}
 	if stopped.Unix() > 0 && ready.After(stopped) {
-		// That agent ended the stop, so the count starts at zero there, and the stop is forgotten with it.
 		if err := record.ForgetPodFailuresBefore(ctx, tx, f.Issue, ready); err != nil {
 			return err
 		}
@@ -151,10 +144,6 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	return w.records.Enqueue(ctx, tx, row)
 }
 
-// countPodFailures counts the failures in a row since inRow, the tries of an update since updates and the
-// frozen pods since freezes, and forgets the older ones. Each agent of the pod fails its own start, so the
-// failed starts of one agent count, with each frozen pod that this agent did not wait in: a pod that its start
-// waited in and that was found frozen too is one failure. The agent with the most gives the number.
 func countPodFailures(ctx context.Context, tx pgx.Tx, issue string, inRow, updates, freezes time.Time) (count podCount, err error) {
 	if _, err := tx.Exec(ctx, `delete from processed_events where starts_with(event_id, $1 || '/') and (
 		source = $2 and processed_at <= $6 or source = $3 and processed_at <= least($6, $8) or
@@ -184,7 +173,6 @@ func latest(at ...time.Time) time.Time { return slices.MaxFunc(at, time.Time.Com
 
 var errPodTriesStopped = errors.New("its pod failed too often in a row")
 
-// podTriesStopped holds each start of an issue whose pod the daemon stopped starting.
 func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim) error {
 	if c.Issue == "" {
 		return nil

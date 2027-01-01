@@ -202,8 +202,6 @@ func frozenPod(s *sandbox, loc runtime.Locator) bool {
 	return s != nil && s.Annotations[frozenPodAnnotation] == loc.Sandbox.PodUID
 }
 
-// withFrozenPod gives the end of a pod that the daemon ended for its silence that cause, whatever the pod became
-// meanwhile, since the daemon counted it for the pod.
 func withFrozenPod(obs observation, s *sandbox, loc runtime.Locator) observation {
 	if frozenPod(s, loc) {
 		obs.Cause.Kind = runtime.DeathPodFroze

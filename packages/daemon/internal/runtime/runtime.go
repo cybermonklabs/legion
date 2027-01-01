@@ -187,20 +187,18 @@ var ErrPodGone = errors.New("the pod the locator records is not there")
 
 // PodFailure is one failed start of an issue's pod, one try of an update whose old pod did not go (Update), or
 // one pod whose launcher stopped answering (Frozen), which the daemon then ends. A failure of one agent in a
-// pod that runs is none.
+// pod that runs is none. Claim is the agent whose start failed, and empty for a frozen pod and an update. WaitedIn
+// is the UID of the pod in which the start waited for its launcher: when that pod is found frozen too, both are one
+// failure.
 type PodFailure struct {
-	Issue string
-	// Claim is the agent whose start failed, and empty for a frozen pod and an update.
-	Claim claim.Token
-	// Pod is the namespace and name. PodUID, Node and Created are empty when there is no pod.
+	Issue             string
+	Claim             claim.Token
 	Pod, PodUID, Node string
 	Created           time.Time
-	// WaitedIn is the UID of the pod in which the start waited for its launcher, and empty when it got no pod.
-	// When that pod is found frozen too, both are one failure.
-	WaitedIn       string
-	Frozen, Update bool
-	At             time.Time
-	Cause          string
+	WaitedIn          string
+	Frozen, Update    bool
+	At                time.Time
+	Cause             string
 }
 
 // ErrPodFailed is a start that failed because of the issue's pod. The daemon counts it for the pod, so the
