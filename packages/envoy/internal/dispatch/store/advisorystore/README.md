@@ -31,6 +31,9 @@ A key that its transaction made is no proof that no other transaction waits for 
 
 A try never waits, so it adds no edge into what it took.
 So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
+A create also only tries the `issue-rank` key of its project after its last owner lock (`boardrank.LockLast`).
+When another write holds that key, the create gives every lock back, waits for the key alone, keeps it, and then only tries its other locks.
+So it never waits for the key while it holds an owner lock, nor for an owner lock while it holds the key.
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
@@ -38,7 +41,7 @@ So a wait between two connections, through a row lock or a pool, is not in the g
 
 One cycle is known and listed in `KnownCycles`:
 
-- a create takes `owner-lock/project`, then `issue-rank`;
+- a create of the release before this one takes `owner-lock/project`, then `issue-rank`;
 
 - a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
 
@@ -84,6 +87,12 @@ A version write takes its document's room, and takes its spec root's `spec-terms
 With `spec-terms` first, a version write under a spec root would take its root's terms before its room, and one that carries no approval would wait for terms it never reads.
 One writer takes them the other way: a PATCH that reopens an issue under the parent-status rule.
 It first holds the owner lock of the same issue on the same key as a writer that takes them in the published order, so the two take turns there.
+
+`person-nodes-session` and then `person-nodes-person` come after `priority-members` and `command-bar-item`, which other deferred triggers take, because the deferred trigger that takes them, `person_nodes_settle`, runs behind every other deferred trigger of a commit.
+The triggers that tell it what a write changed are themselves deferred, and they only insert a note.
+No trigger asks for another lock after them, and PostgreSQL's own lock for the notifications of a commit comes last of all, held by a transaction that waits for nothing more.
+So a save that holds a row or another key while it waits for a person never waits in a circle.
+`person_nodes_lock` takes the keys of one name in ascending order, for all the sessions or people of the commit at once.
 
 The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
 
@@ -158,6 +167,8 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `command-bar-item`
 - `comment-item`
 - `ask-item`
+- `person-nodes-session`
+- `person-nodes-person`
 - `clickhouse-migration`
 - `deferred-index-build`
 - `migration-run`
@@ -171,7 +182,7 @@ So each of these takes waits past the default: those of `access` (`access-group-
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).
-The registry times no take that goes through `store`.
+The registry times no take that goes through `store`, but for the locks of the dependency graph and the try of `issue-rank` that a create makes (`Granted`, below).
 
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
 
@@ -211,6 +222,10 @@ A try of several receipts' `ci-loss` keys (`TryCILosses`) times, holds and recor
 A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) does the same for each ask it answers.
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
+
+The locks of the dependency graph that a write takes in its turn (`store.LockDependencyGraph`, `store.LockDependencyTrees`), and the `issue-rank` key of a create (`boardrank.LockLast`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
+Its wait runs from the write's first ask for that lock to the grant, with the waits in memory.
+A write that gives its locks back to wait for another one takes them again later, and each grant counts.
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
 A take in a batch, including a queued try, is timed on the server's clock instead (`Batch.Send`); every take that waits and that no statement embeds goes through a batch.

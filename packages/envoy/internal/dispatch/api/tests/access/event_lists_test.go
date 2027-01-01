@@ -134,7 +134,7 @@ func (reader eventReader) gets(event plantedEvent, sees bool) bool {
 }
 
 func personReader(t *testing.T, login string) eventReader {
-	return eventReader{name: login, marks: login, request: func(path string) *http.Request {
+	return eventReader{name: login, marks: login, ownOnly: login == apitest.SightRestricted, request: func(path string) *http.Request {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		for name, values := range apitest.AsUser(login) {
 			request.Header[name] = values
@@ -583,6 +583,10 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 			payload: map[string]any{"target": "role:" + hiddenRole, "body": "A note", "deliveries": []any{map[string]any{"attempt": 1, "session_id": f.HiddenSession,
 				"envelope_id": envelope, "title": title, "state": "sent", "error": nil}}}},
 			[]string{f.HiddenSession, envelope, title, `"state":"sent"`}, []string{"A note", "role:" + hiddenRole}, `"state":"queued"`},
+		{plantedEvent{name: "a post to a role of the visible project that a hidden agent got", kind: "comment.created", actor: map[string]any{"kind": "user", "id": apitest.SightRestricted},
+			payload: map[string]any{"body": "A note", "deliveries": []any{map[string]any{"comment_id": uuid.NewString(), "target": "role:" + seenRole, "attempt": 1, "session_id": f.HiddenSession,
+				"envelope_id": envelope, "title": title, "state": "sent", "error": nil}}}},
+			[]string{title}, []string{"A note", "role:" + seenRole, `"state":"sent"`, `"session_id":"` + f.HiddenSession + `"`}, ""},
 		{plantedEvent{name: "a mention of a role of the visible project", kind: "comment.delivery", payload: delivery("role:"+seenRole, nil, "no live session holds "+seenRole)},
 			nil, []string{"no live session holds " + seenRole}, ""},
 		{plantedEvent{name: "a message with its deliveries", kind: "message.created",
@@ -1069,9 +1073,8 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 // TestAnEventKeepsTheVisibleItemsThatTellNoProject plants on a visible issue an event that cites items by their ids alone, each once of
 // the hidden and once of the visible side: a question on a project's document, the file of an agent and a passage of that file. An
 // outsider, a limited member and an agent on another project get the visible ones alone, from the lists of that issue and from an open
-// socket; the limited member reads the lists alone, since the live socket answers none. Controls: the member on the hidden project's list
-// gets them all, and so does an agent of theirs on it. The file of an agent of whom nothing tells the project or the person stays out
-// for each reader, since nobody may read it.
+// socket. Controls: the member on the hidden project's list gets them all, and so does an agent of theirs on it. The file of an agent of
+// whom nothing tells the project or the person stays out for each reader, since nobody may read it.
 func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -1126,12 +1129,12 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 			check(path+" as "+reader.name, listed[planted[0].id], want)
 		}
 	}
-	lists(personReader(t, apitest.SightRestricted), seenIDs)
 	for _, row := range []struct {
 		reader eventReader
 		want   []string
 	}{
 		{personReader(t, apitest.SightOutsider), seenIDs},
+		{personReader(t, apitest.SightRestricted), seenIDs},
 		{agentReader(t, f, f.Seen.Key), seenIDs},
 		{personReader(t, apitest.SightControl), everyID},
 		{agentReader(t, f, f.Hidden.Key), everyID},

@@ -332,6 +332,10 @@ func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
 
 func TestRUMForwardReturnsRedirectWithoutFollowingIt(t *testing.T) {
 	t.Parallel()
+	atEachRUMForward(t, returnsARedirectWithoutFollowingIt)
+}
+
+func returnsARedirectWithoutFollowingIt(t *testing.T, forward string) {
 	var calls atomic.Int32
 	capture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -346,12 +350,12 @@ func TestRUMForwardReturnsRedirectWithoutFollowingIt(t *testing.T) {
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 		options.RUM = rumFixtureConfig(t, capture)
 	})
-	req := httptest.NewRequest(http.MethodPost, testRUMForwardURL+rumForwardTarget("/api/v2/rum"), strings.NewReader("fixture"))
+	req := httptest.NewRequest(http.MethodPost, forward+rumForwardTarget("/api/v2/rum"), strings.NewReader("fixture"))
 	req.Header.Set(identity.UserHeader, testRUMPerson)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
-	if response.Code != http.StatusTemporaryRedirect || response.Header().Get("Location") != "" || calls.Load() != 1 {
-		t.Fatalf("got status %d after %d intake calls; want 307 without redirecting the forward or browser", response.Code, calls.Load())
+	if response.Code != http.StatusTemporaryRedirect || response.Header().Get("Location") != "" || response.Body.Len() != 0 || calls.Load() != 1 {
+		t.Fatalf("got status %d and %q after %d intake calls; want 307 with no body, without redirecting the forward or browser", response.Code, response.Body.String(), calls.Load())
 	}
 }
 
