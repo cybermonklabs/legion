@@ -2,7 +2,6 @@ import {
   type IconName,
   type ListboxSearchProps,
   PaletteEnd,
-  PaletteScope,
   type RestoreFocus,
   scrollToShow,
   shownSpan,
@@ -46,7 +45,7 @@ import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { TruncatedText } from "./TruncatedText";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
 
 function fold(value: string | undefined): string {
   return (value ?? "").trim().toLocaleLowerCase();
@@ -678,7 +677,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   return (
     <>
       {anchorRef === undefined ? ownTrigger : null}
-      <PaletteScope name={tooltips ? null : "page"}>
+      <PagePalette>
         {open ? (
           <PanelPopover
             anchorRef={anchorRef ?? triggerRef}
@@ -759,7 +758,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             </PaletteEnd>
           </PanelPopover>
         ) : null}
-      </PaletteScope>
+      </PagePalette>
     </>
   );
 }
