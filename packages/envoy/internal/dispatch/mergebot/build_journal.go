@@ -123,6 +123,17 @@ type BuildEvent struct {
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
+
+	Limits *BuildJobLimits `json:"limits,omitempty"`
+}
+
+// BuildJobLimits are the limits a Job was created under, which its intent records: the admission
+// limit, the deadline (activeDeadlineSeconds) and the end grace. A bot counts a started build's test
+// limit from each Job's own limits, whatever its own settings, or where it has no build tester.
+type BuildJobLimits struct {
+	AdmitLimit time.Duration `json:"admit_limit"`
+	Deadline   time.Duration `json:"deadline"`
+	EndGrace   time.Duration `json:"end_grace"`
 }
 
 // MarshalJSON writes the event as the journal keeps it. The journal is PostgreSQL jsonb, which
@@ -155,6 +166,8 @@ type buildJobState struct {
 	uid                              string
 	unknown                          bool
 	createdAt                        time.Time
+	intentAt                         time.Time
+	limits                           *BuildJobLimits
 	admitted                         bool
 	admittedAt                       time.Time
 	worker                           string
@@ -213,6 +226,7 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		switch e.Kind {
 		case BuildJobIntent:
 			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
+			j.intentAt, j.limits = e.At, e.Limits
 		case BuildJobCreated:
 			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
 		case BuildJobUnknown:

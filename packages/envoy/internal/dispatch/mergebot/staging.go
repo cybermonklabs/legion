@@ -372,21 +372,23 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		b.retireBuild(s, ended, endErr)
 		return stagingCAS(ended, endErr)
 	}
-	if err != nil {
-		if reason := buildStallReason(s, dbNow); reason != "" {
-			if ended, endErr := b.endStalledBuild(ctx, s, reason, err); ended || endErr != nil {
-				if ended {
-					b.buildPassFailed.Delete(s.Repo)
-				}
-				return ended, endErr
-			}
+	if err == nil {
+		return false, nil
+	}
+	if reason := buildStallReason(s, dbNow); reason != "" {
+		ended, endErr := b.endStalledBuild(ctx, s, reason, err)
+		if ended {
+			b.buildPassFailed.Delete(s.Repo)
+			return true, nil
+		}
+		if endErr != nil {
+			err = endErr
 		}
 	}
 	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) {
-		if err != nil {
-			b.log().Warn("dispatch: merge bot: transition could not move before ending a started test at its limit", "repo", s.Repo, "error", err)
+		if lost, lossErr := b.loseUnendedTest(ctx, s, dbNow); lost || lossErr != nil {
+			return lost, lossErr
 		}
-		return b.loseUnendedTest(ctx, s, dbNow)
 	}
 	return false, err
 }
@@ -774,6 +776,12 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	if !ok {
 		return true, nil
 	}
+	return b.runAgainAfterLoss(ctx, s, push, works, named, reason)
+}
+
+// runAgainAfterLoss ends s, whose push lost works, as cancelled thrice at its CancelLimit-th run with
+// no result, and otherwise runs the push again for reason.
+func (b *Bot) runAgainAfterLoss(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
 	if noResultRuns(s, push.N) >= CancelLimit {
 		numbers := make([]int, len(s.Members))
 		for i, m := range s.Members {

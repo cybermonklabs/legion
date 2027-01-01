@@ -376,7 +376,9 @@ func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob) 
 
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *preparedBuildJob, now time.Time) error {
 	req := &job.req
-	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}); err != nil {
+	settings := t.Settings.WithDefaults()
+	limits := &BuildJobLimits{AdmitLimit: settings.AdmitLimit, Deadline: settings.Deadline, EndGrace: settings.EndGrace}
+	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now, Limits: limits}); err != nil {
 		if errors.Is(err, ErrBuildJobIntentExists) {
 			return nil
 		}
@@ -562,42 +564,19 @@ func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*
 	return BuildRead{State: BuildNoResult, Moved: true, Reason: reason}, errors.Join(cleanupErrors...)
 }
 
-// loseUnended ends the started run of push, which has no result at its test limit, with no result.
-// It deletes the run's Jobs that still run where the manager answers, and records a result of none,
-// so the watches follow the run no more. A Job that the bot could not delete stops at its own
-// deadline (activeDeadlineSeconds). A run whose result the journal holds keeps that result.
-func (t *BuildTester) loseUnended(ctx context.Context, s Staging, push StagingPush, dbNow time.Time) error {
-	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
-	if err != nil {
-		return err
-	}
-	if _, ok := replayResult(events); ok {
-		return nil
-	}
-	run := foldBuildEvents(events)
-	read, err := t.abandon(ctx, s, push.N, append([]*buildJobState{run.plan()}, run.parts()...), unendedBuildReason)
-	if err != nil {
+// abandonUnended deletes the Jobs of run, the run of push that the store lost at its test limit,
+// that still run where the manager answers, and follows the run no more. A Job that the bot could
+// not delete stops at its own deadline (activeDeadlineSeconds) once it runs.
+func (t *BuildTester) abandonUnended(ctx context.Context, s Staging, push int, run buildRunState) {
+	if _, err := t.abandon(ctx, s, push, append([]*buildJobState{run.plan()}, run.parts()...), unendedBuildReason); err != nil {
 		t.log().Warn("merge bot: a build run lost at its test limit kept Jobs that the bot could not delete",
-			"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+			"repo", s.Repo, "staging", s.ID, "push", push, "error", err)
 	}
-	return t.recordBuildResult(ctx, s, push.N, read, dbNow, false)
+	t.forgetRun(buildRunKey(s.Repo, s.ID, push))
 }
 
 // unendedBuildReason is the reason of the result of none of a build lost at its test limit.
 const unendedBuildReason = "the build had no result within its test limit"
-
-// recordUnendedBuild records a result of none for the run of push, which a bot with no build tester
-// lost at its test limit, in journal. A run whose result the journal holds keeps that result.
-func recordUnendedBuild(ctx context.Context, journal BuildJournal, s Staging, push StagingPush, dbNow time.Time) error {
-	events, err := journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
-	if err != nil {
-		return err
-	}
-	if _, ok := replayResult(events); ok {
-		return nil
-	}
-	return journal.AppendBuildEvent(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Kind: BuildResult, Result: "none", Reason: unendedBuildReason, At: dbNow})
-}
 
 func (read BuildRead) forDecision() BuildRead {
 	if read.TargetReports == nil {
@@ -710,6 +689,7 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 const BuildReadStampEvery = time.Minute
 
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
+	t.forgetEarlierPushes(s)
 	read, err := t.Read(ctx, s, push, dbNow)
 	if err != nil {
 		return false, err

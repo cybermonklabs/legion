@@ -744,19 +744,32 @@ that a bot sees on the build service while the end holds the row is written afte
 lock of the store holds the build service back. A Job that is only intended or created has not
 started. This rule does not end a started build whose reads fail.
 
-A test that started has a test limit, counted only from its push's stored send time. A bound
-GitHub run that GitHub has not ended has **6 hours 30 minutes**: 30 minutes to bind, then the
-6 hours after which GitHub stops a job on its own runners. A build has, for the plan Job and then
-for the part Jobs, the admission limit, the deadline and two end graces, and then 30 minutes for
-the verdict: 2 × (`admit_limit` + `deadline` + 2 × `end_grace`) + 30 minutes, **9 hours
-30 minutes** at the default limits. A test that has no result at its limit, which is where a test
-goes whose reads fail at every pass, ends as lost work with no result, and the push runs again
-at once. The lost work is `workflow (no result within its limit)` for a GitHub run and
-`build-service` for a build. A lost build deletes its running Jobs where the manager answers and
-records a result of none. The bot reads the lost run no more, and the third run with no result ends
-the staging `cancelled_three_times`. A bot with no build tester counts a build's test limit from
-the default limits, as the build may have started on a bot that had one: it records the result of
-none in its store and deletes no Job, so each Job stops at its own deadline (`activeDeadlineSeconds`).
+A test that started has a test limit, which the bot checks only after a pass that failed: a pass
+whose reads answer ends no test. A GitHub run that the bot has not observed complete, bound or
+not, has **6 hours 30 minutes** from its push's stored send time: 30 minutes to bind, then the
+6 hours after which GitHub stops a job on its own runners. A build's limit is the latest of three
+times. The first is counted from the send: for the plan Job and then for the part Jobs, the
+admission limit, the deadline and two end graces, and then 30 minutes for the verdict,
+2 × (`admit_limit` + `deadline` + 2 × `end_grace`) + 30 minutes, **9 hours 30 minutes** at the
+default limits. The second is 30 minutes after the last good read of any bot, so a bot whose reads
+fail does not end a build that another bot reads. The third is the time by which each Job of the
+push's journal reaches its own end, 30 minutes more for the verdict: its admission, or its creation
+and the admission limit where the journal holds no admission, then its deadline and end grace. A
+Job counts with the limits its intent recorded, so a bot with other limits, or with no build
+tester, counts the Job's own. A test that has no result at its limit ends as lost work with no
+result, and the push runs again at once. The lost work is `workflow (no result within its limit)`
+for a GitHub run and `build-service` for a build. A lost build records a result of none in the
+same transaction as the lost work, and the bot then deletes its running Jobs where the manager
+answers. The bot reads the lost run no more, and the third run with no result ends the staging
+`cancelled_three_times`. The store refuses the loss where another bot observed the run complete
+after the read, and where the push's journal holds a result written within the last 30 minutes: a
+bot with a build tester acts on that result at its next pass. A result that no bot acted on within
+30 minutes stays the push's result, and the push runs again. A result written while the loss
+holds the staging row comes after the lost work, and the store then refuses its verdict. A bot
+with no build tester deletes no Job, and neither does a bot whose read of the journal failed, which
+counts the limit from the send and the reads alone: each Job stops at its own deadline
+(`activeDeadlineSeconds`) once it runs, and a suspended Job that the bot did not delete can still
+run later, as Kubernetes counts the deadline only while the Job runs.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, the last good read of its build, and the number
