@@ -463,7 +463,7 @@ function AnsweredShortRow({
               <ThreadMarkCheckbox
                 marked={marked}
                 onMark={onMark}
-                pressSquare
+                pressLabel
                 row={row}
                 thread={answered.thread}
               />
