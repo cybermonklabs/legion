@@ -482,6 +482,41 @@ test("a panel whose content has no space above it starts below the tabs, and doe
   }
 });
 
+for (const conversation of ["today", "tree"] as const) {
+  test(`with the conversation of ${conversation}, the Plan tab of a plan in prose alone draws its words with no count, and counts a step that the plan gains`, async ({
+    page,
+  }) => {
+    await createProject({ key: "ONE", name: "One issue page" });
+    const { key } = await createIssue({
+      project: "ONE",
+      spec: ":::requirement{#walls}\nThe house has walls.\n:::\n",
+      title: "A plan in prose",
+    });
+    const prose = "# The plan\n\nFirst the walls, then the roof.\n";
+    const { artifact } = await createIssueArtifact(key, { content: prose, name: "plan.md" });
+    const planTab = page.getByTestId("issue-tabs").getByRole("tab", { name: /^Plan\b/ });
+    const panel = page.getByRole("tabpanel", { name: /^Plan\b/ });
+    const shows = async (name: string) => {
+      await page.goto(`/issues/${key}/plan?conversation=${conversation}&issue_page=new`);
+      await expect(panel.getByText("First the walls, then the roof.")).toBeVisible();
+      await expect(planTab).toHaveAccessibleName(name);
+    };
+    const counted = page.waitForResponse((answer) =>
+      answer.url().endsWith(`/artifacts/${artifact.id}/blocks`)
+    );
+    await shows("Plan");
+    expect((await counted).ok()).toBe(true);
+    await expect(planTab).toHaveAccessibleName("Plan");
+
+    await createIssueArtifact(key, {
+      content: `${prose}\n:::plan_task{#raise serves="dispatch://${key}/spec#b-walls"}\nRaise the walls.\n:::\n`,
+      name: "plan.md",
+      precondition: await documentBase(artifact.id),
+    });
+    await shows("Plan 1");
+  });
+}
+
 test("at the trial address a document draws its plain text, its older version and the paragraph the address names, and Back returns to the list", async ({
   page,
 }) => {
