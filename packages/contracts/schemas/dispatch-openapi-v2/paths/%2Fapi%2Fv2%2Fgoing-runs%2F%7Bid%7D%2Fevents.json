@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Stream the caller's run frames after Last-Event-ID. The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves.",
+    "description": "Stream the caller's run frames after Last-Event-ID. The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves or may no longer read the run (GET /api/v2/going-runs/{id}).",
     "operationId": "getApiV2GoingRunsByIdEvents",
     "parameters": [
       {

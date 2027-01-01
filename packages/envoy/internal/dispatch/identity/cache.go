@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -118,8 +119,8 @@ func (u *TokenUse) Record(ctx context.Context, take func() bool, write func(cont
 // At most identityCacheEntries entries are held, the least recently used dropped first. Every
 // method takes the cache's lock, so one cache serves every goroutine of a process. A nil *Cache
 // keeps nothing: every lookup misses, every keep and drop does nothing, every take of a token's
-// use is true and every read runs on its own, which is a server built with
-// api.DepsInput.IdentityCacheOff, and an identity built with no Cache.
+// use is true and every read runs on its own, which is a server whose Deps.IdentityCache is nil,
+// and an identity built with no Cache.
 type Cache struct {
 	clock   clock.Clock
 	holdTTL time.Duration
@@ -473,7 +474,7 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 		answer, err := read(readCtx, start)
 		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
 			c.logger().Error("identity: a joined identity read ran past its bound",
-				"bound", identityReadTimeout, "error", err)
+				append([]any{"bound", identityReadTimeout}, apirefusal.LogFields(err)...)...)
 			err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
 		}
 		return flight{answer: answer, read: start}, err

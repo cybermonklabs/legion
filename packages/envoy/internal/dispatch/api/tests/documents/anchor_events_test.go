@@ -15,23 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func newAnchorEventRig(t *testing.T, options testserver.TestServerOptions, markdown string) (*testserver.AnchorRig, *testserver.AsOfThreadWorld) {
 	t.Helper()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
-	documents, ok := deps.Docs.(*docs.Service)
-	if !ok {
-		t.Fatalf("the server's document service is %T, want *docs.Service", deps.Docs)
-	}
-	issue := apitest.CreateInteractionIssue(t, handler, "ANCE", "Anchored events", markdown)
-	rig := &testserver.AnchorRig{
-		Handler: handler, Database: database, Documents: documents,
-		Key: issue.Key, Spec: issue.PrimaryArtifactID,
-	}
-	return rig, &testserver.AsOfThreadWorld{Handler: handler, Served: served}
+	rig := testserver.NewAnchorRig(t, options, markdown)
+	return rig, rig.World()
 }
 
 func rowAnchor(t *testing.T, database *store.Store, table, id string) (apitest.AnchorFields, bool) {
@@ -183,6 +175,27 @@ func TestARefreshEventSaysTheOrphanedFlagItRead(t *testing.T) {
 			"comment.anchor_refreshed", comment.ID, before, false)
 		requireOrphanedBefore(t, rig.Database, "after the deletion that orphaned it",
 			"ask.anchor_refreshed", ask.ID, before, false)
+
+		asked := rig.ReadAsk(t, ask.ID)
+		if asked.AnchorArtifact == nil {
+			t.Fatalf("the ask reads %+v, want the document of its anchor", asked)
+		}
+		payloadcases.RequireNewest(t, rig.Database.Pool, apitest.RecordedPayloads+"comment.anchor_refreshed-writer-cleared.json", map[string]any{
+			"id": comment.ID, "issue_key": rig.Key, "author": comment.Author, "body": comment.Body,
+			"anchor.artifact_id": rig.Spec, "anchor.mark_id": comment.Anchor.MarkID,
+			"anchor.version": comment.Anchor.Version, "anchor.quote": comment.Anchor.Quote,
+			"created_at": comment.CreatedAt, "mentions": comment.Mentions,
+			"artifact_name": asked.AnchorArtifact.Name, "project_key": asked.AnchorArtifact.Project,
+			"cleared_block_id": *comment.Anchor.BlockID,
+		})
+		payloadcases.RequireNewest(t, rig.Database.Pool, apitest.RecordedPayloads+"ask.anchor_refreshed-writer-cleared.json", map[string]any{
+			"id": ask.ID, "issue_key": rig.Key, "author": asked.Author, "question": asked.Question, "options": asked.Options,
+			"anchor.artifact_id": rig.Spec, "anchor.mark_id": ask.Anchor.MarkID,
+			"anchor.version": ask.Anchor.Version, "anchor.quote": ask.Anchor.Quote,
+			"anchor_artifact": asked.AnchorArtifact, "opened_event_id": asked.OpenedEventID, "created_at": asked.CreatedAt,
+			"asked_of": asked.AskedOf, "asked_of_by": asked.AskedOfBy, "asked_of_at": asked.AskedOfAt,
+			"scope_artifact_id": rig.Spec, "cleared_block_id": *ask.Anchor.BlockID,
+		})
 	})
 
 	t.Run("an explicit restoration of the mark, for a comment and for an ask", func(t *testing.T) {

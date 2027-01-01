@@ -1,0 +1,169 @@
+//go:build testhooks
+
+package projects_test
+
+import (
+	"net/http"
+	"regexp"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+)
+
+func TestServiceTokenRoutingLeavesAdmissionToTheListedRoutes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		route  core.ServiceListForTest
+		served bool
+	}{
+		{"a route with no list", core.ServiceListNoneForTest, false},
+		{"the repositories route", core.ServiceListProjectRepositoryReadersForTest, true},
+		{"an access answer", core.ServiceListAccessAccountsForTest, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := core.ServesServiceTokenForTest(c.route); got != c.served {
+				t.Errorf("servesServiceToken(%d) = %t, want %t", c.route, got, c.served)
+			}
+		})
+	}
+	t.Run("a request with no API mount", func(t *testing.T) {
+		t.Parallel()
+		if got := core.ServesServiceTokenForTest(core.MountedServiceList(t.Context())); got {
+			t.Errorf("servesServiceToken(mountedServiceList(a request with no API mount)) = %t, want false", got)
+		}
+	})
+}
+
+var walkWildcard = regexp.MustCompile(`\{[^}]*\}`)
+
+func walkTarget(pattern string) string {
+	return walkWildcard.ReplaceAllStringFunc(pattern, func(wildcard string) string {
+		if wildcard == "{$}" {
+			return ""
+		}
+		return "zz-walk"
+	})
+}
+
+const walkRepositoriesRoute = "GET /api/v2/access/projects/{key}/repositories"
+
+var walkAccessAnswerRoutes = []string{
+	"GET /api/v2/projects/{key}/membership",
+	"GET /api/v2/access/person",
+}
+
+// A verified service-account token can read a stored project only where the route's list names
+// its issuer and subject. The project repositories route gives an unlisted caller 403
+// PROJECT_REPOSITORY_READER_REQUIRED. The two access answer routes give an unlisted caller 403
+// ACCESS_ACCOUNT_REQUIRED. Every other mounted route, public routes and test hooks included,
+// gives 401 UNAUTHORIZED, as do GET /api/v2/me and the live socket. The walk covers empty lists,
+// each list on its own, and both together, including a subject named in both.
+func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
+	t.Parallel()
+	const (
+		accessAccount = "system:serviceaccount:agent-secrets:broker"
+		bothRoles     = "system:serviceaccount:ops:both-roles"
+	)
+	issuer := apitest.NewServiceTokenIssuer(t)
+	readers := []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}}
+	accounts := []core.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}}
+	callers := []struct{ name, token string }{
+		{"reader", issuer.MintAs(t, apitest.ProjectRepositoryReader)},
+		{"access-account", issuer.MintAs(t, accessAccount)},
+		{"unlisted", issuer.MintMethod(t, apitest.ServiceTokenAudience)},
+	}
+	reads := map[string]string{
+		walkRepositoriesRoute:                   "/api/v2/access/projects/SEEN/repositories",
+		"GET /api/v2/projects/{key}/membership": "/api/v2/projects/SEEN/membership?person=" + apitest.AccessFull,
+		"GET /api/v2/access/person":             "/api/v2/access/person?person=" + apitest.AccessFull,
+	}
+	for _, lists := range []struct {
+		name              string
+		readers, accounts []core.ServiceSubject
+	}{
+		{"no-lists", nil, nil},
+		{"readers-only", readers, nil},
+		{"access-accounts-only", nil, accounts},
+		{"both-lists", readers, accounts},
+	} {
+		t.Run(lists.name, func(t *testing.T) {
+			options := testserver.TestServerOptions{TestHooks: true}
+			options.Oidc = issuer.Verifier(t)
+			options.ProjectRepositoryReaders = lists.readers
+			options.AccessAccounts = lists.accounts
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+			apitest.CreateTestProject(t, handler, "SEEN")
+			testserver.SeedMember(t, database, deps, apitest.AccessFull, "full", "")
+			routes := api.ServerRoutesForTest(served)
+			walk := func(t *testing.T, token string, admitted []string) {
+				t.Helper()
+				check := func(method, target string, status int, want string) {
+					t.Helper()
+					response := apitest.AgentRequest(t, handler, method, target, nil, token)
+					if code := apitest.RefusalCode(response.Body.Bytes()); response.Code != status || code != want {
+						t.Fatalf("%s %s answered %d %s, want %d %s", method, target, response.Code, apitest.FirstLine(response.Body.String()), status, want)
+					}
+				}
+				check(http.MethodGet, "/api/v2/me", http.StatusUnauthorized, apicode.Unauthorized.Name())
+				listed := 0
+				for _, route := range routes {
+					name := route.Method + " " + route.Pattern
+					target, hasList := reads[name]
+					if hasList {
+						listed++
+					} else {
+						target = walkTarget(route.Pattern)
+					}
+					status, want := serviceTokenListRefusal(name, core.ApiRouteRefusalFormForTest(route))
+					if slices.Contains(admitted, name) {
+						status, want = http.StatusOK, ""
+					}
+					check(route.Method, target, status, want)
+					if name == walkRepositoriesRoute && status == http.StatusOK {
+						check(route.Method, walkTarget(route.Pattern), http.StatusNotFound, apicode.ProjectNotFound.Name())
+					}
+				}
+				if listed != len(reads) || len(routes)-listed < 500 {
+					t.Fatalf("walked %d routes with an account-list rule and %d others, want %d and the table's hundreds of others", listed, len(routes)-listed, len(reads))
+				}
+				check(http.MethodGet, "/ws/live", http.StatusUnauthorized, apicode.Unauthorized.V1Name())
+				t.Logf("walked %d routes and /ws/live", len(routes))
+			}
+			for _, caller := range callers {
+				t.Run(caller.name, func(t *testing.T) {
+					var admitted []string
+					switch {
+					case caller.name == "reader" && len(lists.readers) != 0:
+						admitted = []string{walkRepositoriesRoute}
+					case caller.name == "access-account" && len(lists.accounts) != 0:
+						admitted = walkAccessAnswerRoutes
+					}
+					walk(t, caller.token, admitted)
+				})
+			}
+			if len(lists.readers) != 0 && len(lists.accounts) != 0 {
+				walk(t, issuer.MintAs(t, bothRoles), append([]string{walkRepositoriesRoute}, walkAccessAnswerRoutes...))
+			}
+		})
+	}
+}
+
+func serviceTokenListRefusal(route string, form apirefusal.Form) (int, string) {
+	switch {
+	case route == walkRepositoriesRoute:
+		return http.StatusForbidden, apicode.ProjectRepositoryReaderRequired.Name()
+	case slices.Contains(walkAccessAnswerRoutes, route):
+		return http.StatusForbidden, apicode.AccessAccountRequired.Name()
+	default:
+		want, _, _ := apirefusal.VersionPair(form, apicode.Unauthorized)
+		return http.StatusUnauthorized, want
+	}
+}

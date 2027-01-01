@@ -171,7 +171,10 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 			if err != nil {
 				return Decision{}, false, err
 			}
-			decision.Grant, err = deps.NativeGrant(measuredSession)
+			if decision.Account == natslayout.ClientsAccount {
+				return Decision{}, false, nil
+			}
+			decision.Grant, err = deps.NativeGrant(measuredSession, measuredContext)
 			return decision, true, err
 		}})
 	}
@@ -205,18 +208,14 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 }
 
 // longestGrant is the longest grant that the service gives entry's client, and false where it admits
-// none. A daemon's projects do not depend on which of its issuers signed its token, and a connection
-// that names one consumer gets a part of the grant.
+// none. A daemon's projects do not depend on which of its issuers signed its token.
 func longestGrant(deps Deps, entry config.NATSService) (grant natsgrant.Permissions, admitted bool) {
-	if entry.Kind == config.NATSSessionMove {
-		return natsgrant.Permissions{}, false
-	}
 	issuers := entry.Issuers
 	if len(issuers) == 0 {
 		issuers = []string{""}
 	}
 	for _, issuer := range issuers {
-		if grant, err := entryGrant(deps, entry, issuer, ""); err == nil {
+		if grant, err := entryGrant(deps, entry, issuer); err == nil {
 			return grant, true
 		}
 	}

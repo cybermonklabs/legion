@@ -74,6 +74,7 @@ func newHandoffRigWithClient(t *testing.T, liveWindow time.Duration, client *bus
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	options := []session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t))}
 	if liveWindow > 0 {
 		options = append(options, session.WithSessionLiveWindow(liveWindow), session.WithSessionGoneHorizon(time.Hour))
@@ -82,6 +83,7 @@ func newHandoffRigWithClient(t *testing.T, liveWindow time.Duration, client *bus
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
@@ -366,6 +368,25 @@ type handedRepeatAnswer struct {
 	Recipient string `json:"recipient"`
 	Duplicate bool   `json:"duplicate"`
 	raw       string
+}
+
+func TestAStoredHandOffGivesTheEnvelopeOfItsExactKey(t *testing.T) {
+	t.Parallel()
+	const own = `{"dedupe_key":"own"}`
+	for _, row := range []struct{ name, data, want string }{
+		{"one key", `{"project":"INFRA","envelope":` + own + `}`, own},
+		{"a second key in another case", `{"envelope":` + own + `,"Envelope":{"dedupe_key":"other"}}`, own},
+		{"only a key in another case", `{"Envelope":` + own + `}`, ""},
+		{"a hand-off cut short", `{"envelope":` + own + `,"project":`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stored, err := handoffCopies{oneStoredMessage{bus.StoredMessage{Data: []byte(row.data)}}}.StoredMessageAt(t.Context(), "", 1)
+			if err != nil || string(stored.Data) != row.want {
+				t.Fatalf("the stored hand-off %s gives the envelope %q, %v, want %q", row.data, stored.Data, err, row.want)
+			}
+		})
+	}
 }
 
 func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
@@ -747,11 +768,13 @@ func answeredSessionStores(t *testing.T) (*store.Registry, *session.SessionRegis
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	return registry, sessions
 }

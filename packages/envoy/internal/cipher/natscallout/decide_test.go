@@ -320,7 +320,7 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantDispatch, Expires: now.Add(time.Hour), Drawn: true},
 		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
 		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.ForCallout(webhookListenerAnswer("example-webhook")), Owner: natsgrant.WebhookListenerOwner("example-webhook"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
 		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.ForCallout(natsgrant.Daemon()), Owner: natsgrant.DaemonOwner(), Expires: now.Add(30 * time.Minute), Drawn: true},
@@ -368,18 +368,18 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	require.NoError(t, err)
 	request := serviceRequest("daemon-token")
 	const generation = "0123456789abcdefghijkl"
-	request.ClientName = "legion-go-ACME-github/" + generation
 	got, err := Decide(t.Context(), deps, services, request)
 	require.NoError(t, err)
-	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github~"+generation+".notifications.github.>")
-	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github")
-	request.ClientName = "legion-go-PEER-github/" + generation
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
-	request.ClientName = "legion-go-ACME-github/*"
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
-	request.ClientName = ""
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake")
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake.notifications.legion.wake")
+	for _, subject := range []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation,
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation,
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation + ".>",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation + ".>",
+	} {
+		require.True(t, natsgrant.PassesFamily(got.Grant, subject), "the grant permits %s", subject)
+	}
 	for _, test := range []struct {
 		name    string
 		resolve func(account, issuer string) ([]string, bool)
@@ -490,17 +490,20 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 	const topologyAccount = "system:serviceaccount:example-ns:example-topology"
 	roleLogins, err := config.ParseNATSServices("role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
 	require.NoError(t, err)
-	services := slices.Concat(exampleServices, []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true}}, roleLogins, catchupLogins(t))
+	dispatchListener, err := config.ParseNATSServices("dispatch-listener/example-dispatch/*="+dispatchListenerAccount, boot.Settings{})
+	require.NoError(t, err)
+	services := slices.Concat(exampleServices, dispatchListener, []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true}}, roleLogins, catchupLogins(t))
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	tokens := map[string]platformToken{
-		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
-		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
-		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
-		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
-		"topology-token":         {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-token":          {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":          {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"webhook-listener-token":  {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-listener-token": {account: dispatchListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":            {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"measure-token":           {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":            {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"topology-token":          {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
 	requests := map[string]Request{"session": a.request(t, "nonce")}
 	for raw := range tokens {
@@ -674,7 +677,8 @@ func listedEntry(t *testing.T, services []config.NATSService, token platformToke
 // is on: under a held row its entry is answered with noTagOperatorGrant whole, ENVOY_MEASURE's
 // create among them, while a listener listed beside it is answered without any stream call
 // (TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream). Outside a hold the operator's grant
-// holds no stream create or update at all.
+// holds no stream create or update at all, and of the deletes only those of the role service's
+// stores (natsgrant.RoleServiceStores).
 func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -694,7 +698,11 @@ func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	listener, err := Decide(t.Context(), deps, services, serviceRequest("listener-token"))
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.ForCallout(listenerAnswer("example-hub")), listener.Grant)
-	require.Empty(t, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds a stream create or update")
+	var deletes []string
+	for _, store := range natsgrant.RoleServiceStores() {
+		deletes = append(deletes, "$JS.API.STREAM.DELETE."+store)
+	}
+	require.Equal(t, deletes, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds another stream call than the deletes of the role service's stores")
 }
 
 // With BROKER_NATS_STREAMS_OPERATOR_MADE on, the user the hub is answered (admit) is held to both
@@ -918,6 +926,21 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires, Drawn: true}, decision)
 }
 
+func TestASessionMoveServiceIsAnsweredWithTheMoveGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-ns:example-session-move"
+	services, err := config.ParseNATSServices("session-move/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"move-token": {account: account, issued: now, expiry: expires},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("move-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "session-move/" + account, Grant: natsgrant.SessionMove(), Families: natsgrant.FamilyGrantSessionMove, Expires: expires, Drawn: true}, decision)
+}
+
 func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -934,7 +957,7 @@ func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.
 		storage.ServerTags = []string{tag}
 		decision, err := Decide(t.Context(), deps, services, storage)
 		require.NoError(t, err)
-		require.Equal(t, Decision{Name: "role-storage/" + account, Grant: natsgrant.RoleStorage(), Expires: expires, Drawn: true, Account: natslayout.RoleAccount}, decision, step)
+		require.Equal(t, Decision{Name: "role-storage/" + account, Grant: natsgrant.RoleStorage(), Families: natsgrant.FamilyGrantRoleStorage, Expires: expires, Drawn: true, Account: natslayout.RoleAccount}, decision, step)
 	}
 	_, err = Decide(t.Context(), deps, services[:1], storage)
 	requireNotListed(t, err, "service not listed: "+account+" as user role-storage")
@@ -1006,7 +1029,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
-	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch} {
+	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener} {
 		t.Run(string(kind), func(t *testing.T) {
 			text := string(kind) + "/" + machineID + "/*=" + listenerAccount
 			services, err := config.ParseNATSServices(text, boot.Settings{})
@@ -1044,9 +1067,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			require.NoError(t, err)
 			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
 			require.NoError(t, err)
-			want, err := natsgrant.Edge("edge-a", test.projects)
-			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour), Drawn: true}, decision)
+			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: edgeAnswer(t, "edge-a", test.projects...), Owner: natsgrant.ListenerPairOwner("edge-a"), Families: natsgrant.FamilyGrantEdge, Expires: now.Add(time.Hour), Drawn: true}, decision)
 			for _, project := range test.projects {
 				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
 				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
@@ -1068,9 +1089,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
-	want, err := natsgrant.Edge(machineID, services[0].Projects)
-	require.NoError(t, err)
-	require.Equal(t, want, grant)
+	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
 	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
@@ -1509,7 +1528,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 		{"released", rowOf(signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")), natsgrant.OperatorPhaseReleased, true},
 		{"prepare", rowOf(signer.reading(t, 2, natsgrant.OperatorPhasePrepare, "h-1")), natsgrant.OperatorPhasePrepare, true},
 		{"held", rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "h-1")), natsgrant.OperatorPhaseHeld, true},
-		{"unknown: no row", holdAnswer{}, natsgrant.OperatorPhaseReleased, false},
+		{"unknown: no row", holdAnswer{}, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			stub.set(row.answer)

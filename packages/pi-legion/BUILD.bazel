@@ -102,9 +102,11 @@ _GO_TESTS = glob(
     "extensions/controller-start-omp-dispatch.test.ts",
 ]
 
+_SCHEMAS_AT_IMPORT_TESTS = ["extensions/schemas-at-import.test.ts"]
+
 _PLUGIN_TESTS = glob(
     ["**/*.test.ts"],
-    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS,
+    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS + _SCHEMAS_AT_IMPORT_TESTS,
 )
 
 _PLUGIN_DATA = _PACK_DATA + _PACKS + _PLUGIN_FIXTURES + [
@@ -165,6 +167,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
     "//packages/envoy/internal/testnats:go_files",
     "//packages/envoy/scripts:reads_pi_legion",
     "//packages/pi-envoy:tree",
@@ -323,6 +326,7 @@ bun_test(
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
         "scripts/forward-count/forward-count.ts",
+        "scripts/forward-count/planted.jsonl",
         "scripts/skill-scenarios/production-dispatch.ts",
         "//packages/daemon/internal/prompts:markdown",
     ],
@@ -338,6 +342,19 @@ bun_test(
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
+)
+
+bun_test(
+    name = "bun_test_schemas_at_import",
+    size = "small",
+    srcs = _SCHEMAS_AT_IMPORT_TESTS,
+    bun_args = ["--timeout=60000"] + _SCHEMAS_AT_IMPORT_TESTS,
+    data = _PLUGIN_SOURCES + _PLUGIN_FIXTURES + [
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/envoy-client:srcs",
+        "//packages/pi-shared:test_support",
+    ],
+    script = None,
 )
 
 _RIG_CAP = go_case_cap(
@@ -648,6 +665,18 @@ exports_files(
 )
 
 filegroup(
+    name = "owner_client",
+    srcs = [
+        "package.json",
+        "src/tools.ts",
+    ],
+    visibility = [
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],
@@ -665,12 +694,6 @@ exports_files(
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
     visibility = ["//visibility:private"],
-)
-
-# keep
-exports_files(
-    ["scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"],
-    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
 )
 
 # keep

@@ -76,7 +76,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if changed {
-		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event("", writer.Actor, nil), writer.Actor, report.TaskChanged{Task: proof.Task}))
+		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: proof.Task}))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -115,5 +115,13 @@ func authorizeTaskWait(ctx context.Context, tx pgx.Tx, workflow *workflowstore.T
 	headers.Set("X-Dispatch-Task-Session", proof.Session)
 	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
 	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
-	return core.AuthorizeTaskLaunchSession(ctx, tx, core.RunReportTarget{Issue: workflow.Issue, Run: proof.Attempt}, int64(proof.Launch), writer, attempt, launch, true, headers)
+	target := core.RunReportTarget{Issue: workflow.Issue, Run: proof.Attempt}
+	if err := core.AuthorizeTaskLaunchSession(ctx, tx, target, int64(proof.Launch), writer, attempt, launch, true, headers); err != nil || !declaring {
+		return err
+	}
+	teamIssue := attempt.TeamIssue
+	if teamIssue == "" {
+		teamIssue = workflow.Issue
+	}
+	return core.RequireUnstoppedTaskLaunch(ctx, tx, target, int64(proof.Launch), teamIssue)
 }

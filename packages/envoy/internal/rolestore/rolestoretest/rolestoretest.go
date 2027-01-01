@@ -4,6 +4,7 @@ package rolestoretest
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,11 +40,8 @@ func Configs() map[string]nats.StreamConfig {
 			Subjects: []string{"notifications.envoy.mailbox.role.>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
 		},
 		bus.Stream: {
-			Subjects: []string{
-				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
-				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", "private.*." + bus.LegionWakeTopic,
-			},
-			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
+			Subjects: append(bus.StreamCarriedSubjects(), bus.RoleNoticeSubjects),
+			MaxAge:   72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
 	}
 	for _, bucket := range Buckets() {
@@ -93,6 +91,50 @@ func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	t.Helper()
 	for _, config := range Configs() {
 		Make(t, cluster, conn, config)
+	}
+}
+
+// ProvisionOn makes, on one server whose groups have no record yet, each store of Configs that is missing,
+// and leaves both groups to the listeners, as a deployment stands before it moves a group.
+func ProvisionOn(js nats.JetStreamContext) error {
+	for name, config := range Configs() {
+		switch _, err := js.StreamInfo(name); {
+		case err == nil:
+			continue
+		case !errors.Is(err, nats.ErrStreamNotFound):
+			return fmt.Errorf("read stream %s: %w", name, err)
+		}
+		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+		if _, err := js.AddStream(&config); err != nil {
+			return fmt.Errorf("make stream %s: %w", name, err)
+		}
+	}
+	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
+		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupListener})
+		if err != nil {
+			return err
+		}
+		if _, err := js.PublishMsg(&nats.Msg{
+			Subject: "$KV." + bus.RoleGroupsBucket + "." + key, Data: value,
+			Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}},
+		}); err != nil {
+			return fmt.Errorf("write role group %s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+// ProvisionMissing makes each of those stores that the servers lack.
+func ProvisionMissing(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
+	t.Helper()
+	js := jetStream(t, conn)
+	for name, config := range Configs() {
+		switch _, err := js.StreamInfo(name); {
+		case errors.Is(err, nats.ErrStreamNotFound):
+			Make(t, cluster, conn, config)
+		case err != nil:
+			t.Fatalf("read the stream %s: %v", name, err)
+		}
 	}
 }
 

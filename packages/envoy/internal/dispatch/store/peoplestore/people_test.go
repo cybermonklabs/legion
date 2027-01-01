@@ -557,13 +557,20 @@ func TestRetirePlainRefreshTokensRetiresATokenStoredAfterTheLastBoot(t *testing.
 func TestPgPeopleStoreSignInRetiresThePlainTokenItReplaces(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	for _, status := range []int{0, http.StatusBadRequest} {
+	const told = "told-by-the-pool-not-a-secret"
+	for _, status := range []int{0, http.StatusBadRequest, http.StatusTemporaryRedirect} {
 		pool, flow := revokingPool(t)
 		people := NewPgPeopleStore(database.Pool, testSigningKey(), flow)
 		email := "replaced-" + randomDatabaseSuffix(t) + "@d.example"
 		plain := "plain-" + randomDatabaseSuffix(t)
 		storePlainRefreshToken(t, database, email, plain)
-		pool.FailRevocation(status, "invalid_request")
+		fields := "upstream_status=400 upstream_code=invalid_request"
+		if status == http.StatusTemporaryRedirect {
+			pool.RedirectRevocation("http://[" + told)
+			fields = "*url.Error"
+		} else {
+			pool.FailRevocation(status, "invalid_request")
+		}
 		logs := captureLogs(t)
 		if err := people.SignIn(ctx, email, "refresh-fresh", ""); err != nil {
 			t.Fatalf("pool answering %d: sign in: %v", status, err)
@@ -579,11 +586,11 @@ func TestPgPeopleStoreSignInRetiresThePlainTokenItReplaces(t *testing.T) {
 		if status == 0 && (replaced != 0 || retireLines(logs) != 0) {
 			t.Errorf("pool answering 0: logged, want nothing:\n%s", out)
 		}
-		if status != 0 && (replaced != 1 || retireLines(logs) != 0 || !strings.Contains(out, "email="+email) || !strings.Contains(out, "HTTP 400")) {
-			t.Errorf("pool answering %d: logged, want one sign-in line naming %s and HTTP 400, and no boot line:\n%s", status, email, out)
+		if status != 0 && (replaced != 1 || retireLines(logs) != 0 || !strings.Contains(out, "email="+email) || !strings.Contains(out, fields)) {
+			t.Errorf("pool answering %d: logged, want one sign-in line naming %s and %s, and no boot line:\n%s", status, email, fields, out)
 		}
-		if strings.Contains(out, plain) {
-			t.Errorf("pool answering %d: the log carries the token:\n%s", status, out)
+		if strings.Contains(out, plain) || strings.Contains(out, told) {
+			t.Errorf("pool answering %d: the log carries the token or the address the pool named:\n%s", status, out)
 		}
 	}
 }

@@ -8,3 +8,8 @@ const OwnerManagesPersonalTokens OwnerRule = "manage the acting person's own per
 // OwnerRechecksPresentingPersonalToken locks the presenting token by hash and any target
 // token of the acting person while the guarded credential write is decided.
 const OwnerRechecksPresentingPersonalToken OwnerRule = "recheck the presenting personal token before a credential write"
+
+// OwnerRevokesAnyPersonalToken revokes one person's personal token, by its id, for an administrator
+// of the deployment. The statement names no owner and answers nothing of the row but its id, which
+// the caller named, so a token that lists a project the administrator cannot see is revoked too.
+const OwnerRevokesAnyPersonalToken OwnerRule = "revoke any person's personal token as an administrator"

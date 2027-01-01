@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { type ReactNode, useState } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import {
   keptBeforeReload,
@@ -13,11 +14,17 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import type { Artifact, Ask, InboxRow } from "../../api/types";
-import { requestRefusalKey, takeFormRefusalFocus, useRefusalSurface } from "../doc/form-refusals";
+import {
+  requestRefusalKey,
+  takeFormRefusalFocus,
+  useFormRefusal,
+  useRefusalSurface,
+} from "../doc/form-refusals";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
-import { ApprovalRequestReview } from "./ApprovalRequestReview";
+import { ApprovalRequestReview, type RequestDocument } from "./ApprovalRequestReview";
+import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const S2_APPROVAL =
   "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the approval is recorded once.";
@@ -78,10 +85,12 @@ function approvalRow(): InboxRow {
 
 const waitingDocuments = [
   {
+    artifact: leadDocument(),
     document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
     state: "awaiting" as const,
   },
   {
+    artifact: { ...leadDocument(), id: "artifact-v", name: "verification.md", primary: false },
     document: {
       artifact_id: "artifact-v",
       name: "verification.md",
@@ -520,6 +529,11 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
   }
 });
 
+function CardRefusal({ ask }: { ask: InboxRow }) {
+  const refusal = useFormRefusal(requestRefusalKey(ask.id), formRefusalVersionsOf(ask));
+  return refusal === undefined ? null : <p role="alert">{refusal.message}</p>;
+}
+
 for (const moved of [true, false]) {
   const outcome = moved
     ? "owes no focus after a move inside main; a later same-key stand-in takes none"
@@ -556,6 +570,7 @@ for (const moved of [true, false]) {
               <button type="button">Approve</button>
             </div>
           )}
+          {review ? <CardRefusal ask={ask} /> : null}
           {elsewhere ? <button type="button">Another question</button> : null}
         </main>
       </QueryClientProvider>
@@ -613,3 +628,167 @@ for (const moved of [true, false]) {
     }
   });
 }
+
+const readingDocuments: readonly RequestDocument[] = waitingDocuments.map(({ document }) => ({
+  document,
+  state: "pending",
+}));
+
+async function pointAt(clientX: number, target: Element = document.body): Promise<void> {
+  await userOnFakeClock().pointer([
+    { coords: { clientX, clientY: 200 }, keys: "[MouseLeft]", target },
+  ]);
+  await tick(0);
+}
+
+const approveAt = (clientX: number) =>
+  pointAt(clientX, screen.getByRole("button", { name: "Approve" }));
+
+async function afterApprovingTheFirst(
+  nextIs: "reading" | "read" | "asking back",
+  presses: (next: {
+    approved: () => readonly string[];
+    comes: () => void;
+    lands: () => void;
+  }) => Promise<void>
+): Promise<void> {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers().mockImplementation(async () => ({}) as Ask);
+  const queryClient = signedInClient();
+  const first = approvalRow();
+  const next = { ...approvalRow(), id: "ask-b" } as InboxRow;
+  type Shown = {
+    readonly ask: InboxRow;
+    readonly documents: readonly RequestDocument[];
+    readonly held?: boolean;
+  };
+  let draw: (shown: Shown) => void = () => {};
+  function Place(): ReactNode {
+    const [shown, setShown] = useState<Shown>({ ask: first, documents: waitingDocuments });
+    draw = setShown;
+    return (
+      <ApprovalRequestReview
+        artifact={leadDocument()}
+        ask={shown.ask}
+        documents={shown.documents}
+        held={shown.held}
+        key={shown.ask.id}
+        onAnswered={() => undefined}
+      />
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <Place />
+    </QueryClientProvider>
+  );
+  try {
+    await tick(3_000);
+    await presses({
+      approved: () => answerAsk.mock.calls.map(([id]) => id),
+      comes: () =>
+        act(() =>
+          draw({
+            ask: next,
+            documents: nextIs === "reading" ? readingDocuments : waitingDocuments,
+            held: nextIs === "asking back",
+          })
+        ),
+      lands: () => act(() => draw({ ask: next, documents: [...waitingDocuments] })),
+    });
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+}
+
+const holds = [
+  ["documents land", "reading"],
+  ["question back lands", "asking back"],
+] as const;
+
+test.each(holds)(
+  "a click beside Approve and one on its other side as soon as the next request's %s never approve it",
+  async (_, nextIs) => {
+    await afterApprovingTheFirst(nextIs, async ({ approved, comes, lands }) => {
+      await approveAt(300);
+      await pointAt(320);
+      await tick(300);
+      comes();
+      await tick(3_400);
+      lands();
+      await approveAt(288);
+      expect(approved()).toEqual(["ask-a"]);
+    });
+  }
+);
+
+test.each(holds)(
+  "slow clicks on the next request's held Approve do not let one on the other side through when its %s",
+  async (_, nextIs) => {
+    await afterApprovingTheFirst(nextIs, async ({ approved, comes, lands }) => {
+      await approveAt(300);
+      await pointAt(320);
+      await tick(300);
+      comes();
+      await tick(1_300);
+      await approveAt(300);
+      await tick(1_100);
+      await approveAt(300);
+      await tick(1_000);
+      lands();
+      await approveAt(288);
+      expect(approved()).toEqual(["ask-a"]);
+    });
+  }
+);
+
+test.each(holds)(
+  "a press more than 24 px from the one that approved approves the next request as soon as its %s",
+  async (_, nextIs) => {
+    await afterApprovingTheFirst(nextIs, async ({ approved, comes, lands }) => {
+      await approveAt(300);
+      await tick(300);
+      comes();
+      await tick(3_400);
+      lands();
+      await approveAt(325);
+      expect(approved()).toEqual(["ask-a", "ask-b"]);
+    });
+  }
+);
+
+test.each(holds)(
+  "a press at the same spot a second after the next request's %s approves it",
+  async (_, nextIs) => {
+    await afterApprovingTheFirst(nextIs, async ({ approved, comes, lands }) => {
+      await approveAt(300);
+      await pointAt(320);
+      await tick(300);
+      comes();
+      await tick(3_400);
+      lands();
+      await tick(1_050);
+      await approveAt(300);
+      expect(approved()).toEqual(["ask-a", "ask-b"]);
+    });
+  }
+);
+
+test("a request whose documents are there when it is drawn takes a press at the same spot after a second, also across a read of them", async () => {
+  await afterApprovingTheFirst("read", async ({ approved, comes, lands }) => {
+    await approveAt(300);
+    await tick(300);
+    comes();
+    await tick(500);
+    await approveAt(288);
+    expect(approved()).toEqual(["ask-a"]);
+
+    await tick(400);
+    lands();
+    await tick(150);
+    await approveAt(288);
+    expect(approved()).toEqual(["ask-a", "ask-b"]);
+  });
+});

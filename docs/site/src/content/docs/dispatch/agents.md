@@ -76,10 +76,10 @@ address.
 
 ## Pinned agents in the sidebar
 
-The sidebar's **Agents** heading folds, and under it are the agents you have pinned, oldest pin
-first. Each row shows the session's running mark and name, how many of its replies you have not
-read, what its [live view](#the-live-view) is doing — `live`, `live 30s` or `asleep` — and a
-control that unpins it. With nothing pinned, the list says where to make a pin.
+Choose **Pinned agents** to fold or expand the list. It shows the oldest pin first. Each row
+shows the session's name, running state and unread reply count. Choose the name to open the
+[live view](#the-live-view) or the pin button to unpin the agent. When the list is empty, it
+explains where to pin an agent. The **Agents** link opens the full list even when the pins are folded.
 
 A pin is yours, not this browser's. Pin an agent on its row on this page, or in its live view,
 and it is in the sidebar of every browser you are signed in on, with no reload. Pins a browser
@@ -260,11 +260,11 @@ link at the top of the Agents page lists earlier broadcasts.
 
 ## Unread replies
 
-When an agent replies to a message you sent it, the reply counts as unread. The count shows on the
-**Agents** entry in the sidebar, on that agent's row in the sidebar's pinned list, and on its row
-on this page. Opening the row, or the live view you are looking at, marks those replies read, on
-every device you are signed in on. A live view that shows a subagent's transcript marks none until
-you go back to the conversation.
+When an agent replies to a message you sent it, the reply counts as unread. It is part of the
+**Inbox** number in the sidebar, and the count shows on that agent's row in the sidebar's pinned
+list and on its row on this page. Opening the row, or the live view you are looking at, marks those
+replies read, on every device you are signed in on. A live view that shows a subagent's transcript
+marks none until you go back to the conversation.
 
 When an agent with unread replies disconnects, it moves to a **Replied, no longer connected** group
 at the end of the page, so you can still read what it said: its name opens its live view.
@@ -688,8 +688,10 @@ shows the same three things:
   also says **Unresponsive** in words beside its name, with the heartbeat it was last seen at,
   because that is the state a reader has to decide about.
 - **A link to its live view**: choose the name. Where the name is itself a button, such as an
-  agent's row on this page or the asker on an Inbox card, which shows the session's ID and title
-  to copy, the link is the **↗** beside it.
+  agent's row on this page or the asker on a card in a document or on the issue page outside its
+  **Threads** tab, which shows the session's ID and title to copy, the link is the **↗** beside it.
+  On a card in the Inbox or the **Threads** tab the asker's name is the link itself, and **More**
+  (⋯) in the card's head copies the session's ID and title.
 
 The page stays current while it is open: Dispatch checks which sessions are running every 15
 seconds, so a renamed or stopped agent changes in place, without a reload.

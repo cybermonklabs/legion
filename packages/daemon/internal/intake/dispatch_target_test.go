@@ -176,13 +176,6 @@ func TestADispatchTargetThatIsNotReadIsAnError(t *testing.T) {
 	}
 }
 
-type unansweredInfo struct{ consumerNaming }
-
-func (unansweredInfo) info(ctx context.Context, _ string) (*jetstream.ConsumerInfo, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
 func TestADispatchTargetWithoutTheConsumersInfoIsAnErrorAtItsBound(t *testing.T) {
 	t.Parallel()
 	ctx, clock := testwait.Context(t), clocktest.New(time.Now())
@@ -191,18 +184,24 @@ func TestADispatchTargetWithoutTheConsumersInfoIsAnErrorAtItsBound(t *testing.T)
 	spec.Clock = clock
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	consumers.names = unansweredInfo{consumers.names}
+	consumers.js = laneInfo{JetStream: consumers.js, lane: dispatchConsumerName(spec.Project), read: func(ctx context.Context) (jetstream.Consumer, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
 	type answer struct {
 		target RecoveryBarrier
 		err    error
 	}
-	got := answerOnceArmed(t, clock, "DispatchTarget", fmt.Sprintf("the read of the consumer's info armed at the bound of %s", dispatchTargetBound),
-		[]time.Time{clock.Now().Add(dispatchTargetBound)}, func() answer {
+	got := answerOnceArmed(t, clock, "DispatchTarget", fmt.Sprintf("the read of the consumer's info armed at the bound of %s and its try at %s", dispatchTargetBound, jetStreamTry),
+		[]time.Time{clock.Now().Add(dispatchTargetBound), clock.Now().Add(jetStreamTry)}, func() answer {
 			target, err := consumers.DispatchTarget(ctx)
 			return answer{target, err}
 		})
 	if got.target != (RecoveryBarrier{}) || !errors.Is(got.err, context.DeadlineExceeded) {
 		t.Errorf("DispatchTarget = %s, %v while the consumer's info gets no answer, want no target and %v", got.target, got.err, context.DeadlineExceeded)
+	}
+	if text := fmt.Sprint(got.err); !strings.Contains(text, "read consumer info") || strings.Contains(text, "last message") {
+		t.Errorf("DispatchTarget = %q while the consumer's info gets no answer, want an error that names the read of the info alone", text)
 	}
 }
 
@@ -270,14 +269,13 @@ func TestADispatchTargetThatMissesAWaitingEventIsAnError(t *testing.T) {
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	names := consumers.names
-	empty := dispatchTargetFilter{consumerNaming: names, filter: projectEventSubject(spec.Project, projectRankEventTypes[0])}
+	empty := dispatchTargetFilter{JetStream: js, filter: projectEventSubject(spec.Project, projectRankEventTypes[0])}
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-	consumers.names = empty
+	consumers.js = empty
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != 0 {
 		t.Fatalf("control: DispatchTarget = %s, %v with an empty probe and no pending Dispatch work, want zero", target, err)
 	}
-	consumers.names = names
+	consumers.js = js
 
 	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
@@ -290,26 +288,37 @@ func TestADispatchTargetThatMissesAWaitingEventIsAnError(t *testing.T) {
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(issue.Sequence) {
 		t.Fatalf("control: DispatchTarget = %s, %v, want the waiting issue sequence %d", target, err, issue.Sequence)
 	}
-	consumers.names = empty
+	consumers.js = empty
 	if target, err := consumers.DispatchTarget(ctx); err == nil {
 		t.Errorf("DispatchTarget = %s with an empty probe and one message waiting, want an error", target)
 	}
 }
 
 type dispatchTargetFilter struct {
-	consumerNaming
+	jetstream.JetStream
 	filter string
 }
 
-func (n dispatchTargetFilter) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	info, err := n.consumerNaming.info(ctx, name)
+func (s dispatchTargetFilter) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	consumer, err := s.JetStream.Consumer(ctx, stream, name)
 	if err != nil {
 		return nil, err
 	}
-	other := *info
-	other.Config.FilterSubject = n.filter
+	other := *consumer.CachedInfo()
+	other.Config.FilterSubject = s.filter
 	other.Config.FilterSubjects = nil
-	return &other, nil
+	return infoConsumer{info: &other}, nil
+}
+
+func replicatedStream(t *testing.T, js jetstream.JetStream, replicas int) jetstream.Stream {
+	t.Helper()
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, Replicas: replicas})
+	testwait.Eventually(t, notificationStream+"'s leader and every copy current", func() bool {
+		info, err := stream.Info(context.Background())
+		return err == nil && info.Cluster != nil && info.Cluster.Leader != "" && len(info.Cluster.Replicas) == replicas-1 &&
+			!slices.ContainsFunc(info.Cluster.Replicas, func(replica *jetstream.PeerInfo) bool { return !replica.Current })
+	})
+	return stream
 }
 
 func TestAMessageTheDispatchConsumerOnlyPassedIsNoTarget(t *testing.T) {
@@ -320,7 +329,7 @@ func TestAMessageTheDispatchConsumerOnlyPassedIsNoTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, _ := identifiedStreamOf(t, js, 3)
+	stream := replicatedStream(t, js, 3)
 	spec := specRedeliveringOnlyWhatIsNaked()
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	name := dispatchConsumerName(spec.Project)

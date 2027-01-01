@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -112,7 +113,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		})
 	}
 	t.Run("the generic unread count reads only the index", func(t *testing.T) {
-		results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+inbox.MyRepliesCountQueryForTest).ReadAll()
+		results, err := store.ConnForTest(tx).PgConn().Exec(ctx, "explain (generic_plan, format json) "+inbox.MyRepliesCountQueryForTest).ReadAll()
 		if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
 			t.Fatalf("explain the generic unread count: %d results, error %v", len(results), err)
 		}
@@ -164,7 +165,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 				agentIndex, inbox.WithAfterForTest(agentArgs(&dismissedPage), after)},
 			{"filtered Reply restore", inbox.InboxRestoreReplyThreadsForTest, "user_threads", "", replyIndex, filteredReplyArgs},
 			{"filtered Agent restore", inbox.InboxRestoreAgentThreadsForTest, "user_agent_thread_dismissed", "", agentIndex,
-				agentArgs(cursorAt)},
+				append(agentArgs(cursorAt), credential)},
 			{"Mark all read", inbox.InboxReadReplyThreadsForTest, "user_threads", "", "user_threads_unread_covering", filteredReplyArgs},
 		}
 		explain := func(t *testing.T, conn core.QueryerForTest, read read) json.RawMessage {

@@ -13,8 +13,8 @@ import { QueryError } from "../../components/QueryError";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { invalidateGitHubSnippets } from "../refs/github-snippets";
-import { endedWithoutVerdict } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
+import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 
 function signInAgainAddress(): string {
   const query = copyAddress();
@@ -41,6 +41,7 @@ export function GitHubAccountSection(): ReactNode {
         return holdThroughRead(invalidateWaitingForPaused(queryClient, query.queryKey), press);
       }
       replaceQueryData(queryClient, query.queryKey, () => status);
+      void queryClient.invalidateQueries({ queryKey: query.queryKey });
     },
     onError: (error, _input, press) =>
       endedWithoutVerdict(error)
@@ -60,7 +61,7 @@ export function GitHubAccountSection(): ReactNode {
       ) : account.isError ? (
         <QueryError
           message={apiErrorMessage(account.error, "Couldn't read the GitHub account.")}
-          onRetry={() => void account.refetch()}
+          onRetry={() => account.refetch()}
           retrying={account.isFetching}
         />
       ) : status === undefined ? null : (
@@ -88,7 +89,14 @@ export function GitHubAccountSection(): ReactNode {
           </div>
           {disconnect.isError ? (
             <QueryError
-              message={apiErrorMessage(disconnect.error, "Couldn't disconnect GitHub.")}
+              message={
+                endedStopped(disconnect)
+                  ? stoppedWriteNote("the disconnect", "made", {
+                      anew: "Pressing Disconnect GitHub again sends a new disconnect, so check first which account is connected now.",
+                      stopped: disconnect.error,
+                    })
+                  : apiErrorMessage(disconnect.error, "Couldn't disconnect GitHub.")
+              }
             />
           ) : null}
         </div>

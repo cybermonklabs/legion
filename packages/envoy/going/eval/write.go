@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -391,7 +392,11 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	if err != nil {
 		return fmt.Errorf("render its markdown: %w", err)
 	}
-	starts, err := versions.TaskRunStarts(1, rendered, nil)
+	ids, err := versions.StoredPlanTaskIDs(rendered)
+	if err != nil {
+		return fmt.Errorf("read its task run starts: %w", err)
+	}
+	starts, err := versions.TaskRunStartsForWrite(ctx, w.tx, id, 1, ids, nil)
 	if err != nil {
 		return fmt.Errorf("read its task run starts: %w", err)
 	}
@@ -410,7 +415,7 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 		return fmt.Errorf("its version: %w", err)
 	}
 	located := text.ExtractAt(rendered, text.Origins{})
-	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, offsets, located, nil, text.Origins{}, refs.TypedFacts{})
+	_, _, blockWrite, err := refsindex.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, offsets, located, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index its blocks: %w", err)
 	}

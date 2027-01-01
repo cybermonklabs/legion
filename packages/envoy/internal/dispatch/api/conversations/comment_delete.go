@@ -193,7 +193,7 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	payload.RenamedVersion = renamedVersion
 	event, err := s.QueueLoggedEvent(ledger, model.CommentDeleted.New(
-		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, payload,
 	), logins, "comment", comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -215,11 +215,11 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		events = append(events, versionEvent)
 	}
+	s.PublishFirst(r.Context(), ledger, events...)
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), core.AppendedEvents(events...)...)
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 

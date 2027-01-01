@@ -133,7 +133,7 @@ func TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch(t *te
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 			session := "ses-" + role
 			testserver.HoldRole(t, handler, issue.Key, role, session)
-			checkout, git := resultGitFixture(t)
+			checkout, git := apitest.ResultGitFixture(t)
 			if err := os.WriteFile(checkout+"/check.sh", []byte("test \"$(cat version)\" = ready\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -184,27 +184,6 @@ func TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch(t *te
 			}
 		})
 	}
-}
-
-func resultGitFixture(t *testing.T) (string, func(...string) string) {
-	t.Helper()
-	checkout := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{
-			"-c", "user.name=Dispatch fixture", "-c", "user.email=fixture@example.com",
-			"-c", "commit.gpgsign=false",
-		}, args...)...)
-		cmd.Dir = checkout
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + checkout, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	git("init", "-q", "--object-format=sha1")
-	return checkout, git
 }
 
 func TestAgentResultForAnAbsentJobIsBoundToItsRepository(t *testing.T) {
@@ -258,8 +237,14 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
+	testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
+	posts := 0
 	post := func() *httptest.ResponseRecorder {
-		return testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+		t.Helper()
+		posts++
+		return apitest.KeyedSessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
+			apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester", "actor": map[string]any{"kind": "session", "id": "ses-tester"}}),
+			fmt.Sprintf("absent-job-%d", posts))
 	}
 	requireRefusedWithoutWriting := func(when string) {
 		t.Helper()

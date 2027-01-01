@@ -19,7 +19,6 @@
 ["TestAFailedReadingInALastMinuteIsABeforeResetErrorLine"]	120
 ["TestAFailedTryInsideALastMinuteSchedulesNoPassAtOnce"]	120
 ["TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound"]	120
-["TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock"]	120
 ["TestALegacySessionCookieAloneIsNoGitHubPrincipal"]	120
 ["TestAListThatChangesAndARepositoryThatWentAreReadAgain"]	120
 ["TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn"]	120
@@ -35,7 +34,6 @@
 ["TestAProcessCreatesAStagedElementOnlyWhenTold"]	120
 ["TestAProcessDoesNotRegisterWhileItsAssetsAreGone"]	120
 ["TestAProcessRollsBackRegistrationWhenAnOlderPruneDeletesItsBuild"]	120
-["TestAProcessStartedWhileNATSIsDownServesAndConnectsLater"]	120
 ["TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater"]	120
 ["TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly"]	120
 ["TestAProcessThatExitsBeforeItIsHealthySaysWhy"]	120
@@ -76,7 +74,6 @@
 ["TestAStepOnProcessTimesItsRequestsUnderTheirMethods"]	120
 ["TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers"]	120
 ["TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack"]	120
-["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120
 ["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120
 ["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]	120
 ["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120
@@ -153,7 +150,6 @@
 ["TestDevSignInRefusesAnAppKeyThatReachesGitHub"]	120
 ["TestDevSignInRefusesTheSignInSettings"]	120
 ["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]	120
-["TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes"]	120
 ["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
 ["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]	120
 ["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120
@@ -171,6 +167,7 @@
 ["TestDispatchRoomsReportsTheRoomsHeld"]	120
 ["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]	120
 ["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]	120
+["TestDispatchStartsAndStopsWhileAWriteHoldsTheChangeLog"]	120
 ["TestDispatchStartupVerifierServesDelegation"]	120
 ["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]	120
 ["TestDispatchsURLRefusalsPrintNoCredential"]	120
@@ -186,7 +183,6 @@
 ["TestEveryGitHubCallerCountsUnderItsOwnKind"]	120
 ["TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial"]	120
 ["TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure"]	120
-["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]	120
 ["TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL"]	120
 ["TestHNSWFreezeLogsNoRunWhenNoHeapQualifies"]	120
 ["TestHealthzAnswersWhatTheDecisionsStepOwes"]	120

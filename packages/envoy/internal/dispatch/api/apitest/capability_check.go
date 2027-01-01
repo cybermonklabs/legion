@@ -26,12 +26,6 @@ var capabilityReadStatement = regexp.MustCompile(`^(?:\(\s*)*(?:select|with)\b`)
 
 var capabilityEffectStatement = regexp.MustCompile(`\b(?:pg_notify|nextval|setval|pg_logical_emit_message)"?\s*\(`)
 
-var SessionTieLockStatement = NormalizedStatement(`
-	with person_locked as (
-		select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
-	)
-	select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked`)
-
 var SessionTieWriteStatement = NormalizedStatement(`
 	with written as (
 		insert into session_owners (session_id, login, first_at)
@@ -65,6 +59,17 @@ var CallerTokenStatement = NormalizedStatement(`
 	"\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006" +
 	"\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000" +
 	`'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`)
+
+var FenceReadStatement = NormalizedStatement(`select epoch, raised_at, raised_by from legion_fences where project_key = $1`)
+
+var FenceStepGateStatement = NormalizedStatement(`
+	select state.wrote, state.isolation,
+		(case when state.wrote and state.isolation = 'read committed'
+			then pg_advisory_xact_lock_shared($1, hashtext($2::text)) end) is not null as gated
+	from (select txid_current_if_assigned() is not null as wrote,
+		current_setting('transaction_isolation') as isolation) as state`)
+
+var FenceStepReadStatement = NormalizedStatement(`select coalesce((select epoch from legion_fences where project_key = $1), 0)`)
 
 var CallerProofStatement = NormalizedStatement(`insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
 	on conflict (jti, htu) do update set expires_at = excluded.expires_at

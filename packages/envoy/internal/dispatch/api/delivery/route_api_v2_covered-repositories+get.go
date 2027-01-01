@@ -21,9 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"get 403 SERVICE_CALLER_REQUIRED without a repository list.",
 		Handler:  (&Server{Server: s}).listCoveredRepositories,
 		Resource: "covered-repositories", Kind: core.KindCollectionForAPI,
-		Query:       coveredRepositoriesQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[coveredRepository]{}},
-		Refusals:    core.ListRefusals(core.ServiceCallerRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    coveredRepositoriesQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[coveredRepository]{}},
+		Refusals: core.ListRefusals(core.ServiceCallerRefusal),
 	}
 })

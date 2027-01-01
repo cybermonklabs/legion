@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `gcp:ClusteredNatsHub` takes `gkeCluster`, the GKE cluster's `endpoint`, `clusterCaCertificate` and `name`, as the other way to name its cluster: set `kubeconfig` or `gkeCluster`, not both, so `kubeconfig` is now optional. From `gkeCluster` the hub renders a kubeconfig whose user runs `gke-gcloud-auth-plugin` and gives it to its Kubernetes provider plain, also where `clusterCaCertificate` comes as a secret, so a preview can read the namespace of each object through the provider. It first refuses an endpoint that is not a host name or an IP address, a CA certificate that is not base64 of PEM `CERTIFICATE` blocks alone, and a name that is not a GKE cluster name. A `kubeconfig` the caller gives stays a secret input, and the provider takes it as a secret, as before.
+
+  Give `gkeCluster` as an object whose `endpoint`, `clusterCaCertificate` and `name` may each be an output of another resource: `gkeCluster` as one output of another resource fails with "expected destination type to implement pulumi.Input" before the hub builds anything. A move from `kubeconfig` to `gkeCluster` replaces no object of the hub only where the old kubeconfig's current cluster entry equals the rendered one after parsing: the same server, the same decoded CA certificate bytes, and the same value for every other field, such as `proxy-url` or `disable-compression`. Where it differs, or a `gkeCluster` value is unknown in the preview, the Kubernetes provider plans to replace every object of the hub, so read the preview before the apply.
+
+  `gcp:Dispatch` gives its Kubernetes provider, and its `kubeconfig` output, a plain kubeconfig, rendered from the cluster's endpoint, CA certificate and name. The cluster's masterAuth, which also holds the client key, had made it secret.
+
+  The kubeconfigs the components render, Dispatch's and the hub's from `gkeCluster`, hold the endpoint, the CA certificate and the `gke-gcloud-auth-plugin` command, and no credential.
+time: 2026-12-30T15:28:11Z
+custom:
+  Issue: INFRA-9366

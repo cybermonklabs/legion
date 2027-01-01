@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -47,7 +48,6 @@ func projectOrderStore(t *testing.T, path string) *store.Store {
 	}
 	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "public,pg_catalog"
-		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	})
 	var contrasts bool
 	if err := database.Pool.QueryRow(t.Context(), `select (select p from unnest(array['AA']::text[]) as p) <> 'AA'::pg_catalog.text`).Scan(&contrasts); err != nil || !contrasts {
@@ -92,7 +92,7 @@ func TestProjectsInLockOrderFollowsTheLockID(t *testing.T) {
 				select from pg_catalog.pg_locks where pid = pg_catalog.pg_backend_pid()
 					and locktype = 'advisory' and granted and objsubid = 2
 					and classid::pg_catalog.int8 = $1::pg_catalog.int8 and objid = (hashtext($2)::bigint & 4294967295)::oid
-			)`, copiedAsksLockNamespace, project).Scan(&held); err != nil || !held {
+			)`, advisorystore.ProjectCopiesNamespace, project).Scan(&held); err != nil || !held {
 						t.Fatalf("the project %s has its previous-release key held: %t, %v", project, held, err)
 					}
 				}
@@ -131,13 +131,13 @@ func previousProjectLockOrder(t *testing.T, database *store.Store, projects []st
 			t.Fatal(err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-		if _, err := tx.Exec(t.Context(), `select pg_advisory_xact_lock($1, hashtext($2))`, copiedAsksLockNamespace, project); err != nil {
+		if _, err := tx.Exec(t.Context(), `select pg_advisory_xact_lock($1, hashtext($2))`, advisorystore.ProjectCopiesNamespace, project); err != nil {
 			t.Fatal(err)
 		}
 		var key int64
 		if err := tx.QueryRow(t.Context(), `select objid::bigint from pg_locks
 			where pid = pg_backend_pid() and locktype = 'advisory' and granted and objsubid = 2
-				and classid::bigint = $1`, copiedAsksLockNamespace).Scan(&key); err != nil {
+				and classid::bigint = $1`, advisorystore.ProjectCopiesNamespace).Scan(&key); err != nil {
 			t.Fatal(err)
 		}
 		keys[project] = int32(key)

@@ -51,17 +51,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
-		Names:     cfg.ConsumerNames,
 		Scoped:    cfg.ScopedNATSIntake,
-		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
-
-			generation, err := w.dial(cfg, nc, natsauth.ConnectionName(name, cfg.Revision))
-			if err == nil {
-
-				go w.reconnectWatchdogWith(context.Background(), generation, name)
-			}
-			return generation, err
-		},
 	}
 
 	if w.engine != nil {
@@ -74,6 +64,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	if w.taskIssues != nil {
 		w.taskIssues.configureIntake(&spec)
 	}
+	spec.OwnerFaultsFile = intake.OwnerFaultsFileFromEnv()
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
@@ -106,9 +97,6 @@ func (daemonIntakeClock) WithTimeout(ctx context.Context, d time.Duration) (cont
 }
 
 func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string) (*nats.Conn, error) {
-	if w.dialed != nil {
-		w.dialed(name)
-	}
 	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
 	if nc.credential.Source() == natsauth.SourceServiceToken {
 		file, setting, account := nc.credential.ServiceToken()

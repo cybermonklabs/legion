@@ -47,7 +47,6 @@
 ["TestADispatchWithNoPullRequestDeliveryKeepsTheSpans"]	300
 ["TestADocumentReplacingItsOwnApprovedTermsIsNotRefused"]	300
 ["TestAFailedDiscoveryLeavesABranchCheckNotKnown"]	300
-["TestAFailedDiscoveryLeavesTheCheckNotKnown"]	300
 ["TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo"]	300
 ["TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks"]	300
 ["TestAFailedReadOfTheLinkedRepositoriesRefusesTheRecord"]	300

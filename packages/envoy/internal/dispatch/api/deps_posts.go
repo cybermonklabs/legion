@@ -11,6 +11,8 @@ type PostsDepsInput struct {
 	// nil queues none. See Deps.AgentPublisher; cmd/dispatch passes its NATS client.
 	AgentPublisher  core.AgentPublisher
 	SessionCopyForm subjectnames.SessionCopyForm
-	// RoleSender sends what is for a role; nil leaves it to the listener. See Deps.RoleSender.
-	RoleSender rolesend.Sender
+	// RolesAtService is whether sends to roles go through the role service, and RoleSender sends them in a
+	// process that relays. See core.PostsDeps.
+	RolesAtService bool
+	RoleSender     rolesend.Sender
 }

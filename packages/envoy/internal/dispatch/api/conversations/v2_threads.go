@@ -3,6 +3,7 @@ package conversations
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,7 +27,7 @@ import (
 )
 
 var (
-	commentMissingRefusal = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
+	CommentMissingRefusal = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
 
 	deliveryMissingRefusal  = apicode.Refusal{Condition: apicode.DeliveryMissing, Code: apicode.DeliveryNotFound}
 	broadcastMissingRefusal = apicode.Refusal{Condition: apicode.BroadcastMissing, Code: apicode.BroadcastNotFound}
@@ -58,7 +59,7 @@ var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id.",
 	contracts.PostHistoryPageLimit, contracts.PostHistoryPageLimit)
 
-func v2CommentIDs() *core.IdRoute {
+func V2CommentIDs() *core.IdRoute {
 	return &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound}
 }
 
@@ -70,11 +71,19 @@ type commentReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`
 }
 
-type commentReadV2 struct {
+type commentThreadV2 struct {
 	displaymodel.ShapedComment
-	Replies            []displaymodel.ShapedComment `json:"replies"`
-	Blocks             *displaymodel.ItemBlocks     `json:"blocks,omitempty"`
-	SuggestionDecision *suggestionDecisionRead      `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
+	Replies []displaymodel.ShapedComment `json:"replies"`
+}
+
+func commentThreadOf(read core.CommentRead) commentThreadV2 {
+	return commentThreadV2{ShapedComment: read.Comment, Replies: read.Replies}
+}
+
+type commentReadV2 struct {
+	commentThreadV2
+	Blocks             *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+	SuggestionDecision *suggestionDecisionRead  `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
 }
 
 type suggestionDecisionRead struct {
@@ -132,10 +141,17 @@ type postCorrectionsV2 struct {
 	core.Page[postCorrectionV2] `dispatch:"private"`
 }
 
-type acceptDeliveryStateInput struct {
-	State         string       `json:"state"`
-	Actor         *model.Actor `json:"actor"`
-	FirstHandling string       `json:"first_handling,omitempty"`
+type AcceptDeliveryStateInput struct {
+	State                   string          `json:"state"`
+	Actor                   *model.Actor    `json:"actor"`
+	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
+	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+	FirstHandling           string          `json:"first_handling,omitempty"`
+}
+
+type AcceptedMessageDeliveryV2 struct {
+	core.AcceptedDelivery
+	AlreadyAccepted bool `json:"already_accepted,omitempty" description:"True where an earlier request of this session accepted the attempt. A caller that got that request's answer carries nothing out. Left out otherwise."`
 }
 
 type MessageRepliesV2Query struct {
@@ -169,7 +185,7 @@ type createBroadcastV2Input struct {
 
 const CommentHeldSQL = `select exists (select 1 from comments where id = $1)`
 
-func (s *Server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+func (s *Server) RequireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.RequireHeldV2(w, r, id, "comment", CommentHeldSQL, missingCommentV2(id))
 }
 
@@ -218,7 +234,7 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		decision = nil
 	}
 	core.WriteJSON(w, http.StatusOK, commentReadV2{
-		ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks, SuggestionDecision: decision,
+		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision,
 	})
 }
 
@@ -255,6 +271,14 @@ func queueSuggestionDecision(batch *pgx.Batch, ctx context.Context, comment mode
 	})
 }
 
+func readSuggestionDecision(ctx context.Context, q core.Queryer, comment model.Comment) (suggestionDecisionRead, error) {
+	var decision suggestionDecisionRead
+	batch := new(pgx.Batch)
+	queueSuggestionDecision(batch, ctx, comment, &decision)
+	err := q.SendBatch(ctx, batch).Close()
+	return decision, err
+}
+
 func (s *Server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
@@ -279,25 +303,31 @@ func (s *Server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	s.answerPostCorrectionsV2(w, r, refs.ItemComment)
+	query := core.V2Query[postCorrectionsV2Query](r)
+	window, err := correctionsWindow(&query)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.answerPostCorrectionsV2(w, r, refs.ItemComment, query, window)
 }
 
-func (s *Server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
-	query := core.V2Query[postCorrectionsV2Query](r)
-	window := postHistoryWindow{limit: query.Limit, offset: query.Offset, counted: true}
+func correctionsWindow(query *postCorrectionsV2Query) (postHistoryWindow, error) {
+	window := postHistoryWindow{limit: query.Limit, offset: query.Offset, counted: true, oldestFirst: query.After != nil}
 	var err error
 	if window.after, err = readCorrectionPosition("after", query.After); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return postHistoryWindow{}, err
 	}
 	if window.before, err = readCorrectionPosition("before", query.Before); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return postHistoryWindow{}, err
 	}
-	window.oldestFirst = window.after != nil
+	return window, nil
+}
+
+func (s *Server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, query postCorrectionsV2Query, window postHistoryWindow) {
 	read, tally, err := s.postHistory(r.Context(), kind, r.PathValue("id"), window)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -350,7 +380,7 @@ func (s *Server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := core.V2Body[createCommentDeliveryInput](r)
@@ -365,7 +395,7 @@ func (s *Server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.answerCommentDelivery(w, r, core.V2Body[commentReplyInput](r))
@@ -420,7 +450,14 @@ func (s *Server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.GoingMutation(r.Context()) == nil && CommentStateUnchanged(comment, sent, actor) {
+	unchanged := false
+	if core.GoingMutation(r.Context()) == nil {
+		if unchanged, err = CommentStateUnchanged(r.Context(), s.Deps.Store.Pool, comment, sent, actor); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	if unchanged {
 		comment.Body = core.ShownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
 		if sent.State == "accepted" {
@@ -453,13 +490,25 @@ func suggestionDecided(comment model.Comment) bool {
 	return current == "accepted" || current == "rejected"
 }
 
-func CommentStateUnchanged(comment model.Comment, sent CommentStateInput, actor model.Actor) bool {
-	present := sent
-	present.State = commentStateOf(comment)
-	if sent.State == "resolved" && suggestionDecided(comment) {
-		present.State = "resolved"
+func CommentStateUnchanged(ctx context.Context, q core.Queryer, comment model.Comment, sent CommentStateInput, actor model.Actor) (bool, error) {
+	if sent.State == "open" && ReopenRefusal(comment) != nil {
+		return false, nil
 	}
-	return apiform.ChangesNothing(sent, present, commentStateSetter(comment), apiform.IdentityOf(actor))
+	present, setter := sent, commentStateSetter(comment)
+	present.State = commentStateOf(comment)
+	if suggestionDecided(comment) {
+		switch sent.State {
+		case "resolved":
+			present.State = "resolved"
+		case present.State:
+			decision, err := readSuggestionDecision(ctx, q, comment)
+			if err != nil {
+				return false, err
+			}
+			setter = apiform.SetBy(apiform.IdentityOf(decision.Actor))
+		}
+	}
+	return apiform.ChangesNothing(sent, present, setter, apiform.IdentityOf(actor)), nil
 }
 
 func CommentStateRefusal(comment model.Comment, state string) error {
@@ -469,10 +518,10 @@ func CommentStateRefusal(comment model.Comment, state string) error {
 	return nil
 }
 
-func (s *Server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
+func (s *Server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, page string, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		key, basis.CreatedAt.UnixMicro(), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n%s\n",
+		key, basis.CreatedAt.UnixMicro(), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, page)
 	core.WriteReader(hash, who)
 	if basis.Sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.Sight)
@@ -489,6 +538,7 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := core.IssueOwner(key)
+	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -499,28 +549,17 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := texttrees.Wanted(r)
-	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.PageQuery, trees)
-	if core.AnswerNotModified(w, r, etag) {
-		return
-	}
-	kept := core.ListAnswerKeyFor(r, commentListV2Route, key, etag)
-	if s.ListAnswers.Answer(w, kept) {
-		return
-	}
-	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(r.Context(), trees)
-	reads := texttrees.ShapedComments(listed.Items, reader)
-	reader.Resolve()
-	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query.PageQuery))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
+	s.AnswerCommentListV2(w, r, generation, commentListV2Route, key, etag, basis, func() (any, error) {
+		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
+		if err != nil {
+			return nil, err
+		}
+		reader := s.ReadDisplayTrees(r.Context(), trees)
+		reads := texttrees.ShapedComments(listed.Items, reader)
+		reader.Resolve()
+		return core.NewPage(reads, listed.Total, query.PageQuery), nil
+	})
 }
 
 func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -536,7 +575,7 @@ func (s *Server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	read, ok := s.readableThreadAs(w, r, id, core.RequestSession(r))
+	read, ok := s.readableThreadAs(w, r, id, core.RequestSession(r), core.ErrMessageMissing)
 	if !ok {
 		return
 	}
@@ -581,10 +620,16 @@ func (s *Server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request
 	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	if _, ok := s.readableThreadAs(w, r, id, core.RequestSession(r)); !ok {
+	query := core.V2Query[postCorrectionsV2Query](r)
+	window, err := correctionsWindow(&query)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerPostCorrectionsV2(w, r, refs.ItemMessage)
+	if _, ok := s.readableThreadAs(w, r, id, core.RequestSession(r), core.ErrMessageMissing); !ok {
+		return
+	}
+	s.answerPostCorrectionsV2(w, r, refs.ItemMessage, query, window)
 }
 
 func (s *Server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request) {
@@ -608,36 +653,35 @@ func (s *Server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	body := core.V2Body[acceptDeliveryStateInput](r)
+	body := core.V2Body[AcceptDeliveryStateInput](r)
 	if !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
-	attempt, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt"))
-	if !ok {
+	if _, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt")); !ok {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, body.Actor)
 	if !ok {
 		return
 	}
-	if attempt.AcceptedAt != nil && core.Deref(attempt.AcceptedAs) == AcceptedAsUserTurn {
-		message, err := s.LoadMessage(r.Context(), s.Deps.Store.Pool, "", id)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		present := body
-		present.State = "accepted"
-		accepter := apiform.SetBy("")
-		if AttemptIsFor(attempt.SessionID, actor.ID) {
-			accepter = apiform.SetBy(apiform.IdentityOf(actor))
-		}
-		if apiform.ChangesNothing(body, present, accepter, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body})
-			return
-		}
+	storedAt, elapsedMs := acceptTimingOf(body.EnvoyStoredAt, body.PluginReceiptToAcceptMS)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, body.FirstHandling, s.answerRepeatedAcceptV2)
+}
+
+func (s *Server) answerRepeatedAcceptV2(w http.ResponseWriter, r *http.Request, tx pgx.Tx, message model.Message, number int) {
+	attempt, err := core.LoadMessageDeliveryAttempt(r.Context(), tx, message.ID, number)
+	if err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the accepted attempt: %w", err))
+		return
 	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, body.FirstHandling)
+	if err := tx.Rollback(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, AcceptedMessageDeliveryV2{
+		AcceptedDelivery: core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body},
+		AlreadyAccepted:  true,
+	})
 }
 
 func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {
@@ -660,8 +704,13 @@ func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 }
 
 func (s *Server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
-	body := core.V2Body[MessageReplyInput](r)
-	if !s.requireAnsweredMessageV2(w, r, r.PathValue("id"), body.Actor) {
+	id, body := r.PathValue("id"), core.V2Body[MessageReplyInput](r)
+	asked, err := s.definitionAsksCaller(r, id, body.Actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !asked && !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
 	s.answerMessageDelivery(w, r, body, core.V2Query[MessageRepliesV2Query](r).FollowUp, nil)
@@ -743,8 +792,8 @@ func (s *Server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[broadcastsV2Query](r).PageQuery
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from broadcasts`).Scan(&total); err != nil {
+	total, err := s.countBroadcasts(r.Context())
+	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
 		return
 	}

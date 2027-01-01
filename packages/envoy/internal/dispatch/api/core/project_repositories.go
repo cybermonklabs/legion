@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const projectRepositoriesPattern = "/access/projects/{key}/repositories"
-
 var ServiceTokenOffRouteRefusal = apicode.Refusal{Condition: apicode.ServiceAccountOffRoute, Code: apicode.Unauthorized}
 var ErrServiceTokenOffItsRoute = Errorf(ServiceTokenOffRouteRefusal.Code, "invalid bearer token")
 

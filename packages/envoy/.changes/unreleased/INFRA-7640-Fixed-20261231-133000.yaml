@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `POST /api/v2/me/capability-checks` judges the `under`, `after` and `responds_to` of a comment and
+  of an ask as the call does. Where one of them named no node that the call takes, the check answered
+  `allowed` and the call refused. The check now answers `denied` with `UNDER_INPUT` and the call's own
+  message. A `dispatch_comment` whose `under` names a message is `at-call` with `ROUTE_NOT_CHOSEN`:
+  the command sends it as a reply to that message, which `dispatch_message` with `in_reply_to` asks
+  about.
+time: 2026-12-31T13:30:00Z
+custom:
+  Issue: INFRA-7640

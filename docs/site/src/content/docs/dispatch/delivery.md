@@ -56,6 +56,23 @@ works at: its own, or the one it inherits from the nearest issue above it that h
 own window and query. `pipeline` takes an optional `at` (RFC 3339), which names the day its seven
 days end on and the moment its failing jobs look back from; left out, it is now.
 
+While a project is private, and for a limited member at any time, a view leaves out what its reader
+may not see: a pull request that an issue of such a project holds or links, or that names one in its
+title or branch, with what is counted from it, and an unowned P0 of such a project. Its
+`unfetchable_count` counts only the pull requests that the reader may see. Two bare numbers still
+tell of such pull requests: `deploys_with_prs` and `with_prs_per_day` of `measures` count a deploy
+that shipped one merged before the window. `pipeline` leaves out the check runs of such a pull request, a run
+whose own branch names an issue of such a project, a run of a pull request that Dispatch has not
+stored and that no issue the reader sees links, and a run without a pull request number unless a
+pull request that Dispatch has stored has its commit or its branch. A priority that comes from such
+an issue stays without the issue's key. A session that the reader may not see is shown by its id,
+also where it made or changed a session group, and a session group that holds one is left out; its
+other sessions stand under their own titles. The last error of the reconcile, which can name any
+issue, is given as `The last delivery reconcile failed.` to a reader who does not see every project.
+`last_event_at` is null for that reader, because the last GitHub event can be one of such a project.
+When a reader's access changes, the next answer of an open view follows it. An open view that shows
+a pull request keeps it when an issue of such a project links it, until the view is read again.
+
 A pull request's Parent agent is the first agent session that wrote it, shown by the session's
 title. A stored session group gives its sessions one Parent agent, `group:<id>`, and the timeline's
 `session_groups` lists every group with its name and sessions. No route writes a group.
@@ -136,7 +153,9 @@ member a frame does not declare is ignored, so a page of a newer build can reach
 Dispatch answers a delivery view with:
 
 - a `snapshot`: the view's body for the window resolved now, the change it reflects
-  (`seq`), when that change was recorded (`changed_at`), and a revision for every key it holds;
+  (`seq`), when that change was recorded (`changed_at`), and a revision for every key it holds. The
+  log of those changes has the ones of every project, so for a reader who does not see each project
+  `seq` is `0` and `changed_at` is null, here and in each `delta`;
 - then only `delta` frames: the pull requests, runs and session groups that changed (`items`,
   each list's `upsert` and the ids it `remove`s), the map entries and counts that changed (`maps`
   and `counts`, null for a key that left), and the fields replaced whole (`set`, which carries
@@ -145,7 +164,8 @@ Dispatch answers a delivery view with:
   event, the last reconcile, its error and how many pull requests cannot be fetched) and the
   `stale` source list - sent right after a subscription's first answer when Dispatch
   holds one, so a socket opened or resumed after the verdict changed still gets it, and to every
-  subscriber whenever it changes;
+  subscriber whenever it changes. A reader who does not see every project hears nothing of a change
+  that they may not see, and hears a new count with the next read of one of their views;
 - `error`, with the code `INVALID_QUERY`, `DELIVERY_NOT_CONFIGURED` or `INVALID_FRAME`; and
 - `heartbeat`, every 15 seconds. While nothing the view shows changes, the heartbeat is the only
   frame sent.
@@ -178,8 +198,8 @@ While a project is private, and for a limited member at any time, an events view
 reader may not see, in the replay as well. An event needs a reader who sees its project, and also the
 project of the second issue that a child or check-result event names. An event of a conversation with
 an agent needs a reader who may read that agent's conversation. A `user_agent_state.updated` needs a
-reader who sees the agent, and the person who made the mark always gets it, in the browser or with a
-token that holds the person scope. A limited member gets a `user_state.updated` or a
+reader who sees the agent. The person who made the mark also gets it at their own sign-in, and their
+agents get it only as any other reader does. A limited member gets a `user_state.updated` or a
 `user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
 everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
 member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
@@ -201,8 +221,10 @@ refusal is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, o
 `STREAM_UNAVAILABLE`).
 
 A client that reconnects subscribes a delivery view again with `"resume": {"seq", "revs"}`, the
-last change it applied and the revisions it holds, and is sent a delta of what changed since; a
-resume from before the day of changes Dispatch keeps is answered with a snapshot.
+last change it applied and the revisions it holds, and is sent a delta of what changed since. A
+snapshot answers a resume from before the day of changes that Dispatch keeps, so also one from the
+`0` of a reader who does not see every project. For `timeline`, `measures` and `pipeline`, that
+reader's resume always gets a snapshot.
 
 Reconnect every subscription when the socket closes. A 4001 `max age` close is routine: Dispatch
 chooses an age in [30, 60) minutes, and the page reconnects at once without refreshing. Dispatch

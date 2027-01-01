@@ -5,6 +5,7 @@ import (
 
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -15,11 +16,8 @@ import (
 )
 
 func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
-	switch {
-	case route.IDs != nil && route.IDs.Kind == "artifact", apiaccess.HoldsSegments(route.Pattern, "/artifacts/{id}"):
+	if route.IDs != nil && route.IDs.Kind == "artifact" || apiaccess.HoldsSegments(route.Pattern, "/artifacts/{id}") {
 		return core.ProjectPathArtifactForAPI
-	case apiaccess.HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return projectPathMarkedDocument
 	}
 	return core.ProjectPathNoneForAPI
 }
@@ -27,7 +25,7 @@ func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
 // withinSeenDocument holds a route the sight gate admits every full member to while no statement
 func (s *server) withinSeenDocument(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentRowOf(route)
-	if route.Sight != core.SightUntilPrivateForAPI || of == core.ProjectPathNoneForAPI {
+	if route.Sight != core.SightUntilPrivateForAPI && route.Sight != core.SightOpenOnlyForAPI || of == core.ProjectPathNoneForAPI {
 		return handler
 	}
 	resolve, _ := s.resolverOf(of)
@@ -49,10 +47,9 @@ func (s *server) hiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathFo
 }
 
 func readsDocumentByID(route core.ApiRoute, of core.ProjectPathForAPI) bool {
-	return of == projectPathMarkedDocument || of == core.ProjectPathArtifactForAPI && route.IDs != nil && route.IDs.Kind == "artifact"
+	return of == core.ProjectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
-// or as a mark's target, the paths withinSeenDocument holds: the 404 the route gives an id that
 func (s *server) missingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {
 	code, message := apicode.ArtifactNotFound, "artifact not found"
 	if route.IDs != nil && !route.IDs.NotFound.IsZero() {
@@ -73,7 +70,7 @@ func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
 		}
-		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.Actor) {
+		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(w, r, reader.Actor) {
 			if !(&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
@@ -89,7 +86,9 @@ func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 					if (&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
 						return
 					}
-					s.Log().Error("dispatch: renew the document socket's reader before admission", "error", err)
+					if !accesslog.ClosedByClient(w, err) {
+						s.Log().Error("dispatch: renew the document socket's reader before admission", "error", err)
+					}
 					socket.RefuseHiddenDocument(w)
 					return
 				}
@@ -108,10 +107,10 @@ func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 	}
 }
 
-func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
+func (s *server) roomReadBy(w http.ResponseWriter, r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
 	reads, err := s.callerReadsRoom(r.Context(), reader, room)
-	if err != nil {
+	if err != nil && !accesslog.ClosedByClient(w, err) {
 		s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	}
 	return reads

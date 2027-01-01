@@ -163,7 +163,7 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 		why  string
 	}{
 		{"/api/v2/issues/" + a, 1, "one, the roots' catch-up's"},
-		{"/api/v1/issues/" + a + "/events", 1, "one, the roots' catch-up's"},
+		{"/api/v2/issues/" + a + "/events", 1, "one, the roots' catch-up's"},
 	} {
 		reads := probeReads[read.path]
 		t.Logf("dependency-probe-phase Dispatch reads of %s = %d (snapshot at overrides.supervising, before runBooted/readLinksAtBoot)", read.path, reads)
@@ -192,7 +192,7 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 			t.Errorf("apply transactions for %s: before transient %d, after boot %d, want one and one", id, beforeCount, afterCount)
 		}
 	}
-	if reads := probeReads["/api/v1/artifacts/"+document]; reads != 2 {
+	if reads := probeReads["/api/v2/artifacts/"+document]; reads != 2 {
 		t.Fatalf("B's document reads = %d, want the held attempt and a new read after release", reads)
 	}
 	for _, key := range []string{a, b} {
@@ -244,7 +244,7 @@ func TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld(t *testing.T) {
 		map[string]any{"probe": "catch up the roots that run or wait on a person"}); len(lines) != 0 {
 		t.Fatalf("catch-up retried after the stop: %v", lines)
 	}
-	if reads := r.board.pathReads("/api/v1/artifacts/" + document); reads != 1 {
+	if reads := r.board.pathReads("/api/v2/artifacts/" + document); reads != 1 {
 		t.Fatalf("B's document reads = %d, want one held read", reads)
 	}
 	if completions := r.catchUpCompletions(b); len(completions) != 0 {

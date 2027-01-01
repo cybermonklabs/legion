@@ -52,12 +52,13 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown)...),
 		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
 			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
+			apicode.ShuttingDown,
 		}, slowWriteLayerCodes())...),
 		CheckLayer: true,
-		Report:     routePolicyReport,
+		Hooks:      routePolicyHooks(),
 	}
 }
 
@@ -75,5 +76,3 @@ func withinHandlerScope(handler http.HandlerFunc) http.HandlerFunc {
 		handler(w, r.WithContext(apirefusal.WithHandlerScope(r.Context())))
 	}
 }
-
-var routePolicyReport func(apirefusal.Violation)

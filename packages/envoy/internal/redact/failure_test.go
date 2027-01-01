@@ -145,6 +145,12 @@ func TestMaskedPrintsItsTextAndUnwrapsToTheError(t *testing.T) {
 	}
 }
 
+type hiddenAnswer struct{ answer error }
+
+func (hiddenAnswer) Error() string   { return "the answer came too late" }
+func (hiddenAnswer) Timeout() bool   { return true }
+func (h hiddenAnswer) Unwrap() error { return h.answer }
+
 // Each code and description Refusal gives stands in the text the error prints, and it gives none
 // of an answer that the text withholds.
 func TestRefusalGivesWhatTheErrorsTextPrints(t *testing.T) {
@@ -173,6 +179,7 @@ func TestRefusalGivesWhatTheErrorsTextPrints(t *testing.T) {
 		{"an answer cut at the limit", CauseAt(cut, endpoint, endpoint), "", ""},
 		{"a registered code alone", Class(refused(nil)), "invalid_client", ""},
 		{"a code of the server's own", Class(own), "", ""},
+		{"a timeout that hides the answer it wraps", CauseAt(fmt.Errorf("%s: %w", failureSecret+"@host.example/a?b", hiddenAnswer{refused(nil)}), endpoint, endpoint), "", ""},
 		{"no answer", CauseAt(errors.New("no answer"), endpoint, endpoint), "", ""},
 		{"no error", nil, "", ""},
 	} {

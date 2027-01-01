@@ -187,8 +187,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if got, want := settings.Projects["WIDGETS"].DefaultSteps, []string{"implementer", "reviewer"}; !slices.Equal(got, want) {
 		t.Errorf("projects.WIDGETS.default_steps = %q, want the file's %q", got, want)
 	}
-	if settings.ProductionCheckHours != 240 {
-		t.Errorf("production_check_hours = %v, want the file's 240", settings.ProductionCheckHours)
+	if settings.ProductionCheckHours != 336 {
+		t.Errorf("production_check_hours = %v, want the default 336: legion.yaml sets it for nothing", settings.ProductionCheckHours)
 	}
 	if want := map[string]string{"tester": "omp"}; !maps.Equal(settings.WorkerBackends, want) {
 		t.Errorf("worker_backends = %q, want %q", settings.WorkerBackends, want)
@@ -206,8 +206,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if settings.LingerHours != 1.5 || settings.WorkerStopTimeoutSeconds != 30 || settings.Controller != config.ControllerLaunchDaemon {
 		t.Errorf("linger_hours %v, worker_stop_timeout_seconds %d, controller %q; want 1.5, 30, daemon", settings.LingerHours, settings.WorkerStopTimeoutSeconds, settings.Controller)
 	}
-	if settings.ConsumerNames != consumernames.ModeFresh {
-		t.Errorf("consumer_names = %q, want the file's fresh", settings.ConsumerNames)
+	if settings.ConsumerNames != consumernames.ModeFixed {
+		t.Errorf("consumer_names = %q, want fixed", settings.ConsumerNames)
 	}
 	controller := settings.Runtime.Kubernetes.Resources.Controller
 	if controller.CPU != "2" || controller.CPURequest != "1" || controller.MemoryRequest != "4Gi" || controller.EphemeralStorage != "10Gi" {
@@ -268,6 +268,15 @@ func TestSettingsOfTheSandboxShowsEachMember(t *testing.T) {
 			}},
 			wire: `{"type":"microvm","canary_issues":[],"microvm":{"compute_class":"example-microvm","runtime_class":"legion-microvm-roomy","default_memory":512,` +
 				`"storage_class":"gp3","keep_volume":true}}`,
+		},
+		{
+			name:  "a microVM project with a kept volume limit of 0",
+			block: "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: true, keep_volume_limit: 0}\n",
+			want: SandboxSettings{Type: "microvm", CanaryIssues: []string{}, MicroVM: &MicroVMSettings{
+				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp3", KeepVolume: true, KeepVolumeLimit: new(0),
+			}},
+			wire: `{"type":"microvm","canary_issues":[],"microvm":{"compute_class":"example-microvm","runtime_class":"microvm","default_memory":256,` +
+				`"storage_class":"gp3","keep_volume":true,"keep_volume_limit":0}}`,
 		},
 		{
 			name:  "an inert microvm block",

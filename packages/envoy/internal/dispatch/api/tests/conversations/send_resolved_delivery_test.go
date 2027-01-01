@@ -192,7 +192,7 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 			}
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), delivery)
 			if tc.limitPassed {
-				if requests.Load() != 0 || !conversations.LeftUnsentForTest(outcome) || conversations.SendOutcomeFailureForTest(&outcome) != "" || conversations.SendOutcomeEnvelopeIDForTest(&outcome) != nil || conversations.SendOutcomeQueuedForTest(&outcome) || conversations.SendOutcomeReachedForTest(&outcome) != "" {
+				if requests.Load() != 0 || !conversations.SendOutcomeNotSentForTest(&outcome) || conversations.SendOutcomeFailureForTest(&outcome) != "" || conversations.SendOutcomeEnvelopeIDForTest(&outcome) != nil || conversations.SendOutcomeQueuedForTest(&outcome) || conversations.SendOutcomeReachedForTest(&outcome) != "" {
 					t.Fatalf("expired publish made %d requests and answered %+v, want no request and an unsent outcome", requests.Load(), outcome)
 				}
 				return
@@ -411,7 +411,6 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 
 func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload(t *testing.T) {
 	t.Parallel()
-	session := "s1"
 	frame := []byte(`{"event":{"id":7,"issue_key":"PRIV-1","project":"PRIV","type":"message.created","payload":{"id":"m1","body":"` +
 		strings.Repeat("a", 2*model.StandInFieldBytes) + `"}},"delivery":{"attempt":1,"mode":"steer"}}`)
 	for _, tc := range []struct {
@@ -419,22 +418,14 @@ func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload
 		send       func(*api.ServerForTest) (failure string)
 		wantKey    string
 	}{
-		{name: "a post for a session", path: "/v1/messages/send", wantKey: "m1:steer", send: func(s *api.ServerForTest) string {
-			d := testserver.TestDelivery(conversations.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}, "session:s1")
-			(*conversations.ResolvedDeliveryFrameForTest(conversations.PreparedDeliveryResolvedForTest(&d))) = frame
-			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), d)
-			return conversations.SendOutcomeFailureForTest(&outcome)
-		}},
 		{name: "a post for a role that no session holds", path: "/v1/messages/publish", wantKey: "m1:steer", send: func(s *api.ServerForTest) string {
 			d := testserver.TestDelivery(keptForPlanner(), "role:planner")
 			(*conversations.ResolvedDeliveryFrameForTest(conversations.PreparedDeliveryResolvedForTest(&d))) = frame
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), d)
 			return conversations.SendOutcomeFailureForTest(&outcome)
 		}},
-		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "q1:btw", send: func(s *api.ServerForTest) string {
-			err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.NewSystemFrameForTest(core.SystemFrameFieldsForTest{
-				ID: "q1", Body: strings.Repeat("a", 2*model.StandInFieldBytes), Writer: "s1", Key: "q1:btw", Mode: "btw",
-			}))
+		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "definition:q1", send: func(s *api.ServerForTest) string {
+			err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes)))
 			if err != nil {
 				return err.Error()
 			}

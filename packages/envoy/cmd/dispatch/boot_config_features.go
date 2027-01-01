@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -26,7 +28,7 @@ import (
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	boot.Push = collectPushSettings(env, problems)
+	boot = collectBootPushFeatures(env, boot, problems)
 	boot = collectBootChecksFeatures(env, boot, problems)
 	boot = collectBootRedeliverFeatures(env, boot, problems)
 	boot = collectBootDeliveryFeatures(env, boot, problems)
@@ -63,12 +65,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootProjectsFeatures(env, boot, issuersJudged, problems)
 
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
+	collectRoleDelivery(env, &boot, problems)
 	collectResultsGitHub(env, &boot, problems)
 	var err error
 	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
 	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
-	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
-	problems.invalid("DISPATCH_INVOCATIONS", err)
+	boot = collectBootInvocationsFeatures(env, boot, problems)
 	boot = collectBootIssuesCreateScope(env, boot, problems)
 	boot = collectBootDeploysFeatures(env, boot, problems)
 	boot = collectBootIdentityProofOrigins(env, boot, problems)
@@ -95,7 +97,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	boot = collectBootAPIFeatures(env, boot, problems)
 	signInHasNoReader(env, boot.Embedder.Place, problems)
-	boot = collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
+	collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
 	boot = collectBootIdentityDevSignIn(env, boot, devSignIn, problems)
 	// The test intake override is the one RUM setting refused: without a local fixture it conflicts
 	// with the listener and identity, and with one it must be a loopback origin.
@@ -127,6 +129,32 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 	default:
 		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
 	}
+}
+
+func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
+	boot.RoleDelivery = cmp.Or(env.get(roleDeliverySetting), roleDeliveryListener)
+	switch boot.RoleDelivery {
+	case roleDeliveryListener:
+		return
+	case roleDeliveryService:
+	default:
+		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%q (expected %s, %s or unset)", roleDeliverySetting, boot.RoleDelivery, roleDeliveryListener, roleDeliveryService))
+		return
+	}
+	if boot.NATSDisabled {
+		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", roleDeliverySetting, roleDeliveryService))
+		return
+	}
+	if boot.MachineID == "" {
+		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s=%s: Dispatch asks the role service under that id", machineIDSetting, roleDeliverySetting, roleDeliveryService))
+		return
+	}
+	caller, err := dispatchenvoy.NewRoleCaller(boot.MachineID)
+	if err != nil {
+		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s=%s: the role service takes one word with no dot: %w", machineIDSetting, roleDeliverySetting, roleDeliveryService, err))
+		return
+	}
+	boot.RoleCaller = caller
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.

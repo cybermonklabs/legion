@@ -211,7 +211,7 @@ func (h *heldSearchItemsBatch) Release(t *testing.T) {
 // test's hold. Once the hold goes, that batch writes the comment's row.
 //
 // Negative controls: a worker whose batches take the search items lock alone and blocking
-// (store.DrainSearchItemsQueue in drainSearchItemsQueue) sends the take in its first batch and queues
+// (store.DrainSearchItemsQueue in searchItemsPasses.drain) sends the take in its first batch and queues
 // on the lock behind the first process's; and a refused worker that waits for a wake sends one try.
 func TestASecondProcesssSearchWorkerSkipsItsTickWhileAnotherProcesssBatchRuns(t *testing.T) {
 	t.Parallel()
@@ -580,7 +580,7 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 				})
 			} else {
 				failCtx = store.WithBeforeCommit(ctx, func(_ context.Context, tx pgx.Tx) error {
-					pid = tx.Conn().PgConn().PID()
+					pid = store.BackendPID(tx)
 					return failure
 				})
 			}

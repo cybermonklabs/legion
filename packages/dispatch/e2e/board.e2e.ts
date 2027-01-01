@@ -5,6 +5,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { selectedCardBorder } from "../web/src/theme/classes";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
+import { pressFaults } from "./design-audits";
+import { expectTimeout } from "./expect-timeout";
 import { controlRow, listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -585,25 +587,21 @@ async function armLift(card: Locator): Promise<() => Promise<void>> {
 }
 
 async function columnArrived(column: Locator, within: number): Promise<number> {
-  return column.evaluate(async (element, within) => {
-    const scroller = document.querySelector('[data-testid="board-scroll-container"]');
-    if (scroller === null) {
-      throw new Error("the board scroller is not in the page");
-    }
-    for (;;) {
-      const left = element.getBoundingClientRect().left;
-      if (left <= within) {
-        return left;
+  return column.evaluate(
+    async (element, { boundMs, within }) => {
+      const deadline = performance.now() + boundMs;
+      for (;;) {
+        const left = element.getBoundingClientRect().left;
+        if (left <= within || performance.now() >= deadline) {
+          return left;
+        }
+        const frame = Promise.withResolvers<void>();
+        requestAnimationFrame(() => frame.resolve());
+        await frame.promise;
       }
-      const was = scroller.scrollLeft;
-      const frame = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => frame.resolve()));
-      await frame.promise;
-      if (scroller.scrollLeft === was) {
-        return element.getBoundingClientRect().left;
-      }
-    }
-  }, within);
+    },
+    { boundMs: expectTimeout, within }
+  );
 }
 
 async function scrollToColumn(scroller: Locator, index: number): Promise<void> {
@@ -722,7 +720,6 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
 
     const bravoCard = todo.getByRole("article", { name: `${bravo.key} Bravo` });
     const from = await centerOf(bravoCard);
-    const movePatch = patchOf(page, bravo.key);
     const finger = await pressFinger(page, from);
     await expect(bravoCard).toHaveClass(/opacity-50/);
     await expect(scroller).toBeVisible();
@@ -745,6 +742,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await expect(inProgress.getByTestId("board-column-header")).toHaveClass(
       new RegExp(`(^|\\s)${selectedCardBorder}(\\s|$)`)
     );
+    const movePatch = patchOf(page, bravo.key);
     await finger.lift();
     const moveResponse = await movePatch;
     expect(moveResponse.status()).toBe(200);
@@ -935,7 +933,8 @@ test("the board's view, lanes and edge toggles keep touch-sized targets @phone @
     await expect(boardToggle).toHaveCSS("min-height", "44px");
     await boardToggle.click();
     for (const name of ["Show lanes", "Show Icebox and Done"]) {
-      await expect(page.getByRole("button", { name })).toHaveCSS("min-height", "44px");
+      const toggle = page.getByRole("button", { name });
+      expect(await pressFaults(toggle, "main :is(a, button)"), name).toEqual([]);
     }
   } finally {
     await context.close();

@@ -207,6 +207,23 @@ func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
 	return caller, identity, true
 }
 
+// DispatchEndpoints is every endpoint that the listener serves for Dispatch.
+func DispatchEndpoints() []string { return slices.Clone(dispatchEndpoints) }
+
+// DispatchEndpointPrefix is the request subject of one of DispatchEndpoints up to the identity.
+func DispatchEndpointPrefix(endpoint string) string { return dispatchEndpointPrefixes[endpoint] }
+
+func DispatchEndpointSubject(endpoint, identity string) (string, error) {
+	prefix, known := dispatchEndpointPrefixes[endpoint]
+	if !known {
+		return "", fmt.Errorf("native: %q is not an endpoint for Dispatch", endpoint)
+	}
+	if len(identity) > DispatchIdentityMaxBytes || !ValidSubjectToken(identity) {
+		return "", fmt.Errorf("native: identity %q is not one subject token of at most %d bytes", identity, DispatchIdentityMaxBytes)
+	}
+	return prefix + identity, nil
+}
+
 func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)
 }
@@ -334,18 +351,18 @@ func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
 	return sid, true
 }
 
-func underProjectSession(prefix, project, sid string) (string, error) {
+func checkProjectSession(project, sid string) error {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
-		return "", fmt.Errorf("native: %q is not a project key", project)
+		return fmt.Errorf("native: %q is not a project key", project)
 	}
-	if err := checkNativeSessionID(sid); err != nil {
-		return "", err
-	}
-	return prefix + project + "." + sid, nil
+	return checkNativeSessionID(sid)
 }
 
 func NoticeSubject(project, sid string) (string, error) {
-	return underProjectSession(NoticePrefix, project, sid)
+	if err := checkProjectSession(project, sid); err != nil {
+		return "", err
+	}
+	return NoticePrefix + project + "." + sid, nil
 }
 
 func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
@@ -362,7 +379,10 @@ func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 
 // DispatchAgentSubject is Dispatch's copy for session sid under project.
 func DispatchAgentSubject(project, sid string) (string, error) {
-	return underProjectSession(DispatchAgentPrefix, project, sid)
+	if err := checkProjectSession(project, sid); err != nil {
+		return "", err
+	}
+	return dispatchAgentSubject(project, sid), nil
 }
 
 func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {

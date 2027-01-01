@@ -101,7 +101,6 @@
 ["TestAReadingThatPanicsNowAndThenWithReadingsBetweenLeavesTheTrimmerOn"]	300
 ["TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused"]	300
 ["TestARealRolesAgentIsAdmittedAndItsChildIsRefused"]	300
-["TestAReapingControllerShimsAdoptedOrphansAreNotSpared"]	300
 ["TestAReclaimableRootUnderALinkedElementIsSkippedAndTheRestAreSwept"]	300
 ["TestARecurringPeakAtSweepStartsRaisesNoEpisodeOnEveryCycle"]	300
 ["TestARefusalThatDoesNotChangeIsLoggedOnce"]	300
@@ -246,9 +245,7 @@
 ["TestAnUnreadableVolumesLineThatPanicsIsWrittenAtTheNextInterval"]	300
 ["TestCheckTestPostgresRunsEveryStepAndStopsTheServer"]	300
 ["TestClaudeKeeperRefusesASessionIDThatIsNoUUID"]	300
-["TestControllerClassifierMarksNoAgent"]	300
 ["TestControllerDrainPIDOneHelper"]	300
-["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerStartedSinceTheBandsLastReadingBeforeTheSleepingWorkers"]	300
@@ -260,7 +257,6 @@
 ["TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsSharedBlock"]	300
 ["TestControllerPodMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill"]	300
 ["TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWiderApartThanTheWindow"]	300
-["TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall"]	300
 ["TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies"]	300
 ["TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill"]	300
 ["TestControllerPodMemoryGuardLiveSandbox"]	300
@@ -276,7 +272,6 @@
 ["TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIntervalAndEndsTheLargestItRead"]	300
 ["TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings"]	300
 ["TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings"]	300
-["TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess"]	300
 ["TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree"]	300
 ["TestControllerPodMemoryGuardStopsWhereNothingFallsOrNothingMayBeEnded"]	300
 ["TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn"]	300
@@ -443,7 +438,6 @@
 ["TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry"]	300
 ["TestTheDerivationRefusesACloneThatIsASymlinkBeforeTheSweepStarts"]	300
 ["TestTheDerivationRefusesAPointerThatNamesNoEntryItCanRead"]	300
-["TestTheDrainsSignalsPassOverAProcessTheyMayNotSignal"]	300
 ["TestTheEndOfItsConnectionEndsTheWaitOfAStartForItsCredential"]	300
 ["TestTheEpisodeNumberFollowsTheVolumeAcrossTheMarks"]	300
 ["TestTheFirstPassKeepsALockAProcessHoldsOpen"]	300

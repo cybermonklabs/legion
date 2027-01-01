@@ -70,16 +70,25 @@ func searchStepNames(steps []core.SearchStepForTest) []string {
 
 func requireStepsWithinTotal(t *testing.T, what string, record testserver.StoredSearchRecord) {
 	t.Helper()
-	beside := record.Filters.AsOf == ""
 	var sum int64
+	reads := 0
 	for _, step := range record.Steps {
 		if step.US < 0 {
 			t.Errorf("%s: the step %s took %d us", what, step.Name, step.US)
 		}
-		if beside && step.Name == core.SearchStepEmbedForTest {
+		if step.Name == core.SearchStepBM25ReadForTest {
+			reads++
+			if reads > 1 {
+				continue
+			}
+		}
+		if step.Name == core.SearchStepEmbedForTest {
 			if step.US > record.TotalUS {
 				t.Errorf("%s: the embedding took %d us, past the search's total_us %d", what, step.US, record.TotalUS)
 			}
+			continue
+		}
+		if strings.HasPrefix(step.Name, "statement_") {
 			continue
 		}
 		sum += step.US
@@ -121,13 +130,13 @@ func requireSearchRecordFields(t *testing.T, what string, got, want testserver.S
 	if got.CallerKind != want.CallerKind {
 		wrong("caller_kind", got.CallerKind, want.CallerKind)
 	}
-	if kept := accesslog.Clip(want.CallerID); got.CallerID != kept {
+	if kept := accesslog.ClipID(want.CallerID); got.CallerID != kept {
 		wrong("caller_id", got.CallerID, kept)
 	}
 	if got.ActingSession != want.ActingSession {
 		wrong("acting_session", got.ActingSession, want.ActingSession)
 	}
-	if kept := accesslog.Clip(want.Client); got.Client != kept {
+	if kept := accesslog.ClipShown(want.Client); got.Client != kept {
 		wrong("client", got.Client, kept)
 	}
 	if !slices.Equal(got.ResultKinds, want.ResultKinds) {
@@ -423,10 +432,10 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
-	if record.Client != accesslog.Clip(agent) || len(record.Client) > 256 {
-		t.Errorf("the client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them", len(record.Client), record.Client, len(accesslog.Clip(agent)))
+	if record.Client != accesslog.ClipShown(agent) || len(record.Client) > 256 {
+		t.Errorf("the client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them", len(record.Client), record.Client, len(accesslog.ClipShown(agent)))
 	}
-	if record.CallerID != accesslog.Clip(searcher) || len(record.CallerID) > 256 {
+	if record.CallerID != accesslog.ClipID(searcher) || len(record.CallerID) > 256 {
 		t.Errorf("the caller id is stored as %d bytes %q, want the 300 bytes sent cut as the access log cuts them", len(record.CallerID), record.CallerID)
 	}
 	if len(record.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
@@ -517,8 +526,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		worstCalls[index] = core.SearchEmbedCallForTest{Deployment: printable(embed.CallDeploymentMax), US: math.MaxInt64, Outcome: core.SearchOutcomeTimedOutForTest, Taken: true,
 			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
 	}
-	for _, step := range []string{core.SearchStepIndexesForTest, core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepBM25ReadForTest, core.SearchStepEmbedWaitForTest, core.SearchStepStatementForTest, core.SearchStepKeywordFallbackForTest,
-		core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
+	for _, step := range []string{core.SearchStepIndexesForTest, core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepBM25ReadForTest, core.SearchStepEmbedWait,
+		core.SearchStepCountForTest, core.SearchStepRound1ForTest, core.SearchStepSlowestWalkForTest, core.SearchStepSlowestExactForTest, core.SearchStepRound2ForTest, core.SearchStepPageForTest, core.SearchStepHelpersForTest, core.SearchStepStatementForTest,
+		core.SearchStepKeywordFallbackForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
 		switch step {
 		case core.SearchStepIndexesForTest:
 			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), contracts.SearchDegradedIndexesBuilding)
@@ -528,10 +538,35 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		case core.SearchStepBM25ReadForTest:
 			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOutForTest)
 			core.SearchTraceStepsForTest(trace)[len(core.SearchTraceStepsForTest(trace))-1].Path = core.SearchBM25NarrowForTest.String()
+		case core.SearchStepHelpersForTest:
+			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOut)
+			core.SearchTraceStepsForTest(trace)[len(core.SearchTraceStepsForTest(trace))-1].Helpers = &core.SearchHelpersForTest{Asked: core.MeaningQueueHelpersForTest, Opened: core.MeaningQueueHelpersForTest}
 		default:
 			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOutForTest)
 		}
 	}
+	core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, core.SearchStepBM25ReadForTest), core.SearchOutcomeOK)
+	core.SearchTraceStepsForTest(trace)[len(core.SearchTraceStepsForTest(trace))-1].Path = core.SearchBM25NarrowForTest.String()
+	core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, core.SearchStepCountForTest), core.SearchOutcomeOK)
+	core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, core.SearchStepPageForTest), core.SearchOutcomeOK)
+	dropped := core.SearchColdDropsForTest{Count: math.MaxInt}
+	for index := range 10 {
+		dropped.Sample = append(dropped.Sample, [2]string{"message_block", projects[index]})
+	}
+	sampleJSON, err := json.Marshal(dropped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the full cold-budget drop sample takes %d JSON bytes", len(sampleJSON))
+	core.AppendSearchTraceStepsForTest(trace, core.SearchStep{Name: core.SearchStepColdDroppedForTest, Outcome: core.SearchOutcomeTimedOut, Dropped: &dropped})
+	widest := slices.MaxFunc([]core.MeaningFilteredOutcomeForTest{core.MeaningFilteredCompleteForTest, core.MeaningFilteredRowBoundForTest, core.MeaningFilteredTimedOutForTest, core.MeaningFilteredIndexesMissingForTest},
+		func(a, b core.MeaningFilteredOutcomeForTest) int { return len(a.String()) - len(b.String()) })
+	passes := []core.SearchStep{
+		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "document"},
+		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
+		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "message"},
+	}
+	core.AppendSearchTraceStepsForTest(trace, passes...)
 	core.SearchTraceNoteShapeForTest(trace, core.SearchShapeMeaningAsOfScopedForTest)
 	core.SearchTraceNoteVectorSetForTest(trace, embed.BedrockModel)
 	core.SearchTraceSettleForTest(trace, context.Background(), answered, nil)
@@ -540,13 +575,13 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	api.ServerStoreSearchRecordForTest(served, context.Background(), trace)
 	api.ServerDetachedForTest(served).Wait()
 	exactRecord := oneSearchRecord(t, database, "id = $1::uuid", core.SearchTraceRecordIDForTest(trace))
-	if exactRecord.Client != accesslog.Clip(agent) || len(exactRecord.Client) > 256 {
+	if exactRecord.Client != accesslog.ClipShown(agent) || len(exactRecord.Client) > 256 {
 		t.Errorf("the exact worst case's client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them",
-			len(exactRecord.Client), exactRecord.Client, len(accesslog.Clip(agent)))
+			len(exactRecord.Client), exactRecord.Client, len(accesslog.ClipShown(agent)))
 	}
-	if exactRecord.CallerID != accesslog.Clip(searcher) || len(exactRecord.CallerID) > 256 {
+	if exactRecord.CallerID != accesslog.ClipID(searcher) || len(exactRecord.CallerID) > 256 {
 		t.Errorf("the exact worst case's caller id is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them",
-			len(exactRecord.CallerID), exactRecord.CallerID, len(accesslog.Clip(searcher)))
+			len(exactRecord.CallerID), exactRecord.CallerID, len(accesslog.ClipID(searcher)))
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
@@ -557,7 +592,18 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
 	}
-	if at := slices.IndexFunc(exactRecord.Steps, func(step core.SearchStepForTest) bool { return step.Name == core.SearchStepEmbedForTest }); at < 0 || len(exactRecord.Steps[at].Calls) != len(worstCalls) {
+	dropAt := slices.IndexFunc(exactRecord.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepColdDroppedForTest })
+	if dropAt < 0 || exactRecord.Steps[dropAt].Dropped == nil || exactRecord.Steps[dropAt].Dropped.Count != math.MaxInt ||
+		!slices.Equal(exactRecord.Steps[dropAt].Dropped.Sample, dropped.Sample) {
+		t.Fatalf("the exact worst record did not retain all 10 dropped meaning items: %+v", exactRecord.Steps)
+	}
+	sameStep := func(a, b core.SearchStep) bool {
+		return a.Name == b.Name && a.US == b.US && a.Outcome == b.Outcome && a.Path == b.Path && a.Calls == nil && b.Calls == nil && a.Dropped == nil && b.Dropped == nil
+	}
+	if kept := slices.DeleteFunc(slices.Clone(exactRecord.Steps), func(step core.SearchStep) bool { return step.Name != core.SearchStepFilteredPassForTest }); !slices.EqualFunc(kept, passes, sameStep) {
+		t.Fatalf("the exact worst record kept the filtered_pass steps %+v, want %+v", kept, passes)
+	}
+	if at := slices.IndexFunc(exactRecord.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepEmbedForTest }); at < 0 || len(exactRecord.Steps[at].Calls) != len(worstCalls) {
 		t.Errorf("the exact worst record lists the steps %+v, want an embed step with its %d calls", exactRecord.Steps, len(worstCalls))
 	}
 	if err := database.Pool.QueryRow(context.Background(),
@@ -1139,14 +1185,19 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		}
 		requireStepsWithinTotal(t, record.Words, record)
 	}
-	fellBack := []core.SearchStepForTest{
-		{Name: core.SearchStepKeysForTest, Outcome: core.SearchOutcomeOKForTest},
-		{Name: core.SearchStepNumnodeForTest, Outcome: core.SearchOutcomeOKForTest},
-		{Name: core.SearchStepEmbedForTest, Outcome: core.SearchOutcomeOKForTest},
-		{Name: "bm25_read", Outcome: core.SearchOutcomeOKForTest},
-		{Name: core.SearchStepEmbedWaitForTest, Outcome: core.SearchOutcomeOKForTest},
-		{Name: core.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOutForTest},
-		{Name: core.SearchStepKeywordFallbackForTest, Outcome: core.SearchOutcomeOKForTest},
+	fellBack := []core.SearchStep{
+		{Name: core.SearchStepKeysForTest, Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepNumnodeForTest, Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepEmbedForTest, Outcome: core.SearchOutcomeOK},
+		{Name: "bm25_read", Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepCountForTest, Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepEmbedWait, Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepPageForTest, Outcome: core.SearchOutcomeTimedOut},
+		{Name: core.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOut},
+		{Name: core.SearchStepBM25ReadForTest, Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepCountForTest, Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepPageForTest, Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepKeywordFallbackForTest, Outcome: core.SearchOutcomeOK},
 	}
 
 	t.Run("a keyword read that finds hits", func(t *testing.T) {
@@ -1219,6 +1270,28 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 	}
 }
 
+func TestTheRecordOfASearchSaysThatItsTimeRanOut(t *testing.T) {
+	t.Parallel()
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	ended := fmt.Errorf("read the search's words: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
+	for _, row := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{"a read that the server ended", t.Context(), ended, core.SearchOutcomeTimedOutForTest},
+		{"a deadline that passed before a read was sent", t.Context(), fmt.Errorf("read the search's words: %w", core.ErrSearchDeadlinePassed), core.SearchOutcomeTimedOutForTest},
+		{"a read that ended after the search's client went", gone, ended, core.SearchOutcomeCanceledForTest},
+		{"a read that failed", t.Context(), errors.New(`relation "messages" does not exist`), core.SearchOutcomeFailedForTest},
+	} {
+		if got := core.SearchOutcomeOfForTest(row.ctx, row.err); got != row.want {
+			t.Errorf("%s: %s, want %s", row.name, got, row.want)
+		}
+	}
+}
+
 // A search names its vector set, the embedder's identity and the version of the embedded text, on
 // a meaning search alone: a full search that did not fall back names fakeEmbedder's identity and
 // refs.EmbeddedTextVersion, and a keyword-only search, one that fell back and a query of no lexeme
@@ -1269,9 +1342,9 @@ func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 	t.Parallel()
 	trace := core.NewSearchTraceForTest2()
 	core.SearchTraceStartStatementForTest(trace, core.SearchStepStatementForTest)
-	step := core.SearchTraceStartBM25ForTest(trace)
+	step := core.SearchTraceStartReadForTest(trace, core.SearchStepBM25ReadForTest)
 	err := errors.New("candidate read failed")
-	core.SearchStepClockFinishBM25ForTest(step, context.Background(), err, core.SearchBM25NarrowForTest.String())
+	core.SearchStepClockFinishReadForTest(step, context.Background(), err, core.SearchBM25NarrowForTest.String())
 	core.SearchTraceEndStatementForTest(trace, context.Background(), err)
 	if len(core.SearchTraceStepsForTest(trace)) != 1 || core.SearchTraceStepsForTest(trace)[0].Name != "bm25_read" || core.SearchTraceStepsForTest(trace)[0].Outcome != core.SearchOutcomeFailedForTest || core.SearchTraceStepsForTest(trace)[0].Path != "narrow" {
 		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read on the narrow path", core.SearchTraceStepsForTest(trace))
@@ -1281,8 +1354,7 @@ func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 
 // The statement step keeps the work before and after the candidate read and loses only the read's
 // own time. The times are set on the clocks rather than slept. Negative control: a statement clock
-// restarted at the read's end, as finishBM25 first did, holds none of the work before the read,
-// and the bound below refuses it.
+// restarted at the read's end holds none of the work before the read, and the bound below refuses it.
 func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1290,9 +1362,9 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	trace := core.NewSearchTraceForTest2()
 	core.SearchTraceStartStatementForTest(trace, core.SearchStepStatementForTest)
 	(*core.SearchStepClockStartedForTest(core.SearchTraceStatementForTest(trace))) = core.SearchStepClockStartedForTest(core.SearchTraceStatementForTest(trace)).Add(-before)
-	step := core.SearchTraceStartBM25ForTest(trace)
+	step := core.SearchTraceStartReadForTest(trace, core.SearchStepBM25ReadForTest)
 	(*core.SearchStepClockStartedForTest(&step)) = core.SearchStepClockStartedForTest(&step).Add(-read)
-	core.SearchStepClockFinishBM25ForTest(step, ctx, nil, core.SearchBM25WideForTest.String())
+	core.SearchStepClockFinishReadForTest(step, ctx, nil, core.SearchBM25WideForTest.String())
 	if len(core.SearchTraceStepsForTest(trace)) != 1 || core.SearchTraceStepsForTest(trace)[0].Name != core.SearchStepBM25ReadForTest || core.SearchTraceStepsForTest(trace)[0].Outcome != core.SearchOutcomeOKForTest || core.SearchTraceStepsForTest(trace)[0].Path != "wide" {
 		t.Fatalf("steps after the candidate read: %+v; want one bm25_read on the wide path that answered", core.SearchTraceStepsForTest(trace))
 	}
@@ -1335,18 +1407,21 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepEmbedForTest, "bm25_read", core.SearchStepEmbedWaitForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepEmbedForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepEmbedWait, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
-		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameterForTest: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
-		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameterForTest: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
-		{"documents alone at a cut", "dispatch/1.4.0 (steps-documents-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"document"}, core.AsOfParameterForTest: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+		{"a search by meaning at a cut", "dispatch/1.4.0 (steps-meaning-at-a-cut)", url.Values{"q": {"lighthouse"}, core.AsOfParameter: {cut.String()}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepEmbedForTest, core.SearchStepWordsReadForTest, core.SearchStepEmbedWaitForTest,
+				core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameter: {cut.String()}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+		{"documents alone at a cut", "dispatch/1.4.0 (steps-documents-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"document"}, core.AsOfParameter: {cut.String()}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
 		{"documents and comments alone at a cut", "dispatch/1.4.0 (steps-documents-comments-at-a-cut)",
-			url.Values{"q": {"keeper"}, "kind": {"document", "comment"}, core.AsOfParameterForTest: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			url.Values{"q": {"keeper"}, "kind": {"document", "comment"}, core.AsOfParameter: {cut.String()}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
 			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest}},
 	} {
@@ -1496,7 +1571,19 @@ func (*endsTheConnectionOf) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceB
 // object has none.
 func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	aSearchRecordNamesItsCandidateReadsPath(t, kindLists)
+}
+
+// TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList reads one-wide, one-author and
+// one-narrow with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchRecordNamesItsCandidateReadsPath(t, oneList)
+}
+
+func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
 	apitest.CreateInteractionIssue(t, handler, "PATHS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	testserver.AwaitBackgroundWrites(t, served)
 	for _, row := range []struct {
@@ -1529,8 +1616,8 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 					t.Errorf("the step %v names the path %v, want only the bm25_read step to name one", step["name"], path)
 				case step["name"] == core.SearchStepBM25ReadForTest:
 					read++
-					if path != row.want {
-						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, row.want)
+					if want := pathOf(lists, row.want); path != want {
+						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, want)
 					}
 				}
 			}
@@ -1611,8 +1698,8 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		if failed.Code != http.StatusInternalServerError {
 			t.Fatalf("the search whose ask states failed answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
-		record := requireRecord(t, "keeper", core.SearchOutcomeFailedForTest, http.StatusInternalServerError)
-		want := []string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepStatementForTest, core.SearchStepPostMarksForTest}
+		record := requireRecord(t, "keeper", core.SearchOutcomeFailed, http.StatusInternalServerError)
+		want := []string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest}
 		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
 			t.Fatalf("the steps are %v, want %v", names, want)
 		}

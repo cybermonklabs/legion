@@ -1,0 +1,15 @@
+# nats-member-answer-outlives-its-deadline: the token's answer is not looked at again after the question for the kind, so a session whose answer ran out in it still gets a path stored.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionsAnswerIsHeldToItsDeadlineAfterItsKind/a_kind_told_at_the_deadline
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -604,9 +604,6 @@
+ 	if refused := memberRefusal(valid, found); refused != nil {
+ 		return Decision{}, refused.because(err)
+ 	}
+-	if refused := valid.refusal(deps.clock().Now()); refused != nil {
+-		return Decision{}, refused
+-	}
+ 	return onStoredPath(ctx, deps, valid, decision)
+ }
+ 

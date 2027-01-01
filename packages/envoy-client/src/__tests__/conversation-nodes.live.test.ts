@@ -32,7 +32,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
     beforeAll(async () => {
       stack = await startDispatchStack({ work: directories.stack });
-      await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
+      await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
     });
     afterAll(async () => {
       await stack?.stop();

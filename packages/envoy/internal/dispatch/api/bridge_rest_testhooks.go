@@ -70,6 +70,7 @@ type DrainedBodyFieldsForTest struct {
 
 type DrainingWriterFieldsForTest struct {
 	ResponseWriter http.ResponseWriter
+	Begun          bool
 	Body           *drainedBody
 }
 
@@ -112,7 +113,7 @@ func NewDrainedBodyForTest(f DrainedBodyFieldsForTest) *drainedBody {
 }
 
 func NewDrainingWriterForTest(f DrainingWriterFieldsForTest) *drainingWriter {
-	return &drainingWriter{ResponseWriter: f.ResponseWriter, body: f.Body}
+	return &drainingWriter{ResponseWriter: f.ResponseWriter, begun: f.Begun, body: f.Body}
 }
 
 func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter {
@@ -139,9 +140,7 @@ const ReasonInputRefusedForTest = reasonInputRefused
 
 const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 
-type RequestPartForTest = requestPart
-
-var RouteFromPolicyForTest = routeFromPolicy
+type RequestPartForTest = core.RequestPart
 
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 
@@ -160,7 +159,10 @@ var ServerCallerPrincipalForTest = func(apiMoveServer *server, arg0 *apiMoveHttp
 }
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
-	return v.CallerProject
+	return func(r *http.Request) (string, bool, error) {
+		tie, err := v.CallerProject(r)
+		return tie.Key(), tie.Tied(), err
+	}
 }
 
 func ServerCallerSessionFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
@@ -207,8 +209,8 @@ var ServerLookUpRoleHolderReplyForTest = func(apiMoveServer *server, arg0 apiMov
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
-var ServerQueueForUnknownSessionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string) (conversations.SendOutcome, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerQueueForUnknownSessionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string, arg6 apiMoveTime.Time) (conversations.SendOutcome, error) {
+	return (&conversations.Server{Server: apiMoveServer.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
 }
 
 var ServerReadIssuePartsForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Actor, arg2 string, arg3 apiissues.IssueReadParts) (apiissues.IssueRead, error) {
@@ -309,7 +311,9 @@ type TestHookFanoutFieldsForTest struct {
 	Waiting  map[string]*core.TestHookWait
 }
 
-var TestHookRoutesForTest = testHookRoutes
+func TestHookRoutesForTest(s *server, hook core.RouteDecl) []core.ApiRoute {
+	return testHookRoutes(hook, core.V1Route(s.Server, hook))
+}
 
 type TypedWriterForTest = typedWriter
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -239,7 +240,7 @@ func TestAReadOfOneSequenceTellsAMessageThatLeftFromAServerThatLags(t *testing.T
 	}
 	follower, answers := testnats.Connect(t, url), "test.one-sequence-follower"
 	t.Cleanup(follower.Close)
-	testnats.RespondOn(t, follower, answers, `{"state":{"last_seq":9},"cluster":{"leader":"n1","replicas":[{"name":"n1","current":true}]}}`)
+	testnats.RespondOn(t, follower, answers, `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"`+Stream+`"},"state":{"last_seq":9},"cluster":{"leader":"n1","replicas":[{"name":"n1","current":true}]}}`)
 	infos.Misdirect(0, 1, answers)
 	if _, err := client.StoredCopyAt(ctx, deleted); err == nil || errors.Is(err, nats.ErrMsgNotFound) {
 		t.Errorf("a miss that no leader confirmed answered %v, want an error that says nothing of the message", err)
@@ -277,14 +278,26 @@ func TestStoredCopyAtListsFiltersAndReadsConcreteSubjectsAlone(t *testing.T) {
 	url := testnats.URL(t)
 	var mu sync.Mutex
 	var nextSubjects []string
+	var unread uint64
+	searched := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(nextSubjects)
+	}
 	relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+Stream, func(data []byte) ([]byte, error) {
 		var req struct {
+			Seq     uint64 `json:"seq"`
 			NextFor string `json:"next_by_subj"`
 		}
-		if json.Unmarshal(data, &req) == nil && req.NextFor != "" {
-			mu.Lock()
+		if json.Unmarshal(data, &req) != nil {
+			return data, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if req.NextFor != "" {
 			nextSubjects = append(nextSubjects, req.NextFor)
-			mu.Unlock()
+		} else if unread != 0 && req.Seq == unread {
+			return fmt.Appendf(nil, `{"seq":%d}`, unread+1000), nil
 		}
 		return data, nil
 	})
@@ -299,7 +312,7 @@ func TestStoredCopyAtListsFiltersAndReadsConcreteSubjectsAlone(t *testing.T) {
 		wildcard = "notifications.dispatch.agent.*.ses_copy_filter"
 	)
 	deleted := publishStored(t, client, agent, "deleted")
-	publishStored(t, client, form, "other")
+	held := publishStored(t, client, form, "other")
 	if _, err := client.JS().Publish(wildcard, []byte("literal wildcard")); err != nil {
 		t.Fatalf("publish literal wildcard: %v", err)
 	}
@@ -310,9 +323,17 @@ func TestStoredCopyAtListsFiltersAndReadsConcreteSubjectsAlone(t *testing.T) {
 	if _, err := client.StoredCopyAt(testwait.Context(t), deleted, agent, wildcard); !errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("StoredCopyAt of a deleted copy answered %v, want nats.ErrMsgNotFound", err)
 	}
+	if seen := searched(); len(seen) != 0 {
+		t.Errorf("StoredCopyAt of a deleted copy searched %v, want no search: the server holds the stream's publishes back meanwhile", seen)
+	}
+
 	mu.Lock()
-	seen := slices.Clone(nextSubjects)
+	unread = held
 	mu.Unlock()
+	if stored, err := client.StoredCopyAt(testwait.Context(t), held, agent, wildcard); err != nil || stored.Sequence != held || stored.Subject != form {
+		t.Fatalf("StoredCopyAt of a copy that no read by number returns answered %+v, %v; want the message at %d of %s", stored, err, held, form)
+	}
+	seen := searched()
 	for _, subject := range seen {
 		if !ConcreteSubject(subject) {
 			t.Errorf("StoredCopyAt searched with non-concrete subject %q", subject)
@@ -362,48 +383,6 @@ func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 	}
 	t.Cleanup(responder.Close)
 	return client, responder
-}
-
-func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
-	t.Parallel()
-	client, responder := requestCoreClient(t)
-	heard := make(chan *nats.Msg, 1)
-	if _, err := responder.Subscribe(DeliverSubject("ses_answers"), func(msg *nats.Msg) {
-		heard <- msg
-		_ = msg.Respond(nil)
-	}); err != nil {
-		t.Fatalf("subscribe the answering subject: %v", err)
-	}
-	if _, err := responder.SubscribeSync(DeliverSubject("ses_silent")); err != nil {
-		t.Fatalf("subscribe the silent subject: %v", err)
-	}
-	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscriptions: %v", err)
-	}
-
-	ctx := testwait.Context(t)
-	reply := SessionReplySubject(nats.NewInbox(), "ses_answers")
-	if _, err := client.RequestCore(ctx, DeliverSubject("ses_answers"), reply, probeHeader); err != nil {
-		t.Fatalf("request to a subscriber that answers = %v, want its reply", err)
-	}
-	select {
-	case msg := <-heard:
-		if msg.Header.Get("Envoy-Probe") != "1" || len(msg.Data) != 0 || msg.Reply != reply {
-			t.Fatalf("the subscriber heard header %v, %d body bytes and reply %q, want Envoy-Probe: 1, no body and reply %q", msg.Header, len(msg.Data), msg.Reply, reply)
-		}
-	default:
-		t.Fatal("the request was answered without reaching the subscriber")
-	}
-
-	if _, err := client.RequestCore(ctx, DeliverSubject("ses_nobody"), SessionReplySubject(nats.NewInbox(), "ses_nobody"), probeHeader); !errors.Is(err, nats.ErrNoResponders) {
-		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
-	}
-
-	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer silentCancel()
-	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded", err)
-	}
 }
 
 //nolint:paralleltest // it counts the bytes the process allocated per request (runtime.ReadMemStats around them), which a test beside it would be counted into.

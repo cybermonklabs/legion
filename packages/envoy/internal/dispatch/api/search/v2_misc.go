@@ -38,7 +38,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"of the name that its text does not hold as a word, as legion in Dispatch/Legion/Envoy or main in main.go), "+
 	"or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
+	"(%s, and each issue added above its own document). A search of the "+
 	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
 	"that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on "+
 	"(off by default), adds there, as a row of kind issue, an issue that is "+
@@ -47,7 +47,17 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on "+
 	"the page, not its title. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
-	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
+	"item of a project it may not read is in no page, no total and no ranking. A q that is a document's file "+
+	"name, with or without its ending .md or .markdown and with or without quotes, finds that document by its "+
+	"name; in quotes, write the name as the document writes it, and a name that finds no room beside the "+
+	"document's text vector is not met. An issue whose title writes the file name can come before the "+
+	"document. A name made only of stop words, a name with a dash after a space, a further word the name lacks, "+
+	"a path before the name, two names joined by OR, a line number after the name, a name whose .md Postgres "+
+	"reads as a word of its own, after punctuation or a word with a non-ASCII letter as in Plan (v2).md, in a "+
+	"q that writes OR or a -word, a file name with another ending such as notes.txt, with that ending or in "+
+	"quotes without it, a search at a past time, the built-in ranker and a name that more than 100 "+
+	"documents hold may miss the document by its name. A q that is one "+
+	"issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. Where kind= names issue alone and q is such a key, not the number alone, of a project the caller may "+
@@ -69,9 +79,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded for leaving meaning out. Only a search index that is still being built stamps it (indexes_building), and it can then "+
-	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s A search of "+
-	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
-	"and with none answers by keywords alone, unmarked unless a search index is still being built. For a search at a past time, use GET /api/v1/search/results with as_of. "+
+	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s %s "+
+	"For a search at a past time, use GET /api/v1/search/results with as_of. "+
 	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
 	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
 	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
@@ -80,7 +89,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, core.SearchOwnWindowBudgetDescription(), searchMaxLimit,
+	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, core.SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
 	core.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {
@@ -116,7 +125,10 @@ type searchResultsV2 struct {
 }
 
 func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
-	record := s.startSearchRecord(w, r)
+	record, admitted := s.startSearchRecord(w, r)
+	if !admitted {
+		return
+	}
 	defer record.finish()
 	w, r = &record.writer, record.request
 	who, viewer, ok := s.ActingViewer(w, r)

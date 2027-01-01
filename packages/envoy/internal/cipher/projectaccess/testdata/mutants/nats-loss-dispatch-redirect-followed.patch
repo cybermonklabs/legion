@@ -1,0 +1,22 @@
+# nats-loss-dispatch-redirect-followed: the broker takes the answer of an address that Dispatch redirects to.
+# package: ./internal/cipher/dispatchread/
+# must fail: TestARedirectIsAnAnswerAndTheTokenGoesNoFurther
+--- a/packages/envoy/internal/cipher/dispatchread/dispatchread.go
++++ b/packages/envoy/internal/cipher/dispatchread/dispatchread.go
+@@ -16,7 +16,6 @@
+ 
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/ciphertoken"
+-	"github.com/sjawhar/envoy/internal/redirects"
+ )
+ 
+ var ErrBrokerRefused = errors.New("dispatchread: the broker's own account token was refused or could not be read")
+@@ -43,7 +42,7 @@
+ 	if httpClient == nil {
+ 		httpClient = http.DefaultClient
+ 	}
+-	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: redirects.Refused(httpClient), clock: clk, timeout: timeout, limit: limit}
++	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: httpClient, clock: clk, timeout: timeout, limit: limit}
+ }
+ 
+ func (r Reader) timeouts() clock.Timeouts {

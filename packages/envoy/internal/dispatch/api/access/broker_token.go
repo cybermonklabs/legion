@@ -8,7 +8,7 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -34,6 +34,9 @@ func (s *Server) BrokerTokenStillLive(r *http.Request) error {
 	caller, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
 		if kept != nil {
+			if err := core.RequireSameBrokerActor(caller, kept.Admitted()); err != nil {
+				return err
+			}
 			kept.Set(nextKept)
 		}
 		return s.BrokerTokenHold(checkCtx, caller)

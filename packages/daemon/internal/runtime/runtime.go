@@ -87,6 +87,9 @@ var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update roun
 type AwaitingPodRound struct {
 	Pod    Locator
 	Reason string
+	// ForReports says that the pod only keeps unsent reports: once they have an answer, the next start replaces
+	// the pod itself, without an update round.
+	ForReports bool
 }
 
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
@@ -250,7 +253,7 @@ type IssuePodReviewCommits interface {
 }
 
 // IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
-// of a SHA-256 repository's 64-digit head, so a review launch at such a head waits for its round.
+// of a SHA-256 repository's head, so a review launch at such a head waits for its round.
 type IssuePodSHA256ReviewHeads interface {
 	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
 }
@@ -283,6 +286,30 @@ type IssuePodDriftReader interface {
 
 type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
+}
+
+// UnsentReportReader reads what the launchers of a pod said of the reports that wait on its disk.
+type UnsentReportReader interface {
+	UnsentReports(issue, podUID string) UnsentReports
+}
+
+// UnsentReports counts the saved reports without a final answer that end with the disk of a pod. Unknown
+// has one reason for each launcher whose reports are not in Count. It is empty again when nobody has known
+// for five minutes, since a pod does not wait for ever for a launcher that is gone.
+type UnsentReports struct {
+	Count   int
+	Unknown []string
+}
+
+// Keeps says why the pod must stay for its reports, or nothing.
+func (u UnsentReports) Keeps(podUID string) string {
+	switch {
+	case u.Count > 0:
+		return fmt.Sprintf("the pod %s holds %d unsent reports", podUID, u.Count)
+	case len(u.Unknown) > 0:
+		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, strings.Join(u.Unknown, "; "))
+	}
+	return ""
 }
 
 type LaunchSessionNamer interface {
@@ -338,6 +365,12 @@ type IssueVolumeRecoveryReader interface {
 type IssueVolumeRecovery struct {
 	Kept      bool
 	BlockedBy string
+}
+
+// IssueDiskReader reads whether an issue's disk is known to end with its pod: the runtime read
+// the issue's pod record and found no kept volume. It answers false where it could not read one.
+type IssueDiskReader interface {
+	IssueDiskEndsWithPod(issue string) bool
 }
 
 type GatewayClassWriter interface {
@@ -601,6 +634,21 @@ type FinishProcessStart func(unresolved func(context.Context) error)
 
 var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
 
+var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
+
+type noProcessStarted struct{ error }
+
+func (e noProcessStarted) Unwrap() error { return e.error }
+
+func (e noProcessStarted) Is(target error) bool { return target == ErrNoProcessStarted }
+
+func NoProcessStarted(err error) error {
+	if err == nil || errors.Is(err, ErrNoProcessStarted) {
+		return err
+	}
+	return noProcessStarted{err}
+}
+
 // TaskWorktree names a local working copy and the revision from which to create it.
 type TaskWorktree struct {
 	Name     string
@@ -616,21 +664,25 @@ type SpawnSpec struct {
 	OrderProcessStart        OrderProcessStart                    `json:"-"`
 	WaitForPodRound          bool
 
-	TaskScope          bool
-	Claim              claim.Token
-	Project            string
-	Tree               string
-	Issue              string
-	KeepIssueVolume    bool
-	Role               claim.Role
-	RoleType           string
-	Generation         uint64
-	BootToken          string
-	Env                map[string]string
-	Secrets            map[string]string
-	Prompt             PromptParts
-	Repository         ghrepo.Repository
-	DefaultBranch      string
+	TaskScope       bool
+	Claim           claim.Token
+	Project         string
+	Tree            string
+	Issue           string
+	KeepIssueVolume bool
+	Role            claim.Role
+	RoleType        string
+	Generation      uint64
+	BootToken       string
+	Env             map[string]string
+	Secrets         map[string]string
+	Prompt          PromptParts
+	Repository      ghrepo.Repository
+	DefaultBranch   string
+	// CurrentRepository is GitHub's current name for Repository when Repository is a configured rename's old name:
+	// an issue's record holds it while the runtime keeps the issue's checkout under that name, and a task's placement
+	// holds it while Dispatch still names it. Telemetry names this one; the workspace stays under Repository.
+	CurrentRepository  ghrepo.Repository
 	ResumeSessionFile  string
 	ResumeSessionID    string
 	ResumeSession      string
