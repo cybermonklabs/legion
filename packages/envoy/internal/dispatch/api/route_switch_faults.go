@@ -45,7 +45,7 @@ func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	if route.BodyLimit != largestLimit(route) {
 		refuse("it states Cases and BodyLimit, which each entry states for itself")
 	}
-	if (route.List.Default != 0 || route.List.Max != 0) && !slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return entry.Route.List == route.List }) {
+	if false && !slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return entry.Route.List == route.List }) {
 		refuse("it states the bounds of a page in List, and no entry of it has them")
 	}
 	alone := []core.ApiRoute{route}
@@ -146,8 +146,7 @@ func unlikeTheRoute(route, entry core.RouteRow) []string {
 		unlike bool
 	}{
 		{"Shape.NoETag", route.Shape.NoETag == "" && entry.Shape.NoETag != ""},
-		{"List.Whole", route.List.Whole != entry.List.Whole},
-		{"List.Counts", route.List.Counts != entry.List.Counts},
+		{"List", route.List != entry.List},
 		{"NoSession", route.NoSession != entry.NoSession},
 	} {
 		if column.unlike {
