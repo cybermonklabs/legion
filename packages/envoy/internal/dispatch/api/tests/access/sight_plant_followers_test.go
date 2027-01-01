@@ -20,6 +20,7 @@ const (
 	sightVisibleIssueFollower    = "session-that-follows-a-visible-issue"
 	sightVisibleQuestionFollower = "session-that-follows-a-visible-question"
 	sightVisibleDocumentFollower = "session-that-follows-a-visible-document"
+	sightNobodysFollower         = "session-of-nobody-0001"
 )
 
 type sightRoleHolders struct {
