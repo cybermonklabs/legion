@@ -687,13 +687,14 @@
 #       of the replay is made), which holds no backlog of stored pull requests, the run stages one
 #       pass of delivery reconcile's attribution: loadgen run, given -attribution-stage 120 and
 #       production's merge window repositories, writes 120 stored pull requests into the copy as its
-#       window opens, after the warm-up, all crediting one seed issue of no repository, which the
-#       reconcile's next pass, at most five minutes on, moves to nobody inside the window in one
-#       transaction of 120 events, one outbox lane; after the window loadgen attribution-passes
-#       writes <step>/attribution-passes.json, the window's attribution passes and the staging, and
-#       the run names the attribution part (-step-parts). That pass runs only on a copy with
-#       delivery settings and a GitHub App, so a run on a seed with no --merges-per-day or on a copy
-#       with no --github-fake is refused before anything is made.
+#       window opens, after the warm-up, all crediting one seed issue: the first of no repository,
+#       or, where every issue names a repository, the first of all, and then their heads are in a
+#       fork. The reconcile's next pass, at most five minutes on, moves them to nobody inside the
+#       window in one transaction of 120 events, one outbox lane; after the window loadgen
+#       attribution-passes writes <step>/attribution-passes.json, the window's attribution passes
+#       and the staging, and the run names the attribution part (-step-parts). That pass runs only
+#       on a copy with delivery settings and a GitHub App, so a run on a seed with no
+#       --merges-per-day or on a copy with no --github-fake is refused before anything is made.
 #       The CI lane (cilane.sh): after the copy is up and before anything of the window, every run
 #       reads the copy's CI lane through loadgen ci-lane in the runner, behind the copy target guard,
 #       a refusal of which stops the run before load: the view ci_lane_serving, the generation, op
