@@ -108,6 +108,9 @@ func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
+	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed where kind = 'comment' and id = $1`, fixture.comment); err != nil {
+		t.Fatalf("remove the seeded grammar entry for the comment: %v", err)
+	}
 	assertOwedIn(t, store, "refs_grammar_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"scope", fixture.document},
@@ -132,6 +135,9 @@ func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
+	if _, err := store.Pool.Exec(ctx, `update refs_grammar_owed set enqueued_at = enqueued_at + interval '1 second' where kind = 'comment' and id = $1`, fixture.comment); err != nil {
+		t.Fatalf("replace the comment's grammar enqueue timestamp: %v", err)
+	}
 	after := assertOwedIn(t, store, "refs_grammar_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"scope", fixture.document},
