@@ -50,6 +50,28 @@ test("the word on the receipts needs a receipt that has stood still for two minu
   expect(b.judge.faults).toEqual([unfounded]);
 });
 
+test("while the service calls the receipts malformed, the word needs a place that is not confirmed yet", () => {
+  for (const [seq, faults] of [
+    [2n, []],
+    [1n, [unfounded]],
+  ] as const) {
+    const { b, call } = confirms();
+    b.now -= TWO_MINUTES - 5_000;
+    b.refuse(b.send(receipt(1, HANDLED)), "bad_request");
+    const again = { ...copy(1), seq, log_seq: 3n, before: 1n };
+    if (seq > 1n) b.judge.liveCopy({ mailbox_id: "mailbox-1", copy: again }, true, b.seen);
+    b.answer(call, {
+      mailbox_id: "mailbox-1",
+      log_id: "log-1",
+      places: new Map([[HANDLED.session, HANDLED]]),
+    });
+    b.judge.rests(b.seen);
+    b.now += TWO_MINUTES;
+    b.judge.receiptsSilent(true, b.seen);
+    expect(b.judge.faults).toEqual([...faults]);
+  }
+});
+
 test("once its receipt has an answer, the host has to hear that too", () => {
   const { b, call } = confirms();
   b.judge.receiptsSilent(true, b.seen);

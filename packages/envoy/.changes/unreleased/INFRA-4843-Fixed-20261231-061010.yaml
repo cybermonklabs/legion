@@ -14,7 +14,8 @@ body: |-
   gets `409`.
   A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever
   its name: Dispatch knows a converted merger by the stored import, or the import continuation,
-  that holds its attempt.
+  that holds its attempt, or the converted merger's attempt of the same task that its attempt
+  follows, as when the task is opened again, also under a later plan version.
 time: 2026-12-31T06:10:10Z
 custom:
   Issue: INFRA-4843

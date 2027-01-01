@@ -64,11 +64,17 @@ func namesVault(names []string) bool {
 
 // TestPastTimeSearchUsesCurrentProjectAccess changes project access on either side of a cut.
 // A nonmember can read the private-at-the-cut project once it is public, and cannot read the
-// public-at-the-cut project after it becomes private. The owner is a positive control in both.
+// public-at-the-cut project after it becomes private, and neither can an agent of theirs or an agent of the owner whose
+// token names another project. The owner is a positive control in both. A search of every project at the cut while VAULT
+// was public answers a nonmember as where VAULT was never written, each hit at its rank.
 func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	t.Parallel()
-	f := testserver.SeedProjectAccess(t, true)
+	f, absent := testserver.SeedProjectAccess(t, true), testserver.SeedProjectAccess(t, false)
 	privateCut := f.Cut
+	// WHARF comes behind VAULT among the projects that number an issue 1, so a VAULT-1 that is counted shifts its rank.
+	for _, world := range []testserver.ProjectAccessFixture{f, absent} {
+		apitest.CreateInteractionIssue(t, world.Handler, "WHARF", "Notes of WHARF", "Notes on the quay.")
+	}
 	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
 
 	check := func(cut asof.Cut, reader string, want bool) {
@@ -92,13 +98,35 @@ func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	check(privateCut, "bob", true)
 	check(privateCut, "alice", true)
 
-	testserver.AwaitBackgroundWrites(t, f.Served)
-	testserver.SafeHorizon(t, f.Served)
-	publicCut := apitest.DatabaseCut(t, f.Database)
-	apitest.FillTextVersionsPast(t, f.Database, publicCut)
+	cutOf := func(world testserver.ProjectAccessFixture) asof.Cut {
+		testserver.AwaitBackgroundWrites(t, world.Served)
+		apitest.DrainSearchItems(t, t.Context(), world.Database)
+		testserver.SafeHorizon(t, world.Served)
+		cut := apitest.DatabaseCut(t, world.Database)
+		apitest.FillTextVersionsPast(t, world.Database, cut)
+		return cut
+	}
+	publicCut, absentCut := cutOf(f), cutOf(absent)
 	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
-	check(publicCut, "bob", false)
+	for _, reader := range privateProjectOutsiders {
+		check(publicCut, reader, false)
+	}
 	check(publicCut, "alice", true)
+
+	word := url.QueryEscape(apitest.ProjectAccessWord)
+	for _, query := range []string{word, word + "&keywords_only=true", "1"} {
+		route := "/api/v1/search/results?q=" + query
+		target := testserver.WithAsOf(t, route, publicCut)
+		never := absent.Search(t, testserver.WithAsOf(t, route, absentCut), "bob")
+		for _, reader := range privateProjectOutsiders {
+			got := f.Search(t, target, reader)
+			requireAsNeverWritten(t, f, reader, target, "bob where VAULT was never written", got, never)
+			requirePublicHit(t, reader, target, got)
+		}
+		if got := f.Search(t, target, "alice"); !slices.Contains(got.Hits, "issue VAULT-1") {
+			t.Errorf("alice reads %v at %s, want VAULT-1", got.Hits, target)
+		}
+	}
 }
 
 type accessTransitionResult struct {

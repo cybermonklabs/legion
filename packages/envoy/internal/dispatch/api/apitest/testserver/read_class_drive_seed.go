@@ -214,22 +214,6 @@ func (w *DriveWorld) checkMachineTokens(t *testing.T) {
 	}
 }
 
-func (w *DriveWorld) startPersonalPair(t *testing.T) {
-	t.Helper()
-	for _, statement := range []struct {
-		text string
-		args []any
-	}{
-		{`update agent_read_tokens set last_used_at = null where owner = $1`, []any{apitest.DrivePerson}},
-		{`update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, []any{apitest.DrivePerson, apitest.RunLeft(t).Seconds()}},
-	} {
-		if _, err := w.Raw.Pool.Exec(context.Background(), statement.text, statement.args...); err != nil {
-			t.Fatalf("set the last use of %s's personal tokens (%s): %v", apitest.DrivePerson, statement.text, err)
-		}
-	}
-	w.Entries.Advance(identity.IdentityCacheTTL)
-}
-
 func (w *DriveWorld) expireLinkedAccount(t *testing.T) {
 	t.Helper()
 	apitest.LinkGitHubAccount(t, w.Raw, apitest.DrivePerson, apitest.DrivePrincipal, "replaced-access-token-not-a-secret", apitest.DriveRefreshToken)
@@ -280,14 +264,14 @@ func (w *DriveWorld) SeedReportReads(t *testing.T) {
 	w.Values["reportIssue"], w.Values["reportRun"], w.Values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
 }
 
-func TaskReportReadRig(t *testing.T, broker *BrokerTokenRig, issue string) TaskWorkflowRig {
+func taskReportReadRig(t *testing.T, broker *BrokerTokenRig, issue string) TaskWorkflowRig {
 	t.Helper()
 	tour := &RouteTour{Handler: broker.Handler, BrokerTokens: broker.Broker}
 	return TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: issue},
 		Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue), nil).As}
 }
 
-func SeedTaskLaunchRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) (run, binding string) {
+func seedTaskLaunchRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) (run, binding string) {
 	t.Helper()
 	rig.SetPlan(t, map[string]any{"id": apitest.ReadProbeTask, "role": "implementer"})
 	team := uuid.NewString()
@@ -296,9 +280,9 @@ func SeedTaskLaunchRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) (r
 	return run, binding
 }
 
-func SeedTaskReportRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) report.Receipt {
+func seedTaskReportRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) report.Receipt {
 	t.Helper()
-	run, binding := SeedTaskLaunchRead(t, rig, worker)
+	run, binding := seedTaskLaunchRead(t, rig, worker)
 	facts := report.Facts{Summary: "Work for the read audits", Commit: apitest.TaskWorkflowHead, Body: `{"summary":"The task report belongs to the confirmed launch."}`}
 	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "seed a report for the confirmed launch",
 		rig.Submit(t, run, binding, worker, facts), http.StatusOK))
@@ -316,19 +300,19 @@ func (w *DriveWorld) SeedWorkflowReads(t *testing.T) {
 		"project": apitest.DriveProject, "title": "The drive reads a task workflow", "force": true,
 	}, http.StatusCreated)
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
-	rig := TaskReportReadRig(t, w.Rig, issue.Key)
+	rig := taskReportReadRig(t, w.Rig, issue.Key)
 	worker := TourCaller{Token: apitest.DriveSession, Broker: w.Caller}
 	answer := apitest.LiveNamedToken(w.Caller.Jkt)
 	answer.Session, answer.Person, answer.Projects = apitest.DriveSession, apitest.DrivePerson, []string{apitest.DriveProject}
 	rig.BrokerSays(worker.Token, answer)
-	w.taskReportRead = SeedTaskReportRead(t, rig, worker)
+	w.taskReportRead = seedTaskReportRead(t, rig, worker)
 	w.Values["workflowIssue"], w.Values["workflowRun"], w.Values["workflowReceipt"] = issue.Key, w.taskReportRead.Run, w.taskReportRead.ID
 
 	live := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.DriveProject, "title": "The drive reads an eligible task launch", "force": true,
 	}, http.StatusCreated))
 	liveRig := TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: live, Daemon: rig.Daemon}
-	liveRun, _ := SeedTaskLaunchRead(t, liveRig, worker)
+	liveRun, _ := seedTaskLaunchRead(t, liveRig, worker)
 	w.Values["liveLaunchIssue"], w.Values["liveLaunchRun"] = live.Key, liveRun
 }
 

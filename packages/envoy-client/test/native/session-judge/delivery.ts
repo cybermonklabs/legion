@@ -73,6 +73,7 @@ export function deliveryFacts(
   const at = item.kind === "message" ? item.mail.seq : hearing.seq;
   if (
     hearing.call === undefined &&
+    putOff === undefined &&
     at === hearing.seq &&
     hearing.after >= next.had.since &&
     (next.had.store !== hearing.store || at > next.had.seq)

@@ -1785,11 +1785,11 @@
     },
     {
       "id": "235",
-      "depth": 3,
+      "depth": 4,
       "start": "reads without an answer beside a place that is answered lower",
       "status": "found",
       "statement": "calls: no read of another mailbox goes at once",
-      "order": "mail is answered for another mailbox than it names → an older mail is answered → mail is answered by another copy of the service → all is healed"
+      "order": "an older mail is answered → mail is answered for another mailbox than it names → an older mail is answered → heartbeat is answered by another copy of the service"
     },
     {
       "id": "236",

@@ -79,7 +79,7 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin %s: %v", write.name, err)
 			}
-			writePID := tx.Conn().PgConn().PID()
+			writePID := store.BackendPID(tx)
 			done := make(chan error, 1)
 			go func() {
 				done <- func() error {
