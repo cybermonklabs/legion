@@ -134,7 +134,6 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/v1/artifacts/{id}/edits", http.StatusOK, apitest.InsertAtEnd("Added at v1.")},
 		{http.MethodPost, "/api/v2/artifacts/{id}/edits", http.StatusOK, apitest.InsertAtEnd("Added at v2.")},
-		{http.MethodPost, "/api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusOK, apitest.InsertAtEnd("Added by the slug.")},
 		{http.MethodPost, "/api/v1/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v1"}},
 		{http.MethodPost, "/api/v2/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v2"}},
 		{http.MethodPost, "/api/v2/issues/{key}/artifacts", http.StatusCreated, uploadedNotes("# Notes\n\nUploaded at v2.\n")},

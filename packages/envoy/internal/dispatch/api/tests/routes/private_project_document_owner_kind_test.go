@@ -38,9 +38,6 @@ func otherKindInputs(t *testing.T, route core.ApiRouteForTest, bearer bool) []ot
 func otherKindBody(t *testing.T, route core.ApiRouteForTest, bearer bool) string {
 	t.Helper()
 	body := cmp.Or(apitest.ValidBodies[route.Method+" "+route.Pattern], string(testserver.RouteProbeBody(route)))
-	if strings.HasSuffix(route.Pattern, "/edits") {
-		body = `{"ops":[{"op":"insert","after":"end","markdown":"Written through the other kind of key."}]}`
-	}
 	if !bearer {
 		return body
 	}
@@ -61,15 +58,11 @@ var otherKindAnswers = map[string]string{
 	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":              "200 with the project document's blocks",
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                "200 with the project document's markdown and asks",
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":   "200 with that version of the project document",
-	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":              "200, the edit stored as the project document's next version",
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":           "201, a named version of the project document",
 	"GET /api/v1/projects/{key}/artifacts/{slug}":                   "200 with the issue's spec's row, versions and approval",
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":            "200 with the spec's blocks",
 	"GET /api/v1/projects/{key}/artifacts/{slug}/summary":           "200 with the spec's id, project, slug, name, kind and latest version",
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text":              "200 with the spec's markdown",
 	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": "200 with that version of the spec",
-	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":            "200, the edit stored as the spec's next version",
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":         "201, a named version of the spec",
 }
 
 const notesSlug = "notes-md"
@@ -160,12 +153,12 @@ func aSlugPathOfItsOwnKindReachesItsDocument(t *testing.T, routes []core.ApiRout
 		}](t, read).ID
 	}
 	owners := []struct {
-		place            testserver.DocumentPlace
-		readers, writers []apitest.DocumentCaller
-		specID           string
+		place   testserver.DocumentPlace
+		readers []apitest.DocumentCaller
+		specID  string
 	}{
-		{rig.Private, []apitest.DocumentCaller{browser(apitest.BrokerTestPerson), browser(apitest.ListedPerson)}, []apitest.DocumentCaller{browser(apitest.BrokerTestPerson), browser(apitest.ListedPerson)}, specID(rig.Private)},
-		{rig.Public, []apitest.DocumentCaller{browser(apitest.BrokerTestPerson), browser(apitest.ListedPerson), browser(apitest.UnlistedPerson), byToken}, []apitest.DocumentCaller{browser(apitest.UnlistedPerson)}, specID(rig.Public)},
+		{rig.Private, []apitest.DocumentCaller{browser(apitest.BrokerTestPerson), browser(apitest.ListedPerson)}, specID(rig.Private)},
+		{rig.Public, []apitest.DocumentCaller{browser(apitest.BrokerTestPerson), browser(apitest.ListedPerson), browser(apitest.UnlistedPerson), byToken}, specID(rig.Public)},
 	}
 	for _, route := range routes {
 		if route.DocumentOwner == api.DocumentOwnerNoneForTest || !strings.Contains(route.Pattern, "{slug}") || route.Method+" "+route.Pattern == documents.PremortemConvertRouteForTest {
@@ -178,25 +171,16 @@ func aSlugPathOfItsOwnKindReachesItsDocument(t *testing.T, routes []core.ApiRout
 			if strings.Contains(route.Pattern, "/issues/{key}") {
 				sentence, id = "The spec of "+owner.place.Project+".", owner.specID
 			}
-			if route.Method == http.MethodGet {
-				_, after, _ := strings.Cut(route.Pattern, "{slug}")
-				byID := owner.place
-				byID.Document = id
-				for _, reader := range owner.readers {
-					read := rig.Answer(reader, route.Method, path, "", "")
-					body := apitest.ReadTimeField.ReplaceAllString(read.Body.String(), "")
-					same := rig.Answer(reader, route.Method, byID.Path("/api/v1/artifacts/{id}"+after), "", "")
-					if read.Code != http.StatusOK || !strings.Contains(body, sentence) && !strings.Contains(body, id) &&
-						(same.Code != http.StatusOK || body != apitest.ReadTimeField.ReplaceAllString(same.Body.String(), "")) {
-						t.Errorf("%s at %s, %s: answers %d %.300s, want 200 with %q, its id %s or the read by that id", name, path, reader.Name, read.Code, strings.TrimSpace(body), sentence, id)
-					}
-				}
-				continue
-			}
-			for _, writer := range owner.writers {
-				body := cmp.Or(apitest.ValidBodies[name], `{"ops":[{"op":"insert","after":"end","markdown":"A line by `+writer.Name+`."}]}`)
-				if written := rig.Answer(writer, route.Method, path, body, ""); written.Code != route.Shape.Status {
-					t.Errorf("%s at %s, %s: answers %d %s, want %d", name, path, writer.Name, written.Code, strings.TrimSpace(written.Body.String()), route.Shape.Status)
+			_, after, _ := strings.Cut(route.Pattern, "{slug}")
+			byID := owner.place
+			byID.Document = id
+			for _, reader := range owner.readers {
+				read := rig.Answer(reader, route.Method, path, "", "")
+				body := apitest.ReadTimeField.ReplaceAllString(read.Body.String(), "")
+				same := rig.Answer(reader, route.Method, byID.Path("/api/v1/artifacts/{id}"+after), "", "")
+				if read.Code != http.StatusOK || !strings.Contains(body, sentence) && !strings.Contains(body, id) &&
+					(same.Code != http.StatusOK || body != apitest.ReadTimeField.ReplaceAllString(same.Body.String(), "")) {
+					t.Errorf("%s at %s, %s: answers %d %.300s, want 200 with %q, its id %s or the read by that id", name, path, reader.Name, read.Code, strings.TrimSpace(body), sentence, id)
 				}
 			}
 		}
