@@ -137,14 +137,7 @@ func redactDispatchStatusCommentPayload(payload map[string]json.RawMessage, sees
 }
 
 // ReplyBlockProjectsField lists the source projects on new events. A present empty list
-// identifies a source that needs no extra project. An older event has no list, and neither has
-// the event of a direct post, whose payload names a session in direct_session_id.
-//
-// A direct post keeps its quote. It can quote only a post of its own conversation, and the
-// quoted post was judged before the payload comes here: the listener reads its projects in the
-// event's ProtectedProjectsField, and a page of the server's reads its row. The listeners of
-// earlier releases empty a comment's block that has no list, so the frame of a direct post
-// names its block as a message's.
+// identifies a source that needs no extra project. An older event has no list.
 const ReplyBlockProjectsField = "reply_block_projects"
 
 func redactDispatchReplyBlock(payload map[string]json.RawMessage, sees func(string) bool, seesUnknownSource func() bool) (bool, error) {
@@ -166,7 +159,7 @@ func redactDispatchReplyBlock(payload map[string]json.RawMessage, sees func(stri
 		if !slices.ContainsFunc(projects, func(project string) bool { return !sees(project) }) {
 			return false, nil
 		}
-	} else if namesDirectSession(payload) || seesUnknownSource != nil && seesUnknownSource() {
+	} else if seesUnknownSource != nil && seesUnknownSource() {
 		return false, nil
 	}
 	delete(payload, ReplyBlockProjectsField)
@@ -179,9 +172,4 @@ func redactDispatchReplyBlock(payload map[string]json.RawMessage, sees func(stri
 	}
 	payload["reply_block"] = projected
 	return true, nil
-}
-
-func namesDirectSession(payload map[string]json.RawMessage) bool {
-	var session string
-	return json.Unmarshal(payload["direct_session_id"], &session) == nil && session != ""
 }

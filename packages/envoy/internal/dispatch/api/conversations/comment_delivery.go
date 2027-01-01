@@ -705,24 +705,13 @@ func directPostFrame(created model.Event, stored model.Comment, deliveries []mod
 		return model.Event{}, fmt.Errorf("the comment.created of direct post %s carries a %T, not a direct post's payload", stored.ID, created.Payload)
 	}
 	payload.Body, payload.BodyTruncated = model.EventBody(stored.Body)
-	payload.EditedAt, payload.DirectSessionID, payload.ReplyBlock = stored.EditedAt, stored.DirectSessionID, blockNamedAsAMessages(stored.ReplyBlock)
+	payload.EditedAt, payload.DirectSessionID, payload.ReplyBlock = stored.EditedAt, stored.DirectSessionID, stored.ReplyBlock
 	payload.Deliveries = core.DirectPostDeliveries(deliveries)
 	created.Payload = directPostFramePayload{
 		DirectPostPayload: payload,
 		ReplyWith:         directPostReplyWith{Command: "dispatch message --in-reply-to " + stored.ID + " --body '…'"},
 	}
 	return created, nil
-}
-
-func blockNamedAsAMessages(stored *model.ReplyBlock) *model.ReplyBlock {
-	if stored == nil {
-		return nil
-	}
-	block := *stored
-	if address, comments := strings.CutPrefix(block.Node, string(refs.ItemComment)+"/"); comments {
-		block.Node = string(refs.ItemMessage) + "/" + address
-	}
-	return &block
 }
 
 func editor(ctx context.Context, q core.Queryer, author model.Actor, comment model.Comment) (model.Actor, error) {

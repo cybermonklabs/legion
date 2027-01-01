@@ -39,7 +39,7 @@ func confirmedSuccessorsOf(ctx context.Context) []string {
 }
 
 func directPostParty(alias, person, session, successorOf string) string {
-	head := `case when ` + alias + `.reply_to is null then ` + alias + `.id else ` + alias + `.reply_to end`
+	head := `coalesce(` + alias + `.reply_to, ` + alias + `.id)`
 	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null or ` + person + `::boolean
 		or (` + session + `::text <> '' and (
 			` + alias + `.direct_session_id = ` + session + `::text
