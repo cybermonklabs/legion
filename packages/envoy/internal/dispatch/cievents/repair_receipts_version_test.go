@@ -1141,3 +1141,45 @@ func TestTwoReceiptsOfADeliveryAppliedAtOnceLeaveOneRowWithBoth(t *testing.T) {
 		}
 	}
 }
+
+// A status receipt stored before its copy, whose copy the stream never accepted (copy_seq 0), is in no
+// loss range, and a copy-first listener stores no receipt for such a copy. The status that a recorded gap
+// holds is read once after the gap, by need 12, as it is read where no receipt stands, and the reads end.
+// An answer that holds the receipt's status version settles the receipt, so the status is whole; an answer
+// older than that version leaves the context at ci_copy_not_applied, with no second read. Mutants: need 12
+// leaves out the context of every uncovered receipt (no read; fails); the reads owe a receipt by its lower
+// bound (they never end; fails); need 12's answer settles no receipt ("the answer holds the receipt's
+// version" fails).
+func TestAStatusReceiptWhoseCopyWasNeverAcceptedIsReadOnceAfterAGap(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		version time.Time
+		settled bool
+	}{
+		{"the answer holds the receipt's version", time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), true},
+		{"the answer is older than the receipt's version", time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newLossSeed(t)
+			s.gap(s.epoch, s.after(-30), true)
+			s.exec(`update ci_loss_recovery set phase = 'finished'`)
+			s.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+					stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id)
+				values ($1, $2, $3, $4, 0, 'ci/lost', 0, 'never-accepted', $5, 3, $6, 1, $7, 0, $8, 900)`,
+				testRepo, testRepoID, s.sha, contracts.GithubStatusKind, s.epoch, s.after(-35), cievidence.CopiesStream, row.version)
+			s.set(s.read, githubFailure("ci/lost"))
+			started := []string{"INFO started 1"}
+			s.wantPass("the first pass", s.after(0), []string{s.read}, started)
+			s.applyWithReceipts()
+			s.wantPass("after the answer is applied", s.after(5), nil, append(started, "INFO ended 0"))
+			notApplied := slices.ContainsFunc(readHead(t, s.pool, testRepo, s.sha).Touching("ci/lost"),
+				func(gap Gap) bool { return gap.Reason == GapCICopyNotApplied })
+			if held := s.heldByGap(s.sha, "ci/lost"); notApplied == row.settled || held {
+				t.Errorf("after the answer the status reads ci_copy_not_applied %t and status_before_lane_gap %t, want %t and false",
+					notApplied, held, !row.settled)
+			}
+		})
+	}
+}

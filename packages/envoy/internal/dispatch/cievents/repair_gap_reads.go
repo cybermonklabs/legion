@@ -19,6 +19,9 @@ const gapCanGrow = `exists (select 1 from ci_event_gaps g where g.closed_at is n
 
 const receiptsUnmatched = `exists (select 1 from ci_loss_recovery l where l.phase = 'waiting' and l.stream_epoch = ` + presentEpoch + `)`
 
+// gapReads owes a status receipt until the intake applies its copy, by the copy's exact sequence
+// (ci_receipt_exact_copy_seq): a receipt stored before a copy that the stream has not accepted owes
+// nothing, as a copy-first listener stores its receipt only once the stream accepts the copy.
 var gapReads = `with newest as materialized (
 	select g.id, g.gap_to from ci_event_gaps g where not ` + gapCanGrow + ` order by g.gap_to desc, g.id desc limit 1
 ), held as materialized (
@@ -36,7 +39,7 @@ var gapReads = `with newest as materialized (
 			join ci_event_positions p on p.durable = $2 and p.worker = 0 and p.stream_epoch = u.stream_epoch
 			where u.repo = h.repo and u.head_sha = h.head_sha and u.kind = 'status' and u.context = h.context
 				and u.raw_stream = $3 and ` + uncoveredReceipt + `
-				and (u.raw_seq > p.last_applied_seq
+				and (` + exactSeqOfU + ` > p.last_applied_seq
 					or ` + recoveryOwes("$4", "$5") + `))
 ), started as (
 	update ci_event_gaps g set reads_started_at = $1::timestamptz, reads_ended_at = null
