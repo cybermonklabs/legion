@@ -162,3 +162,36 @@ func TestRetainedProductionTaskUsesItsSavedDefinition(t *testing.T) {
 		t.Fatalf("released production result disappeared: %+v", slots)
 	}
 }
+
+func TestACarryRecordedWhileACheckWaitedProvesNoJoinedInputAfterTheMerge(t *testing.T) {
+	const repo = "example-org/source"
+	const head = "2222222222222222222222222222222222222222"
+	const reported = "6666666666666666666666666666666666666666"
+	for _, tc := range []struct {
+		name          string
+		unproved      []string
+		wantDelivered bool
+		wantProofs    []JoinedInputProof
+	}{
+		{name: "carry with a joined approval", wantDelivered: true},
+		{name: "carry while a check waited", unproved: []string{"base-receipt", "top-receipt"},
+			wantProofs: []JoinedInputProof{{Receipt: "base-receipt", Commit: "5555555555555555555555555555555555555555",
+				Base: "4444444444444444444444444444444444444444"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, pull := joinedDeliveryWorkflow(repo, repo, reported, head)
+			top := w.Attempt("top-run")
+			w.pullState[taskPullID{pull.Repository, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
+				carriedReceipts: []string{"base-receipt", "top-receipt"}, unprovedReceipts: tc.unproved}
+
+			w.holdJoinedDeliveries()
+
+			if top.Delivered != tc.wantDelivered {
+				t.Fatalf("delivered = %t, want %t: the merged pull request carries both reports at %s", top.Delivered, tc.wantDelivered, head)
+			}
+			if got := w.UnheldJoinedInputs(top, pull); !slices.Equal(got, tc.wantProofs) {
+				t.Fatalf("UnheldJoinedInputs(top) = %+v, want %+v: the carry of the top report holds the merged head", got, tc.wantProofs)
+			}
+		})
+	}
+}
