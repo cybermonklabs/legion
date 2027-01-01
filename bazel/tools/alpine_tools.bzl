@@ -1,4 +1,4 @@
-"""Alpine Git, run with the repository's own musl loader.
+"""Alpine Git and strace, run with the repository's own musl loader.
 
 The repository fetches each package of bazel/tools/alpine-tools.lock.json for one CPU (x86_64
 or aarch64) from Alpine's CDN, with a GHCR blob as a fallback if the mirror holds it. Both
@@ -208,4 +208,47 @@ alpine_tools = repository_rule(
         "lock": attr.label(default = "//bazel/tools:alpine-tools.lock.json", allow_single_file = True),
     },
     doc = "Alpine Git for one CPU, with its pinned loader and libraries.",
+)
+
+_STRACE_LIBRARIES = ["musl", "zlib", "zstd-libs"]
+
+_STRACE_WRAPPER = """#!/bin/sh
+self=$(readlink -f -- "$0" 2>/dev/null || /usr/bin/readlink -f -- "$0") || exit 2
+p=${{self%/*/*}}/pkg
+exec "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/strace/usr/bin/strace" "$@"
+"""
+
+def _alpine_strace_impl(rctx):
+    arch = rctx.attr.arch
+    lock = json.decode(rctx.read(rctx.attr.lock))
+    packages = {name: lock["packages"][name] for name in _STRACE_LIBRARIES}
+    packages.update(lock["strace_packages"])
+    fetch_alpine_packages(rctx, lock["release"], [arch], packages, alpine_registry(rctx))
+    for name in sorted(packages.keys()):
+        rctx.extract(archive = "downloads/%s/%s.tar.gz" % (arch, name), output = "pkg/" + name)
+        for member in rctx.path("pkg/" + name).readdir():
+            if member.basename.startswith("."):
+                rctx.delete(member)
+    rctx.file("pkg/musl/etc/ld-musl-%s.path" % arch, "", executable = False)
+    library_path = ":".join([
+        "$p/%s/%s" % (name, sub)
+        for name in sorted(packages.keys())
+        for sub in ["lib", "usr/lib"]
+        if rctx.path("pkg/%s/%s" % (name, sub)).exists
+    ])
+    rctx.file("bin/strace", _STRACE_WRAPPER.format(arch = arch, library_path = library_path))
+    rctx.delete("downloads")
+    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
+
+filegroup(name = "strace", srcs = ["bin/strace"], data = glob(["pkg/**"], exclude_directories = 1))
+""")
+
+alpine_strace = repository_rule(
+    implementation = _alpine_strace_impl,
+    attrs = {
+        "arch": attr.string(mandatory = True, values = ["x86_64", "aarch64"]),
+        "ci_tools": attr.label(default = "//:.github/ci-tools.yaml", allow_single_file = True, doc = "The tool manifest whose registry: names the package each APK's copy lives in."),
+        "lock": attr.label(default = "//bazel/tools:alpine-tools.lock.json", allow_single_file = True),
+    },
+    doc = "Alpine strace for one CPU, with its pinned loader and libraries: the packages of strace_packages and _STRACE_LIBRARIES.",
 )
