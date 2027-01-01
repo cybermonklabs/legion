@@ -647,8 +647,6 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 	return p, nil
 }
 
-var subreaper = sync.OnceValue(func() error { return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })
-
 // waitDelay is how long Wait waits for the adapter's stderr after the adapter has exited.
 const waitDelay = 5 * time.Second
 
