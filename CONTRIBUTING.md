@@ -66,7 +66,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A change to `packages/envoy/internal/dispatch/statements`, which says what each kind of node and link is and holds the rules for a second one, selects the tests that give their names to those rules, or that hold a test database to them: `blockwire:blockwire_test`, `pmdoc:link_kinds_test`, `refs:refs_decision_links_test`, `store:store_table_classes_test`, `store/storetest:storetest_kinds_test` and `toolspec:toolspec_test`, all below `packages/envoy/internal/dispatch`.
   A change to the block schema, `packages/envoy/internal/dispatch/pmdoc/schema`, selects `refs:refs_decision_links_test` too, because an attribute of a decision can make a link.
-  A change to the generated declaration of a command of `dispatch`, `packages/envoy/internal/dispatch/toolspec/dispatch_tool_<name>_generated.go`, selects `//packages/envoy-client:bun_test_dispatch`, which compares the declarations with the three commands that have none.
+  A change to the generated declaration of a command of `dispatch`, `packages/envoy/internal/dispatch/toolspec/dispatch_tool_<name>_generated.go`, selects `//packages/envoy-client:bun_test_dispatch`, which compares the declarations with the commands that have none.
 
 - On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
   `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.

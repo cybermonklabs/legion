@@ -91,7 +91,7 @@ func (set Set) Refusals() []string {
 		if statement.Says == "" {
 			continue
 		}
-		sentence := strings.ToLower(strings.Join(strings.Fields(statement.Says), " "))
+		sentence := strings.ToLower(strings.TrimRight(strings.Join(strings.Fields(statement.Says), " "), ".!?"))
 		for _, other := range bySentence[sentence] {
 			if statement.Replaces != other && statements[other].Replaces != name {
 				refuse("%s and %s %s, %q: keep one of them, or say in the one that takes the place of the other %s", other, name, words.Same, statement.Says, words.Replaces)

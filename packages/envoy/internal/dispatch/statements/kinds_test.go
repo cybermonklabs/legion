@@ -68,7 +68,7 @@ func TestAStatementOfAKindIsRefused(t *testing.T) {
 		{"a name with the prefix of a test's kinds", []string{followsLine, "link/" + InventedKind + "a link | a link of a test | nearest link/follows: it is real"}, "link/" + InventedKind + "a begins with"},
 		{"a new kind in the line of an old type", []string{"node/document node | a document | kind parcel"}, "a new kind gets a line of its own, node/parcel"},
 		{"a kind in the line of a link", []string{followsLine + " | kind artifact"}, "link/follows gives a kind"},
-		{"the sentence of another kind", []string{followsLine, "node/document node | one person follows another"}, "link/follows and node/document say the same thing"},
+		{"the sentence of another kind, with a full stop", []string{followsLine, "node/document node | one person follows another."}, "link/follows and node/document say the same thing"},
 		{"a new kind alone", []string{"link/carries link | a person carries a thing", followsLine}, "link/carries is a new kind"},
 		{"an unknown part", []string{followsLine + " | because of speed"}, "replaces, nearest or kind"},
 	} {
