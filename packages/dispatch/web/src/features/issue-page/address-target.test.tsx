@@ -3,7 +3,7 @@ import type { MessageThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { nextFrame } from "../../__tests__/frames";
@@ -66,9 +66,11 @@ interface DrawnMessage {
   readonly done: () => void;
 }
 
-function Page({ held }: { readonly held: Held }): ReactNode {
+function Page({ hand }: { readonly hand: (pathname: string) => void }): ReactNode {
   const { pathname, search } = useLocation();
-  held.pathname = pathname;
+  useLayoutEffect(() => {
+    hand(pathname);
+  }, [hand, pathname]);
   const route = parseIssuePath(pathname, search);
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
@@ -104,7 +106,11 @@ function drawMessage(
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ id, key: KEY, kind: "message" })]}>
       <AppProviders client={client}>
-        <Page held={held} />
+        <Page
+          hand={(pathname) => {
+            held.pathname = pathname;
+          }}
+        />
       </AppProviders>
     </MemoryRouter>
   );

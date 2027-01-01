@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { act, type RenderResult, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useContext, useEffect, useRef } from "react";
+import { type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import {
   Link,
   MemoryRouter,
@@ -22,8 +22,12 @@ const held: { navigate?: NavigateFunction; navigator?: Navigator } = {};
 
 function Probe(): ReactNode {
   const { hash, pathname, search } = useLocation();
-  held.navigate = useNavigate();
-  held.navigator = useContext(UNSAFE_NavigationContext).navigator;
+  const navigate = useNavigate();
+  const { navigator } = useContext(UNSAFE_NavigationContext);
+  useLayoutEffect(() => {
+    held.navigate = navigate;
+    held.navigator = navigator;
+  }, [navigate, navigator]);
   return (
     <>
       <output aria-label="Address">{`${pathname}${search}${hash}`}</output>

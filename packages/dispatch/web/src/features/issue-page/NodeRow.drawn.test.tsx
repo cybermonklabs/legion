@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { displayTree } from "../../__tests__/display-trees";
@@ -3046,7 +3046,10 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
   );
   const seen: { writer?: OutlineWriter } = {};
   function Probe(): ReactNode {
-    seen.writer = useOutlineWriter();
+    const writer = useOutlineWriter();
+    useLayoutEffect(() => {
+      seen.writer = writer;
+    }, [writer]);
     return null;
   }
   try {

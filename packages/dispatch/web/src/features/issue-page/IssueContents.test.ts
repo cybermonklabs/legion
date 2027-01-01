@@ -8,6 +8,7 @@ import {
   type ReactElement,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useState,
 } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -292,9 +293,12 @@ interface PageHands {
   setFocused?: (node: FocusedNode | undefined) => void;
 }
 
-function Hands({ held }: { held: PageHands }): ReactNode {
-  held.setFocused = useSetFocusedNode();
-  held.ask = useAskOutline();
+function Hands({ hand }: { hand: (held: PageHands) => void }): ReactNode {
+  const setFocused = useSetFocusedNode();
+  const ask = useAskOutline();
+  useLayoutEffect(() => {
+    hand({ ask, setFocused });
+  }, [hand, ask, setFocused]);
   return createElement("output", { "data-focused": useFocusedNode()?.id ?? "" });
 }
 
@@ -312,7 +316,11 @@ test("a list drawn again after the focus left the outline marks the entry holdin
         createElement(
           OutlineRequestProvider,
           null,
-          createElement(Hands, { held }),
+          createElement(Hands, {
+            hand: (hands: PageHands) => {
+              Object.assign(held, hands);
+            },
+          }),
           open
             ? createElement(ContentsList, {
                 focusBranch: false,

@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -34,8 +34,11 @@ beforeEach(() => {
   answerRequests(...documentSurfaceHandlers());
 });
 
-function AdmissionsProbe({ seen }: { seen: { admissions?: DocumentAdmissions } }): ReactNode {
-  seen.admissions = useDocumentAdmissions();
+function AdmissionsProbe({ hand }: { hand: (admissions: DocumentAdmissions) => void }): ReactNode {
+  const admissions = useDocumentAdmissions();
+  useLayoutEffect(() => {
+    hand(admissions);
+  }, [hand, admissions]);
   return null;
 }
 
@@ -56,7 +59,11 @@ function renderStaged(fake: FakeDocumentRuntime) {
         <DocumentRuntime.Provider value={runtime}>
           <MarginProvider>
             <DocumentAdmissionProvider>
-              <AdmissionsProbe seen={seen} />
+              <AdmissionsProbe
+                hand={(admissions) => {
+                  seen.admissions = admissions;
+                }}
+              />
               {drawn ? (
                 <StagedDocument
                   artifact={artifact}

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 
 import type { ArtifactBlock, IssueDetails } from "../../api/types";
 import type { CitedPost } from "../refs/post-citation";
@@ -145,7 +145,10 @@ function projectedKnown(
   };
   let known: KnownReferences | undefined;
   const Reader = (): ReactNode => {
-    known = useKnownReferences();
+    const drawn = useKnownReferences();
+    useLayoutEffect(() => {
+      known = drawn;
+    }, [drawn]);
     return null;
   };
   const view = render(
