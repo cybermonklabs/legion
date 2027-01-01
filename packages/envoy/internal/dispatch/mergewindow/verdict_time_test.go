@@ -275,6 +275,9 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 	}
 	reads, work := 0, eventWork{passes: float64(passes)}
 	var plans []string
+	cold := strings.HasSuffix(t.Name(), "/cold_700_without_statistics")
+	large := cold || strings.HasSuffix(t.Name(), "/warm_700")
+	headReads := 0
 	for _, statement := range sent[:len(sent)-1] {
 		words := strings.Fields(statement.SQL)
 		sql := strings.Join(words, " ")
@@ -285,15 +288,32 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 		default:
 			t.Fatalf("%s: the deciding pass sent a statement that is no known read or write: %s", what, sql)
 		}
+		started := time.Now()
 		plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
+		replayWall := time.Since(started)
 		nodes := explaintest.Nodes(t, plan)
 		handled := explaintest.RowsHandled(nodes)
 		touched := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		reads, work.blocks, work.rows = reads+1, work.blocks+touched, work.rows+handled
+		if large && strings.Contains(sql, "select h.repo, h.number, h.head_sha, h.head_ref") {
+			headReads++
+			t.Logf("head snapshot replay %q: read=%d wall_ns=%d rows=%.0f blocks=%.0f result=%.0f", what, reads, replayWall.Nanoseconds(), handled, touched, nodes[0].Rows)
+			for _, node := range nodes {
+				if node.CTE != "" || node.Loops*(node.Rows+node.RowsRemovedByFilter+node.RowsRemovedByJoinFilter) > verdictTimePRCount*100 {
+					t.Logf("head snapshot node %q: %s loops=%.0f rows=%.0f filtered=%.0f join_filtered=%.0f join=%q", what, node, node.Loops, node.Rows, node.RowsRemovedByFilter, node.RowsRemovedByJoinFilter, node.JoinFilter)
+				}
+			}
+			if cold && handled > verdictTimePRCount*100 {
+				t.Errorf("%s: head snapshot replay handled %.0f rows for %d open heads, want at most %d", what, handled, verdictTimePRCount, verdictTimePRCount*100)
+			}
+		}
 		plans = append(plans, fmt.Sprintf("%.0f blocks, %.0f rows: %s\n%s", touched, handled, sql, explaintest.Outline(t, plan)))
 	}
 	t.Logf("%s: the deciding pass, judged pass %.0f since it, sent %d statements up to its decision; their %d reads touch %.0f blocks and handle %.0f rows",
 		what, work.passes, len(sent), reads, work.blocks, work.rows)
+	if large && headReads != 1 {
+		t.Errorf("%s: found %d head snapshot reads among %d replays, want exactly one", what, headReads, reads)
+	}
 	if work.passes > most.passes {
 		t.Errorf("%s: the window judged %.0f passes up to its decision, want at most %.0f", what, work.passes, most.passes)
 	}
