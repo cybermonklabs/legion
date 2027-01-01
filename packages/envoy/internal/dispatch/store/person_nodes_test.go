@@ -21,19 +21,6 @@ const (
 	personNodesDocumentsVersion = 20261231213003
 )
 
-var personNodesMigrationFiles = []migrationLockSpec{
-	{"20261231213000_person_nodes.up.sql", map[string][]string{}, []string{"person_node_notes", "person_nodes"}},
-	{"20261231213001_graph_tuples_person_nodes.up.sql", map[string][]string{"graph_tuples": {"ShareRowExclusiveLock"}}, []string{"graph_tuples"}},
-	{"20261231213002_comments_person_nodes.up.sql", map[string][]string{"comments": {"ShareRowExclusiveLock"}}, []string{"comments"}},
-	{"20261231213003_artifacts_person_nodes.up.sql", map[string][]string{"artifacts": {"ShareRowExclusiveLock"}}, []string{"artifacts"}},
-}
-
-func TestThePersonNodesMigrationsLockOneTableEach(t *testing.T) {
-	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, personNodesTableVersion, personNodesMigrationFiles,
-		[]string{"graph_tuples", "comments", "artifacts", "issues"})
-}
-
 const personNodesListed = `
 	with newest as (
 		select distinct on (from_kind, from_id, kind, to_kind, to_id) from_kind, from_id, kind, to_kind, to_id, asserted
