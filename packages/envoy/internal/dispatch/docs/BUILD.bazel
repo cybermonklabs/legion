@@ -316,6 +316,7 @@ _FOLD_HEAP = [
 _EDIT_REBUILD = [
     "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
     "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
+    "TestALoadJoinsTextThatWasStoredLetterByLetter",
     "TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark",
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
     "TestAnEditThatKeepsTheTextOwesASettlementWhereItRebuildsTheHistory",

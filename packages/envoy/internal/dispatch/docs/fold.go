@@ -238,6 +238,9 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 	case seen <= 1:
 		return first, nil, nil, nil
 	}
+	if needsDecodeCapCheck(doc) {
+		doc = doc.Clone(documentCopyOptions(maxPending)...)
+	}
 	state = crdt.EncodeStateAsUpdateV1(doc, nil)
 	made := doc.StateVector()
 	if parks(doc) {

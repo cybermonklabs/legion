@@ -41,6 +41,37 @@ func appendStructsUpTo(t *testing.T, persist *PgVersioned, artifactID string, wa
 	appendUpdates(t, persist, artifactID, capFiller(), unmergeableStructs("top-up", want-capFillerStructs-base.Doc.StructCount()))
 }
 
+func appendKeystrokes(t *testing.T, persist *PgVersioned, artifactID string, strokes int) {
+	t.Helper()
+	typist := crdt.New()
+	run := typist.GetText("keystrokes")
+	for range strokes {
+		before := typist.StateVector()
+		typist.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
+		appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(typist, before))
+	}
+}
+
+//nolint:paralleltest // it holds a million-struct document open; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
+func TestALoadJoinsTextThatWasStoredLetterByLetter(t *testing.T) {
+	const strokes = 32
+	service, database, loads, artifactID := newPreloadService(t, preloadedText)
+	service.leaveOwedOnStop = true
+	persist := loads.VersionedStore.(*PgVersioned)
+	appendStructsUpTo(t, persist, artifactID, maxUpdateItems-strokes/2)
+	appendKeystrokes(t, persist, artifactID, strokes)
+	live := openByRead(t, service, artifactID)
+	if count := live.StructCount(); count > maxUpdateItems-strokes/2+1 {
+		t.Errorf("the open document holds %d structs, want the typed text joined into one beside the other %d", count, maxUpdateItems-strokes/2)
+	}
+	if got, want := live.GetText("keystrokes").ToString(), strings.Repeat("x", strokes); got != want {
+		t.Errorf("the open document holds the typed text %q, want %q", got, want)
+	}
+	if got := storedMarkdown(t, database, artifactID); got != preloadedText {
+		t.Errorf("a load reads %q, want %q", got, preloadedText)
+	}
+}
+
 //nolint:paralleltest // its oversizedHistory fixture peaks at 543 MB of HeapInuse without the race detector (TestAnUndecodableHistoryLoadsAsDocumentUnloadable), so its million structs do not run beside the other tests.
 func TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory(t *testing.T) {
 	service, _, loads, artifactID := newPreloadService(t, preloadedText)
@@ -80,13 +111,7 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 			service.leaveOwedOnStop = true
 			persist := loads.VersionedStore.(*PgVersioned)
 			appendStructsUpTo(t, persist, artifactID, maxUpdateItems-strokes-1)
-			typist := crdt.New()
-			run := typist.GetText("keystrokes")
-			for range strokes {
-				before := typist.StateVector()
-				typist.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
-				appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(typist, before))
-			}
+			appendKeystrokes(t, persist, artifactID, strokes)
 			loaded := loadBeforeTheLock(t, service, loads, artifactID)
 			preload := loaded.Value(preloadedEditKey{}).(*preloadedEdit).loaded.Doc
 			if count := preload.StructCount(); count != maxUpdateItems-1 {
@@ -267,7 +292,7 @@ func TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted(t *testi
 		t.Errorf("the edit copied or loaded its document again under its lock:\n%s", line)
 	}
 	if got, want := storedMarkdown(t, database, artifactID), preloadedText+"\nAdded paragraph.\n"; got != want {
-		t.Fatalf("the edit stored %q, want %q", got, want)
+		t.Fatalf("a load after the edit reads %q, want %q", got, want)
 	}
 }
 
