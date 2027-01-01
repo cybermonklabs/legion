@@ -447,8 +447,12 @@ func (w *turnWriter) lineLeft(locks int) (time.Duration, bool) {
 }
 
 func (w *turnWriter) noteHeld() {
-	if w.firstHeld.IsZero() {
-		w.firstHeld = time.Now()
+	if !w.firstHeld.IsZero() {
+		return
+	}
+	w.firstHeld = time.Now()
+	if w.step != nil && w.stepHold() > 0 {
+		w.step.limit.start(workTime(w.stepHold()))
 	}
 }
 
@@ -470,6 +474,9 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	defer func() {
 		if granted {
 			return
+		}
+		if w.step != nil && !w.step.limit.stop() {
+			err = fmt.Errorf("%w: %s", errHoldEnded, err.Error())
 		}
 		if tx != nil {
 			_ = tx.Rollback(ctx)
@@ -509,6 +516,12 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			return nil, turnLock{}, err
 		}
 		defer release()
+		within = bounded
+	}
+	if w.step != nil {
+		bounded, end := context.WithCancelCause(within)
+		defer end(nil)
+		w.step.limit = &holdLimit{end: end}
 		within = bounded
 	}
 	if err := w.takeKnown(within, tx, known, inLine); err != nil {
