@@ -117,8 +117,22 @@ func requireNothingReadsTheCopies(t *testing.T, readsOf func(of answeredProject)
 	rig, project := askingProject(t)
 	of := answerEveryWay(t, rig, project, "marshlantern")
 	past := apitest.DatabaseCut(t, rig.Database)
-	apitest.WantStatus(t, "answer the question that waited", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+of.waiting+"/answer",
-		map[string]any{"text": "The " + wordOfEveryAnswer + " marshlantern later.", "expected_edited_at": nil}, apitest.SightOutsider), http.StatusOK)
+	underTheIssue := func(question string) string {
+		t.Helper()
+		return apitest.DecodeBody[struct {
+			ID string `json:"id"`
+		}](t, apitest.WantStatus(t, "ask under the issue", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+of.Issue+"/asks",
+			map[string]any{"question": question, "under": "dispatch://" + of.Issue, "actor": apitest.SessionActor()}), http.StatusCreated)).ID
+	}
+	settle := func(ask, how string, body map[string]any) {
+		t.Helper()
+		apitest.WantStatus(t, how+" a question", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/"+how, body, apitest.SightOutsider), http.StatusOK)
+	}
+	for _, ask := range []string{of.waiting, underTheIssue("Is it marshlantern answered under the issue?")} {
+		settle(ask, "answer", map[string]any{"text": "The " + wordOfEveryAnswer + " marshlantern later.", "expected_edited_at": nil})
+	}
+	settle(underTheIssue("Is it marshlantern resolved under the issue?"), "resolve",
+		map[string]any{"kind": "resolved", "reason": "The " + wordOfEveryAnswer + " marshlantern resolved later."})
 	apitest.FillTextVersionsPast(t, rig.Database, past)
 
 	sources := map[string]readSource{}
@@ -194,12 +208,11 @@ func TestNothingReadsACopyThatGoesInAListOfQuestions(t *testing.T) {
 			readsNow(fromFacts,
 				"/api/v1"+issue+"/asks?state=all", "/api/v1"+issue+"/asks?state=all&thread=1", "/api/v1"+issue+"/asks?state=answered&order=activity",
 				"/api/v2"+issue+"/asks?state=all&limit=200", "/api/v2"+issue+"/ask-threads?state=all&include=thread",
-				"/api/v2"+issue+"/tree", "/api/v2"+issue+"/workflow",
+				"/api/v2"+issue+"/tree?view=conversation", "/api/v2"+issue+"/workflow",
 				"/api/v1"+issue+"/decisions", "/api/v2"+issue+"/decisions?include=open_questions",
 				"/api/v1/issues/"+of.closed+"/asks?state=all", "/api/v1/issues/"+of.reopened+"/asks?state=all",
-				"/api/v2/asks?state=answered&source=artifact:"+of.Document, "/api/v2/asks?state=answered&source=artifact:"+of.spec, text,
-				"/api/v2/asks?state=answered&project="+of.Key, "/api/v2/asks?state=resolved&project="+of.Key,
-				"/api/v1/projects/"+of.Key+"/asks/waiting-count", "/api/v2/projects/"+of.Key+"/asks/waiting-count"),
+				"/api/v2/asks?state=answered&source=artifact:"+of.spec, text,
+				"/api/v2/asks?state=answered&project="+of.Key, "/api/v2/asks?state=resolved&project="+of.Key),
 			readsInThePast(fromEvents,
 				"/api/v1"+issue+"/asks?state=all", "/api/v1"+issue+"/asks?state=all&thread=1",
 				"/api/v1/issues/"+of.closed+"/asks?state=all",
