@@ -386,6 +386,10 @@ for (const width of [390, 1366]) {
       await page.goto(`/issues/${issue.key}/spec`);
       const counts = page.getByRole("button", { name: "1 references on block" });
       await expect(counts).toHaveCount(COUNTED.length);
+      await page.addStyleTag({
+        content:
+          'aside[aria-label="Block references"] li:nth-child(3) { z-index: 1 } aside[aria-label="Block references"] li:nth-child(3) button > span { height: 90px !important }',
+      });
       expect(
         await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
         "UNKNOWN: the window has no touch screen, so no press area stands"
@@ -413,4 +417,73 @@ for (const width of [390, 1366]) {
       await context.close();
     }
   });
+}
+
+
+for (const width of [390, 1366]) {
+  for (const height of [900, 1400]) {
+    test(`reading ${width} by ${height}`, async ({ browser }) => {
+      test.setTimeout(120_000);
+      await createProject({ key: "CORE", name: "Core" });
+      const [first, second, item, next] = COUNTED;
+      const issue = await createIssue({
+        project: "CORE",
+        spec: `${first}\n\n${second}\n\n- ${item}\n- ${next}\n`,
+        title: "Counts by touch",
+      });
+      for (const text of COUNTED) {
+        await createComment(issue.key, {
+          anchor: { artifact: "spec", quote: text.slice(0, 10) },
+          body: `A comment on ${text.slice(0, 10)}.`,
+        });
+      }
+      const context = await asUser(browser, "alice", { hasTouch: true, viewport: { height, width } });
+      try {
+        const page = await context.newPage();
+        await page.goto(`/issues/${issue.key}/spec`);
+        const counts = page.getByRole("button", { name: "1 references on block" });
+        await expect(counts).toHaveCount(COUNTED.length);
+        await page.waitForTimeout(4000);
+        const readings = (scroll: boolean) => counts.evaluateAll((buttons, scrolls) =>
+          buttons.map((button) => {
+            if (scrolls) button.scrollIntoView({ block: "center" });
+            const pill = [...button.querySelectorAll("span")].at(-1);
+            if (pill === undefined) throw new Error("no pill");
+            const box = pill.getBoundingClientRect();
+            const area = button.getBoundingClientRect();
+            const taken = new Map<string, number>();
+            for (let x = box.left + 1; x < box.right; x += 2) {
+              for (let y = box.top + 1; y < box.bottom; y += 2) {
+                const hit = document.elementFromPoint(x, y);
+                if (button.contains(hit)) continue;
+                const name =
+                  hit === null
+                    ? `nothing, ${y >= innerHeight ? "below the window" : "in the window"}`
+                    : `${hit.tagName} class=${hit.getAttribute("class")} text=${hit.textContent?.slice(0, 40)} within ${[...document.querySelectorAll("*")].filter((one) => one.contains(hit) && getComputedStyle(one).position !== "static").map((one) => `${one.tagName}.${getComputedStyle(one).position}[${one.getAttribute("aria-label") ?? one.getAttribute("class")?.slice(0, 50)}]`).slice(-2).join(" < ")}`;
+                taken.set(name, (taken.get(name) ?? 0) + 1);
+              }
+            }
+            return {
+              area: [area.top, area.bottom],
+              pill: [box.top, box.bottom],
+              taken: Object.fromEntries(taken),
+            };
+          }), scroll
+        );
+        const read = await readings(false);
+        const frame = await page.evaluate(() => ({
+          inner: innerHeight,
+          page: document.documentElement.scrollHeight,
+          scrolled: scrollY,
+        }));
+        console.log(`READING ${JSON.stringify({ frame, height, read, width })}`);
+        const centred = await readings(true);
+        await page.waitForTimeout(500);
+        const scrolled = await page.evaluate(() => scrollY);
+        console.log(`READING ${JSON.stringify({ centred, height, scrolled, width })}`);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 }
