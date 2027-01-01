@@ -43,7 +43,7 @@ func (e *Engine) askRootRanOut(ctx context.Context, tx pgx.Tx, issue record.Issu
 // it, what starts the architect again (an asked retry, the person's or the project controller's, or a re-admission
 // of the root after a park: the outbox launches the claim for no other start), and the two things the person can do.
 func rootRanOutQuestion(root string, token claim.Token, cause string) string {
-	return fmt.Sprintf("The architect of %[1]s stopped, and the daemon does not start it again automatically: its claim spent a failure budget. "+
+	return fmt.Sprintf("The architect of %[1]s stopped, and the daemon does not start it again: its claim spent a failure budget. "+
 		"It starts again only when you or the project's controller agent retry the claim, or when %[1]s moves back to todo after a park. "+
 		"Choose one of these two:\n\n"+
 		"- Retry the claim after you fix the cause: `legion claims retry --claim %[2]s`\n"+
