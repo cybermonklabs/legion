@@ -36,6 +36,8 @@ fn engine() -> String {
 }
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The file of a store that each one open on it holds locked SHARED ([`hold_going`]).
+const GOING: &str = "going";
 /// The directories of a store but `layers` ([`Store::open`]).
 const PARTS: [&str; 7] = ["records", "objects", "views", "withdrawals", "scratch", "halves", "originals"];
 
@@ -520,6 +522,9 @@ pub struct Store {
     took_others: bool,
     /// The objects that no store here holds, but whose bytes the host checked it can bring ([`Store::promise`]).
     promised: HashSet<String>,
+    /// The file [`GOING`] of this store, locked SHARED for as long as the store is open ([`hold_going`]): a collection that
+    /// gets it EXCLUSIVE knows that no other store is open on the directory ([`Store::collect_alone_by`]).
+    going: Option<fs::File>,
 }
 
 /// A record by itself ([`Store::packed`]).
@@ -560,6 +565,7 @@ impl Store {
         }
         fs::create_dir_all(&layers).on(layers.display())?;
         let dir = dir.canonicalize().on(dir.display())?;
+        let going = hold_going(&dir);
         let mut store = Self {
             dir,
             others: Vec::new(),
@@ -596,6 +602,7 @@ impl Store {
             stamps_in: None,
             took_others: false,
             promised: HashSet::new(),
+            going,
         };
         store.read_all(&store.dir.clone(), None)?;
         Ok(store)
@@ -2569,13 +2576,24 @@ impl Store {
         self.collect_with(since.into(), newest, keeps, in_use, true)
     }
 
+    /// Whether this store is the only one open on its directory now: it gets the lock of [`GOING`] EXCLUSIVE, at once or not
+    /// at all. Where it does not, it holds it shared again, as a failed change of a lock can let the shared one go.
+    fn holds_alone(&self) -> bool {
+        let Some(going) = &self.going else { return false };
+        if going.try_lock().is_ok() {
+            return true;
+        }
+        let _ = going.lock_shared();
+        false
+    }
+
     fn collect_with(
         &mut self,
         since: Since,
         newest: usize,
         keeps: Option<&Keeps>,
         in_use: &InUse,
-        _asks_alone: bool,
+        asks_alone: bool,
     ) -> Result<Collected> {
         let dir = self.dir.join("records");
         // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
@@ -2623,9 +2641,16 @@ impl Store {
             remove(&self.dir.join(LEFT))?;
             self.left.clear();
         }
-        let alone = false;
-        let objects = self.sweep_shared("objects", |name, written| !named.contains(name) && (alone || written < day))?;
+        // Alone, nobody is between writing an object and naming it. An engine from before the lock of [`GOING`] that runs beside
+        // this takes no lock, and can lose an object that it wrote and names later: that costs one more run of its unit, and
+        // nothing is kept wrongly. Its scratch files keep the day, so that no write of such an engine fails.
+        let alone = asks_alone && self.holds_alone();
+        let objects =
+            self.sweep_shared("objects", |name, written| !named.contains(name) && (alone || written < day))?;
         self.sweep_shared("scratch", |_, written| written < day)?;
+        if alone && let Some(going) = &self.going {
+            let _ = going.lock_shared();
+        }
         Ok(Collected { records, objects, alone })
     }
 
@@ -3146,6 +3171,16 @@ impl Store {
         }
         Ok(count)
     }
+}
+
+/// Opens the file [`GOING`] of the store at `dir` and locks it SHARED: each store that is open on the directory, a run's or
+/// a look's, holds it so, and a collection alone waits for none of them ([`Store::collect_alone_by`]). A run waits here while a
+/// collection holds it EXCLUSIVE, which is short. `None` where the file can not be made or the system gives no lock: such a
+/// store keeps no collection from being alone, and gets none alone itself.
+fn hold_going(dir: &Path) -> Option<fs::File> {
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(GOING)).ok()?;
+    file.lock_shared().ok()?;
+    Some(file)
 }
 
 /// When a file of `objects` or `scratch` was written, for its age: the later of its time of a modification and its time of a

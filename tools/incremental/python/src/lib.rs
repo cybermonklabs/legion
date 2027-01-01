@@ -1315,6 +1315,36 @@ fn collect(
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// [`collect`], where each object that nothing names goes at once, not after a day, if no other store is open on the
+/// directory now: no engine runs there or looks, so nobody is between writing an object and naming it
+/// ([`Store::collect_alone_by`]). Else the day's rule stays. How many records and objects it removed, and whether it was
+/// alone. An engine from before this one takes no such lock: one that runs beside it can lose an object that it wrote and
+/// names later, which costs one more run of that unit.
+#[pyfunction]
+#[pyo3(signature = (store, age_s = None, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None, *, oldest_ns = None))]
+#[allow(clippy::too_many_arguments)]
+fn collect_alone(
+    py: Python,
+    store: PathBuf,
+    age_s: Option<u64>,
+    newest: usize,
+    key: Option<String>,
+    keeps: HashMap<String, (usize, u64)>,
+    in_use: Option<Bound<PyAny>>,
+    oldest_ns: Option<u64>,
+) -> PyResult<(usize, usize, bool)> {
+    let (since, promised_since) = limits(age_s, oldest_ns)?;
+    let (keeps, in_use) = promises(key, keeps, in_use, promised_since)?;
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(mut store) => {
+            let gone = store.collect_alone_by(since, newest, keeps.as_ref(), &in_use)?;
+            Ok((gone.records, gone.objects, gone.alone))
+        }
+        None => Ok((0, 0, true)),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
 /// An output that a collection would take away, as [`would_collect`] gives it: its name, its unit and the file of its content.
 type Goes = (String, String, PathBuf);
 
@@ -1793,6 +1823,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(packed, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_named, module)?)?;
     module.add_function(wrap_pyfunction!(collect, module)?)?;
+    module.add_function(wrap_pyfunction!(collect_alone, module)?)?;
     module.add_function(wrap_pyfunction!(would_collect, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
