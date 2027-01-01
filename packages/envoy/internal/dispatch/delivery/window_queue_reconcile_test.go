@@ -958,7 +958,7 @@ type tornRead struct {
 }
 
 func (r *tornRead) before(sql string) {
-	if strings.Contains(sql, "from merge_window_queues") {
+	if strings.Contains(sql, "from merge_bot_queue_reads") {
 		r.once.Do(r.torn)
 	}
 }
@@ -973,8 +973,8 @@ func (r *tornRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 	return r.Pool.QueryRow(ctx, sql, args...)
 }
 
-func (r *tornRead) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := r.Pool.BeginTx(ctx, options)
+func (r *tornRead) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	tx, err := r.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

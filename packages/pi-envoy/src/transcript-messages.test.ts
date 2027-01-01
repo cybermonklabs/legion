@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { AGENT_STREAM_LIMITS, type AgentStreamFrame } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS, type AgentStreamFrame, capAgentStreamText } from "@legion/contracts";
 import { type AgentStreamEvent, AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -8,6 +8,7 @@ import {
   keptBranchProjection,
   nativeUserTurn,
   RUNTIME_CONTEXT_ENTRY,
+  replyFailure,
   transcriptMessage,
   transcriptMessageStream,
   transcriptMessages,
@@ -783,4 +784,181 @@ test("a runtime notice says it is a notice and a compaction says it is one, live
   if (typeof replay.earlier !== "string") throw new Error("Expected a page of earlier turns");
   const earlier = await restored.history("s1", replay.earlier);
   expect(kinds(earlier?.frames ?? [])).toEqual(expected);
+});
+
+const FAILED = "Oh My Pi reply failed";
+
+test("a reply that ended in an error says so with Oh My Pi's display words, else its plain words, else none", () => {
+  const failed = (fields: Record<string, unknown>) =>
+    replyFailure({ content: [], role: "assistant", stopReason: "error", ...fields });
+  expect(
+    failed({
+      errorDisplayMessage: "The provider is overloaded. Retry budget exhausted after 3 retries.",
+      errorMessage: '529 {"type":"overloaded_error"}',
+    })
+  ).toEqual({
+    title: FAILED,
+    words: "The provider is overloaded. Retry budget exhausted after 3 retries.",
+  });
+  expect(failed({ errorMessage: "429 Too Many Requests" })).toEqual({
+    title: FAILED,
+    words: "429 Too Many Requests",
+  });
+  expect(failed({ errorDisplayMessage: "", errorMessage: "502 Bad Gateway" })).toEqual({
+    title: FAILED,
+    words: "502 Bad Gateway",
+  });
+  expect(failed({})).toEqual({ title: FAILED });
+  expect(failed({ errorDisplayMessage: "", errorMessage: "" })).toEqual({ title: FAILED });
+  const long = "w".repeat(AGENT_STREAM_LIMITS.partChars + 10);
+  expect(failed({ errorMessage: long })).toEqual({
+    title: FAILED,
+    words: capAgentStreamText(long, AGENT_STREAM_LIMITS.partChars),
+  });
+});
+
+test("a person's stop, a silent abort, a reply that ended well and a row that is no reply say no failure", () => {
+  const aborted = (errorMessage: string) =>
+    replyFailure({ content: [], errorMessage, role: "assistant", stopReason: "aborted" });
+  expect(aborted("Interrupted by user")).toBeUndefined();
+  expect(aborted("__omp.silent_abort__")).toBeUndefined();
+  expect(replyFailure({ content: [], role: "assistant", stopReason: "stop" })).toBeUndefined();
+  expect(replyFailure({ content: [], role: "assistant", stopReason: "toolUse" })).toBeUndefined();
+  expect(
+    replyFailure({ errorMessage: "x", role: "toolResult", stopReason: "error" })
+  ).toBeUndefined();
+  expect(replyFailure({ errorMessage: "x", role: "user", stopReason: "error" })).toBeUndefined();
+  expect(replyFailure(undefined)).toBeUndefined();
+  expect(replyFailure("error")).toBeUndefined();
+});
+
+test("a failed reply that Oh My Pi tried again, recovered or not, still says that it failed", () => {
+  for (const status of ["recovered", "superseded", "exhausted"]) {
+    expect(
+      replyFailure({
+        content: [],
+        errorMessage: "stream stalled",
+        retryRecovery: { kind: "auto-retry", status },
+        role: "assistant",
+        stopReason: "error",
+      })
+    ).toEqual({ title: FAILED, words: "stream stalled" });
+  }
+});
+
+test("each failed reply of a session says so in its own row live, in a replay, after a restore and on an earlier page, also one a retry replaced", async () => {
+  const start = Date.UTC(2026, 11, 31, 9, 0, 0);
+  const stamp = (offset: number) => new Date(start + offset).toISOString();
+  const reply = (id: string, offset: number, ending: Record<string, unknown> = {}) => ({
+    id,
+    message: {
+      content: [{ text: `Reply ${id}.`, type: "text" }],
+      model: "a-model",
+      provider: "a-provider",
+      role: "assistant",
+      stopReason: "stop",
+      timestamp: start + offset,
+      ...ending,
+    },
+    timestamp: stamp(offset),
+    type: "message",
+  });
+  const asked = (id: string, offset: number) => ({
+    id,
+    message: { content: "Summarize the log.", role: "user", timestamp: start + offset },
+    timestamp: stamp(offset),
+    type: "message",
+  });
+  const branch = [
+    asked("u1", 0),
+    reply("display", 1, {
+      errorDisplayMessage: "The provider is overloaded.",
+      errorMessage: "529 overloaded",
+      stopReason: "error",
+    }),
+    {
+      customType: "retry-replaced-turn",
+      data: { dropped: true, entryId: "display" },
+      id: "r1",
+      timestamp: stamp(2),
+      type: "custom",
+    },
+    reply("recovered", 3, {
+      errorMessage: "stream stalled",
+      retryRecovery: { kind: "auto-retry", status: "recovered" },
+      stopReason: "error",
+    }),
+    reply("answered", 4),
+    asked("u2", 10),
+    reply("stopped", 11, { errorMessage: "Interrupted by user", stopReason: "aborted" }),
+    asked("u3", 20),
+    reply("silent", 21, { errorMessage: "__omp.silent_abort__", stopReason: "aborted" }),
+    asked("u4", 30),
+    reply("wordless", 31, { content: [], stopReason: "error" }),
+    ...Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 2 }, (_, index) =>
+      reply(`later-${index}`, 100 + index)
+    ),
+  ];
+  const expected = [
+    [`a${start + 1}`, { title: FAILED, words: "The provider is overloaded." }],
+    [`a${start + 3}`, { title: FAILED, words: "stream stalled" }],
+    [`a${start + 31}`, { title: FAILED }],
+  ];
+  const failures = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.failure !== undefined
+        ? [[frame.message.id, frame.message.failure]]
+        : []
+    );
+  const subject = "agentstream.s1.frames";
+  const published: AgentStreamFrame[] = [];
+  const live = new AgentStreamPublisher({
+    describeFailure: replyFailure,
+    journalOrder: true,
+    now: () => start + 1_000,
+    publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  live.noteViewer();
+  for (const message of transcriptMessages(branch, branch.slice(0, 12)).messages) {
+    live.record(subject, message, false, undefined, "journal");
+  }
+  expect(failures(live.replay("s1").frames)).toEqual(expected);
+  for (const message of transcriptMessages(branch, branch.slice(12)).messages) {
+    live.record(subject, message, false, undefined, "journal");
+  }
+  expect(failures(published)).toEqual(expected);
+
+  const restored = new AgentStreamPublisher({
+    describeFailure: replyFailure,
+    journalOrder: true,
+    now: () => start + 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const whole = keptBranchProjection(() => undefined);
+  restored.attachHistory(
+    "s1",
+    {
+      read: () => ({
+        messages: whole.messages(branch, 0, noOrigin),
+        withMessageBodies: (use) => use(async (body) => body),
+      }),
+    },
+    () => true
+  );
+  restored.restore(transcriptMessages(branch, branch.slice(-1)).messages, undefined, () =>
+    whole.read(branch, 0, noOrigin)
+  );
+  restored.noteViewer();
+  await until("the whole journal to arm replay", () => restored.watched);
+  const replay = restored.replay("s1");
+  const paged: AgentStreamFrame[] = [];
+  for (let cursor = replay.earlier; typeof cursor === "string"; ) {
+    const page = await restored.history("s1", cursor);
+    paged.unshift(...(page?.frames ?? []));
+    cursor = page?.earlier;
+  }
+  expect(failures(replay.frames)).toEqual([]);
+  expect(failures(paged)).toEqual(expected);
 });

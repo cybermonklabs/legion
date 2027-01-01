@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
@@ -76,12 +75,8 @@ func TestTheEdgeKeepsAReasonFromAReaderWhoMayNotSeeItsIssue(t *testing.T) {
 	for _, typ := range []string{"issue.updated", "issue.closed"} {
 		for _, named := range []string{"PRIV-2", "ALPHA-2"} {
 			t.Run(typ+" caused by "+named, func(t *testing.T) {
-				cause := model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: named}
-				original := issueEvent("ALPHA", typ, model.IssueEventPayload{
-					Issue: model.Issue{Key: "ALPHA-1", Title: "The reader's issue", Status: "todo"}, Reason: new(reason), Cause: &cause,
-				})
 				subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", typ)
-				data := routed(t, original, subject, "")
+				data := dispatchFrame(t, typ+" on ALPHA-1 for a reason, caused by "+named)
 				verdict := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 				if verdict.action != framePass {
 					t.Fatalf("the reader of ALPHA did not receive the event: %+v", verdict)
@@ -99,14 +94,19 @@ func TestTheEdgeKeepsAReasonFromAReaderWhoMayNotSeeItsIssue(t *testing.T) {
 	}
 }
 
-func commentPayload(t *testing.T, frame []byte) model.CommentEventPayload {
+type shownComment struct {
+	Body              string `json:"body"`
+	ReferencesChanged []struct {
+		ID string `json:"id"`
+	} `json:"references_changed"`
+}
+
+func commentPayload(t *testing.T, frame []byte) shownComment {
 	t.Helper()
-	var envelope contracts.Envelope
-	if err := json.Unmarshal(frame, &envelope); err != nil {
-		t.Fatal(err)
+	var event struct {
+		Payload shownComment `json:"payload"`
 	}
-	var event struct{ Payload model.CommentEventPayload }
-	if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
+	if err := json.Unmarshal([]byte(payloadOf(t, frame)), &event); err != nil {
 		t.Fatal(err)
 	}
 	return event.Payload
@@ -171,7 +171,7 @@ func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
 	}
 	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
 	if !strings.Contains(item.PayloadSummary, hidden) {
-		t.Fatalf("%s's frame names no %s in its summary: %q", dispatchFramesFile, hidden, item.PayloadSummary)
+		t.Fatalf("%s's frame names no %s in its summary: %q", dispatchOutboxFramesFile, hidden, item.PayloadSummary)
 	}
 	allowed := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, raw))
 	if allowed.action != framePass || !bytes.Equal(allowed.data(raw), raw) {

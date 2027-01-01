@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -135,7 +134,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	return result, err
 }
 
-func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room string, wait bool) error {
+func (p *PgVersioned) passRoomLock(ctx context.Context, pool store.SeparatePool, room string, wait bool) error {
 	if !wait {
 		return nil
 	}
@@ -153,7 +152,7 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 // write waits for.
 const compactionReadTimeout = 5 * time.Minute
 
-func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
+func (p *PgVersioned) readCompaction(ctx context.Context, pool store.SeparatePool, room string, rule compactRule) (compactFold, compactOutcome, error) {
 	var folded compactFold
 	var outcome compactOutcome
 	err := store.Within(ctx, p.log(), compactionReadTimeout, "a compaction's read", func(ctx context.Context) (err error) {
@@ -163,8 +162,8 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 	return folded, outcome, err
 }
 
-func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(compactionReadTimeout)})
+func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.SeparatePool, room string, rule compactRule) (compactFold, compactOutcome, error) {
+	tx, err := pool.Snapshot(ctx, compactionReadTimeout)
 	if err != nil {
 		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)
 	}
@@ -265,6 +264,9 @@ func (p *PgVersioned) mergeDeleted(ctx context.Context, state []byte, readBack *
 	if err := decodeStoredState(doc, merged); err != nil {
 		return nil, fmt.Errorf("decode the merged state: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	after, err := contentOf(doc)
 	if err != nil {
 		return nil, fmt.Errorf("read the merged state: %w", err)
@@ -305,7 +307,7 @@ func (c documentContent) differsFrom(other documentContent) error {
 	return nil
 }
 
-func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, held roomowner.Held, folded compactFold) (compactResult, error) {
+func (p *PgVersioned) writeCompaction(ctx context.Context, pool store.SeparatePool, room string, wait bool, held roomowner.Held, folded compactFold) (compactResult, error) {
 	result := compactResult{outcome: compactDropped}
 	point := folded.point()
 	err := p.withRoomTx(ctx, room, wait, pool, func(ctx context.Context, tx pgx.Tx) error {

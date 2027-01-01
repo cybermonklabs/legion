@@ -1,6 +1,8 @@
 package main
 
 import (
+	"log/slog"
+
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -21,6 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+)
+
+const (
+	eventWakeFailuresMetric       = "envoy_dispatch_event_wake_read_failures_total"
+	searchQueueWakeFailuresMetric = "envoy_dispatch_search_queue_wake_read_failures_total"
 )
 
 func (state *startupState) configureWakes() {
@@ -95,12 +102,16 @@ func (state *startupState) configureWakes() {
 		pushEvents = wakeFor(jobPushSender, events.EventsChannel)
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
-	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, events.EventsChannel)
+	searchItemsQueueWake := wakeFor(jobSearchItemsWorker, events.SearchQueueChannel)
 	fileTextWakes := documents.FileTextWakes{
-		Fresh:   wakeFor(jobFileTextExtractor, events.EventsChannel),
-		Backlog: wakeFor(jobFileTextExtractor, events.EventsChannel),
+		Fresh:   wakeFor(jobFileTextExtractor, events.SearchQueueChannel),
+		Backlog: wakeFor(jobFileTextExtractor, events.SearchQueueChannel),
 		// kept for one release: file-search-roll-repair
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
+	}
+	outboxEventsWake := wakeFor(jobOutboxPublisher, events.EventsChannel)
+	if runner.allows(jobEventWakes) {
+		state.configureLogWaker()
 	}
 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
@@ -133,8 +144,9 @@ func (state *startupState) configureWakes() {
 		textVersionsReleased:   textVersionsReleasedWake,
 		pushEvents:             pushEvents,
 		pushReleased:           pushReleased,
-		searchItemsEvents:      searchItemsEventsWake,
+		searchItemsQueue:       searchItemsQueueWake,
 		fileText:               fileTextWakes,
+		outboxEvents:           outboxEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
@@ -144,4 +156,26 @@ func (state *startupState) configureWakes() {
 		keptCounts:             keptCountsWake,
 		upkeep:                 upkeepWake,
 	}
+}
+
+func (state *startupState) configureLogWaker() {
+	pool, err := state.database.Pool.EventWakes()
+	if err != nil {
+		slog.Error("dispatch: open the event wakes' pool", "error", err)
+		state.exitBoot()
+	}
+	failures := state.met.NewCounter(eventWakeFailuresMetric,
+		"Reads of how far the event log has come that failed. The process's readers of the log are woken by the next read that succeeds")
+	failures.Declare()
+	queueFailures := state.met.NewCounter(searchQueueWakeFailuresMetric,
+		"Reads of whether the search queue holds a row that failed. The process's readers of the queue are woken by the next event or the next read that succeeds")
+	queueFailures.Declare()
+	waker := events.NewLogWaker(pool)
+	state.listenerHub.SignalOnly(events.EventsChannel)
+	state.listenerHub.SignalOnly(events.SearchQueueChannel)
+	waker.Readers = func() { state.listenerHub.Signal(events.EventsChannel) }
+	waker.QueueReaders = func() { state.listenerHub.Signal(events.SearchQueueChannel) }
+	waker.Failed = func() { failures.Inc() }
+	waker.QueueFailed = func() { queueFailures.Inc() }
+	state.logWaker = waker
 }

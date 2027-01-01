@@ -20,7 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -198,43 +199,68 @@ func TestAReplyWhoseRoleHolderTheListenerDoesNotNameIsAskedAgain(t *testing.T) {
 	}
 }
 
+// TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt: an agent that replaced the one a person wrote to answers them, and
+// is told that they have it in their Inbox where they do. An agent of a project that they may not read is not told so, and one of
+// a project that they may read is.
 func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Relay: true})
-	api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+	deps := api.ServerDepsForTest(served)
+	deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
 	}
-	rootResponse := apitest.PostAgentMessage(t, handler, "original", map[string]any{
-		"body": "Which release?", "delivery": "steer",
-	}, "alice")
-	if rootResponse.Code != http.StatusCreated {
-		t.Fatalf("direct message: %d %s", rootResponse.Code, rootResponse.Body.String())
+	apitest.CreateTestProject(t, handler, "OPEN", "HIDE")
+	replies := func(asker, original, successor string, found bool) {
+		t.Helper()
+		apitest.SeedSession(t, database, original, "OPEN")
+		rootResponse := apitest.PostAgentMessage(t, handler, original, map[string]any{
+			"body": "Which release?", "delivery": "steer",
+		}, asker)
+		if rootResponse.Code != http.StatusCreated {
+			t.Fatalf("direct message: %d %s", rootResponse.Code, rootResponse.Body.String())
+		}
+		root := apitest.DecodeBody[model.Message](t, rootResponse)
+		listener.Replace(original, successor)
+		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
+			"body": "The next release.", "attempt": 1, "actor": map[string]any{"kind": "session", "id": successor},
+		})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("successor reply: %d %s", response.Code, response.Body.String())
+		}
+		var written struct {
+			model.Message
+			Recipients model.WriteRecipients `json:"write_recipients"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &written); err != nil {
+			t.Fatal(err)
+		}
+		told := slices.ContainsFunc(written.Recipients.Items, func(item model.WriteRecipient) bool {
+			return item.Kind == "person" && item.ID == asker && item.State == "inbox"
+		})
+		if !written.Recipients.Known || told != found {
+			t.Errorf("the reply of %s to %s has the audience %#v, want them told of the Inbox: %t", successor, asker, written.Recipients, found)
+		}
+		page := apitest.GetMyReplies(t, handler, asker, "?kind=agent&state=inbox")
+		if !found {
+			if apitest.ListsThread(page, root.ID) {
+				t.Errorf("the Inbox of %s lists the conversation that only %s answered: %#v", asker, successor, page.Rows)
+			}
+			return
+		}
+		if row := apitest.ReplyRow(t, page, root.ID); row.Reply.ID != written.ID || !row.Unread {
+			t.Errorf("Inbox row = %#v, want unread successor reply %s", row, written.ID)
+		}
 	}
-	root := apitest.DecodeBody[model.Message](t, rootResponse)
-	listener.Replace("original", "successor")
-	response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
-		"body": "The next release.", "attempt": 1, "actor": map[string]any{"kind": "session", "id": "successor"},
-	})
-	if response.Code != http.StatusCreated {
-		t.Fatalf("successor reply: %d %s", response.Code, response.Body.String())
-	}
-	var written struct {
-		model.Message
-		Recipients model.WriteRecipients `json:"write_recipients"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &written); err != nil {
-		t.Fatal(err)
-	}
-	if !written.Recipients.Known || !slices.ContainsFunc(written.Recipients.Items, func(item model.WriteRecipient) bool {
-		return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
-	}) {
-		t.Errorf("successor reply audience = %#v, want alice in the Inbox", written.Recipients)
-	}
-	row := apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", "?kind=agent&state=inbox"), root.ID)
-	if row.Reply.ID != written.ID || !row.Unread {
-		t.Errorf("Inbox row = %#v, want unread successor reply %s", row, written.ID)
-	}
+	replies("bob", "original-1", "successor", true)
+	testserver.SeedMember(t, database, *deps, "alice", "full", "")
+	testserver.SeedMember(t, database, *deps, "bob", "full", "")
+	apitest.SeedExec(t, database, "make HIDE private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
+	apitest.SeedSession(t, database, "successor-of-open", "OPEN")
+	apitest.SeedSession(t, database, "successor-of-hide", "HIDE")
+	replies("bob", "original-2", "successor-of-open", true)
+	replies("bob", "original-3", "successor-of-hide", false)
+	replies("alice", "original-4", "successor-of-hide", true)
 }
 
 func unreadSuccessorsNamingNoRecipient(t *testing.T, what string, response *httptest.ResponseRecorder, recipient string) {
@@ -345,7 +371,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		rig.Listener.Hold()
 
 		read := func() *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+message.ID+"?session="+successor, nil)
+			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/messages/"+message.ID+"?session="+successor, nil)
 		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
 			"the successor's reply to the direct message":           rig.ReplyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
@@ -430,7 +456,7 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 			message := rig.Direct(t, replaced, "Which release carries the fix?")
 			listener.ReplaceAs(replaced, successor, row.named)
 			body := map[string]any{"actor": map[string]any{"kind": "session", "id": successor}, "attempt": 1, "body": "Release 4 carries it."}
-			path := "/api/v1/messages/" + message.ID + "/reply"
+			path := "/api/v2/messages/" + message.ID + "/replies"
 			var reply *httptest.ResponseRecorder
 			if row.shared {
 				reply = apitest.BearerRequest(t, rig.Handler, http.MethodPost, path, body)
@@ -509,7 +535,7 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 	if ready.Code != http.StatusOK {
 		t.Fatalf("the controller's read after settlement returned %d: %s", ready.Code, ready.Body)
 	}
-	read := apitest.DecodeBody[core.CommentReadForTest](t, ready)
+	read := apitest.DecodeBody[conversationkit.CommentReadForTest](t, ready)
 	if read.ReplacedSession != original || len(read.Comment.Deliveries) != 1 ||
 		read.Comment.Deliveries[0].SessionID == nil || *read.Comment.Deliveries[0].SessionID != original {
 		t.Fatalf("read named predecessor %q and deliveries %+v, want the original recipient %s", read.ReplacedSession, read.Comment.Deliveries, original)
