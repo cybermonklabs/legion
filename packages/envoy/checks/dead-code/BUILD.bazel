@@ -117,6 +117,7 @@ dead_code_report(
         ":testonly_srcs",
         "//:go_work",
         "//packages/envoy/cmd/dispatch:go_tree",
+        "//dispatch/internal:go_tree",
         "//packages/envoy/internal/dispatch:go_tree",
     ],
     flags = [
@@ -126,6 +127,7 @@ dead_code_report(
         "--issues-exit-code=0",
         "./cmd/dispatch/...",
         "./internal/dispatch/...",
+        "../../dispatch/internal/...",
     ],
     memory = 5000,
     pending = _PENDING,

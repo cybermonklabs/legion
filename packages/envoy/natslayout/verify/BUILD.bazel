@@ -39,6 +39,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:go.mod",  # keep
+        "//dispatch/internal:go_tree",  # keep
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":verify"],

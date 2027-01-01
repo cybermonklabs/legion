@@ -297,6 +297,8 @@
       "packages/envoy/topology/",
       "packages/atefake/go.mod",
       "packages/atefake/go.sum",
+      "dispatch/internal/go.mod",
+      "dispatch/internal/go.sum",
       "packages/envoy/go.mod",
       "packages/envoy/go.sum",
       "packages/envoy/infra/go.mod",
@@ -332,6 +334,7 @@
     ],
     "paths": [
       ":(exclude)packages/envoy/infra",
+      "dispatch/",
       "packages/envoy/",
       "packages/contracts/",
       "scripts/third-party-notices.ts",

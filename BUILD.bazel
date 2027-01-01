@@ -1228,6 +1228,8 @@ filegroup(
     srcs = [
         "go.work",
         "go.work.sum",
+        "//dispatch/internal:go.mod",
+        "//dispatch/internal:go.sum",
         "//packages/atefake:go.mod",
         "//packages/atefake:go.sum",
         "//packages/daemon:go.mod",
