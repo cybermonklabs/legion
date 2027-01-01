@@ -40,6 +40,7 @@ import {
   putIssueState,
 } from "./api";
 import { clicksDelivered } from "./board-drag";
+import { lowestContrast } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
@@ -2059,6 +2060,26 @@ test("after a press on its title the keys still work in the Open agents sheet, b
     await page.keyboard.press(key);
     await expect.soft(control, `${key} after a press on the sheet's title`).toBeFocused();
   }
+});
+
+test("the names of the open agents are readable in the column and in the sheet, in both themes", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.goto(liveAddress(first));
+  const expectReadable = async (list: Locator, place: string) => {
+    await expect(agentLink(list, first)).toBeVisible();
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect
+        .poll(async () => (await lowestContrast(list, "a")).least, `${place}, ${colorScheme}`)
+        .toBeGreaterThanOrEqual(4.5);
+    }
+  };
+  await expectReadable(openColumn(page), "the column");
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  await expectReadable(page.getByRole("dialog", { name: "Open agents", exact: true }), "the sheet");
 });
 
 // SLOW(>=2s): a change refused on the issues table, then the live view at two sizes.

@@ -510,6 +510,7 @@ export function OpenAgentsColumn({
       <aside
         aria-label="Open agents"
         className={`relative hidden min-h-0 shrink-0 flex-col rounded-lg border p-1 xl:flex ${railBorder} ${railBg} ${railText}`}
+        data-palette="rail"
         data-testid="open-agents-column"
         ref={column}
         style={{ width, maxWidth: split ? splitColumnMaxWidth : undefined }}
