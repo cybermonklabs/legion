@@ -587,6 +587,13 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 func TestCommentListMarkScopeBuffersIgnoreUnrelatedComments(t *testing.T) {
 	t.Parallel()
 	small, large := scopeDatabaseAmong(t, 1024), scopeDatabaseAmong(t, 8192)
+	for _, database := range []*Store{small, large} {
+		if _, err := database.Pool.Exec(t.Context(), `
+			create or replace function public.comment_list_mark_scope(seeds uuid[]) returns void
+			language plpgsql as $$ begin return; end $$`); err != nil {
+			t.Fatalf("install the no-op scope fault: %v", err)
+		}
+	}
 	before, after := settledScopeBuffersInStep(t, small, large)
 	requireScopeBufferObservations(t, "production scope function", before, after)
 	requireScopeBufferGrowth(t, "production scope function", before, after)
