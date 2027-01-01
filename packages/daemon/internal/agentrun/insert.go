@@ -213,7 +213,9 @@ func (r *runner) unheard() []*item {
 }
 
 func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
-	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
+	// Words before a command of the program would make it a prompt to the model. A text that begins with a path is a plain
+	// message. Before the program has listed its commands, each text that begins with "/" counts as a command.
+	if name := commandIn(t.blocks); t.kind == journal.KindCompact || r.commands[name] || r.commands == nil && name != "" {
 		return nil
 	}
 	var items []*item
