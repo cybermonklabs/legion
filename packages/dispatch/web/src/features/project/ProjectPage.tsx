@@ -119,7 +119,7 @@ function ProjectIssues({
           { count: counts.done, id: "done", label: "Done" },
         ]}
       />
-      <TabPanel tabIndex={null} value={view}>
+      <TabPanel value={view}>
         <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
           <IssuesTable
             empty={view === "done" ? "This project has no done issues." : undefined}
@@ -377,15 +377,10 @@ function ProjectPageContent(): ReactNode {
           </div>
         ) : null}
       </header>
-      <TabPanel
-        className="mt-3"
-        id="project-architecture-panel"
-        tabIndex={null}
-        value="architecture"
-      >
+      <TabPanel className="mt-3" value="architecture">
         <ArchitecturePage project={route.project} />
       </TabPanel>
-      <TabPanel className="mt-3" id="project-issues-panel" tabIndex={null} value="issues">
+      <TabPanel className="mt-3" id="project-issues-panel" value="issues">
         {shownView === "list" ? (
           <ProjectIssues
             onNotReadable={onNotReadable}
@@ -403,10 +398,10 @@ function ProjectPageContent(): ReactNode {
           />
         )}
       </TabPanel>
-      <TabPanel id="project-documents-panel" tabIndex={null} value="documents">
+      <TabPanel id="project-documents-panel" value="documents">
         <DocumentList key={route.project} project={route.project} />
       </TabPanel>
-      <TabPanel className="mt-3" id="project-access-panel" tabIndex={null} value="access">
+      <TabPanel className="mt-3" value="access">
         <LateAccessPanel key={route.project} project={route.project} />
       </TabPanel>
     </Tabs>

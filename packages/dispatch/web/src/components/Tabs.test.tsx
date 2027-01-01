@@ -216,9 +216,9 @@ test("a row of tabs stands apart from its panels: the open tab and its panel nam
     expect(screen.getByRole("tabpanel", { name: "Issues 3" }).textContent).toBe("Issue rows");
     expect(controlled()).toEqual(["project-issues-panel", null]);
     await user.click(screen.getByRole("tab", { name: "Documents" }));
-    expect(screen.getAllByRole("tabpanel").map((panel) => panel.textContent)).toEqual([
-      "Documents of the project",
-    ]);
+    expect(
+      screen.getAllByRole("tabpanel", { hidden: true }).map((panel) => panel.textContent)
+    ).toEqual(["Documents of the project"]);
     expect(screen.getByRole("tabpanel", { name: "Documents" })).toBeTruthy();
     expect(controlled()).toEqual([null, "project-documents-panel"]);
   } finally {

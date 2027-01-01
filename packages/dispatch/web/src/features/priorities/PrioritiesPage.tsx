@@ -170,7 +170,7 @@ export function PrioritiesPage(): ReactNode {
   const body = priorities.data;
   const rows = body.items ?? [];
   const panel = (id: PrioritiesTab, content: ReactNode) => (
-    <TabPanel className="mt-3" tabIndex={null} value={id}>
+    <TabPanel className="mt-3" value={id}>
       {content}
     </TabPanel>
   );
