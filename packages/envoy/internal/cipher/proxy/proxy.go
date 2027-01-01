@@ -438,7 +438,7 @@ type connInfo struct {
 	decided *decision
 	// unbound is a tunnel or a plain forward to a host no grant binds, which has a connInfo only to
 	// join the watch with: it goes to no name of its grant, so it is held to the grant alone.
-	unbound bool
+	unbound             bool
 	answer              *answerWriter
 	asked, handledAsked uint64
 	// cut is the connection under this one's TLS, which the cut of a joined connection
@@ -1060,12 +1060,15 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 				case moved:
 					why = s.releaseCarried(joined, toCommand)
 					if why == nil {
-						if r.Context().Err() == nil {
+						cause := context.Cause(r.Context())
+						if cause == nil {
 							again = true
-						} else {
-							s.badGateway(host, r.URL.Path)(w, sent, err)
+							return
 						}
-						return
+						if !errors.As(cause, &why) {
+							s.badGateway(host, r.URL.Path)(w, sent, err)
+							return
+						}
 					}
 				case status != 0:
 					fail(w, http.StatusServiceUnavailable, code, words)

@@ -82,9 +82,9 @@ type carriedCalls struct {
 	// each leave.
 	calls, grants *metrics.Gauge
 
-	mu      sync.Mutex
-	seq     uint64
-	open    int
+	mu       sync.Mutex
+	seq      uint64
+	open     int
 	watches  map[string]*grantWatch
 	policies map[policyKey]*carriedPolicy
 }
@@ -252,11 +252,9 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, admitted adm
 // goroutine of its readings when the grant has none. checked is when the call's own check of the
 // grant began.
 //
-// An end of the grant that committed since then is found by no reading before the join, which judges
-// no call that joined after it (carriedCalls.seq). So the next reading starts one watch interval
-// after checked at the latest, and is brought forward where it is due later. A check older than that
-// moves nothing: the request does not leave by it (lastLook). One join brings one reading forward at
-// most: a new entry's first, or one that follows a reading which started between checked and the join.
+// checkJoined applies a confirmed grant end that followed checked. The next watch reading starts
+// at most one watch interval after checked. An older check moves nothing because the request
+// must be checked again before it leaves (lastLook). One join brings one reading forward at most.
 func (s *Server) joinLocked(now, checked time.Time, grantID, placeholder string, subject holdSubject, call *carriedCall) *grantWatch {
 	w := s.carried
 	g, ok := w.watches[grantID]

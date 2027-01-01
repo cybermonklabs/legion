@@ -40,6 +40,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const policySwitchCloseLimit = 15 * time.Second
+
 // awaitHeldUnder waits until the proxy holds calls open calls, every one of them under generation.
 func awaitHeldUnder(t *testing.T, s *Server, generation int64, calls int) {
 	t.Helper()
@@ -188,7 +190,7 @@ func TestAnOpenCallTheNewPolicyAllowsWaitsForNoValue(t *testing.T) {
 					return now, now > reads
 				})
 			}
-			fake.Set(opened.Add(carriedCloseBound))
+			fake.Set(opened.Add(policySwitchCloseLimit))
 			exchange(t, conn, websocket.TextMessage, "past the limit")
 			awaitHeldUnder(t, r.proxy, 2, 1)
 			if read := stand.read(); !slices.Equal(read, []string{"before the switch", "past the limit"}) {
@@ -284,8 +286,8 @@ func TestAStalledValueReadHoldsUpNoDecisionOfAnOpenCall(t *testing.T) {
 			answer()
 			if refused {
 				socketEnds(t, conn, stand)
-				if took := fake.Now().Sub(committed); took > carriedCloseBound {
-					t.Errorf("the call was closed %s after the commit; want %s at most", took, carriedCloseBound)
+				if took := fake.Now().Sub(committed); took > policySwitchCloseLimit {
+					t.Errorf("the call was closed %s after the commit; want %s at most", took, policySwitchCloseLimit)
 				}
 				if ended := r.logs.joins(); len(ended) != 1 || ended[0].fields["reason"] != refusal.Error() {
 					t.Errorf("the proxy logged %v for the end; want one line, the release's refusal", ended)
@@ -295,7 +297,7 @@ func TestAStalledValueReadHoldsUpNoDecisionOfAnOpenCall(t *testing.T) {
 			awaitHeldUnder(t, r.proxy, 2, 1)
 			fake.Set(reads)
 			testwait.Receive(t, "the read of the grant's values to begin", values.arrived)
-			fake.Set(committed.Add(carriedCloseBound))
+			fake.Set(committed.Add(policySwitchCloseLimit))
 			exchange(t, conn, websocket.TextMessage, "past the limit")
 			if ended := r.logs.joins(); len(ended) != 0 {
 				t.Errorf("the proxy ended the socket: %v; want it carried on", ended)
@@ -360,9 +362,11 @@ func testValueCarrierSwitch(t *testing.T, checked bool) {
 	t.Cleanup(withoutValue.cancel)
 	awaitHeldUnder(t, r.proxy, 1, 1)
 	r.awaitSent(t, "the call without a grant value to reach the service")
-	first := watched.shut(t, "connection "+peerPlaceholder)
+	firstPeer := watched.shut(t, "connection "+peerPlaceholder)
+	firstWorker := watched.shut(t, "connection "+workerPlaceholder)
 	watched.activate(rules)
-	testwait.Receive(t, "the first generation's read of the handled grant", first.arrived)
+	testwait.Receive(t, "the first generation's connection-grant read", firstPeer.arrived)
+	testwait.Receive(t, "the first generation's handled-grant read", firstWorker.arrived)
 
 	withValue := startHeld(r, r.client(workerPlaceholder), heldPath(1), "X-Second", "Token "+peerPlaceholder)
 	t.Cleanup(withValue.cancel)
@@ -387,12 +391,7 @@ func testValueCarrierSwitch(t *testing.T, checked bool) {
 	if second == nil || presentedWatch == nil || handledWatch == nil {
 		t.Fatal("the value carrier has no generation-2 policy or one of its grant watches")
 	}
-	watched.refuseConnection(peerPlaceholder, databaseDown)
-	first.open()
-	retry := fake.Now().Add(decideRetry)
 	by := fake.Now().Add(decideWithin)
-	fake.AwaitArmedAt(t, "the first generation to retry its grant read", retry)
-	watched.liveAgain(peerPlaceholder)
 
 	presented := watched.shut(t, "connection "+workerPlaceholder)
 	release := watched.shut(t, "release "+peerGrantID)
@@ -400,6 +399,14 @@ func testValueCarrierSwitch(t *testing.T, checked bool) {
 	watched.activate(rules)
 	testwait.Receive(t, "the value carrier's presented grant read", presented.arrived)
 	testwait.Receive(t, "the value carrier's handled grant release check", release.arrived)
+	watched.refuseConnection(peerPlaceholder, databaseDown)
+	watched.refuseConnection(workerPlaceholder, databaseDown)
+	firstPeer.open()
+	firstWorker.open()
+	retry := fake.Now().Add(decideRetry)
+	fake.AwaitArmedCountAt(t, "both first-generation reads to retry", retry, 2)
+	watched.liveAgain(peerPlaceholder)
+	watched.liveAgain(workerPlaceholder)
 	if checked {
 		watched.shut(t, "release "+peerGrantID)
 		release.open()
@@ -655,19 +662,36 @@ func commitSlowly(t *testing.T, r *rig, failed int, next proxyrules.Rules) (comm
 		t.Fatalf("after %d failed checks the move is found %s after the last check that admitted the policy, and an undecided call must end %s after it", failed, found.Sub(opened), decideWithin)
 	}
 
+	advanceToCheck := func(at time.Time) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("the old policy's next head check to be due at %s", at), func() (time.Time, bool) {
+			carried := r.proxy.carried
+			carried.mu.Lock()
+			defer carried.mu.Unlock()
+			if p := carried.policies[policyKey{generation: 1}]; p != nil {
+				return p.due, p.due.Equal(at)
+			}
+			return time.Time{}, false
+		})
+		fake.Set(at)
+	}
+
 	for check := 1; check <= failed; check++ {
 		at := opened.Add(time.Duration(check) * policyCheckInterval)
-		fake.AwaitArmedAt(t, fmt.Sprintf("check %d of the head", check), at)
-		fake.Set(at)
+		advanceToCheck(at)
+		testwait.Until(t, fmt.Sprintf("check %d of the head to wait for its context to end", check), func() (int, bool) {
+			r.grants.mu.Lock()
+			defer r.grants.mu.Unlock()
+			started := r.grants.stalledHeadReads
+			return started, started == check
+		})
 		fake.AwaitArmedAt(t, fmt.Sprintf("the bound of check %d", check), at.Add(policyCheckBound))
 		if check == failed {
-			// The check that waits has its answer already: its context's end.
 			r.grants.stallHead(false)
 		}
 		fake.Set(at.Add(policyCheckBound))
 	}
-	fake.AwaitArmedAt(t, "the check that finds the move", found)
-	fake.Set(found)
+	advanceToCheck(found)
 	r.logs.linesAtLeast(t, policyPassedMessage, 1)
 	// The next read of the grant's watch stands at the decision's end too, while the two are as long.
 	timers := 1
@@ -679,7 +703,7 @@ func commitSlowly(t *testing.T, r *rig, failed int, next proxyrules.Rules) (comm
 }
 
 // TestAnOpenCallEndsWithinFifteenSecondsOfTheCommitWhateverIsSlow: a call open at an activation its
-// new policy refuses is closed at both ends at most carriedCloseBound after the commit, with the
+// new policy refuses is closed at both ends at most 15 seconds after the commit, with the
 // notification lost, up to three checks of the head in a row failing at their bound, no read of the
 // grant answering, and a command that reads nothing as the proxy closes, so that the close's own
 // write waits. The clock stands no later than that bound when both ends have closed, so every byte
@@ -696,8 +720,8 @@ func TestAnOpenCallEndsWithinFifteenSecondsOfTheCommitWhateverIsSlow(t *testing.
 			fake.AwaitArmedAt(t, "the close of a command that reads nothing", closes)
 			fake.Set(closes)
 			socketEnds(t, s.conn, s.stand)
-			if took := fake.Now().Sub(s.committed); took > carriedCloseBound {
-				t.Errorf("the call was closed %s after the commit; want %s at most", took, carriedCloseBound)
+			if took := fake.Now().Sub(s.committed); took > policySwitchCloseLimit {
+				t.Errorf("the call was closed %s after the commit; want %s at most", took, policySwitchCloseLimit)
 			}
 			if read := s.stand.read(); !slices.Equal(read, []string{"before the commit", "while it is undecided"}) {
 				t.Errorf("the service read %q; want nothing after the end", read)
@@ -743,8 +767,8 @@ func TestAStreamedAnswerNobodyReadsIsClosedWithinFifteenSecondsOfTheCommit(t *te
 			fake.AwaitArmedAt(t, "the close of a command that reads nothing", closes)
 			fake.Set(closes)
 			socket.waitClosing(t)
-			if took := fake.Now().Sub(committed); took > carriedCloseBound {
-				t.Errorf("the call was closed %s after the commit; want %s at most", took, carriedCloseBound)
+			if took := fake.Now().Sub(committed); took > policySwitchCloseLimit {
+				t.Errorf("the call was closed %s after the commit; want %s at most", took, policySwitchCloseLimit)
 			}
 			if err := streamEnd(t, "the stream to end once the proxy closed its socket", reader); err == nil {
 				t.Error("the command read the stream to its end; want it broken off by the proxy")
@@ -768,7 +792,7 @@ func TestAnOpenCallTheNewPolicyAllowsSurvivesTheSameDelays(t *testing.T) {
 			s.answer()
 			awaitHeldUnder(t, s.r.proxy, 2, 1)
 			fake.Set(s.by)
-			fake.Set(s.committed.Add(carriedCloseBound))
+			fake.Set(s.committed.Add(policySwitchCloseLimit))
 			exchange(t, s.conn, websocket.TextMessage, "past the limit")
 			if read := s.stand.read(); !slices.Equal(read, []string{"before the commit", "while it is undecided", "past the limit"}) {
 				t.Errorf("the service read %q; want every message, in order", read)

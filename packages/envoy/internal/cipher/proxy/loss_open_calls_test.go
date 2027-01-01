@@ -303,8 +303,8 @@ func standingCall(t *testing.T, r *rig, holder string, connection requests.Airlo
 // It holds too for a request that is checked just before the loss and then waits for its value almost
 // as long as a check stands, so that it leaves with no look: the next reading starts one interval
 // after that check, not after the request left and not after the grant's last reading, and the call
-// ends with that reading even where it answers late. A reading that started during the wait says
-// nothing of the call, whether it is under way as the call joins or has refused the grant before.
+// ends with that reading even where it answers late. If a reading proves the grant ended before
+// the request joins, the waiting request receives a refusal before it reaches the service.
 //
 // The controls: service-end-watch-thirteen-seconds, the old interval, whose next reading comes too
 // late; service-end-tunnel-unwatched, a tunnel that hears nothing of the watch, which stays open; and
@@ -468,14 +468,27 @@ func TestOpenCallsAfterALossEndWithinTenSeconds(t *testing.T) {
 			}
 			m.clock.Set(checked.Add(lastLookAfter - justLess))
 			close(minted.open)
-			var calls []openCall
+			var lost, kept []openCall
 			for i, answers := range waiting {
 				what := fmt.Sprintf("the stream of %s", []string{"the loser", "the insider"}[i])
 				got := testwait.Receive(t, what+" to begin", answers)
 				if got.err != nil {
 					t.Fatalf("%s: %v", what, got.err)
 				}
-				calls = append(calls, streamOf(t, streams, what, got.answer))
+				switch {
+				case i != 0:
+					kept = append(kept, streamOf(t, streams, what, got.answer))
+				case row.refused:
+					t.Cleanup(func() { got.answer.Body.Close() })
+					refusedEnded(t, what, got.answer, "", "")
+					for _, sent := range r.requests() {
+						if sent.Path == streamPrefix+"waited-0" {
+							t.Fatal("the service received the waiting request after its grant was revoked")
+						}
+					}
+				default:
+					lost = append(lost, streamOf(t, streams, what, got.answer))
+				}
 			}
 			for grant, due := range nextReadings(r.proxy) {
 				if due.After(next) {
@@ -495,13 +508,15 @@ func TestOpenCallsAfterALossEndWithinTenSeconds(t *testing.T) {
 			late.await(t, "the next reading of each grant", len(holders))
 			m.clock.Advance(watchReadBound - justLess)
 			close(late.open)
-			allEnd(t, "with the reading that follows its check", calls[:1])
+			if !row.refused {
+				allEnd(t, "with the reading that follows its check", lost)
+			}
 			if took := m.clock.Now().Sub(told) + closeBound; took > carriedCloseBound-reachesTheBroker {
 				t.Fatalf("the call ends %s after the broker heard of the loss; want %s at most", took, carriedCloseBound-reachesTheBroker)
 			}
 			awaitCalls(t, registry, 1+standing)
 			awaitWatchesArmed(t, r, next.Add(watchInterval))
-			carries(t, "after the other person's loss", calls[1:])
+			carries(t, "after the other person's loss", kept)
 		})
 	}
 }

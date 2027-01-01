@@ -256,9 +256,10 @@ type fakeGrants struct {
 	// headErr is what each read of the head answers while a row sets it, and headStalls has each of
 	// them wait for its context's end. readsStall has each connection read wait for that, or for the
 	// channel's close, after which it answers.
-	headErr    error
-	headStalls bool
-	readsStall chan struct{}
+	headErr          error
+	headStalls       bool
+	stalledHeadReads int
+	readsStall       chan struct{}
 	// checksNoProjects is whether the policy checks no project (AirlockPolicy.ChecksProjects).
 	checksNoProjects bool
 }
@@ -376,12 +377,14 @@ func (f *fakeGrants) HoldsPolicy(ctx context.Context, decided requests.AirlockPo
 		overtake()
 	}
 	f.mu.Lock()
-	stalls, err, holds := f.headStalls, f.headErr, decided.Head.ProfileGeneration == f.generation
-	f.mu.Unlock()
-	if stalls {
+	if f.headStalls {
+		f.stalledHeadReads++
+		f.mu.Unlock()
 		<-ctx.Done()
 		return false, ctx.Err()
 	}
+	err, holds := f.headErr, decided.Head.ProfileGeneration == f.generation
+	f.mu.Unlock()
 	return holds && err == nil, err
 }
 
