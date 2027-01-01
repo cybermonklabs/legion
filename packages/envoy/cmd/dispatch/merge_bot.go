@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
@@ -136,6 +137,11 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		bot.OwnCI = reads.OwnCI
 	}
 	return bot
+}
+
+// mergeBotStagingLeases is pool as the merge bot's StagingLeases.
+func mergeBotStagingLeases(pool *store.LeasePool) duty.Leases {
+	return pool
 }
 
 // startMergeBotLoop starts the merge bot's loop where a repository of repos has a mode other than

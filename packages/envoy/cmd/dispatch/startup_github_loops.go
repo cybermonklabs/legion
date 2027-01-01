@@ -189,7 +189,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
 			return evaluator.LeasedPass(ctx, leases.jobs[jobMergeWindow], pass)
 		}
-		bot.StagingLeases = leases.jobs[jobMergeBot]
+		bot.StagingLeases = mergeBotStagingLeases(leases.jobs[jobMergeBot])
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"running_holder_limits", boot.MergeWindowRunningHolderLimits,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes,
