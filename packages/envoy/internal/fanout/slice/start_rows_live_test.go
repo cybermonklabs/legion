@@ -24,12 +24,13 @@ func (r *rig) listNamed(list uint64, logID string, at int64) *native.FanoutListE
 
 func (r *rig) quietRow(session, logID string, logSeq uint64, list *native.FanoutListEntry) native.FanoutRow {
 	r.t.Helper()
+	at := r.logTime(logSeq)
 	header := native.CopyHeader{
-		MailboxID: r.mailboxID, LogID: logID, LogSeq: logSeq, LogTime: 1, ListSeq: 1, MessageID: strings.Repeat("7c", 32), Kind: native.SessionMailCopyKindMessage, Change: 1,
+		MailboxID: r.mailboxID, LogID: logID, LogSeq: logSeq, LogTime: at, ListSeq: 1, MessageID: strings.Repeat("7c", 32), Kind: native.SessionMailCopyKindMessage, Change: 1,
 	}
 	return native.FanoutRow{
 		Copy: r.storedAs(session, header), StoredAt: time.Now().Add(-time.Hour).UnixNano(), MailboxID: r.mailboxID, MessageID: header.MessageID, Steps: []uint64{0},
-		LogID: logID, LogSeq: logSeq, LogTime: 1, Change: 1, List: list,
+		LogID: logID, LogSeq: logSeq, LogTime: at, Change: 1, List: list,
 	}
 }
 
@@ -97,10 +98,11 @@ func TestEachStartStoresTheRowsThatItsLoadingChanged(t *testing.T) {
 	old, _ := rig.row(ended)
 	old.List.StoredAt = time.Now().Add(-72 * time.Hour).UnixNano()
 	rig.put(rig.rowKey(ended), old)
+	ends := map[string]time.Time{native.FanoutLossStoreLog: rig.storedAt(bus.Stream, mails[live]), native.FanoutLossStoreMailboxes: time.Now().Add(time.Hour)}
 	for store, stream := range map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream} {
 		loss, revision := rig.loss(store)
 		rig.recovered(stream, mails[live])
-		next := native.FanoutLoss{Value: id.New(), Before: loss.Value, Through: mails[live], At: uint64(time.Now().Add(time.Hour).UnixMilli()), StreamID: rig.identity(stream)}
+		next := native.FanoutLoss{Value: id.New(), Before: loss.Value, Through: mails[live], At: uint64(ends[store].UnixMilli()), StreamID: rig.identity(stream)}
 		if _, err := rig.states.WriteLoss(rig.ctx, store, next, revision); err != nil {
 			t.Fatal(err)
 		}

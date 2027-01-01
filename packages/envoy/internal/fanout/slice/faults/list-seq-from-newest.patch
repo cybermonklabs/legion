@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -196,6 +196,7 @@
+@@ -197,6 +197,7 @@
  			c.served(s, s.row.Copy, due{work: o.work, owed: o.owed})
  			continue
  		}

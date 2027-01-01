@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -211,7 +211,7 @@
+ 			next.Value, next.Through, next.At = s.now, through, at
+ 			return next, nil
+ 		case verdict == look.Sign:
+-			next.Before, named = s.now, func(string) bool { return true }
++			next.Value = s.now
+ 		default:
+ 			next.Value = s.now
+ 		}

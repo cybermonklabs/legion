@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -156,7 +156,7 @@
+@@ -163,7 +163,7 @@
  			return Store{}, err
  		}
  		missing := err != nil

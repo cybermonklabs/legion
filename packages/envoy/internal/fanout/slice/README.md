@@ -33,13 +33,14 @@ Memory is bounded by the look-ahead: the slice reads at most `Config.Window` log
 While the log's settings allow a removal other than by age, it waits, and the place says `settings`.
 What a former owner stores between a reading and the claim would stay hidden from the new one.
 A place, a mark or a mark's end of the former owner that lands after the claim is refused by the server.
-Then `Take` looks at the log at the place and reads the list entries.
+Then `Take` looks at the log and reads the list entries, as "The look at a takeover" says.
 While a note of a loss sign stands, it waits, and the place says `sign_note`.
 It goes on by itself, and `ErrLossSign` or `ErrLogSettings` says only what it waited for when its context ended.
 A row can name a list that `Entries` does not give: then `Take` looks for it at its number in the log.
 If it stands nowhere, that is a sign of loss like one at the place, unless it ended by its age or the row names another log or other session records.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
 A slice without a place starts where `look` says, and its place gets a new `began`.
+Each owner logs the number at which it begins with the log's last number, and its own number once it has first read to the log's end.
 A mark of an earlier stay is dropped.
 Each standing mark reaches the old-log pass before the first log message is read, so owed mail goes before later mail.
 
@@ -47,7 +48,7 @@ A copy of the former owner can land as late as 1,180 seconds after the claim, in
 So for `Config.Hold` the slice reads the mailbox stream onward from the place, by single reads at its leader.
 The slice reads the mailboxes through `copywrite.Mailboxes`, as the copy writer does: an entry that a read does not find is gone only where the stream's leader says so.
 Until the hold ends, the mailbox place never passes what the slice has read there.
-A copy found this way gets its row, and `Dependencies.Stored` hears of it.
+A copy found this way is compared with the log, gets its row, and `Dependencies.Stored` hears of it.
 The log place does not wait for the hold.
 
 ## The first copy and the first row of a session
@@ -182,7 +183,9 @@ The place says once why it stands and since when, and the next write that moves 
 
 Every log and mailbox identity here is `<envoy_stream_id>.<loss value>`.
 `Take` draws a missing loss value only for empty mailboxes, or for a recovery that the stream's metadata names.
-Beside copies it adopts the value that the newest copy of the present stream names, and counts nothing below it as proven.
+Beside copies it adopts the value that the newest copy of the present stream names.
+Nothing of the mailboxes then counts as proven, and of the log only what "The draw of a loss value" proves.
+After a recovery the place keeps the lower one of its stored mailbox number and the last one that the loss value has proved.
 A value counts only once it reads back at the bucket's leader.
 A number of an earlier identity means something only through `look.Ancestry`.
 A row of an earlier log comes under the present one as a whole, with the mailbox changed or not:
@@ -194,9 +197,46 @@ A row of an earlier log comes under the present one as a whole, with the mailbox
 
 ## Signs of loss
 
-Once in each `Config.PlaceEvery` the slice reads every slice's note, looks at the message at its place, and looks at the newest message that it read.
+Once in each `Config.PlaceEvery` the slice reads every slice's note, looks at the message at its place, and compares numbers that it has read with the log.
 A place moves only to where the slice stood before such a look.
+Under the lead of the last good look, the newest number read is enough, since no lead gives a number twice.
+Under another lead, the look compares each number from the newest one of the last good look on.
+A look in a lead's first minute is no good one: it lets the place move, and the next look compares the same numbers again.
+A number counts as read whatever it was read for: new mail, the pass of a session that is behind, the comparison at the takeover, or a late copy.
+Two times for one number are both compared.
+
 A confirmed sign is noted in the bucket, and every slice then copies nothing and moves no place until the notes are gone.
+While a note stands, each owner still compares the late copies that it finds, and writes its note for a message that is older than each one noted.
+
+A hole of the log is settled by a look at the place, or by the leader, which can give the missing message out a moment later.
+The slice asks for it again each `Config.RetryEvery` and goes on there without a takeover.
+
+## The look at a takeover
+
+Before its first write of a copy, a row, a mark or a place, a new owner compares the log with each number that the stores name.
+These are the message at its place, each copy and each `copy_missing` gap of its sessions above the mailbox place, and the numbers of rows, marks and lists above the log place.
+A copy counts whatever its own log number is, since the place can have passed that number after the loss.
+Below the place the owner reads only the numbers that copies and gaps name.
+Numbers of rows, marks and lists at or below the place need no comparison: while the message at the place is the right one, each lower one is right too.
+Where the place is lost, the owner compares what each session's newest entry names instead.
+
+A read of the mailboxes without an answer is repeated, and the owner waits.
+An entry that the leader does not give out in twenty tries, a tenth of a second apart, counts as missing, also where the leader lists it.
+The slice logs it as an error, counts it in `Counts.MissingCopies` and goes on.
+
+Until the place has reached the last number that the log's loss value has proved, each takeover compares that number too, and the first one before it writes the place.
+
+## The draw of a loss value
+
+After a recovery, `loss.log.through` is the last number below the first loss, less ten minutes.
+The first loss is the earliest time of a note, or the time of the store's last entry where no note stands, and no later than the message at any slice's place.
+A place without a message, or a recovery without that time, proves nothing, and `through` is 0.
+
+A lost `loss.log` key is rebuilt with the value that the newest copy names.
+Before that, the owner compares the highest number that the eight places name under this value.
+The same message there gives `through` and `at`.
+Another message or none means that the log has lost its end since, so the key gets a new value, and the next owner keeps it although the newest copy still names the one before.
+A message that has ended by its age gives `through` 0.
 The note names the message by the digest that `signkey` compares.
 A new owner that never held the message at its place writes the digest of the position instead, which matches no message.
 A hole of the log is judged by the same look: mail that ended by its age gives `stood_still`, and a hole inside the log waits.

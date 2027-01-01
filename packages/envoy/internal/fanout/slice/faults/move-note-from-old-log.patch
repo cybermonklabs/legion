@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
 --- a/packages/envoy/internal/fanout/slice/recover.go
 +++ b/packages/envoy/internal/fanout/slice/recover.go
-@@ -116,9 +116,6 @@
+@@ -118,9 +118,6 @@
  		row.Gap, row.LogSeq, row.LogTime, row.GapAt = true, through, 0, gapAt
  	}
  	row.RemovalSeq = min(row.RemovalSeq, through)

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -288,7 +288,7 @@
+@@ -360,7 +360,7 @@
  	first, err := l.log.leader.Since(ctx, stores.Mailboxes.At)
  	switch {
  	case err == nil:

@@ -71,8 +71,11 @@ type Reader interface {
 	Close() error
 }
 
-// Slice takes what the pass finds; *slice.Runner is one. The pass's own goroutines make all three calls.
+// Slice takes what the pass finds; *slice.Runner is one. The pass's own goroutines make all four calls.
 type Slice interface {
+	// Read takes each message that the pass reads, before any copy of it, and must not block: the slice
+	// compares its number and stored time with the log again.
+	Read(m route.Message)
 	// Owed queues every copy that one message owes a session and must not block. The calls for a session
 	// come in the log's order. done runs once: with nil when each of those copies has its stored row, and
 	// with an error when the slice gave the message back, after which only a Join of a later turn counts.

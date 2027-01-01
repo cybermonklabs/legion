@@ -1,13 +1,13 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -202,6 +202,9 @@
- 		if next.Through, next.At, err = l.boundary(ctx, s, key); err != nil || next.At != 0 {
+@@ -225,6 +225,9 @@
  			return next, err
  		}
-+	}
+ 	}
 +	if missing {
 +		next.Through = s.through
- 	}
- 	at, err := l.beforePlaces(ctx, s, look.Identity{Stream: cmp.Or(s.before, s.info.LogID), Loss: next.Before}.String())
++	}
+ 	at, err := l.beforePlaces(ctx, s, named)
  	next.At = uint64(at.UnixMilli())
+ 	return next, err

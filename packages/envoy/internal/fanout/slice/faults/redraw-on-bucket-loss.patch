@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -194,7 +194,7 @@
- 	}
+@@ -202,6 +202,8 @@
+ 	lost := look.Identity{Stream: cmp.Or(s.before, s.info.LogID), Loss: next.Before}.String()
+ 	named := func(logID string) bool { return logID == lost }
  	switch {
- 	case s.now != "":
--		next.Value = s.now
++	case s.now != "":
 +		next.Before = s.now
- 	case missing && s.before == "" && l.copies:
- 		return next, fmt.Errorf("%w: the %s", ErrLossUnproven, s.name)
- 	case !missing && s.before == key.StreamID:
+ 	case s.now != "" && s == l.log:
+ 		through, at, verdict, err := l.proven(ctx, s)
+ 		switch {

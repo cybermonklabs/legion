@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -229,7 +229,7 @@
+@@ -289,7 +289,7 @@
+ 	if err != nil || last.Seq == 0 {
  		return 0, 0, err
  	}
- 	last, err := s.standing(ctx, through)
--	return through, uint64(last.StoredAt / 1e6), err
-+	return 0, uint64(last.StoredAt / 1e6), err
+-	return through, uint64(last.StoredAt / 1e6), nil
++	return 0, uint64(last.StoredAt / 1e6), nil
  }
  
  func (s *lossOf) standing(ctx context.Context, through uint64) (route.Message, error) {

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -38,7 +38,7 @@
+@@ -39,7 +39,7 @@
  	st := &starting{list: list, work: work}
  	change := list.Entry.Change
  	switch {
@@ -10,7 +10,7 @@ diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/i
  		return
  	case !st.moved() && look.FirstRowAt(nil, c.logID, list.asEntry(), 0).Lost:
  		return
-@@ -89,7 +89,7 @@
+@@ -90,7 +90,7 @@
  	entry := st.list.Entry
  	b := s.behind
  	switch {

@@ -6,6 +6,6 @@ diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/in
  		}
  	}
 +	seq = s.Place.LogSeq
+ 	mailbox, _ := look.ParseIdentity(s.Place.MailboxID)
+ 	right, _ := s.Stores.Mailboxes.Bound(mailbox)
  	place := native.FanoutPlace{
- 		LogID: s.Stores.Log.ID(), LogSeq: seq, Began: s.Place.Began,
- 		MailboxID: s.Stores.Mailboxes.ID(), MailboxSeq: s.Stores.Mailboxes.LossThrough,
