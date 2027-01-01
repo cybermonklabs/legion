@@ -244,12 +244,16 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"EveryProjectClause":         EveryProjectClause("$1"),
 		"OpenClause":                 OpenClause("$1"),
+		"SeesEveryRowClause":         SeesEveryRowClause("$1"),
+		"WorkflowWriterClause":       WorkflowWriterClause("e.actor", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
 		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"ItemClause":                 ItemClause("c", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
+		"ConversationClause":         ConversationClause("m", "$1"),
+		"AttemptClause":              AttemptClause("m", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
 		"SessionContentClause":       SessionContentClause("s.id", "$1"),
@@ -257,7 +261,9 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"RoleProjectClause":          RoleProjectClause("p.key", "$1"),
 		"HiddenPrivateProjectClause": HiddenPrivateProjectClause("p.key", "$1"),
 		"HiddenSessionClause":        HiddenSessionClause("s.id", "$1"),
+		"UnfoundSessionClause":       UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                PartyClause("n.parties", "$1"),
+		"DeliveryClause":             DeliveryClause("d.target", "d.session_id", "$1"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
@@ -491,7 +497,7 @@ func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
 		"legion-priv-architect", "legion-priv-planner-2", "legion-pub-x", "legion-infra-infra-12-architect",
 		"legion-ab-x", "legion-a-x", "legion-abcdefghij-x", "legion-abcdefghijk-x", "legion-a1-x", "legion-1a-x",
 		"legion-Priv-x", "legion-PRIV-x", "legion-ßk-x", "legion-priv-", "legion-priv", "legion--x", "legion-_-x",
-		"priv-architect", "lead-reviewer", "Legion-priv-x", "xlegion-priv-x", "legion-priv-\nx", "",
+		"priv-architect", "lead-reviewer", "Legion-priv-x", "xlegion-priv-x", "legion-priv-\nx", "legion-priv-\n", "",
 	} {
 		want := contracts.RoleProject(role)
 		var got *string

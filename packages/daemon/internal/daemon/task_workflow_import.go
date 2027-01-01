@@ -48,30 +48,20 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		return err
 	}
 	if stage.Payload == nil {
-		bindings, err := store.ReadLegacyTaskBindings(ctx, w.pool, issue)
-		if err != nil {
-			return err
-		}
 		team, err := store.ReserveImportedTaskTeam(ctx, w.pool, issue)
 		if err != nil {
 			return err
 		}
-		input, err = convertTaskWorkflow(issue, stage, team, source, bindings)
-		if err != nil {
-			return err
-		}
-		gaps, err := source.UncountedRunGaps(issue, stage.Generation, stage.Tasks)
-		if err != nil {
-			return err
-		}
+		var gaps []store.UncountedRunGap
+		input, gaps, err = w.convertStagedTasks(ctx, issue, team, &stage, source, true)
 		for _, gap := range gaps {
 			w.log.Warn(uncountedRunGapLine, "issue", issue, "task", gap.Task, "step", gap.Place, "reason", gap.Reason)
 		}
+		if err != nil {
+			return err
+		}
 		if input.Plan != nil {
 			input.Plan.ProductionCheckRole = new(w.productionCheckRole())
-		}
-		if err := w.keepPreparedTaskBranches(ctx, issue, team, &stage, &input); err != nil {
-			return err
 		}
 		body, err := json.Marshal(input)
 		if err != nil {
@@ -153,6 +143,51 @@ func (w *workflowRuntime) tellOfUnfedImportedChecks(ctx context.Context, issue s
 		}
 	}
 	return nil
+}
+
+// convertStagedTasks works out the import of the issue's staged tasks and writes nothing. Without
+// askDispatch it checks a prepared branch only against the store, and leaves its pull request out.
+func (w *workflowRuntime) convertStagedTasks(ctx context.Context, issue, team string, stage *store.TaskWorkflowImportStage,
+	source legacyTaskWorkflow, askDispatch bool,
+) (dispatch.TaskWorkflowImport, []store.UncountedRunGap, error) {
+	bindings, err := store.ReadLegacyTaskBindings(ctx, w.pool, issue)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, nil, err
+	}
+	input, err := convertTaskWorkflow(issue, *stage, team, source, bindings)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, nil, err
+	}
+	gaps, err := source.UncountedRunGaps(issue, stage.Generation, stage.Tasks)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, nil, err
+	}
+	err = w.keepPreparedTaskBranches(ctx, issue, team, stage, &input, askDispatch)
+	return input, gaps, err
+}
+
+// StagedTaskImport is the import that this release makes of an issue's staged tasks.
+type StagedTaskImport struct {
+	Generation int64
+	Source     store.LegacyTaskSource
+	Import     dispatch.TaskWorkflowImport
+	Gaps       []store.UncountedRunGap
+}
+
+// ReadStagedTaskImport converts an issue's staged tasks with the daemon's own functions, as far as the
+// store alone decides, and writes nothing. cmd/legion-store-check judges a copy of a store by it.
+func ReadStagedTaskImport(ctx context.Context, pool *store.Pool, issue string) (StagedTaskImport, error) {
+	stage, err := store.ReadTaskWorkflowImport(ctx, pool, issue)
+	if err != nil || stage.ID == "" || stage.Imported {
+		return StagedTaskImport{}, err
+	}
+	source, err := decodeTaskImportSource(issue, stage)
+	if err != nil {
+		return StagedTaskImport{}, err
+	}
+	w := &workflowRuntime{pool: pool}
+	input, gaps, err := w.convertStagedTasks(ctx, issue, stage.ID, &stage, source, false)
+	return StagedTaskImport{Generation: stage.Generation, Source: source.LegacyTaskSource, Import: input, Gaps: gaps}, err
 }
 
 // decodeTaskImportSource reads the retained source of the issue's import, with the run of each step
@@ -595,8 +630,13 @@ func (s legacyTaskWorkflow) inputs(index int, row importedTaskRun, converted []i
 	return inputs
 }
 
+// runPreceded reports whether earlier started no later than later did. A run of a step the release
+// before ran before it counted starts kept no start, only the moment its phase row completed and the
+// moment that row's entry was raised: it precedes a run that started after it
+// completed, and a run that entered after another completed follows that one.
 func runPreceded(earlier, later store.LegacyTaskRun) bool {
-	return earlier.StartedAt != nil && later.StartedAt != nil && !earlier.StartedAt.After(*later.StartedAt)
+	at, start := cmp.Or(earlier.StartedAt, earlier.Record.EndedAt), cmp.Or(later.StartedAt, later.EnteredAt)
+	return at != nil && start != nil && !at.After(*start)
 }
 
 func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun) bool {
@@ -619,7 +659,11 @@ func (s legacyTaskWorkflow) placement(issue string, task legacyTaskDefinition, r
 		place.Workspace = "worktree"
 	}
 	if place.PlaceKey == "" {
-		place.PlaceKey = importedTaskKey(task.WorkflowTask)
+		// The release before kept no branch of a task's own: a run with none worked its issue's own copy,
+		// on the issue's branch. That branch is the key Dispatch holds an imported issue launch to
+		// (workflowstore.TaskWorkflow.validateContinuingLaunch), and the key issueOwnPlace reads as the
+		// issue's copy when the run's session comes back.
+		place.PlaceKey = claim.IssueBranch(issue)
 	}
 	return place
 }

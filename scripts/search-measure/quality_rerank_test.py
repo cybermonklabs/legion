@@ -5,7 +5,6 @@ import io
 import json
 import os
 import tempfile
-import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import HTTPServer
@@ -19,6 +18,7 @@ from quality_run import read_saved_run, write_saved_run
 from quality_run_test import SearchHandler
 from quality_set import read_set
 from quality_set_test import ISSUE, ITEM, agent, data, held_out
+from stand_in_dispatch import serving
 
 MEASUREMENT = {"model": "synthetic-model", "deployment": "synthetic-deployment", "timeout_ms": 60000}
 
@@ -27,18 +27,13 @@ class CandidateMeasurementTest(unittest.TestCase):
     def _search_server(self, answers):
         """Serve SearchHandler on 127.0.0.1 with answers until the test ends."""
         server = HTTPServer(("127.0.0.1", 0), SearchHandler)
-        self.addCleanup(server.server_close)
         server.requests, server.answers = [], answers
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        return server
+        return serving(self, server)
 
     def test_tuning_filters_before_calls_judging_sampling_and_metrics(self):
         import quality_judge
         import score_set
-        from quality_judge_test import OTHER_MODEL, PROMPT
+        from quality_judge_test import OTHER_MODEL, publish_prompt
         from quality_rerank import measurement_hook
         from quality_run import run_set
         from quality_score_test import answer
@@ -71,17 +66,14 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in run.lines[0]["results"]], ["ACME-2", "ACME-1"])
         write_saved_run(mixed, run.header, [*run.lines, answer(held, held_item)])
         client = V2Reads({
-            f"/api/v2/issues/{ISSUE}/artifacts": [
-                {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
-                file_row(ISSUE, "set-v1-jsonl-gz", name="set-v1.jsonl.gz"),
-            ],
+            f"/api/v2/issues/{ISSUE}/artifacts": [file_row(ISSUE, "set-v1-jsonl-gz", name="set-v1.jsonl.gz")],
             file_path(ISSUE, "set-v1-jsonl-gz"): payload,
-            "/api/v2/artifacts/rubric": {"markdown": PROMPT},
             "/api/v2/issues/INFRA-4896": {"children": []},
             "/api/v2/issues/ACME-1": {"status": "todo", "title": "Parcel"},
             "/api/v2/issues/ACME-2": {"status": "todo", "title": "Another parcel"},
             "/api/v2/issues/ACME-99": {"status": "todo", "title": "Held out item"},
         })
+        publish_prompt(client.routes, client.routes[f"/api/v2/issues/{ISSUE}/artifacts"])
         second = "kimi-k3.1-pro"
         graded = []
 

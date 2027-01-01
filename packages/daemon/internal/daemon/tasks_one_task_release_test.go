@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -94,28 +95,49 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	}{
 		{"left at its step 1 of implementer reviewer", leftInImplementing},
 		{"left at its step 2 of implementer reviewer", leftInReviewing},
+		{"held at testing", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps,
+			place: defaultStepsAtTesting.place, held: true}},
+		{"held at testing in its parent's tree", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task,
+			steps: defaultStepsAtTesting.steps, place: defaultStepsAtTesting.place, held: true, child: true}},
 		{"failed at testing at its launch limit", failedAtTesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), tc.left)
+			failed := tc.left.failed || tc.left.held
 			var kept workspaceState
-			if tc.left.failed {
+			if failed {
 				kept = r.podWithAnEditInProgress()
 			}
 			r.boot()
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
 			by := r.token(tc.left.role())
-			if tc.left.failed {
+			if failed {
 				by = r.startedOnceByANewWorker(tc.left.role(), 0)
+				r.resumedStep("the first resumed step of " + r.key)
+				if tc.left.child {
+					worker, found, err := r.st.ReadClaim(t.Context(), by)
+					if err != nil || !found || worker.Tree == worker.Issue {
+						t.Fatalf("the new tester is not in the parent's tree: %+v, found %t, error %v", worker, found, err)
+					}
+					launches, err := r.st.TaskProcessLaunches(t.Context(), by, worker.Generation)
+					if err != nil || len(launches) != 1 {
+						t.Fatalf("the new child tester started in session %s with %d launches bound to its process, want one: %v",
+							worker.Session, len(launches), err)
+					}
+				}
 			} else {
 				r.meet(tc.left.role())
 				r.resumedInItsSession(tc.left.role())
+				_, step := r.nextStep("the first resumed step of " + r.key)
+				if tc.left.role() == claim.RoleReviewer &&
+					(strings.Contains(step.text, "Assigned pull request:") || strings.Contains(step.text, "#0")) {
+					t.Fatalf("the review run of %s recorded no pull request, but its resumed brief names one: %q", r.key, step.text)
+				}
 			}
-			r.resumedStep("the first resumed step of " + r.key)
 			r.wentOnFromItsStep(by)
-			if tc.left.failed {
+			if failed {
 				r.startedOnceByANewWorker(tc.left.role(), stepStartsQuiet)
 				r.briefedOnce(stepStartsQuiet)
 				r.retriedOnTheFailedWorkersEdit(by, kept)
@@ -188,8 +210,14 @@ var (
 
 func (r *leftIssueRig) resumedStep(what string) {
 	r.t.Helper()
+	bound := r.stepWait()
+	end := time.Now().Add(bound)
 	for {
-		c, prompt := r.nextPrompt(what)
+		left := time.Until(end)
+		if left <= 0 {
+			r.t.Fatalf("no agent of %s was given %s within %s; the prompts before it: %v", r.key, what, bound, r.prompts)
+		}
+		c, prompt := r.nextPromptWithin(what, left)
 		step, ok := r.briefStepOf(prompt)
 		if !ok {
 			r.passOver(c, prompt)
@@ -315,7 +343,7 @@ func (r *leftIssueRig) retriedOnTheFailedWorkersEdit(worker claim.Token, kept wo
 		r.t.Fatalf("Dispatch places the latest launch of the %s's task of %s at %+v: want the issue's own workspace, where the failed worker left its edit",
 			r.left.role(), r.key, placed)
 	}
-	dir, err := sandbox.WorkspaceDir(spec.Repository, spec.Issue)
+	dir, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		r.t.Fatal(err)
 	}

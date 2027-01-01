@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `GET /healthz` no longer gives the words of a failed read of GitHub, which could name an issue, a branch or a file of a private project to a caller without a credential.
+  `github.*.cause` is now one fixed sentence for the kind of the failure: not found, refused, rate limited, no answer, the database, or only that the read failed. The words are in the server's log, in the line `dispatch: a GitHub read failed`. Whatever reads a status or an address out of `cause` must read that line instead.
+time: 2026-12-31T05:40:00Z
+custom:
+  Issue: INFRA-10020

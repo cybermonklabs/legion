@@ -27,13 +27,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -357,7 +357,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL, migrationOptions(store.SmallIndexBuildBudget)...)
+	database, err := store.Open(ctx, databaseURL, migrationOptions()...)
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
@@ -513,7 +513,7 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		return 1
 	}
 	defer documents.Shutdown(context.Background())
-	step := docs.NewDecisionStep(database, buildCommit, slog.New(logging.NewCloudHandler(stderr)))
+	step := docs.NewDecisionStep(database, buildCommit, slog.New(serverlog.NewHandler(stderr)))
 	step.UseDocuments(documents)
 	pass, err := step.RunByHand(ctx, key, convert, *dryRun)
 	for _, issue := range pass.Done {

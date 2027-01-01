@@ -11,7 +11,12 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
-import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import {
+  accessSensitiveReads,
+  askThreadsIssue,
+  eventRefreshTargets,
+  unknownEventTargets,
+} from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -22,6 +27,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import { backgroundRead, readingAs } from "./read-purpose";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
@@ -93,7 +99,7 @@ export function markAskThreadsSeededByAnInFlightInbox(
 function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[] {
   const seen = new Set<string>();
   return targets.filter((target) => {
-    if (target.when !== undefined) {
+    if (target.when !== undefined || target.matchesKey !== undefined) {
       return true;
     }
     const key = `${target.exact === true} ${JSON.stringify(target.queryKey)}`;
@@ -166,14 +172,22 @@ export function useEventFeed({
     };
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
+      // A discard does not wait for the batch, so no answer read before an access change stays
+      // on screen for the batch window.
+      const immediate = targets.filter(({ discardData }) => discardData === true);
+      if (immediate.length > 0) {
+        refreshQueries(queryClient, immediate);
+      }
       if (!pendingAll) {
-        pending.push(...targets);
+        pending.push(...targets.filter(({ discardData }) => discardData !== true));
       }
       scheduleFlush();
     };
 
     const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
+      // The events missed in a gap may include a loss of access.
+      onGap: () => refreshQueries(queryClient, accessSensitiveReads),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
         if (cursor === null || !replayComplete) {
@@ -182,7 +196,19 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
+          refreshQueries(queryClient, accessSensitiveReads);
           refreshEverything();
+        } else if (afterGap) {
+          // `onGap` dropped these answers and read them again while Dispatch may have been out of
+          // reach. A read with no answer since then is sent again. A read that has one is not.
+          refreshQueries(
+            queryClient,
+            accessSensitiveReads.map((target) => ({
+              ...target,
+              matchesKey: (key) =>
+                target.matchesKey?.(key) !== false && queryClient.getQueryData(key) === undefined,
+            }))
+          );
         }
         if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);
@@ -230,7 +256,7 @@ export function useEventFeed({
           ) {
             queryClient.recordAskAnswer(["asks", event.issue_key], event.payload.id);
           }
-          markCorrectedPost(queryClient, event, viewer);
+          readingAs(backgroundRead(), () => markCorrectedPost(queryClient, event, viewer));
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
           console.error("event feed: an event this page could not apply", raw, error);

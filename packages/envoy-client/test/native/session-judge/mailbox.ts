@@ -41,6 +41,7 @@ export function movesTo(facts: Facts, store: string, leads = false): Facts {
     receipts: NO_RECEIPTS,
     fullGaps: facts.store === "" ? facts.fullGaps : new Set(),
     had: NONE,
+    leftOut: [],
     refusing: new Map([...facts.refusing].filter(([, one]) => one.store === store)),
     waits: waitsAt(facts.waits, store, facts.store !== ""),
     taken: new Map([...facts.taken].map(([id, one]) => [id, { ...one, link: OTHER_MAILBOX }])),
@@ -84,7 +85,8 @@ export function takenAgain(
   const highest = highestById.get(id);
   const passed = highest?.store === store ? highest.seq : (known?.seq ?? 0n);
   if (known?.confirmed === undefined || known.store !== store || seq <= passed) return taken;
-  return new Map(taken).set(id, { store, seq, link: known.link });
+  const mayBeNew = known.confirmed === "over" ? { mayBeNew: true as const } : {};
+  return new Map(taken).set(id, { store, seq, link: known.link, ...mayBeNew });
 }
 
 /** @internal What the host has called handled, without this message where it comes again after the library may have forgotten it. */
@@ -109,12 +111,16 @@ export function forgets(facts: Facts, { host, now }: Pick<Seen, "host" | "now">)
     ({ at, id, request }) => id !== UNREAD && request.verb === "mail" && now - at < GIVEN_UP_MS
   );
   if (isOut || isStartOwed(facts, host)) return facts;
+  const isOver = (id: string) => facts.taken.get(id)?.confirmed !== undefined;
   return {
     ...facts,
     taken: new Map(
-      [...facts.taken].map(([id, one]) => [
-        id,
-        one.confirmed === undefined ? one : { ...one, confirmed: "over" },
+      [...facts.taken].map(([id, one]) => [id, isOver(id) ? { ...one, confirmed: "over" } : one])
+    ),
+    dropped: new Map(
+      [...facts.dropped].map(([name, one]) => [
+        name,
+        isOver(one.id) ? { ...one, isFinished: true } : one,
       ])
     ),
   };

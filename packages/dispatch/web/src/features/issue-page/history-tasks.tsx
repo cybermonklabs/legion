@@ -75,7 +75,7 @@ export function HistoryTasks({
       ) : null}
       {variant === null ? null : (
         <p
-          className={`min-w-0 text-xs leading-[18px] break-words ${pageMutedText}`}
+          className={`min-w-0 text-xs break-words ${pageMutedText}`}
           data-step-variant=""
           {...authorText}
         >
@@ -94,15 +94,15 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
   return (
     <section
       aria-label={`${CONTROL_LABELS.steps_task} ${task.task}`}
-      className="flex min-w-0 flex-col gap-1.5"
+      className="flex min-w-0 flex-col gap-2"
       data-step-task={task.task}
     >
-      <h3 className={`text-xs leading-[18px] font-semibold ${pageMutedText}`} {...pageChrome}>
+      <h3 className={`text-xs font-semibold ${pageMutedText}`} {...pageChrome}>
         {CONTROL_LABELS.steps_task} <span {...authorText}>{task.task}</span>
       </h3>
       {needs === null ? null : (
         <p
-          className={`min-w-0 text-xs leading-[18px] break-words ${pageMutedText}`}
+          className={`min-w-0 text-xs break-words ${pageMutedText}`}
           data-step-needs=""
           {...authorText}
         >
@@ -112,7 +112,7 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
       <PlannedSteps planned={task.planned} task={task.task} />
       {task.rows.length === 0 ? (
         <p
-          className={`min-w-0 text-xs leading-[18px] break-words ${pageQuietText}`}
+          className={`min-w-0 text-xs break-words ${pageQuietText}`}
           data-step-no-run=""
           {...authorText}
         >
@@ -145,12 +145,12 @@ function PlannedSteps({
   return (
     <ol
       aria-label={plannedStepsName(task)}
-      className="flex min-w-0 flex-wrap gap-1.5 text-xs leading-[18px]"
+      className="flex min-w-0 flex-wrap gap-2 text-xs"
       data-step-planned=""
     >
       {planned.map((step) => (
         <li
-          className={`min-w-0 rounded-md border px-2 py-0.5 break-words ${pageLineBorder}`}
+          className={`min-w-0 rounded-md border px-2 py-1 break-words ${pageLineBorder}`}
           key={step.step}
         >
           <span className={`tabular-nums ${pageQuietText}`} {...authorText}>

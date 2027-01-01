@@ -198,9 +198,10 @@ func TestTaskWorkflowImportGivesAHandoffHeadOnlyToTheRunThatWroteIt(t *testing.T
 // the run ended, with the commit it ended at from migration 20261208143936 on. The walk of the
 // release before moved a task past a step only when the step passed. The import gives a counted run
 // of a step the pass only when its task runs in the run's generation past the run's place, the run
-// ended, and the phase row of the run's role at that place is the one the run wrote. A run that
-// breaks one of the four takes no pass. The case of the generation before stops the step in the
-// import's generation, so the import adds no passed run of that generation at the place.
+// ended, the phase row of the run's role at that place is the one the run wrote, and the staged step
+// at that place is not stopped. A run that breaks one of the five takes no pass. The case of the
+// generation before stops the step in the import's generation, so the import adds no passed run of
+// that generation at the place.
 func TestTaskWorkflowImportGivesAPassOnlyToAStepItsTaskWentPast(t *testing.T) {
 	t.Parallel()
 	const (
@@ -219,6 +220,8 @@ func TestTaskWorkflowImportGivesAPassOnlyToAStepItsTaskWentPast(t *testing.T) {
 		{name: "a step its task went past", generation: 1, runGeneration: 1, position: 2, state: "ended", claim: implementer, want: "passed"},
 		{name: "a step its task was sent back to", generation: 1, runGeneration: 1, position: 1, state: "ended", claim: implementer},
 		{name: "a step of the generation before that this one stopped", generation: 2, runGeneration: 1, position: 2, state: "ended",
+			claim: implementer, stopped: true},
+		{name: "a step of its generation that the staged steps stop", generation: 1, runGeneration: 1, position: 2, state: "ended",
 			claim: implementer, stopped: true},
 		{name: "a run left open", generation: 1, runGeneration: 1, position: 2, state: "open", claim: implementer},
 		{name: "a step whose phase row another claim wrote", generation: 1, runGeneration: 1, position: 2, state: "ended", claim: implementer + "-2"},

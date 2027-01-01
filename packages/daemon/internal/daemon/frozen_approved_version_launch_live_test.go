@@ -394,3 +394,13 @@ func frozenRequireNoImplementer(t *testing.T, f *composedOutside, issue, marker,
 	}
 	t.Logf("%s: no implementer launch for %s; no ready slot or persisted attempt", marker, issue)
 }
+
+func readReportProxyBody(r *http.Request, into any) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return json.Unmarshal(body, into)
+}

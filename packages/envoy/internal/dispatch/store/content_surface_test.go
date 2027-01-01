@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func init() {
@@ -337,7 +339,7 @@ func moveContentConversationDocument(t *testing.T, database *Store) map[string]s
 }
 
 func moveContentCatalogRuns(t *testing.T, database *Store) map[string]string {
-	contentExec(t, database, `update going_requests set project = 'SEEDB'`)
+	facts.Exec(t, database.Pool, `update going_requests set project = 'SEEDB'`)
 	contentExec(t, database, `update going_runs set context = '{"project":"SEEDB"}'`)
 	return map[string]string{"going_requests": `{"project":"SEEDB"}`, "going_runs": `{"context":{"project":"SEEDB"}}`}
 }
@@ -688,6 +690,11 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 		_, stripped := rowSecurityStoredProtection(t, database, name)
 		table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return slices.Contains(stripped, column.name) })
 	}
+	for _, name := range []string{"asks", "comments", "ask_followers"} {
+		if table := needed[name]; table != nil {
+			table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return column.name == "node_kind" || column.name == "node_address" })
+		}
+	}
 	order, err := seedOrder(needed)
 	if err != nil {
 		t.Fatal(err)
@@ -757,7 +764,7 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 				return fmt.Errorf("seed %s: %w", table.name, err)
 			}
 		}
-		return nil
+		return facts.Follow(ctx, tx)
 	})
 }
 
@@ -773,8 +780,8 @@ func contentSeedOverrides(table string) map[string]string {
 		"artifact_versions":           {"artifact_id": artifact, "authors": `'[{"kind":"user","id":"carol"}]'`},
 		"artifact_version_forms":      {"version_id": "(select id from artifact_versions order by id limit 1)"},
 		"artifact_reviews":            {"version": "1", "actor": `'{"kind":"user","id":"carol"}'`, "content_sha256": "null", "content_sha256_source": "null", "carries_version": "null", "event_seq": "null", "ask_id": "null"},
-		"asks":                        {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "node_kind": "null", "node_address": "null", "block_artifact_id": "null", "block_id": "null"},
-		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "node_kind": "null", "node_address": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
+		"asks":                        {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "block_artifact_id": "null", "block_id": "null"},
+		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
 		"comment_fallback_copies":     {"comment_id": comment},
 		"comment_list_marks":          {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
 		"comment_watermarks":          {"issue_key": issue, "artifact_id": "null"},
@@ -792,7 +799,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"issue_task_progress_rules":   {"issue_key": issue, "counted_version": "1", "rule": "'paragraph-task-markers-v1'"},
 		"issue_links":                 {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'KEYCASE-2'"},
 		"definitions":                 {"person": "'carol'", "project": "null", "artifact_id": artifact, "ask_id": "null", "agent_answer": "null", "agent_answered_at": "null"},
-		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`},
+		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`, "card_person": "'carol'"},
 		"going_runs":                  {"shape": strconv.Itoa(GoingRunShapeWithSources), "context": `'{"issue":"KEYCASE-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},
 		"going_plans":                 {"approver_kind": "'sign_in'", "approver_generation": "1", "approver_expires_at": "'2026-01-02'"},
 		"going_request_posts":         {"comment_id": "null", "message_id": message},
@@ -801,7 +808,6 @@ func contentSeedOverrides(table string) map[string]string {
 		"document_blocks":             {"artifact_id": artifact, "node_id": "(select ref_key from artifacts order by id limit 1) || '#seed-1'", "block_id": "'seed-1'", "parent_block_id": "null"},
 		"document_block_texts":        {"artifact_id": artifact, "version": "1"},
 		"document_indexed_versions":   {"artifact_id": artifact, "version": "1"},
-		"ask_followers":               {"node_kind": "null", "node_address": "null"},
 		"embedding_window_states":     {"kind": "'document_block'", "owner_key": artifact + "::text"},
 		"embeddings":                  {"kind": "'issue'", "id": issue, "embedding": "null", "project_key": "'SEEDA'"},
 		"search_items":                {"kind": "'issue'", "id": issue},

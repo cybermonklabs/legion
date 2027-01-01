@@ -149,7 +149,8 @@ func TestCtxBuildsNoRecordFromAnOwnEnvelopeAndItsRecordsFromTheCopy(t *testing.T
 }
 
 // ctxReads are the fields ctx-memory v0.4.32-3 reads from a delivery's body to build its records,
-// each by its path, where name[] reads the field of each item of the array name:
+// each by its path, where name[] reads the field of each item of the array name, and name{} only
+// whether the body holds name:
 //   - Event::parse (src/source/github/bus.rs:606-634): repository.full_name, repository.id and
 //     installation.id;
 //   - Item::new (src/source/github/bus/changes.rs:254-305): action, and the number and id of the
@@ -161,7 +162,14 @@ func TestCtxBuildsNoRecordFromAnOwnEnvelopeAndItsRecordsFromTheCopy(t *testing.T
 //     html_url, body, and user's login, id and type;
 //   - Push::new and touches_code_owners (src/source/github/bus/changes.rs:353-424), push_as_commit
 //     (src/source/github/records.rs:128-138): ref, before, after, size, distinct_size, forced, and
-//     each commit's id, url, message, timestamp, author's name, and added, removed and modified.
+//     each commit's id, url, message, timestamp, author's name, and added, removed and modified;
+//   - from v0.4.32-15, of an issue, an issue comment, a review comment and a sub-issue change
+//     (CTX's list, Envoy e414ad63): the action and Event::parse's fields, the item's number, a
+//     comment's id (Item::new, src/source/github/bus/changes.rs:270-310), and the rest in
+//     issue_built, comment_built and review_comment_built (src/source/github/records.rs:61-254,
+//     476-525), an issue's pull_request only for being there. Of a sub_issues delivery ctx reads the
+//     issue of the delivery's own repository: the parent (sub_issues), or the sub-issue of a
+//     parent_issue_* action (sub_issues/sub_issue).
 var ctxReads = map[string][]string{
 	"pull_request": {
 		"action", "repository.full_name", "repository.id", "installation.id",
@@ -180,16 +188,45 @@ var ctxReads = map[string][]string{
 		"commits[].id", "commits[].url", "commits[].message", "commits[].timestamp", "commits[].author.name",
 		"commits[].added", "commits[].removed", "commits[].modified",
 	},
+	"issues": {
+		"action", "repository.full_name", "repository.id", "installation.id",
+		"issue.number", "issue.title", "issue.body", "issue.html_url", "issue.state", "issue.updated_at",
+		"issue.user.login", "issue.user.id", "issue.user.type", "issue.assignees[].login", "issue.pull_request{}",
+	},
+	"issue_comment": {
+		"action", "repository.full_name", "repository.id", "installation.id", "issue.number",
+		"comment.id", "comment.body", "comment.html_url", "comment.created_at", "comment.updated_at",
+		"comment.user.login", "comment.user.id", "comment.user.type",
+	},
+	"pull_request_review_comment": {
+		"action", "repository.full_name", "repository.id", "installation.id", "pull_request.number",
+		"comment.id", "comment.body", "comment.html_url", "comment.created_at", "comment.updated_at",
+		"comment.user.login", "comment.user.id", "comment.user.type",
+	},
+	"sub_issues": {
+		"action", "repository.full_name", "repository.id", "installation.id",
+		"parent_issue.number", "parent_issue.title", "parent_issue.body", "parent_issue.html_url", "parent_issue.state", "parent_issue.updated_at",
+		"parent_issue.user.login", "parent_issue.user.id", "parent_issue.user.type", "parent_issue.assignees[].login", "parent_issue.pull_request{}",
+	},
+	"sub_issues/sub_issue": {
+		"action", "repository.full_name", "repository.id", "installation.id",
+		"sub_issue.number", "sub_issue.title", "sub_issue.body", "sub_issue.html_url", "sub_issue.state", "sub_issue.updated_at",
+		"sub_issue.user.login", "sub_issue.user.id", "sub_issue.user.type", "sub_issue.assignees[].login", "sub_issue.pull_request{}",
+	},
 }
 
 // ctxRead is the value at path in a body decoded with json.Number, nil where the body holds none
-// or holds null, as ctx's serde_json reads it.
+// or holds null, as ctx's serde_json reads it, and for name{} whether the body holds name.
 func ctxRead(value any, path string) any {
 	if path == "" {
 		return value
 	}
 	name, rest, _ := strings.Cut(path, ".")
 	object, _ := value.(map[string]any)
+	if key, presence := strings.CutSuffix(name, "{}"); presence {
+		_, ok := object[key]
+		return ok
+	}
 	child, ok := object[strings.TrimSuffix(name, "[]")]
 	if !ok {
 		return nil
