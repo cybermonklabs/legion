@@ -9,11 +9,14 @@ const ANSWER_MS = 1_000;
 
 type Sort = "card" | "person";
 
+/** A running session whose plugin can be stopped once a message's row is in the conversation. */
 export interface CutSession {
   readonly relay: Relay;
   readonly id: string;
   readonly dir: string;
+  /** How many messages of a sort may be cut off until one has a row and no record. */
   readonly tries: number;
+  /** Sends the message, and returns its delivery once its row is on disk and the plugin is stopped. */
   readonly stopAtTheRow: (words: string, sort: Sort) => Promise<Json>;
   readonly rows: (words: string) => Promise<number>;
   readonly isRecorded: (delivery: Json) => Promise<boolean>;
@@ -23,12 +26,15 @@ export interface CutSession {
 }
 
 interface RowWatch {
+  /** The conversation's file, which exists already. */
   readonly file: string;
   readonly words: string;
+  /** The process that is stopped as soon as a complete line of the file holds the words. */
   readonly pid: number;
   readonly evidence: string;
 }
 
+/** Starts to watch for a row, and returns the wait until the process is stopped at it. */
 export async function watchForRow({
   file,
   words,
@@ -96,6 +102,7 @@ async function cutOff(session: CutSession, words: string, sort: Sort): Promise<[
   return [delivery, isRecorded];
 }
 
+/** A host is killed after a message's row is on disk and before its record is, with nothing of the plugin's own to hold it there. */
 export async function killedAtTheRow(session: CutSession): Promise<void> {
   const sent: { words: string; delivery: Json }[] = [];
   for (const sort of ["card", "person"] as const) {
