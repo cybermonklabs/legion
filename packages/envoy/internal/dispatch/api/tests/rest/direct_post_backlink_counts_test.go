@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -24,7 +25,7 @@ import (
 
 func writeBaseIssue(t *testing.T, database *store.Store, project, key string) {
 	t.Helper()
-	execAll(t, database, "write the base's project and issue",
+	resttest.ExecAll(t, database, "write the base's project and issue",
 		[]any{`insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project},
 		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
 		       values ($1, $2, 1, 'A cited issue', '{"kind":"user","id":"alice"}', 'U0001')`, key, project},

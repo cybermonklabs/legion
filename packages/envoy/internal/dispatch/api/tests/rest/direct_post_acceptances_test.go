@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,7 +42,7 @@ func acceptanceSets(t *testing.T, database *store.Store) (held, accepted []strin
 func TestCommentAcceptancesHoldExactlyTheCommentsWithAnAcceptedAttempt(t *testing.T) {
 	t.Parallel()
 	database := baseStoreThenReleaseOne(t, func(database *store.Store) {
-		execAll(t, database, "write the base's direct messages to S, one of them taken",
+		resttest.ExecAll(t, database, "write the base's direct messages to S, one of them taken",
 			[]any{`insert into messages (id, author, body, target, created_at)
 			       values ($1, '{"kind":"user","id":"alice"}', 'A message S took.', $2, now() - interval '3 minutes')`,
 				copiedTakenMessage, "session:" + apitest.DirectSession},
