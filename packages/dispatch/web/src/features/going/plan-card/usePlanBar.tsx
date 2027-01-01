@@ -838,10 +838,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const placedAt = useRef<number | undefined>(undefined);
   const placedTop = useRef(0);
   const placedSize = useRef("");
+  const landsAtEnd = useRef(false);
+  const openedTurn = shown?.opened === true;
   const followNewest = useCallback(() => {
     const view = viewRef.current;
     if (view === null || !following.current) return;
-    showNewest(view);
+    if (landsAtEnd.current) view.scrollTop = view.scrollHeight;
+    else showNewest(view);
     placedAt.current = newestOffset(view);
     placedTop.current = view.scrollTop;
     placedSize.current = viewSize(view);
@@ -866,11 +869,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [followNewest]);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
+    landsAtEnd.current = openedTurn;
     following.current = true;
     placedAt.current = undefined;
     setBehind(false);
     followNewest();
-  }, [followNewest, turnKey]);
+  }, [followNewest, openedTurn, turnKey]);
   const watched = useRef<{ readonly stop: () => void; readonly view: HTMLElement } | undefined>(
     undefined
   );
