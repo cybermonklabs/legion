@@ -1631,11 +1631,15 @@ func TestPlanDependencyHoldsWhileTheDefaultBranchIsUnknown(t *testing.T) {
 // passWithoutCommit takes task of the producer's plan, a writer, and reports its pass with no
 // commit and no pull request: work that is unchanged. A writer has no handoff phase
 // (report.HandoffPhase), so its report carries no handoff body.
-func (w protectedMergeWaiters) passWithoutCommit(t *testing.T, task string) {
+func (w protectedMergeWaiters) passWithoutCommit(t *testing.T, task string, inputs ...report.TaskDependencyResult) {
 	t.Helper()
 	key := testserver.SelectedDependencyTaskPath(t, w.producer, task)
+	body := apitest.TakeTaskBody(w.team, uuid.NewString(), w.producer.Revision(t, task))
+	if len(inputs) != 0 {
+		body["dependency_inputs"] = inputs
+	}
 	attempt := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+task, w.producer.Call(t, http.MethodPost,
-		"/tasks/"+key+"/take", w.producer.Daemon, apitest.TakeTaskBody(w.team, uuid.NewString(), w.producer.Revision(t, task))), http.StatusOK))
+		"/tasks/"+key+"/take", w.producer.Daemon, body), http.StatusOK))
 	binding := w.producer.Confirm(t, attempt.Attempt, w.team, w.worker)
 	apitest.WantStatus(t, "report "+task+"'s pass with no commit", w.producer.Submit(t, attempt.Attempt, binding, w.worker,
 		report.Facts{Summary: "Wrote the notes"}), http.StatusOK)
@@ -1725,13 +1729,13 @@ func TestPlanDependencyAMergingPassWithAnInputReleasesReadinessAndHoldsAdmission
 				evidence = w.requireOutcome(t, 71, true)
 			}
 			if unchangedFirst {
-				w.passWithoutCommit(t, "first")
+				w.passWithoutCommit(t, "first", inputs...)
 				w.Check(t, w.qualified)
 				deliver()
 			} else {
 				deliver()
 				w.Check(t, w.qualified)
-				w.passWithoutCommit(t, "first")
+				w.passWithoutCommit(t, "first", inputs...)
 			}
 			w.Check(t, w.qualified, secondMerge)
 			if inputs := testserver.ReadDependencyWorkflow(t, w.qualified.TaskWorkflowRig).Tasks[0].DependencyInputs; len(inputs) != 1 || inputs[0].Evidence != evidence {
