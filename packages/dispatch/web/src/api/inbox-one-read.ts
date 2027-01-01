@@ -1,8 +1,9 @@
 import type { MeInbox, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+import type { MyInboxRead } from "./client";
+import type { InboxRow, MyRepliesResponse, MyReplyRow } from "./types";
 
-import type { MyInboxRead } from "../../api/client";
-import type { InboxRow, MyRepliesResponse, MyReplyRow } from "../../api/types";
-import { EVERYONE_FILTER_VALUE, UNASSIGNED_FILTER_VALUE } from "./sections";
+export const UNASSIGNED_FILTER_VALUE = "unassigned";
+export const EVERYONE_FILTER_VALUE = "everyone";
 
 export const INBOX_WAITING_ON_ME = "me";
 
