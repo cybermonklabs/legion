@@ -250,7 +250,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 	byKeys := func(table, columns, from, names string) string {
 		id := `r.to_id`
 		if onPurposeIndexes[table] != "" && kinds == onPurpose {
-			id += ` collate "C"`
+			id += ``
 		}
 		return `select r.*, r.to_kind, r.to_id
 			from keys k
