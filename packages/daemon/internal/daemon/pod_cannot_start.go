@@ -116,6 +116,7 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		return err
 	}
 	var notice string
+	deleteAdvice := fmt.Sprintf("You may delete that pod with `legion controller delete-pod --issue %s --reason <why>`", f.Issue)
 	switch {
 	case count.inRow >= limit:
 		if err := record.StopPodTries(ctx, tx, f.Issue, f.At); err != nil {
@@ -126,6 +127,7 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		return nil
 	case count.updates >= limit:
 		notice = fmt.Sprintf("An update of the pod of %s failed %d times in a row, because the old pod does not go.", f.Issue, count.updates)
+		deleteAdvice = "You may delete that pod"
 	case count.freezes >= limit:
 		notice = fmt.Sprintf("%d pods of %s stopped answering within a day, and the daemon ends each such pod. It goes on with the issue in a new pod.", count.freezes, f.Issue)
 	default:
@@ -135,9 +137,9 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		return err
 	}
 	notice += fmt.Sprintf(" Pod: %s, UID %s. Node: %s. The last error: %s\n\n"+
-		"You may delete that pod with `legion controller delete-pod --issue %s --reason <why>`, retire the node, and tell the people of the issue. You need no order for it. "+
+		"%s, retire the node, and tell the people of the issue. You need no order for it. "+
 		"Look first: a pod with another UID is a later one, and a delete ends every agent in the pod.",
-		f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause), f.Issue)
+		f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause), deleteAdvice)
 	if count.inRow >= limit {
 		notice += fmt.Sprintf(" A delete with that command lets the tries go on. Without one, let them go on with `legion controller retry --issue %s`, or with `legion controller retry --all` "+
 			"for each stopped issue of the project. A retry of one agent of the issue does the same. The architect and each worker then go on with their tasks.", f.Issue)

@@ -685,6 +685,9 @@ func TestAnUpdateWhoseOldPodDoesNotGoIsToldOnceAndStopsNothing(t *testing.T) {
 	if notice := r.notice(); !strings.Contains(notice, "update of the pod of LEGION-1 failed 3 times in a row") || !strings.Contains(notice, "uid-old") {
 		t.Errorf("the notice is %q, want the update and its old pod", notice)
 	}
+	if notice := r.notice(); !strings.Contains(notice, "You may delete that pod, retire the node") {
+		t.Errorf("the update notice is %q, want the manual instruction to delete the old pod", notice)
+	}
 	r.startFails(claim.RoleTester)
 	r.startFails(claim.RoleTester)
 	r.want(2, true, "after the third failed start, although the controller heard of the update")

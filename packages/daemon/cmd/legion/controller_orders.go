@@ -44,7 +44,7 @@ func controllerOrders(stdout, stderr io.Writer) []*cobra.Command {
 		controllerOrder("resume", "end the project's pause and release the held work", &defaultWait, resumeOrder, stdout, stderr),
 		controllerOrder("stop", "stop an agent; its conversation stays", &defaultWait, stopOrder, stdout, stderr),
 		controllerOrder("retry", "start an agent again, or the pods of one issue or of all issues that the daemon stopped starting", &defaultWait, retryOrder, stdout, stderr),
-		controllerOrder("delete-pod", "end the pod of an issue now, whatever its agents do; they start again in a new pod", &defaultWait, deletePodOrder, stdout, stderr),
+		controllerOrder("delete-pod", "end the pod of an issue so its agents start again in a new pod", &defaultWait, deletePodOrder, stdout, stderr),
 		controllerOrder("replace-pod", "have the pod of an issue replaced, once no agent in it is in a turn or has an unfinished task", &defaultWait, replacePodOrder, stdout, stderr),
 	}
 }
