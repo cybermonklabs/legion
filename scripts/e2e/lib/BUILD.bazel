@@ -119,6 +119,23 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_tmux_proof_github",
+    size = "small",
+    srcs = ["tmux-proof-github.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-github.test.ts"],
+    data = [
+        "script-functions.ts",
+        "rig.sh",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
     name = "bun_test_tmux_proof_plan",
     size = "small",
     srcs = ["tmux-proof-plan.test.ts"],

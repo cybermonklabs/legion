@@ -79,19 +79,6 @@ test("a plan in force gives the steps rows of its document's tasks", () => {
   expect(JSON.parse(read.out)).toEqual(rows);
 });
 
-test("the proof's Dispatch opens the held plan fields and lists the project for the parent-status rule", () => {
-  const started = bash(`set -euo pipefail
-project=MT1
-start_dispatch() { printf '%s\\n' "$@"; }
-${functions("start_proof_dispatch")}
-start_proof_dispatch`);
-  expect(started).toEqual({
-    out: "DISPATCH_PARENT_STATUS_RULE_PROJECTS=MT1\nDISPATCH_CREATE_HELD_PLAN_FIELDS=on\n",
-    err: "",
-    status: 0,
-  });
-});
-
 function planWorkflow(status: number, body: string, issueReads: boolean) {
   return bash(
     `set -euo pipefail

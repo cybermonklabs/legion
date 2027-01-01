@@ -24,16 +24,27 @@ Any other answer of the check leaves the key in place.
 
 Each item below names a function, then what it does.
 
-- `proof_prerequisites`, `proof_rig`, `start_proof_dispatch`
+- `proof_prerequisites`, `proof_rig`, `start_proof_dispatch`, `read_proxy_transport`
 
-  check the model route, the release tree the proof's `release_variable` names, the tools, the Bun the fake secrets broker starts on (the Bun release this checkout's `.bun-version` pins, [`pinned_bun`](./rig.md#librigsh)), the GitHub route and the proof human, and then build the release's binaries (Dispatch with `-tags testhooks`, as in Bazel's test server) and start the rig:
-  Postgres and NATS, the listener and Dispatch with the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` (`start_proof_dispatch`), the project and its default repository, the Oh My Pi profile with the release's own plugins, the proof's instructions and daemon, the endpoint watcher, the GitHub relay and, on the proxy route, the airlock guard
+  check the model route, the release tree the proof's `release_variable` names, the tools (`openssl` among them), the Bun the fake secrets broker starts on (the Bun release this checkout's `.bun-version` pins, [`pinned_bun`](./rig.md#librigsh)), the GitHub route, `LEGION_E2E_PROXY_TRANSPORT` (`read_proxy_transport`) and the proof human, and then build the release's binaries (Dispatch with `-tags testhooks`, as in Bazel's test server) and start the rig:
+  Postgres and NATS with the operator-managed buckets (`proof_fixture_buckets`), the listener (`start_proof_listener`), Dispatch's GitHub adapter (`start_dispatch_github`), Dispatch with the run's throwaway App, the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` (`start_proof_dispatch`), the project and its default repository, the Oh My Pi profile with the release's own plugins, the proof's instructions and daemon, the endpoint watcher, the GitHub relay (`start_proof_relay`) and, on the proxy route, the airlock guard.
+  `LEGION_E2E_PROXY_TRANSPORT` is `airlock` (the default) or `release`; `release` is for a build-service pod whose `agent-secrets` releases installation tokens and which reaches GitHub with no HTTPS proxy, and it needs the proxy route
 
-- `github_relay`, `relay_post`, `relay_sign`
+- `proof_fixture_buckets`, `start_proof_listener`
 
-  the stand-in for GitHub's webhook delivery to the scratch rig, which has no public address: every 30 s it lists the repository's pull requests as the proof human.
-  For a changed pull request of the run (head branch `legion/<project>-…`), the relay reads that pull request on its own, then uses that read to classify and post the change to the run's listener as a signed `pull_request` delivery.
-  When the two reads disagree, the relay reads the whole list again on its next poll.
+  provision the operator-managed buckets with the release's `fixturebuckets`, and with `-ci-evidence`, the CI copy and receipt streams Dispatch's CI intake reads, where that `fixturebuckets` has the flag; the listener then starts with `ENVOY_GITHUB_CI_COPIES=on`, so each check run delivery reaches Dispatch's CI record.
+  A release whose `fixturebuckets` has no such flag runs without the streams and the setting, with a note
+
+- `start_dispatch_github`
+
+  makes a throwaway RSA key for Dispatch's GitHub App and starts [`lib/single-node-dispatch-github.ts`](./single-node-dispatch-github.md#libsingle-node-dispatch-githubts) with its public half, and `start_proof_dispatch` points Dispatch's `DISPATCH_GITHUB_API_BASE` at it.
+  Without an App key Dispatch's delivery intake stays idle, so it records no pull request the relay delivers, and each implementer's report stays pending with `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`.
+  The adapter reads the repository as the implement App: on the proxy route with the `airlock` transport through the airlock proxy under `GITHUB_READ`, and otherwise with the implement App's read release (`LEGION_IMPLEMENT_APP_READ`)
+
+- `start_proof_relay`
+
+  starts [`lib/github-relay.ts`](./github-relay.md#libgithub-relayts) as the proof human, for the run's own pull requests (head branch `legion/<project>-…`): it posts their `pull_request` and `check_run` deliveries to the run's listener, signed with the run's webhook secret, and writes each to `relay.jsonl` in the evidence.
+  A relay that stops writes its exit and its last line to `pane-endpoint-violation.txt`, which ends the run at the next poll of any check
 
 - `guard_airlock_grant` and `retire_airlock_guard`, of [`lib/airlock.sh`](./airlock.md#libairlocksh)
 
