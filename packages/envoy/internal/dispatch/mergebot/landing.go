@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
