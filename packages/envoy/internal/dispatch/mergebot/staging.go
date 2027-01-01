@@ -157,19 +157,13 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			return false, err
 		}
 		if b.judgedLandingAllowed(repo) {
-			if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
+			if held, err := b.mergeMayStillLand(ctx, repo); err != nil || held {
 				return false, err
 			}
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
 	if err != nil || !ok || group.Mode != mode {
-		return false, err
-	}
-	if stale, err := b.Stagings.BaseBeforeLanding(ctx, repo, group.BaseSHA); err != nil || stale {
-		if stale {
-			b.noticeStaleBase(repo, group.BaseSHA)
-		}
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
@@ -281,6 +275,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		}
 		if _, current := b.currentRules(ctx, repo, seen); !current {
 			return false, nil
+		}
+		if moved, err := b.mainMovedFrom(ctx, repo, mode, seen, group.BaseSHA); err != nil || moved {
+			return false, err
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
@@ -781,7 +778,7 @@ func splitStaging(members []Member) [][]int {
 	return halves
 }
 
-func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) {
+func (b *Bot) mergeMayStillLand(ctx context.Context, repo string) (bool, error) {
 	store, ok := b.Stagings.(LandStore)
 	if !ok {
 		return false, nil
@@ -790,12 +787,29 @@ func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	held := heldInDoubt(merges, uuid.Nil)
-	if len(held) == 0 {
+	if held := heldInDoubt(merges, uuid.Nil); len(held) > 0 {
+		b.log().Info("dispatch: merge bot: a stack merge GitHub may still run holds pull requests of this repository; the bot starts no staging until each layer merges at its tested head or the top layer's head moves",
+			"repo", repo, "held", slices.Sorted(maps.Keys(held)))
+		return true, nil
+	}
+	if i := slices.IndexFunc(merges, mayStillLand); i >= 0 {
+		b.log().Info("dispatch: merge bot: a merge call of the bot may still move main; the bot starts no staging until the call settles",
+			"repo", repo, "merge", merges[i].ID, "top", merges[i].top().Number)
+		return true, nil
+	}
+	return false, nil
+}
+
+func (b *Bot) mainMovedFrom(ctx context.Context, repo, mode string, seen evaluated, base string) (bool, error) {
+	reads, ok := b.StagingGitHub.(LandReads)
+	if mode != ModeLand || !ok || !b.judgedLandingAllowed(repo) {
 		return false, nil
 	}
-	b.log().Info("dispatch: merge bot: a stack merge GitHub may still run holds pull requests of this repository; the bot starts no staging until each layer merges at its tested head or the top layer's head moves",
-		"repo", repo, "held", slices.Sorted(maps.Keys(held)))
+	main, err := reads.BranchHead(ctx, repo, seen.snapshot.DefaultBranch)
+	if err != nil || main == base {
+		return false, err
+	}
+	b.noticeStaleBase(repo, base, main)
 	return true, nil
 }
 

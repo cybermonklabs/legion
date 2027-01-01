@@ -9,13 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestLandingReadsOfStartStagingUseTheirIndexes: on a journal of 5000 merges, the read of a base
-// before a landing finds its rows through merge_bot_merges_main_before, and the reads of landed
-// heads and of heads in doubt find theirs through merge_bot_merges_pull_requests.
+// TestStartStagingReadsOfTheMergeJournalUseTheirIndexes: on a journal of 5000 merges, the read of
+// landed heads finds its rows through merge_bot_merges_pull_requests, and the start's hold finds
+// the candidates' rows through that index and a merge call that may still land through
+// merge_bot_merges_open.
 //
 // It fails where a read scans the repository's journal: where its index is gone, or where the read
-// no longer matches the index's key or expression.
-func TestLandingReadsOfStartStagingUseTheirIndexes(t *testing.T) {
+// no longer matches the index's expression or predicate.
+func TestStartStagingReadsOfTheMergeJournalUseTheirIndexes(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	if _, err := pool.Exec(t.Context(), `insert into merge_bot_merges(repo,action,main_before,layers,confirmed_at)
@@ -31,17 +32,14 @@ func TestLandingReadsOfStartStagingUseTheirIndexes(t *testing.T) {
 	if err != nil || len(got) != 1 || len(got[2500]) != 1 {
 		t.Fatalf("landed heads %v, %v; want head-2500 alone", got, err)
 	}
-	if stale, err := New(pool).BaseBeforeLanding(t.Context(), "acme/widgets", "main-2500"); err != nil || !stale {
-		t.Fatalf("main-2500 before a landing = %t, %v; want true", stale, err)
-	}
 	numbers, heads := stagingHeadKeys(candidates)
 	reads := []struct {
-		name, query, index string
-		args               []any
+		name, query string
+		args        []any
+		indexes     []string
 	}{
-		{"base before a landing", baseBeforeLandingQuery, "merge_bot_merges_main_before", []any{"acme/widgets", "main-2500"}},
-		{"landed heads", landedHeadsQuery, "merge_bot_merges_pull_requests", []any{"acme/widgets", numbers, heads}},
-		{"heads landed or in doubt", landedOrInDoubtQuery, "merge_bot_merges_pull_requests", []any{"acme/widgets", numbers, heads}},
+		{"landed heads", landedHeadsQuery, []any{"acme/widgets", numbers, heads}, []string{"merge_bot_merges_pull_requests"}},
+		{"start hold", startHeldQuery, []any{"acme/widgets", numbers, heads, true}, []string{"merge_bot_merges_pull_requests", "merge_bot_merges_open"}},
 	}
 	explain := func(q stagingQuerier, query string, args []any) string {
 		rows, err := q.Query(t.Context(), "explain "+query, args...)
@@ -55,26 +53,30 @@ func TestLandingReadsOfStartStagingUseTheirIndexes(t *testing.T) {
 		return strings.Join(lines, "\n")
 	}
 	for _, r := range reads {
-		tx, err := pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(t.Context(), `drop index `+r.index); err != nil {
-			_ = tx.Rollback(t.Context())
-			t.Fatal(err)
-		}
-		if plan := explain(tx, r.query, r.args); strings.Contains(plan, r.index) {
-			_ = tx.Rollback(t.Context())
-			t.Fatalf("missing-index control of the %s read still saw %s", r.name, r.index)
-		}
-		if err := tx.Rollback(t.Context()); err != nil {
-			t.Fatal(err)
+		for _, index := range r.indexes {
+			tx, err := pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(t.Context(), `drop index `+index); err != nil {
+				_ = tx.Rollback(t.Context())
+				t.Fatal(err)
+			}
+			if plan := explain(tx, r.query, r.args); strings.Contains(plan, index) {
+				_ = tx.Rollback(t.Context())
+				t.Fatalf("missing-index control of the %s read still saw %s", r.name, index)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	for _, r := range reads {
 		plan := explain(pool, r.query, r.args)
-		if !strings.Contains(plan, r.index) {
-			t.Fatalf("the %s read did not use %s: %s", r.name, r.index, plan)
+		for _, index := range r.indexes {
+			if !strings.Contains(plan, index) {
+				t.Fatalf("the %s read did not use %s: %s", r.name, index, plan)
+			}
 		}
 		t.Logf("%s plan:\n%s", r.name, plan)
 	}

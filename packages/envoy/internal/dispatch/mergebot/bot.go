@@ -415,15 +415,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
-		var stale bool
-		if stale, err = b.Stagings.BaseBeforeLanding(ctx, repo, seen.snapshot.BaseSHA); err != nil {
-			log.Error("dispatch: merge bot: read whether the base is older than a landing", "error", err)
-			return false, err
-		}
-		if stale {
-			b.noticeStaleBase(repo, seen.snapshot.BaseSHA)
-			return false, nil
-		}
 		var landed map[int][]string
 		if landed, err = b.Stagings.LandedHeads(ctx, repo, stagingCandidates(seen.snapshot)); err != nil {
 			log.Error("dispatch: merge bot: read the heads it landed", "error", err)
@@ -506,7 +497,7 @@ func withoutLanded(seen evaluated, landed map[int][]string) evaluated {
 	return seen
 }
 
-func (b *Bot) noticeStaleBase(repo, base string) {
+func (b *Bot) noticeStaleBase(repo, base, main string) {
 	if b.staleBaseNoticed[repo] == base {
 		return
 	}
@@ -514,8 +505,8 @@ func (b *Bot) noticeStaleBase(repo, base string) {
 		b.staleBaseNoticed = map[string]string{}
 	}
 	b.staleBaseNoticed[repo] = base
-	b.log().Info("dispatch: merge bot waits for the window to read main: the base it judged is older than a merge the bot landed",
-		"repo", repo, "base", base)
+	b.log().Info("dispatch: merge bot waits for the window to read main: main moved from the base of the group",
+		"repo", repo, "base", base, "main", main)
 }
 
 func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewindow.Snapshot) bool {

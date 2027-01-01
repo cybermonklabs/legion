@@ -30,9 +30,6 @@ func (s *modeStepStore) ExcludedHeads(context.Context, string, []mergebot.Member
 func (s *modeStepStore) LandedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
 	return nil, nil
 }
-func (s *modeStepStore) BaseBeforeLanding(context.Context, string, string) (bool, error) {
-	return false, nil
-}
 func (s *modeStepStore) StagingEvidenceNumbers(context.Context, string) ([]int, error) {
 	return nil, nil
 }
