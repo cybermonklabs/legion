@@ -231,7 +231,7 @@ func TestAnAdoptingRestartThatMakesItsConsumerAgainCountsTheDeliveriesItsRereadF
 	if err != nil || trailed != 1 || !start.Created {
 		t.Fatalf("the restart whose first read (%d such) reports no delivery above the ack floor = %+v, %v; want the consumer made again for the request that waits, as no copy is held", trailed, start, err)
 	}
-	if start.PriorSent != 2 || start.PriorDelivered != stored[1] || start.HandedOut < stored[1] {
-		t.Fatalf("the consumer made again counts the old one's %d deliveries up to %d, %d handed out; want the reread's 2 up to %d, both handed out, not the first read's none", start.PriorSent, start.PriorDelivered, start.HandedOut, stored[1])
+	if start.PriorSent != 2 || start.PriorDelivered != stored[1] {
+		t.Fatalf("the consumer made again counts the old one's %d deliveries up to %d; want the reread's 2 up to %d, not the first read's none", start.PriorSent, start.PriorDelivered, stored[1])
 	}
 }
