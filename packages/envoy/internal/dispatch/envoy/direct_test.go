@@ -26,6 +26,9 @@ type standInSessions struct {
 	read    func() (listenerwire.SendsResolveAnswer, error)
 	roles   listenerwire.SessionsRolesAnswer
 	reads   int
+	// resolve answers each of the requests, which resolved keeps.
+	resolve  func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
+	resolved []listenerwire.SendsResolveRequest
 }
 
 func (s *standInSessions) Follows(context.Context, string) ([]listenerwire.InterestRow, error) {
@@ -42,6 +45,11 @@ func (s *standInSessions) Read(context.Context, listenerwire.SendsResolveReadReq
 		return s.read()
 	}
 	return listenerwire.SendsResolveAnswer{}, s.err
+}
+
+func (s *standInSessions) Resolve(_ context.Context, request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
+	s.resolved = append(s.resolved, request)
+	return s.resolve(request)
 }
 
 func (s *standInSessions) Successors(context.Context, string) (listenerwire.SessionSuccessors, error) {
@@ -126,7 +134,7 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 			t.Run(name+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				var logs logtest.Buffer
-				direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), &standInSessions{err: row.err})
+				direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), &standInSessions{err: row.err}, nil)
 				err := ask(t.Context(), direct)
 				if errors.Is(err, ErrNotFound) || err == nil {
 					t.Fatalf("err = %v, want a failure that says nothing of the session", err)
@@ -203,7 +211,7 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 				}
 			}
 			sessions := &standInSessions{present: map[string]presence.SessionPresence{"s1": held}, read: row.read}
-			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions)
+			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil)
 
 			found, err := direct.Session(t.Context(), "s1")
 			if found.State != row.state || !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
