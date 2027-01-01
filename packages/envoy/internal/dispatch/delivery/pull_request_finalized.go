@@ -17,7 +17,7 @@ var FinalizedEventActor = model.Actor{Kind: "system", ID: "pull-request-finalize
 
 const creditedFinishedPullRequest = `h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')`
 
-const finalizedRowsQuery = `
+var finalizedRowsQuery = `
 	select h.repo, h.number, h.issue_key, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, coalesce(h.base_ref, ''),
 		judged.protected
 	from pull_request_heads h
@@ -37,10 +37,10 @@ const finalizedRowsQuery = `
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
-const finalizedWrittenHeads = finalizedRowsQuery + `
+var finalizedWrittenHeads = finalizedRowsQuery + `
 	and (h.repo, h.number) in (select * from unnest($1::text[], $2::int[]))` + finalizedOrder
 
-const finalizedCorrections = finalizedRowsQuery + `
+var finalizedCorrections = finalizedRowsQuery + `
 		and lower(h.repo) = lower($1) and h.number > $2 and h.number <= $3 and previous.protected is not null
 	order by h.number`
 

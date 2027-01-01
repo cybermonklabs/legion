@@ -69,7 +69,7 @@ export function IssueHeader({
   state: UserIssueState;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const { drafts, pendingStatus, updateIssue } = writes;
+  const { drafts, pendingStatus, statusWrite, updateIssue } = writes;
   const block = useRef<HTMLDivElement | null>(null);
   const titleBox = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
@@ -84,16 +84,16 @@ export function IssueHeader({
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
   const copy = useCopyFeedback();
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
+  const closing = pendingStatus === "done" && statusWrite.isPending;
+  const reopening = pendingStatus === "backlog" && statusWrite.isPending;
   useIssuePalette({
     isClosed,
     priorityWrite,
     requestStatus: writes.requestStatus,
-    saving: updateIssue.isPending,
+    saving: closing || reopening,
   });
 
   const status = pendingStatus ?? issue.status;
-  const closing = pendingStatus === "done";
-  const reopening = pendingStatus === "backlog";
 
   const actions: IssueAction[] = [
     {
@@ -140,7 +140,7 @@ export function IssueHeader({
     <HeaderStateLine
       isClosed={isClosed}
       issue={issue}
-      onPickStatus={writes.pickStatus}
+      onPickStatus={writes.requestStatus}
       part={part}
       priorityWrite={priorityWrite}
       status={status}
@@ -157,7 +157,7 @@ export function IssueHeader({
     >
       <div
         // biome-ignore lint/plugin/literal-style: the first line lies over the head of the Spec view, which sticks under it on the design's layer for a bar of the page (15)
-        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 min-[761px]:sticky min-[768px]:z-50 min-[761px]:pb-0 min-[761px]:top-0 min-[761px]:px-6 ${pagePaperBg} ${pageInkText} ${
+        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 any-pointer-coarse:max-[761px]:pt-1 min-[761px]:sticky min-[768px]:z-50 min-[761px]:pb-0 min-[761px]:top-0 min-[761px]:px-6 ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
@@ -184,7 +184,6 @@ export function IssueHeader({
         >
           <HeaderActs
             closing={closing}
-            held={updateIssue.isPending}
             isClosed={isClosed}
             onClose={() => writes.requestStatus("done")}
             onPin={writes.togglePin}
@@ -218,8 +217,7 @@ export function IssueHeader({
               <Button
                 data-issue-action="reopen"
                 onClick={() => writes.requestStatus("backlog")}
-                pending={updateIssue.isPending}
-                size="compact"
+                pending={reopening}
                 variant="ghost"
                 {...pageChrome}
               >

@@ -57,7 +57,7 @@ No blocker makes the work impossible, and the architect has answered each questi
 
 4. **Review only changed inputs and open blockers.** Count rounds across versions.
    A version written after a step back or for a changed Design starts a new review at round one.
-   In rounds two and three, call only reviewers who rejected or whose approval lapsed under "Review approvals" in "In every role".
+   In rounds two and three, call only reviewers who rejected or whose approval lapsed under "Standing decisions" in "In every role".
    Do not call the document lens again. Other approvals stand.
    Give each reader the diff since its last review and its open findings. Give it any part of its scope not yet reviewed.
    After the plan passes, review again only if a later version adds, removes or changes a task's steps or scope.

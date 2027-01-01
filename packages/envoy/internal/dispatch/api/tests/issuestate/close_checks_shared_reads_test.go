@@ -235,7 +235,7 @@ func requireTheStateWriteRefused(t *testing.T, handler http.Handler, database *s
 	before := apitest.CountRows(t, database, stateEvents, issues)
 	response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issues[0]),
 		map[string]any{"state": "done", "reason": "Delivered.", "include_children": true}, "alice")
-	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, check)
+	apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, check)
 	for _, issue := range issues {
 		apitest.CloseCheckStatus(t, database, issue, "triage", false)
 	}
