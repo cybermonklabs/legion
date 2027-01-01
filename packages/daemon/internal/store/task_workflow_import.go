@@ -754,9 +754,9 @@ func CompleteTaskWorkflowImportCustody(ctx context.Context, pool TxPool, issue, 
 				_, err = tx.Exec(ctx, `insert into task_agent_launches
 					(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
 					values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7,
-						coalesce((select generation from claims where token = $6 and issue = $1 and session = $7 and generation = $8
+						coalesce((select generation from claims where token = $6 and issue = $1 and session = $7 and $8::bigint >= 0
 							and locator is not null), 0), $9::uuid,
-						(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
+						(select locator from claims where token = $6 and issue = $1 and session = $7 and $8::bigint >= 0))
 					on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID,
 					p.Claim, p.Session, int64(p.Generation), p.TeamRun)
 			default:
