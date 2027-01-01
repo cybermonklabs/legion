@@ -15,10 +15,12 @@ body: |-
   On the role service the options `keep_for`, `keep: false` (but for a Legion daemon's own send) and
   `if_claim_revision` are refused, and the answer names the field.
   New series: `envoy_listener_role_group_number`, `envoy_listener_role_group_read_age_seconds`,
-  `envoy_listener_role_group_store`, `envoy_listener_role_try_again_total`,
+  `envoy_listener_role_group_store`, `envoy_listener_role_group_stopped`,
+  `envoy_listener_role_try_again_total`,
   `envoy_listener_role_lane_messages_elsewhere_total` and
   `envoy_listener_role_sends_too_large_for_service_total`. The alert `envoy_role_group_listeners_differ`
-  fires when two listeners follow different records for a minute. The main connection of a listener is
+  fires when two listeners follow different records for a minute, and `envoy_role_group_stopped` when a
+  listener has had no record that counts for a group for a minute. The main connection of a listener is
   named `envoy-listener <instance> role-rules=<number> role-keys=<yes or no>`, and the image's label
   `org.cybermonklabs.envoy.role-rules` is 1.
 time: 2026-12-31T21:00:00Z

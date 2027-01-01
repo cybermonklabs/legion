@@ -208,10 +208,20 @@ func TestWhileTheReadsOfTheRecordsHangForAMinuteOnlyAStoreThatAnswersKeepsARoleG
 				}, func(admin *natsgo.Conn) { rolestoretest.Serve(t, admin, onListener(sidesSmall), onService()) })
 				began := time.Now()
 				clk := clocktest.New(began)
+				storesAreNamed := func(when string) {
+					t.Helper()
+					for _, bucket := range groupStores {
+						said := map[bool]string{true: "unread", false: "good"}[slices.Contains(row.buckets, bucket)]
+						if !rig.storeSays(bus.RoleGroupSmall, bucket, said) || !rig.storeSays(bus.RoleGroupRest, bucket, said) {
+							t.Errorf("%s the metrics do not say that %s is %q for both groups:\n%s", when, bucket, said, strings.Join(metricSamples(rig.metrics(), "envoy_listener_role_group_store{"), "\n"))
+						}
+					}
+				}
 				start := func() { rig.followSidesOn(t, clk) }
 				hang(atStart)
 				if atStart {
 					rig.whileTimePasses(clk, start)
+					storesAreNamed("after the start")
 				} else {
 					start()
 				}
@@ -233,12 +243,7 @@ func TestWhileTheReadsOfTheRecordsHangForAMinuteOnlyAStoreThatAnswersKeepsARoleG
 						requireTryAgain(t, lookup(), when, listenerwire.CodeBusUnanswered, "", "cannot read now who serves role")
 					}
 				}
-				for _, bucket := range groupStores {
-					said := map[bool]string{true: "unread", false: "good"}[slices.Contains(row.buckets, bucket)]
-					if !rig.storeSays(bus.RoleGroupSmall, bucket, said) || !rig.storeSays(bus.RoleGroupRest, bucket, said) {
-						t.Errorf("after the minute the metrics do not say that %s is %q for both groups:\n%s", bucket, said, strings.Join(metricSamples(rig.metrics(), "envoy_listener_role_group_store{"), "\n"))
-					}
-				}
+				storesAreNamed("after the minute")
 				if len(row.buckets) == 1 {
 					rig.whileTimePasses(clk, func() {
 						requireStatus(t, rig.publish(t, token, sidesHolder, sidesRole, id.New()), http.StatusOK, "a send after the minute")

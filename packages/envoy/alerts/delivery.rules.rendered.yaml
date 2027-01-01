@@ -36,6 +36,11 @@ groups:
         for: 1m
         annotations:
           summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
+      - alert: envoy_role_group_stopped
+        expr: max by (group) (envoy_listener_role_group_stopped) > 0
+        for: 1m
+        annotations:
+          summary: A listener has had no record that counts for one group of roles for a minute, so it answers each call for such a role with "try again".
       - alert: envoy_catchup_away
         expr: time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0)) > 90
         for: 0s
