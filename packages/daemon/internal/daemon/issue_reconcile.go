@@ -411,12 +411,6 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	return left
 }
 
-// readListedMoves reads the row of each listed issue whose record the native reconcile may move: a
-// recorded issue behind Dispatch whose listing admission takes (an admission-bound todo) or whose
-// status, label or parent the listing changes (issueStale). A listing carries no links; the row's go
-// with the move (reconcileReadTaskAdmission). An issue whose row Dispatch does not answer is left out
-// of this pass and owed a read of its own, as the legacy reconcile's gap reads leave it out, so that
-// no listing moves its record without its links.
 func (w *workflowRuntime) readListedMoves(ctx context.Context, cause string, issues []dispatch.IssueSummary,
 	reads map[string]intake.DispatchIssue, owe func(string)) ([]dispatch.IssueSummary, error) {
 	records, err := w.issueRecords(ctx)

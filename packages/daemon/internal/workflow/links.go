@@ -24,10 +24,6 @@ func sameLink(link record.PullRequestLink) func(record.PullRequestLink) bool {
 	}
 }
 
-// takeLinksAt takes the links a fact at seq carries, unless the issue already holds the links of a
-// fact at seq or later (record.Store.ClaimLinksSeq): an older event that arrives late, or a read that
-// was in flight while a newer fact applied, writes no older links over newer ones (R53). Where no
-// later fact repairs them, as when the newer fact's event was given up, the older links would stay.
 func (e *Engine) takeLinksAt(ctx context.Context, tx pgx.Tx, issue record.Issue, seq int64, links []intake.PullRequestLink) (bool, error) {
 	claimed, err := e.store.ClaimLinksSeq(ctx, tx, issue.Key, seq)
 	if err != nil || !claimed {

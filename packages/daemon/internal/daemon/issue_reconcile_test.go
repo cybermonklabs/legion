@@ -309,8 +309,6 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	}}
 }
 
-// useTaskIssueWorker wires the rig as production wires the daemon: the native issue worker takes the
-// project's Dispatch notifications, and admission reads each task's workflow from the stand-in.
 func (r *issueReconcileRig) useTaskIssueWorker(t *testing.T) {
 	t.Helper()
 	w := r.w
@@ -335,7 +333,6 @@ func (r *issueReconcileRig) useTaskIssueWorker(t *testing.T) {
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 }
 
-// settleTaskAdmission runs the admission passes the native worker's writes owe.
 func (r *issueReconcileRig) settleTaskAdmission(t *testing.T) {
 	t.Helper()
 	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
@@ -1247,7 +1244,6 @@ func TestARowsSummaryKeepsEachFieldTheListingCarries(t *testing.T) {
 	}
 }
 
-// nonZeroOf is a value of typ that differs from its zero value, made from n.
 func nonZeroOf(t *testing.T, typ reflect.Type, n int) reflect.Value {
 	t.Helper()
 	value := reflect.New(typ).Elem()

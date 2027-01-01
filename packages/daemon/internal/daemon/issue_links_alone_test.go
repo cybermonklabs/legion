@@ -128,7 +128,6 @@ func TestAnOlderEventOfAnotherIssueLeavesTheLinkWithTheIssueDispatchShowsItOn(t 
 	rig := newIssueReconcileRig(t)
 	rig.useTaskIssueWorker(t)
 	a, b := reconcileRunning, reconcileWaiting
-	// The rig's event id is 1000 plus the sequence: B's own moves keep its events' ids apart from A's.
 	for range 4 {
 		rig.client.move(t, b, "title", func(*dispatch.IssueSummary) {})
 	}

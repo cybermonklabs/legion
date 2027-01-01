@@ -63,7 +63,6 @@ func TestAnOlderReadStillInFlightLeavesTheLinksOfANewerRead(t *testing.T) {
 			t.Parallel()
 			rig := newIssueReconcileRig(t)
 			older := rig.client.linkPullRequest(t, reconcileRunning, "https://github.com/acme/widgets/pull/8")
-			// The older read moved the record to its own sequence, where TakeRead takes its links.
 			if _, err := rig.w.pool.Exec(t.Context(), "update issues set last_dispatch_seq = $2 where key = $1", reconcileRunning, older.Seq); err != nil {
 				t.Fatal(err)
 			}

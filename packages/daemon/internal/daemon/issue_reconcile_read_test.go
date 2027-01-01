@@ -29,8 +29,6 @@ const mergedLink = "https://github.com/acme/widgets/pull/7"
 
 const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
 
-// droppingTaskDispatch is the dropping stand-in as the native issue worker reads it: the workflow of
-// an issue is its listed row and the status move of its event log that the row shows.
 type droppingTaskDispatch struct {
 	*droppingDispatch
 	dispatch.TaskIssueClient
@@ -191,8 +189,6 @@ func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
 }
 
-// receiveWithTaskWorker delivers event to the native issue worker through the daemon's Dispatch
-// receiver, and waits until the receiver has acknowledged it.
 func (r *issueReconcileRig) receiveWithTaskWorker(t *testing.T, event intake.DispatchIssue) {
 	t.Helper()
 	spec := intake.ConsumerSpec{Project: r.w.dispatchProject, AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond,
@@ -663,9 +659,6 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			return rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
 		},
 	}
-	// A stale read moves the record past both events. A level read moves no record on the native path:
-	// the reconcile hands admission the listing, and a running root's level listing changes nothing
-	// admission or a stop takes (reconcileReadTaskAdmission), so its link comes from its own event.
 	passed := func(t *testing.T, rig *issueReconcileRig, read, what string) {
 		t.Helper()
 		got := readIssue(t, rig.w.pool, reconcileRunning)
