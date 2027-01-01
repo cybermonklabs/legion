@@ -420,6 +420,8 @@ func TestDelayedChildTodoCannotResumeAfterCommittedAncestorStop(t *testing.T) {
 			}
 			b.logs[writeChild] = append(b.logs[writeChild], nativeStatusMove(writeChild, 5, person, "todo",
 				map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}))
+			parent.Status, parent.LastSeq = "in_progress", 9
+			b.issues[writeRoot] = parent
 			b.show(t, 5, 5, "todo", person)
 			checkedDelivery(todo5)
 			after := checkpoint("after lawful Todo 5")
