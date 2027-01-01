@@ -29,6 +29,7 @@ def require(condition, message):
 
 
 def check_unset_directory_runtime(proof):
+    """While the admitted start comes up, the driver checks the unset-directory start's runtime (process environment, network, mounts, user, entrypoint and limits), once that Dispatch has written its first log record and so runs as the container's main process."""
     unset = proof.unset
     proof.until(
         "the unset-directory Dispatch's first log record",
@@ -529,6 +530,10 @@ class CredentialProof:
         raise ProofFailure("no per-run loopback address was available")
 
     def prepare(self):
+        """The hub starts only after the unset-directory Dispatch: a first try that reaches the hub before the broker answers waits for the hub's authorization timeout.
+
+        The broker starts after the unset-directory Dispatch, and the admitted container's log must hold no NATS authorization violation from its start until it stops, so a broker `no_credential` refusal is the unset-directory start's.
+        """
         self.record("driver-start", {"elapsed_seconds": round(time.monotonic() - self.started, 3)})
         self.dispatch_image = os.environ.get("LEGION_TEST_DISPATCH_IMAGE", "")
         require(self.dispatch_image, "Bazel must supply the declared Dispatch image tag")
@@ -567,6 +572,10 @@ class CredentialProof:
         })
 
     def prepare_dispatch_inputs(self):
+        """Without a NATS connection, Dispatch waits 5 seconds for NATS and 5 seconds for its list of private projects before it serves.
+
+        So the unset-directory start begins as soon as its database and the staged listener-identity token exist, before the hub starts, and those waits run while the hub, the broker and the admitted start come up.
+        """
         for start in self.starts:
             self.create_volume(start.volume)
         self.create_databases()
@@ -884,6 +893,10 @@ class CredentialProof:
         return [connection for cid, connection in after.items() if cid not in before]
 
     def refusal(self, container):
+        """The unset-directory start's own log must also hold NATS's `Authorization Violation` answer, as in `envoy nats reconnect attempt failed` with `"error":"nats: Authorization Violation"`.
+
+        A hub that does not listen yet gives `"error":"nats: no servers available for connection"` or `"error":"connection refused"` instead, which passes neither check.
+        """
         refusal = self.logs[self.broker].refusal()
         if refusal and self.logs[container].event("authorization_violation"):
             return refusal
