@@ -229,6 +229,15 @@ func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 	return ""
 }
 
+// ExpectedTaskCloseMerge returns the merge that TaskCloseMerge returns once the workflow records that it includes
+// the task's report. A verified close can record that itself, after it read the issue's checks.
+func (w *TaskWorkflow) ExpectedTaskCloseMerge(slot *TaskSlot) string {
+	if pull := w.DeliveryPull(w.TaskResultAttempt(slot)); pull != nil {
+		return w.DeliveryMerge(pull)
+	}
+	return w.TaskCloseMerge(slot)
+}
+
 // PendingJoiner names the open pull request this one merged through, while that one has no
 // delivering merge of its own.
 func (w *TaskWorkflow) PendingJoiner(pull *TaskPull) string {
