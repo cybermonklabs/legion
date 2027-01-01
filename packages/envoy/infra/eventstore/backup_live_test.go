@@ -86,14 +86,15 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	const backupPassword = "backup0"
 	fixtureBackups := "<backups><allowed_path>" + fixture + "/</allowed_path></backups><zookeeper_log><database>system</database><table>zookeeper_log</table></zookeeper_log>"
 
+	diagKeeperStore = diagShm(t)
 	starting := time.Now()
 	source := startServer(t, binary, serverFiles{
 		name: "source", replica: "source-0", config: eventstore.ConfigXML(),
 		backup: eventstore.BackupEndpointXML(endpoint, signing), passwords: passwords,
 		backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
 		override: "<keeper_server>\n" +
-			"        <log_storage_path>{data}/coordination/log</log_storage_path>\n" +
-			"        <snapshot_storage_path>{data}/coordination/snapshots</snapshot_storage_path>\n" +
+			"        <log_storage_path>" + diagKeeperStore + "/source/log</log_storage_path>\n" +
+			"        <snapshot_storage_path>" + diagKeeperStore + "/source/snapshots</snapshot_storage_path>\n" +
 			"        " + backupTestKeeperSettings + "\n" +
 			"    </keeper_server>\n    " + fixtureBackups,
 	})
@@ -486,9 +487,9 @@ func startKeeper(t *testing.T, binary string, id int, host string, members []str
 		eventstore.KeeperConfigFile: eventstore.KeeperConfigXML(members),
 		"conf.d/zz-test.xml": "<clickhouse>\n    <listen_host replace=\"replace\">" + host + "</listen_host>\n" +
 			"    <interserver_listen_host>" + host + "</interserver_listen_host>\n    <path>" + data + "/</path>\n" +
-			"    <keeper_server>\n        <log_storage_path>" + data + "/log</log_storage_path>\n" +
+			"    <keeper_server>\n        <log_storage_path>" + diagKeeperStore + fmt.Sprintf("/keeper-%d", id) + "/log</log_storage_path>\n" +
 			"    " + backupTestKeeperSettings + "\n" +
-			"        <snapshot_storage_path>" + data + "/snapshots</snapshot_storage_path>\n    </keeper_server>\n</clickhouse>\n",
+			"        <snapshot_storage_path>" + diagKeeperStore + fmt.Sprintf("/keeper-%d", id) + "/snapshots</snapshot_storage_path>\n    </keeper_server>\n</clickhouse>\n",
 	})
 	cmd := exec.Command(binary, "keeper", "--config-file="+filepath.Join(dir, eventstore.KeeperConfigFile))
 	cmd.Dir = dir
@@ -730,4 +731,11 @@ func diagMount(path string) string {
 		return best + " (" + kind + ", " + err.Error() + ")"
 	}
 	return fmt.Sprintf("%s (%s, %d of %d bytes used)", best, kind, (stat.Blocks-stat.Bfree)*uint64(stat.Bsize), stat.Blocks*uint64(stat.Bsize))
+}
+
+func diagShm(t *testing.T) string {
+	dir, err := os.MkdirTemp("/dev/shm", "backup-keeper-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
