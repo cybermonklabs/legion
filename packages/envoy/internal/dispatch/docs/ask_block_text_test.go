@@ -2,11 +2,14 @@ package docs
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -145,5 +148,40 @@ func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 	}
 	if markdown := liveMarkdownOf(t, service, artifactID); strings.Contains(markdown, "![Flip rate](") {
 		t.Fatalf("a plain edit wrote a picture:\n%s", markdown)
+	}
+}
+
+// A page waits until its own copy holds the snapshot of a rewrite's receipt, so the snapshot of a
+// fork that the unchanged rewrite dropped would keep it waiting for good.
+func TestAnUnchangedRewriteAnswersWithTheStoredDocumentBesideAMisplacedMark(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	d := newOnePlaceDocument(t, service, onePlaceText+"\n"+flipDecision, "blue", onePlaceOpenComment)
+	d.peerEdits(t, copyWords(1, "blue", 2, "Other."))
+	owes, err := service.roomOwesPlaces(context.Background(), d.artifactID, service.srv.GetDoc(d.artifactID))
+	if err != nil || !owes {
+		t.Fatalf("the premise: the document owes a move of its comment's mark: %v, %v", owes, err)
+	}
+	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, d.artifactID), "flip")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stored AskBlockText
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		var err error
+		stored, err = service.SetAskBlockText(ctx, d.artifactID, "flip",
+			AskBlockEdit{Question: &question, QuestionMarkdown: true, RewriteStarted: time.Now()},
+			model.Actor{Kind: "system", ID: "dispatch-reviewer"}, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("the unchanged rewrite: %v", err)
+	}
+	if stored.Rewrite == nil || !stored.Rewrite.Receipt.Unchanged || stored.Rewrite.Receipt.Saved != question {
+		t.Fatalf("the rewrite answers %+v, want an unchanged receipt that saved %q", stored.Rewrite, question)
+	}
+	held := base64.StdEncoding.EncodeToString(crdt.EncodeSnapshot(crdt.CaptureSnapshot(service.srv.GetDoc(d.artifactID))))
+	if stored.Rewrite.Receipt.Snapshot != held {
+		t.Fatalf("the receipt's snapshot is %s, want the stored document's %s", stored.Rewrite.Receipt.Snapshot, held)
 	}
 }

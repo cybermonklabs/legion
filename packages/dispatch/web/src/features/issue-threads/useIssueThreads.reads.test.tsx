@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, spyOn } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -29,7 +29,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import {
   askThreadQuery,
   handoffQuery,
@@ -2680,6 +2680,223 @@ test("under Agents, an open handoff whose list is lost at once leaves the list t
   expect(list.current.rows.map(entryRecord)).toEqual(
     AGENT_MESSAGES.map((thread) => thread.message.id)
   );
+});
+
+const OPEN_HANDOFF = handoff("handoff-5", "2026-11-26T12:05:00Z");
+
+const ACCESS_GROUP_CHANGED = {
+  actor: { id: "alice", kind: "user" },
+  created_at: "2026-11-26T12:10:00Z",
+  id: 40,
+  issue_key: null,
+  notify: false,
+  payload: { change: "updated", name: "crew" },
+  project: "",
+  seq: 0,
+  type: "access_group.changed",
+} as DispatchEvent;
+
+const ACCESS_CHANGES = {
+  "the connection is lost": accessSensitiveReads,
+  "an access group changes": eventRefreshTargets(ACCESS_GROUP_CHANGED, "alice"),
+};
+
+function handoffRead(words: string): Handoff {
+  return { ...OPEN_HANDOFF, body: JSON.stringify({ summary: words }), field_trees: {} };
+}
+
+function drawOpenHandoff(client: QueryClient, width: number): () => void {
+  const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute("data-issue-threads") ? width : (real?.get?.call(this) ?? 0);
+    },
+  });
+  const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
+  answerRequests(
+    http.get("/api/v1/asks/:id", absent),
+    http.get("/api/v1/comments/:id", absent),
+    http.get("/api/v1/issues/:key/messages/:id", absent)
+  );
+  readSeeds(client);
+  client.setQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey, handoffRead("Written before"));
+  render(
+    <MemoryRouter
+      initialEntries={[`/issues/${ISSUE.key}/threads/${OPEN_HANDOFF.id}?threads=1&section=agents`]}
+    >
+      <QueryClientProvider client={client}>
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={OPEN_HANDOFF.id}
+          title={ISSUE.title}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return () => {
+    if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+  };
+}
+
+function paneHead(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-issue-threads-handoff="${OPEN_HANDOFF.id}"] [data-inbox-thread-subject]`
+  );
+}
+
+function paneNamesAuthor(): boolean {
+  const pane = document.querySelector<HTMLElement>(
+    `[data-issue-threads-handoff="${OPEN_HANDOFF.id}"]`
+  );
+  if (pane === null) throw new Error("no open handoff is drawn");
+  return pane.textContent?.includes("Implementer") === true;
+}
+
+async function handoffSays(words: string): Promise<void> {
+  await waitFor(() => {
+    const field = document.querySelector<HTMLElement>(
+      `[data-issue-threads-handoff="${OPEN_HANDOFF.id}"] [data-handoff-field="summary"]`
+    );
+    expect(field).toHaveTextContent(words);
+  });
+}
+
+for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
+  for (const [layout, width] of Object.entries({ "beside the list": 1_440, alone: 0 })) {
+    test(`under Agents, when ${change}, an open handoff ${layout} says in place of its text that it loads, keeps its head without the author, and shows the author and the text read again`, async () => {
+      const list = Promise.withResolvers<HandoffSummary[]>();
+      const detail = Promise.withResolvers<Handoff>();
+      const listReads = spyOn(api, "listHandoffs").mockImplementation(() => list.promise);
+      const detailReads = spyOn(api, "getHandoff").mockImplementation(() => detail.promise);
+      const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+      const restore = drawOpenHandoff(client, width);
+      try {
+        await handoffSays("Written before");
+        const head = paneHead();
+        const back = screen.queryByRole("button", { name: "Back to the issue's threads" });
+        expect(head).not.toBeNull();
+        expect(paneNamesAuthor()).toBe(true);
+
+        act(() => refreshQueries(client, targets));
+        await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
+        expect(paneNamesAuthor()).toBe(false);
+        expect(screen.getByText("Loading handoff…")).toBeVisible();
+        expect(paneHead()).toBe(head);
+        expect(screen.queryByRole("button", { name: "Back to the issue's threads" })).toBe(back);
+
+        await waitFor(() => expect(detailReads).toHaveBeenCalled(), { timeout: 3_000 });
+        await act(async () => detail.resolve(handoffRead("Read again")));
+        await handoffSays("Read again");
+        expect(paneNamesAuthor()).toBe(true);
+        expect(paneHead()).toBe(head);
+        await act(async () => list.resolve([OPEN_HANDOFF]));
+        expect(paneHead()).toBe(head);
+        await handoffSays("Read again");
+      } finally {
+        restore();
+        detailReads.mockRestore();
+        listReads.mockRestore();
+      }
+    });
+  }
+
+  test(`under Agents, when ${change}, an open handoff that the reader may no longer read says that the thread is not on this issue, and its text does not come back`, async () => {
+    const listReads = spyOn(api, "listHandoffs").mockResolvedValue([]);
+    const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+    );
+    const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+    const restore = drawOpenHandoff(client, 1_440);
+    try {
+      await handoffSays("Written before");
+
+      act(() => refreshQueries(client, targets));
+      expect(await screen.findByText("That thread is not on this issue.")).toBeVisible();
+      expect(screen.queryByText("Written before")).toBeNull();
+      expect(detailReads).toHaveBeenCalled();
+      expect(client.getQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey)).toBeUndefined();
+    } finally {
+      restore();
+      detailReads.mockRestore();
+      listReads.mockRestore();
+    }
+  });
+}
+
+test("under Agents, when the connection is lost and the open handoff's text cannot be read again for another reason, the pane keeps its head and says that it could not load the handoff", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockResolvedValue([OPEN_HANDOFF]);
+  const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "internal" })
+  );
+  const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+  const restore = drawOpenHandoff(client, 1_440);
+  try {
+    await handoffSays("Written before");
+    const head = paneHead();
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(await screen.findByText("Could not load the handoff.")).toBeVisible();
+    expect(paneHead()).toBe(head);
+    expect(screen.queryByText("Written before")).toBeNull();
+  } finally {
+    restore();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
+});
+
+test("under Agents, when the connection is lost and neither the handoffs nor the open handoff's text can be read again, the pane says that it could not load the thread", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "internal" })
+  );
+  const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "internal" })
+  );
+  const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+  const restore = drawOpenHandoff(client, 1_440);
+  try {
+    await handoffSays("Written before");
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(await screen.findByText("Could not load this thread.")).toBeVisible();
+    expect(screen.queryByText("Written before")).toBeNull();
+  } finally {
+    restore();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
+});
+
+test("under Agents, while the page has no connection after a gap, the open handoff keeps its head without the author and says that it loads", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockResolvedValue([OPEN_HANDOFF]);
+  const detailReads = spyOn(api, "getHandoff").mockResolvedValue(handoffRead("Read again"));
+  const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+  const restore = drawOpenHandoff(client, 1_440);
+  try {
+    await handoffSays("Written before");
+    const head = paneHead();
+
+    act(() => onlineManager.setOnline(false));
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
+    await afterFrameAndTasks();
+    expect(screen.getByText("Loading handoff…")).toBeVisible();
+    expect(paneNamesAuthor()).toBe(false);
+    expect(paneHead()).toBe(head);
+    expect(detailReads).not.toHaveBeenCalled();
+
+    act(() => onlineManager.setOnline(true));
+    await handoffSays("Read again");
+    expect(paneNamesAuthor()).toBe(true);
+    expect(paneHead()).toBe(head);
+  } finally {
+    act(() => onlineManager.setOnline(true));
+    restore();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
 });
 
 test("away from the top of the list, Jump to latest counts the rows since the issue was read and takes the reader back to the newest", async () => {
