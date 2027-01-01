@@ -39,7 +39,7 @@ func TestTheListsCommandEndsWithTheStatusOfItsResult(t *testing.T) {
 		return path
 	}
 	program, ended := file("program", "a server"), time.Now()
-	args := []string{"-clone-file", file("clone", "postgres://127.0.0.1:1/nowhere"), "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a"), "-dir", dir,
+	args := []string{"-clone-file", file("clone", "postgres://127.0.0.1:1/nowhere"), "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a\nDISPATCH_FILE_SEARCH=all"), "-dir", dir,
 		"-head", "fill", "-skip-deletion", "-server", "original=" + program, "-server", "before=" + program, "-server", "fill=" + program}
 	for _, want := range []int{0, onesource.PartFailed, onesource.NotJudged} {
 		record := filepath.Join(dir, fmt.Sprint("record-", want))
