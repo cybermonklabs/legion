@@ -13,6 +13,7 @@ import {
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { TIMELINE_WORDS } from "../web/src/features/issue-page/timeline/timeline-words";
 import { createNamedVersion, getArtifact, getIssue } from "./api";
+import { readsBlocks } from "./document-reads";
 import {
   type PlanOrderSeed,
   seedPlanOrder,
@@ -98,7 +99,7 @@ async function expectPlainView(page: Page, where: string): Promise<void> {
   ).toEqual([]);
 }
 
-const BLOCKS_READ = "**/api/v1/artifacts/*/blocks";
+const BLOCKS_READ = (url: URL) => readsBlocks(url);
 
 async function expectNothingBeforeTheBlocks(page: Page, path: string): Promise<void> {
   const held = Promise.withResolvers<void>();

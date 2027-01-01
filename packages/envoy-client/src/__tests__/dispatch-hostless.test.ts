@@ -303,7 +303,7 @@ describe("with no host, on a device sign-in", () => {
     const hosted = actorOf(await run(argv, { DISPATCH_HOST: "omp" }));
     const hostless = actorOf(await run(argv));
     expect(hosted.id).toBe(SESSION);
-    expect(hosted.origin.host).toBe("omp");
+    expect(hosted.origin["host"]).toBe("omp");
     expect(hostless.id).toBe(SESSION);
     expect(hostless.origin).not.toHaveProperty("host");
   });

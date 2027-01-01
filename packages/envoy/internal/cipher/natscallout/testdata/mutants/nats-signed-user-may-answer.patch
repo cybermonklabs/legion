@@ -1,0 +1,13 @@
+# nats-signed-user-may-answer: each signed user may answer on the subject that a request names.
+# package: ./internal/cipher/natscallout/
+# must fail: TestNoSignedUserMayAnswerWhereItIsAsked
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -543,6 +543,7 @@
+ 	user.Tags.Add(natslevel.Tag(level))
+ 	user.Tags.Add(decision.Labels...)
+ 	user.Expires = expires.Unix()
++	user.Resp = &jwt.ResponsePermission{MaxMsgs: 1}
+ 	user.Pub.Allow = distinct(decision.Grant.Publish)
+ 	user.Sub.Allow = distinct(decision.Grant.Subscribe)
+ 	user.Pub.Deny = distinct(decision.Grant.PublishDeny)

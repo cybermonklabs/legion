@@ -12,7 +12,7 @@ import {
   putStep,
 } from "./api";
 import { putPlan } from "./issue-page-m";
-import { expectView, viewButton, viewPanel } from "./issue-views";
+import { expectView, viewPanel, viewTab } from "./issue-views";
 import { planFixture } from "./plan-fixture";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
@@ -375,7 +375,7 @@ test("on today's Plan tab Tab reaches the timeline before the plan's text, a foc
 
   await page.reload();
   await expect(rows).toHaveCount(3);
-  await viewButton(page, "Plan").focus();
+  await viewTab(page, "Plan").focus();
   const reached: string[] = [];
   for (let press = 0; press < 40 && !reached.includes("text"); press += 1) {
     await page.keyboard.press("Tab");
