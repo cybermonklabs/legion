@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &core.IdRoute{Reason: "a decision's block id, which names a block of one of the issue's documents; " +
 			"the path names no document to resolve a prefix within"},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, documentkit.BlockMissingRefusal, core.DocumentDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, documentkit.BlockMissingRefusal, core.DocumentDeletedRefusal,
 			{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
 			{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
 		},
