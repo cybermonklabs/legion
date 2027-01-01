@@ -632,7 +632,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			artifact.ID).Scan(&read.artifact, &read.version, &read.approved, &read.edit); err != nil {
 			return computed, fmt.Errorf("read the Verification version of %s: %w", issue, err)
 		}
-		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
+		approved := 0
+		if read.approved {
+			approved = read.version
+		}
+		if checks, doc, err = c.beforeMergeChecks(ctx, artifact, approved); err != nil {
 			return computed, err
 		}
 	}
@@ -845,8 +849,8 @@ func verificationOf(ctx context.Context, q core.Queryer, issue string) (model.Ar
 	return artifact, true, nil
 }
 
-func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
-	all, err := checkkit.CheckBlocksOf(ctx, c.pool, c.docs, artifact, nil)
+func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact, approved int) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
+	all, err := checkkit.CheckBlocksAt(ctx, c.pool, c.docs, artifact, approved, nil)
 	if err != nil {
 		return nil, checkapply.Doc{}, err
 	}

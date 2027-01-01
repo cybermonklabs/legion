@@ -3,11 +3,15 @@
 package checks_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -15,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -203,8 +209,95 @@ func TestAnIssueIsSettledWhereItsStoredChecksCannotBeRead(t *testing.T) {
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks+"\n"+
 		apitest.CheckStatesBlock("k"+strings.Repeat("x", 299), apitest.CiCheckOrdinary, "A check whose id the block index leaves out."))
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, head, "open", rig.Issue)
-	if events := testserver.SettleOwed(t, rig); len(events) == 0 {
+	settler, statements := rig.CountedSettler(t, "a counted settler")
+	if events := testserver.SettleOwedBy(t, rig.Database, settler); len(events) == 0 {
 		t.Error("the settle published nothing, want the states of the issue's checks")
+	}
+	rig.Ci.Webhook(apitest.CiJobRepository, head, "some-job", 700, "completed", "success", apitest.CiRunCompletedAt)
+	since := statements.Mark()
+	testserver.SettleOwedBy(t, rig.Database, settler)
+	if reads := statements.Count(since, "linked_pulls", rig.Issue); reads == 0 {
+		t.Error("the CI fact was dropped, want a settle: whether the issue's checks rest on CI is not known")
+	}
+}
+
+func TestACIFactSettlesAnIssueWhoseApprovalMovedWhileItsChecksWereRead(t *testing.T) {
+	t.Parallel()
+	const head = apitest.EachHeadH1
+	for name, tc := range map[string]struct {
+		first   string
+		prepare func(*testing.T, *testserver.CheckStatesRig, *docs.Service)
+		passing int
+	}{
+		"back to an approved version that names a CI check": {
+			first: apitest.CheckStatesWithCI,
+			prepare: func(t *testing.T, rig *testserver.CheckStatesRig, _ *docs.Service) {
+				apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 1)
+				rig.Upload(t, rig.Issue, apitest.CheckStatesTwoChecks)
+			},
+			passing: 2,
+		},
+		"back to a live text that names a CI check": {
+			first: apitest.CheckStatesTwoChecks,
+			prepare: func(t *testing.T, rig *testserver.CheckStatesRig, documents *docs.Service) {
+				apitest.WriteBrowserDocument(t, documents, rig.Verification, apitest.CheckStatesWithCI)
+			},
+			passing: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCheckStatesRig(t, tc.first)
+			apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, head, "open", rig.Issue)
+			_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, BrowserPeers: true, Settle: time.Hour})
+			documents := deps.Docs.(*docs.Service)
+			tc.prepare(t, rig, documents)
+
+			gate := storetest.NewStatementGate()
+			served, _ := testserver.NewSettlerServerWith(t, storetest.TracedStore(t, rig.Database, gate), apitest.SettlerServerOptions{})
+			leases, err := rig.Callers.For("this process")
+			if err != nil {
+				t.Fatal(err)
+			}
+			once := testserver.CheckStatesTestSchedule
+			once.Rounds = 1
+			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(*api.ServerDepsForTest(served), leases, once, core.CheckStatesHooksForTest{})
+			other := rig.NewSettler(t, "the other process")
+			for _, process := range []*apiMoveDelivery.CheckStatesSettlerForTest{settler, other} {
+				*apiMoveDelivery.CheckStatesSettlerDocsForTest(process) = documents
+			}
+			testserver.SettleOwedBy(t, rig.Database, other)
+
+			approved, versionRead := false, false
+			withdraw := sync.OnceFunc(func() {
+				apitest.ReviewDocument(t, rig.Handler, rig.Verification, "alice", "changes_requested", "Keep the check.")
+			})
+			gate.Arm(func(query pgx.TraceQueryStartData) bool {
+				if versionRead {
+					return true
+				}
+				versionRead = strings.Contains(query.SQL, "select a.id::text, coalesce(approved.version")
+				return false
+			}, func(context.Context, *pgx.Conn) {
+				apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", tc.passing)
+				approved = true
+				gate.Arm(func(query pgx.TraceQueryStartData) bool {
+					return strings.Contains(query.SQL, "from unnest($1::text[]) owed(key)")
+				}, func(context.Context, *pgx.Conn) { withdraw() })
+			})
+			rig.Owe(t, rig.Issue)
+			apiMoveDelivery.CheckStatesSettlerPassForTest(settler, poolguard.WithTransactionTracking(t.Context()))
+			if !approved {
+				t.Fatal("the settle read no approval")
+			}
+			withdraw()
+			testserver.SettleOwedBy(t, rig.Database, other)
+
+			rig.Ci.Webhook(apitest.CiJobRepository, head, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
+			apitest.WantEvents(t, "the check that stands again", testserver.SettleOwedBy(t, rig.Database, settler),
+				apitest.StateWant{Check: "k3", Head: head, State: "yes"})
+		})
 	}
 }
 
