@@ -206,7 +206,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 			return "", false
 		}
 		read = `select list, kind, id, written_at, false as open, null::bigint as matched
-  from (` + searchBM25NewestSQL(kinds, label, filters, searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))) + `) lists
+  from (` + searchBM25NewestSQL(p, kinds, label, filters, searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))) + `) lists
  ` + SearchKeywordListReadOrder
 		if kinds == 0 {
 			read += "\n limit " + strconv.Itoa(depths.Rows)
