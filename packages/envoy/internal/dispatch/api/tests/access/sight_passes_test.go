@@ -117,13 +117,13 @@ func parseSightDecided(file string) (decided []sightDecided, problems []string) 
 }
 
 func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call apitest.SightCall, body string) string {
-	here, listed := map[string][]sightDecided{}, len(j.agentSaid) > 0 && !j.strict
+	here := map[string][]sightDecided{}
 	for _, one := range j.decided {
 		if one.route == sightRouteName(route) {
 			here[one.field] = append(here[one.field], one)
 		}
 	}
-	if len(here) == 0 && !listed {
+	if len(here) == 0 && len(j.forms) == 0 {
 		return body
 	}
 	var answer any
@@ -131,14 +131,7 @@ func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call
 	if len(markers) == 0 || json.Unmarshal([]byte(body), &answer) != nil {
 		return body
 	}
-	values := map[string][]string{sightAgentWordKind: j.agentSaid}
-	for _, entries := range here {
-		for _, one := range entries {
-			if values[one.kind] == nil {
-				values[one.kind] = j.f.OfKind(one.kind)
-			}
-		}
-	}
+	values := map[string][]string{}
 	clean := map[string]bool{}
 	var walk func(path string, value any) any
 	walk = func(path string, value any) any {
@@ -159,11 +152,16 @@ func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call
 				return value
 			}
 			rest, field := value, j.place+sightStableField(path)
-			entries := here[field]
-			if listed {
-				entries = append(slices.Clip(entries), sightDecided{sightAgentWordKind, sightRouteName(route), field})
+			entries := slices.Clip(here[field])
+			for _, form := range j.forms {
+				if sightForms[form].in.MatchString(field) {
+					entries = append(entries, sightDecided{form, sightRouteName(route), field})
+				}
 			}
 			for _, one := range entries {
+				if values[one.kind] == nil {
+					values[one.kind] = j.f.OfKind(one.kind)
+				}
 				for _, held := range values[one.kind] {
 					without := apitest.WithoutEcho(rest, held)
 					if without == rest || one.kind == sightItemKind && without != "" {
@@ -203,10 +201,11 @@ func (j *sightJudge) open() (open int) {
 func (j *sightJudge) passed(routes map[string]core.ApiRouteForTest, mine map[string]bool) {
 	j.t.Helper()
 	for _, one := range slices.SortedFunc(maps.Keys(j.let), func(a, b sightDecided) int { return strings.Compare(a.String(), b.String()) }) {
-		switch readers := len(j.let[one]); one.kind {
-		case sightOpenKind:
+		_, form := sightForms[one.kind]
+		switch readers := len(j.let[one]); {
+		case one.kind == sightOpenKind:
 			fmt.Printf("OPEN\t%s\t%s\t%d\n", one.route, one.field, readers)
-		case sightAgentWordKind:
+		case form:
 			fmt.Printf("KNOWN\t%s\t%d\n", one, readers)
 		default:
 			fmt.Printf("DECIDED\t%s\t%d\n", one, readers)
@@ -688,15 +687,17 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 // 403 at something hidden that is no agent, and the same answers in the private world.
 func TestWhatALimitedMemberMayGetPassesByItsValueAlone(t *testing.T) {
 	t.Parallel()
-	const events, claim, comments, settings = "/api/v2/issues/{key}/events", "/api/v2/issues/{key}/claim", "/api/v2/issues/{key}/comments", "/api/v2/settings/new-issue"
+	const events, claim, comments, comment = "/api/v2/issues/{key}/events", "/api/v2/issues/{key}/claim", "/api/v2/issues/{key}/comments", "/api/v2/comments/{id}"
 	const agent, title = apitest.SightHiddenSession, "An agent at work planted70commented"
 	judge := func(t *testing.T, world sightWorld) *sightJudge {
 		t.Helper()
 		j := sightJudgeWithoutServer(t)
+		j.f.IsOf(sightAgentWordKind, "planted70commented")
+		j.f.IsOf(sightAgentReasonKind, agent)
 		j.markers = append(j.markers, "planted70commented")
 		j.world, j.decided = world, world.decided(t)
 		if world == sightWhilePublic {
-			j.agentSaid = []string{"planted70commented"}
+			j.forms = slices.Sorted(maps.Keys(sightForms))
 		}
 		return j
 	}
@@ -724,8 +725,9 @@ func TestWhatALimitedMemberMayGetPassesByItsValueAlone(t *testing.T) {
 		{"a hidden title in an origin", http.MethodGet, comments, `{"items":[{"author":{"origin":{"session_title":"planted06original"}}}]}`, []string{"items[].author.origin.session_title"}, []string{"items[].author.origin.session_title"}},
 		{"an agent whom a question waits for", http.MethodGet, events, event(`{"ask_sessions":["` + agent + `"]}`), nil, []string{"items[].payload.ask_sessions[]"}},
 		{"a hidden issue in place of that agent", http.MethodGet, events, event(`{"ask_sessions":["HIDDEN-2"]}`), []string{"items[].payload.ask_sessions[]"}, []string{"items[].payload.ask_sessions[]"}},
-		{"the agent of the settings", http.MethodGet, settings, `{"session":"` + agent + `"}`, nil, []string{"session"}},
-		{"a hidden title in place of that agent", http.MethodGet, settings, `{"session":"planted06original"}`, []string{"session"}, []string{"session"}},
+		{"why a delivery to the agent failed", http.MethodGet, comment, `{"deliveries":[{"error":"session ` + agent + ` (` + title + `) does not advertise btw"}]}`, nil, []string{"deliveries[].error"}},
+		{"the agent in another field of a delivery", http.MethodGet, comment, `{"deliveries":[{"attempt":"session ` + agent + `"}]}`, []string{"deliveries[].attempt"}, []string{"deliveries[].attempt"}},
+		{"a hidden issue in why a delivery failed", http.MethodGet, comment, `{"deliveries":[{"error":"session ` + agent + ` (` + title + `) works on HIDDEN-2"}]}`, []string{"deliveries[].error"}, []string{"deliveries[].error"}},
 	} {
 		for world, want := range map[sightWorld][]string{sightWhilePublic: row.limited, sightWhilePrivate: row.private} {
 			j := judge(t, world)

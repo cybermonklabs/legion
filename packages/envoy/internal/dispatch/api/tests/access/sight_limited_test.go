@@ -5,6 +5,7 @@ package access_test
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -160,10 +161,20 @@ func (world sightWorld) decided(t *testing.T) []sightDecided {
 }
 
 const (
-	sightAgentWordKind  = "an agent's title, folder or machine"
-	sightAgentWordAt    = "GET /api/v2/issues/{key}/comments"
-	sightTypedAgentKind = "a typed agent"
+	sightAgentWordKind   = "an agent's title, folder or machine"
+	sightAgentReasonKind = "an agent's id in why a delivery to it failed"
+	sightTypedAgentKind  = "a typed agent"
 )
+
+type sightForm struct {
+	in *regexp.Regexp
+	at string
+}
+
+var sightForms = map[string]sightForm{
+	sightAgentWordKind:   {regexp.MustCompile(``), "GET /api/v2/issues/{key}/comments"},
+	sightAgentReasonKind: {regexp.MustCompile(`(^|\.)deliveries\[\]\.(resolve_)?error$`), "GET /api/v2/issues/{key}/comments"},
+}
 
 var sightAgentWords = []string{
 	"planted05sessiontitle", "planted05sessionfolder", "planted05sessionmachine",

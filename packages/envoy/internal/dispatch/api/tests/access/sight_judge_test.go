@@ -65,7 +65,7 @@ type sightJudge struct {
 	strict    bool
 	decided   []sightDecided
 	let       map[sightDecided]map[string]bool
-	agentSaid []string
+	forms     []string
 }
 
 func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *sightJudge {
@@ -74,6 +74,8 @@ func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *
 		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[string]string{},
 		own: map[string]map[string]bool{}, echoed: map[string]bool{}, strict: sightStrict(t), decided: world.decided(t), let: map[sightDecided]map[string]bool{}}
 	j.witnesses = slices.DeleteFunc(slices.Clone(j.markers), func(marker string) bool { return marker == apitest.SightHidden })
+	f.IsOf(sightAgentWordKind, sightAgentWords...)
+	f.IsOf(sightAgentReasonKind, f.OfKind("agent")...)
 	file, cells := world.knownFile()
 	lines, err := os.ReadFile(file)
 	if err != nil {
@@ -87,11 +89,14 @@ func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *
 		if len(held) != len(cells) || slices.Contains(held, "") {
 			t.Fatalf("%s:%d holds %d cells, want %s: %q", file, at+1, len(held), strings.Join(cells, ", "), line)
 		}
+		_, form := sightForms[held[1]]
 		switch {
-		case held[0] == "*" && world != sightWhilePrivate && held[1] == sightAgentWordKind && held[2] == "*":
-			j.agentSaid = append(f.OfKind(sightAgentWordKind), sightAgentWords...)
+		case held[0] == "*" && world == sightWhilePublic && form && held[2] == "*":
+			if !j.strict {
+				j.forms = append(j.forms, held[1])
+			}
 		case held[0] == "*":
-			t.Fatalf("%s:%d stands for no form that the walk knows, want %q: %q", file, at+1, "*\t"+sightAgentWordKind+"\t*", line)
+			t.Fatalf("%s:%d stands for no form that sightForms names: %q", file, at+1, line)
 		default:
 			j.known[sightLeak{held[0], held[1], held[2]}] = true
 		}
@@ -550,10 +555,12 @@ func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 		file, _ := j.world.knownFile()
 		j.t.Errorf("%s lists %d rows that are right now, so take them out:\n%s", file, len(gone), strings.Join(gone, "\n"))
 	}
-	shown := slices.ContainsFunc(slices.Collect(maps.Keys(j.let)), func(one sightDecided) bool { return one.kind == sightAgentWordKind && one.route == sightAgentWordAt })
-	if len(j.agentSaid) > 0 && !j.strict && len(j.asked[sightAgentWordAt]) > 0 && !shown {
-		file, _ := j.world.knownFile()
-		j.t.Errorf("%s shows no reader an agent's title, folder or machine any more: let sightAgentWordAt name another route of the KNOWN lines that the parts print, or take %q out of %s where no part prints one",
-			sightAgentWordAt, sightAgentWordKind, file)
+	for _, form := range j.forms {
+		at := sightForms[form].at
+		shown := slices.ContainsFunc(slices.Collect(maps.Keys(j.let)), func(one sightDecided) bool { return one.kind == form && one.route == at })
+		if len(j.asked[at]) > 0 && !shown {
+			file, _ := j.world.knownFile()
+			j.t.Errorf("%s lists %q, and %s shows it to no reader any more: take the line out if no part prints it as KNOWN, or else let sightForms name a route that a part prints", file, form, at)
+		}
 	}
 }
