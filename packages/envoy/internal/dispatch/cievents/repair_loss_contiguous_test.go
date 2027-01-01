@@ -219,7 +219,10 @@ func TestALossPageReadsItsRowsThroughTheExactSequenceIndex(t *testing.T) {
 			scans++
 			index, _ := node["Index Name"].(string)
 			condition, _ := node["Index Cond"].(string)
-			if index != "ci_receipt_debts_exact_scan" || !strings.Contains(condition, "ci_receipt_exact_copy_seq(") {
+			// PostgreSQL inlines ci_receipt_exact_copy_seq, so the condition can name its body.
+			exact := strings.Contains(condition, "ci_receipt_exact_copy_seq(") ||
+				strings.Contains(condition, "CASE WHEN (copy_seq IS NULL) THEN raw_seq ELSE NULLIF(copy_seq, 0) END")
+			if index != "ci_receipt_debts_exact_scan" || !exact {
 				t.Errorf("a %s of ci_receipt_debts goes through %q with condition %q, want ci_receipt_debts_exact_scan by the exact copy sequence:\n%s",
 					node["Node Type"], index, condition, nodeText(node))
 			}

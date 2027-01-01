@@ -222,7 +222,7 @@ const owedRunsOfRepository = `select distinct on (r.object_id) r.repo, r.head_sh
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0), coalesce(` + exactSeqOfR + `, 0),
 		r.status_created_at, r.status_id,
 		least(r.received_at, (select w.run_started_at from ci_workflow_runs w where w.run_id = r.object_id and w.run_attempt = 1))
-	` + owedFrom + ` and r.kind = 'workflow_run' and r.attempt = 1 and r.raw_seq between $5 and $6
+	` + owedFrom + ` and r.kind = 'workflow_run' and r.attempt = 1 and ` + exactSeqOfR + ` between $5 and $6
 			and not exists (select 1 from ci_workflow_runs n where n.run_id = r.object_id and n.run_attempt > 1)
 			and not exists (select 1 from ci_receipt_debts n where n.repo = r.repo and n.head_sha = r.head_sha and n.kind = r.kind
 				and n.object_id = r.object_id and n.attempt > 1)
@@ -344,7 +344,7 @@ func (sc *accountScan) rangeIDs() []int64 {
 
 func (s *RepairStep) showRuns(ctx context.Context, sc *accountScan, d receiptDebt, list *objectList) error {
 	const step = runsPerWindow / 2
-	window := runsWindow{d.object.Repo, d.rawSeq / step * step}
+	window := runsWindow{d.object.Repo, d.copySeq / step * step}
 	owed, loaded := sc.runs[window]
 	if !loaded {
 		var err error

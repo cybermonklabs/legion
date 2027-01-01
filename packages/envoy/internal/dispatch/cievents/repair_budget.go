@@ -1097,13 +1097,22 @@ type owedReport struct {
 	until    time.Time
 }
 
+// unclaimedReceipt is true where no claim holds the receipt row u: its own, or one of another row of
+// its object that claimReceiptsIn would take as holding it, a claim that this release made
+// (claim_versioned) or one of u's own status version, reaching u's copy (claimReach). u is a
+// ci_receipt_debts row or a ci_receipt_uncovered one, which names no status version, so u's version
+// is read from its ci_receipt_debts row by the primary key.
 const unclaimedReceipt = `u.raw_seq > u.claimed_through and not u.recovery_checked
 	and not exists (select 1 from ci_event_parked x where x.delivery = u.delivery_guid and x.kind = u.kind and x.reason in ('no_handler', 'lock_conflict'))
 	and not exists (select 1 from ci_receipt_debts prior
 		where prior.stream_epoch = u.stream_epoch and prior.raw_stream = u.raw_stream and prior.repo = u.repo and prior.kind = u.kind
 			and (u.kind <> 'status' or prior.head_sha = u.head_sha) and prior.object_id = u.object_id
 			and prior.context = u.context and prior.attempt = u.attempt
-			and prior.claimed_through > 0 and prior.claimed_through >= u.raw_seq)`
+			and prior.claimed_through > 0 and prior.claimed_through >= ` + claimReachOfU + `
+			and (prior.claim_versioned or exists (select 1 from ci_receipt_debts v
+				where (v.repo, v.head_sha, v.kind, v.object_id, v.context, v.attempt, v.stream_epoch, v.delivery_guid) =
+					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
+					and (v.status_created_at, coalesce(v.status_id, 0)) is not distinct from (prior.status_created_at, coalesce(prior.status_id, 0)))))`
 
 const owedObjects = `select o.account, min(o.repo), count(*) from (
 		select distinct split_part(u.repo, '/', 1) as account, u.repo, u.kind, u.object_id, u.context, u.attempt,

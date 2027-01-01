@@ -29,7 +29,7 @@ with judged as materialized (
 					and prior.object_id = r.object_id and prior.context = r.context and prior.attempt = r.attempt
 					and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id, 0))
 						is not distinct from (r.status_created_at, coalesce(r.status_id, 0)))
-					and prior.claimed_through > 0 and prior.claimed_through >= r.raw_seq)
+					and prior.claimed_through > 0 and prior.claimed_through >= ` + claimReachOfR + `)
 		else
 			not exists (select 1 from ci_event_parked k where k.delivery = r.delivery_guid and k.kind = r.kind)
 			and not exists (select 1 from ci_event_parked k

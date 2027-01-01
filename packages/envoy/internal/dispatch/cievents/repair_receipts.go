@@ -169,19 +169,25 @@ const receiptAnswerProvesVersion = `(d.answered_through >= d.raw_seq and d.answe
 // version, or of an older one, or of the version's own second without the status ID that proves it.
 const receiptReopens = `(` + receiptLearnsVersion + ` and not ` + receiptAnswerProvesVersion + `)`
 
-// receiptReleasesClaim is true where a reopened row's claim goes back too, so a later read can prove
-// the version. An answer from the version's own second that lacks the status ID keeps its claim: a
-// read of the context answers from that second again, and finishReceipt's rule refuses that answer
-// as it refused this one, so a read could prove nothing more and the row stays unanswered, as it
-// would had its first receipt named the version.
-const receiptReleasesClaim = `(` + receiptReopens + ` and not (d.answered_through >= d.raw_seq
-	and d.answered_status_created_at = $12::timestamptz))`
+// receiptReleasesClaim is true where a reopened row's answer gives its claim back, so a later read
+// can prove the version: an answer of no known version or of another second than the learned one.
+// An answer from the version's own second that lacks the status ID keeps its claim: a read of the
+// context answers from that second again, and finishReceipt's rule refuses that answer as it refused
+// this one, so a read could prove nothing more and the row stays unanswered, as it would had its
+// first receipt named the version. A row with no answer yet keeps its claim too: the claim's read
+// is still to answer, and finishReceipt judges that answer by the learned version.
+const receiptReleasesClaim = `(` + receiptReopens + ` and d.answered_through >= d.raw_seq
+	and d.answered_status_created_at is distinct from $12::timestamptz)`
+
+// receiptOpensToTheScan is true where the learned version leaves a row that holds neither a claim
+// nor an answer: the loss scan that checked it checked a row of no version, so it checks it again.
+const receiptOpensToTheScan = `(` + receiptLearnsVersion + ` and d.claimed_through < d.raw_seq and d.answered_through < d.raw_seq)`
 
 // learnReceipt applies a second receipt of a copy-stream delivery whose row applyReceipt's insert did
 // not store, under the object's lock, as the claims of the loss pass take it: the copy's lower bound
 // moves down (raw_seq), the copy's own sequence fills in (copy_seq), the status version is learned,
 // and a row whose answer does not prove the learned version is owed again (receiptReopens), giving
-// back its claim unless a read could prove nothing more (receiptReleasesClaim). The guards are
+// back its claim only where a later read could prove more (receiptReleasesClaim). The guards are
 // applyReceipt's.
 func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64, object lanerepair.Object, r *contracts.GitHubCIReceipt,
 	statusCreated *time.Time, statusID, copySeq *int64, receiptSeq uint64) (Applied, error) {
@@ -203,7 +209,7 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 			lease_through = case when `+receiptReleasesClaim+` then null else d.lease_through end,
 			answer_after = case when `+receiptReleasesClaim+` then null else d.answer_after end,
 			claim_versioned = d.claim_versioned and not `+receiptReleasesClaim+`,
-			recovery_checked = d.recovery_checked and not `+receiptReleasesClaim+`
+			recovery_checked = d.recovery_checked and not (`+receiptReleasesClaim+` or `+receiptOpensToTheScan+`)
 				and not (coalesce(d.copy_seq, -1) = 0 and ci_receipt_exact_copy_seq($14::bigint, $9) is not null)
 		where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid) =
 				($1, $2, $3, $4, $5, $6, $8, $7)
@@ -311,7 +317,7 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 				when answered_status_created_at = $15 then greatest(answered_status_id, $16)
 				else answered_status_id end
 		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
+			and stream_epoch = $7 and answered_through < $8 and greatest(raw_seq, coalesce(copy_seq, 0)) <= $8
 			and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
 				(status_created_at = $15 and $16::bigint is not null and coalesce(status_id, 0) <= $16))))
 			and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
@@ -701,10 +707,10 @@ func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through
 
 func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []receiptDebt, through int64, leaseGone time.Duration) ([]int, error) {
 	objects := make([]lanerepair.Object, len(debts))
-	raws, deliveries := make([]int64, len(debts)), make([]string, len(debts))
+	raws, copies, deliveries := make([]int64, len(debts)), make([]int64, len(debts)), make([]string, len(debts))
 	created, ids := make([]*time.Time, len(debts)), make([]*int64, len(debts))
 	for i, d := range debts {
-		objects[i], raws[i], deliveries[i], created[i], ids[i] = d.object, d.rawSeq, d.delivery, d.statusCreated, d.statusID
+		objects[i], raws[i], copies[i], deliveries[i], created[i], ids[i] = d.object, d.rawSeq, d.copySeq, d.delivery, d.statusCreated, d.statusID
 	}
 	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
 		return nil, err
@@ -714,8 +720,8 @@ func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []rec
 		update ci_receipt_debts d set claimed_through = $10, claimed_at = claim_time.stamp - $13::bigint * interval '1 microsecond',
 			lease_through = $10, answer_after = claim_time.stamp, claim_versioned = true
 		from claim_time, unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::int[], $7::bigint[], $8::text[],
-				$14::timestamptz[], $15::bigint[])
-			with ordinality as a(repo, head_sha, kind, object_id, context, attempt, raw_seq, delivery, status_created_at, status_id, n)
+				$14::timestamptz[], $15::bigint[], $16::bigint[])
+			with ordinality as a(repo, head_sha, kind, object_id, context, attempt, raw_seq, delivery, status_created_at, status_id, copy_seq, n)
 		where d.repo = a.repo and d.head_sha = a.head_sha and d.kind = a.kind and d.object_id = a.object_id
 			and d.context = a.context and d.attempt = a.attempt and d.stream_epoch = $9 and d.claimed_through < d.raw_seq
 			and greatest(d.raw_seq, coalesce(d.copy_seq, 0)) <= $10
@@ -730,7 +736,7 @@ func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []rec
 				and prior.raw_stream = $12
 				and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id, 0))
 					is not distinct from (d.status_created_at, coalesce(d.status_id, 0)))
-				and prior.claimed_through > 0 and prior.claimed_through >= a.raw_seq)
+				and prior.claimed_through > 0 and prior.claimed_through >= `+claimReachOfA+`)
 			and not exists (select 1 from ci_event_parked p where p.delivery = a.delivery and p.kind = a.kind and p.reason in ('no_handler', 'lock_conflict'))
 			and exists (select 1 from ci_receipt_uncovered u where
 				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
@@ -739,7 +745,7 @@ func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []rec
 				and u.raw_stream = $12)
 		returning a.n::int - 1`, func(place *int) []any { return []any{place} },
 		append(objectColumns(objects), raws, deliveries, debts[0].epoch, through, copyPositionKey(stream), stream, leaseGone.Microseconds(),
-			created, ids)...)
+			created, ids, copies)...)
 	slices.Sort(places)
 	return slices.Compact(places), err
 }

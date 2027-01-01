@@ -149,6 +149,19 @@ const (
 	exactSeqOfU = `ci_receipt_exact_copy_seq(u.copy_seq, u.raw_seq)`
 )
 
+// The claim reach of a receipt row is the copy-stream position that a claim must reach to hold the
+// row, and that an answer's boundary must reach to settle it (finishReceipt): its copy's own sequence
+// where the row knows it, else raw_seq. A row main's release writes names its copy's sequence in
+// raw_seq, so its reach is raw_seq. A receipt stored before its copy names only a lower bound in
+// raw_seq, and a read begun before its copy does not order its answer after that copy, as a read
+// that reaches a row main's release writes does.
+const (
+	claimReachOfA = `greatest(a.raw_seq, coalesce(a.copy_seq, 0))`
+	claimReachOfP = `greatest(p.raw_seq, coalesce(p.copy_seq, 0))`
+	claimReachOfR = `greatest(r.raw_seq, coalesce(r.copy_seq, 0))`
+	claimReachOfU = `greatest(u.raw_seq, coalesce(u.copy_seq, 0))`
+)
+
 const owedInRange = `r.stream_epoch = c.stream_epoch and ` + exactSeqOfR + ` between c.first_seq and c.last_seq and r.raw_stream = $7
 	and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked`
 
@@ -206,7 +219,7 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id
 			and prior.context=p.context and prior.attempt=p.attempt
 			and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id,0)) is not distinct from (p.status_created_at, coalesce(p.status_id,0)))
-			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
+			and prior.claimed_through > 0 and prior.claimed_through >= ` + claimReachOfP + `)
 from page p`
 
 func (s *RepairStep) receiptPage(ctx context.Context, account string, epoch, first, last int64, after lossPosition, limit int,

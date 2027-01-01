@@ -28,18 +28,15 @@ func init() { Register(StatusHandler()) }
 // context's newest status (plan D5, D17):
 //
 //   - Every state is kept, pending included. A newer status by cievidence.CompareStatus (created_at,
-//     then GitHub's status id) replaces the row whole. The backfill's answer carries the REST list's
-//     ids, so it is ordered as a delivery is. The loss and marker repairs' answer is GitHub's GraphQL
-//     read, which gives no id. At the held status's created_at, the marker repair's answer from a
-//     read begun at or after the marker replaces the held status and keeps its id; any other answer
-//     with no id at that second replaces nothing.
+//     then GitHub's status id) replaces the row whole. The backfill's answer carries the REST
+//     list's ids, so it is ordered as a delivery is. The marker repair's answer is GitHub's GraphQL
+//     read, which gives no id: at the held status's created_at, one begun at or after the held
+//     position replaces it and keeps its id.
 //   - The record keeps no creator: neither a delivery's sender nor the status list's creator.
 //   - A marker stores the context body_omitted: a context with no status held yet gets a row with no
 //     status; a held one keeps its status. A later delivery of the context, or an answer that holds
-//     a status of it from a read begun at or after the marker, clears the mark, unless its status is
-//     older than the held one or it is an answer with no id at the held status's created_at from a
-//     repair other than the marker's; a failed read, or an answer with no status of the context,
-//     leaves it.
+//     a status of it from a read begun at or after the marker, clears the mark; a failed read, or an
+//     answer with no status of the context, leaves it.
 //   - Every message of the context writes its facts: first_stored_at on insert, last_message_at,
 //     a delivery's last delivery time, and an answer's read time, status and phase. An answer that
 //     holds no status of the context leaves last_message_at: the release before takes that time as
@@ -218,13 +215,12 @@ func (s statusState) status(statusContext string) cievidence.Status {
 }
 
 type incomingStatus struct {
-	repo              string
-	repoID            int64
-	sha               string
-	context           string
-	marker            bool
-	bodyOmittedRepair bool
-	states            []statusState
+	repo    string
+	repoID  int64
+	sha     string
+	context string
+	marker  bool
+	states  []statusState
 	laneFacts
 }
 
@@ -273,7 +269,6 @@ func (in incomingStatus) ofAnswer(r *contracts.CIRepair) (incomingStatus, error)
 		return incomingStatus{}, fmt.Errorf("the answer names %s %q at %q, no status context", r.Kind, r.ObjectName, r.HeadSHA)
 	}
 	in.repo, in.sha, in.context = clean(r.Repo), clean(r.HeadSHA), clean(r.ObjectName)
-	in.bodyOmittedRepair = r.Reason == contracts.RepairBodyOmitted
 	if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 		return in, nil
 	}
@@ -332,17 +327,7 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 	if carries && in.read != nil {
 		next.StatusReadAt = latestOf(next.StatusReadAt, in.readAt)
 	}
-	order, ordered := cievidence.Newer, false
-	if carries && found && held.State != nil {
-		order = in.order(held, newest)
-		ordered = !sameInstant(newest.CreatedAt, held.CreatedAt) || newest.StatusID != nil && held.StatusID != nil
-	}
-	sameSecondWithoutID := carries && in.idlessAtHeldSecond(held, newest)
-	if held.BodyOmitted && sameSecondWithoutID && in.bodyOmittedRepair && in.readsAfterMarker(held.rowFacts) {
-		newest.StatusID, order = held.StatusID, cievidence.Newer
-	}
-	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) &&
-		order != cievidence.Older && (!sameSecondWithoutID || in.bodyOmittedRepair) {
+	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) {
 		next.BodyOmitted = false
 	}
 	switch {
@@ -354,8 +339,14 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		next.statusState, next.NewerAt = newest, latestOf(next.NewerAt, in.observedAt())
 		in.observe(&next.rowFacts, true)
 	default:
+		order := cievidence.CompareStatus(held.status(in.context), newest.status(in.context))
+		ordered := !newest.CreatedAt.Equal(*held.CreatedAt) || newest.StatusID != nil && held.StatusID != nil
 		if order == cievidence.Newer && ordered {
 			next.NewerAt = latestOf(next.NewerAt, in.observedAt())
+		}
+		if in.read != nil && newest.StatusID == nil && held.CreatedAt != nil && newest.CreatedAt != nil &&
+			newest.CreatedAt.Equal(*held.CreatedAt) && in.readsAfterMarker(held.rowFacts) {
+			newest.StatusID, order = held.StatusID, cievidence.Newer
 		}
 		switch order {
 		case cievidence.Newer:
@@ -368,29 +359,6 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		}
 	}
 	return &next
-}
-
-func (in incomingStatus) order(held statusRow, newest statusState) cievidence.Order {
-	if in.read == nil || newest.StatusID != nil || held.CreatedAt == nil || newest.CreatedAt == nil ||
-		!newest.CreatedAt.Equal(*held.CreatedAt) {
-		return cievidence.CompareStatus(held.status(in.context), newest.status(in.context))
-	}
-	if in.readsAfterMarker(held.rowFacts) && newest.State != nil && *newest.State == *held.State &&
-		newest.TargetURL == held.TargetURL && newest.Description == held.Description {
-		return cievidence.Equal
-	}
-	return cievidence.Older
-}
-
-// idlessAtHeldSecond reports an answer that names no status id at the held status's created_at.
-// A body-omitted marker dropped its status's id, and GitHub documents no order of a context's
-// statuses within one second, so such an answer cannot show that the marker's status is not a newer
-// one of that second. Only the marker's own repair, read at or after the marker, replaces the held
-// status with it under the held id and clears the marker (onto); any other such answer replaces
-// nothing and leaves the marker.
-func (in incomingStatus) idlessAtHeldSecond(held statusRow, newest statusState) bool {
-	return in.read != nil && newest.StatusID == nil && held.CreatedAt != nil && newest.CreatedAt != nil &&
-		newest.CreatedAt.Equal(*held.CreatedAt)
 }
 
 func (in incomingStatus) clearsMarker(facts rowFacts) bool {

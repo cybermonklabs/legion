@@ -575,21 +575,89 @@ func TestAnEarlierReleasesSettleLeavesAVersionedReceiptUnanswered(t *testing.T) 
 }
 
 // A receipt that names the status version where the delivery's row named none opens the row's
-// debt again: it gives back a claim and an answer an earlier read took, opens the row to the loss
-// scan again though the scan had passed it, and keeps the lowest copy sequence any receipt named.
-// Mutants: the scan's mark kept (the row stays out of the loss scan; fails); the lower bound of the
-// receipt that names the version dropped while the row was claimed (the row keeps copy 6; fails).
+// debt again, and keeps the lowest copy sequence any receipt named. A row the loss scan passed with
+// no claim is open to the scan again. A row whose claim's read is still to answer keeps its claim, as
+// finishReceipt judges that answer by the learned version. A row answered of no known version gives
+// back its answer and its claim, and is open to the scan again. None of these rows named a status
+// version before, so none has a status version of its answer (answered_status_*), and each learns one
+// with no error.
+// Mutants: the scan's mark kept (the unclaimed row stays out of the loss scan; fails); a claimed row
+// with no answer giving back its claim (fails); the lower bound of the receipt that names the version
+// dropped while the row was claimed (the row keeps copy 6; fails).
 func TestALearnedStatusVersionOpensTheDebtToTheLossScanAgain(t *testing.T) {
 	t.Parallel()
 	rig := newVersionRig(t)
 	ctx := t.Context()
-	rig.receipt("learned", "ci/w", 6, time.Time{}, 0, false)
-	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 6, recovery_checked = true where delivery_guid = 'learned'`); err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		delivery, set string
+		want          versionRow
+	}{
+		{"unclaimed", "recovery_checked = true", versionRow{raw: 4, claimed: 0, answered: 0, checked: false}},
+		{"claimed", "claimed_through = 6, claimed_at = now(), recovery_checked = true", versionRow{raw: 4, claimed: 6, answered: 0, checked: true}},
+		{"answered", "claimed_through = 6, claimed_at = now(), answered_through = 6, recovery_checked = true", versionRow{raw: 4, claimed: 0, answered: 0, checked: false}},
+	} {
+		rig.receipt(row.delivery, "ci/w-"+row.delivery, 6, time.Time{}, 0, false)
+		if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set `+row.set+` where delivery_guid = $1`, row.delivery); err != nil {
+			t.Fatal(err)
+		}
+		var answeredVersion *time.Time
+		if err := rig.pool.QueryRow(ctx, `select answered_status_created_at from ci_receipt_debts where delivery_guid = $1`, row.delivery).
+			Scan(&answeredVersion); err != nil || answeredVersion != nil {
+			t.Fatalf("control: the %s row's answer names status version %v (%v), want none", row.delivery, answeredVersion, err)
+		}
+		rig.receipt(row.delivery, "ci/w-"+row.delivery, 4, stamp(40), 501, true)
+		if got := rig.row(row.delivery); got != row.want {
+			t.Errorf("after a receipt naming status 501 and copy 4 the %s row holds %+v, want %+v", row.delivery, got, row.want)
+		}
 	}
-	rig.receipt("learned", "ci/w", 4, stamp(40), 501, true)
-	if r := rig.row("learned"); r.raw != 4 || r.claimed != 0 || r.checked {
-		t.Fatalf("after a receipt naming status 501 and copy 4 the row holds copy %d, claim %d, scanned %t; want copy 4, no claim, open to the scan", r.raw, r.claimed, r.checked)
+}
+
+// A second receipt of a delivery that names the status version its row lacked, stored while the read
+// that claimed the row is still to answer, costs no GitHub read: the row keeps that claim, and the
+// answer that follows, of a newer status than the learned one, settles the row. So the passes send
+// what they send had the delivery's first receipt named the version.
+// Mutant: the claim given back where the claim's read is still to answer (the next pass reads ci/v
+// again, one request more; fails).
+func TestAVersionLearntBeforeTheClaimsAnswerCostsNoRead(t *testing.T) {
+	t.Parallel()
+	passes := func(t *testing.T, learnLate bool) (*versionRig, int32) {
+		t.Helper()
+		rig := newVersionRig(t)
+		rig.graphQLAt = func(context string) string { return statusContextAt(context, "success", stamp(60)) }
+		if learnLate {
+			rig.receipt("learned", "ci/v", 5, time.Time{}, 0, false)
+		} else {
+			rig.receipt("learned", "ci/v", 5, stamp(50), 601, true)
+		}
+		if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 7}); err != nil {
+			t.Fatal(err)
+		}
+		rig.cover()
+		rig.pass()
+		if r := rig.row("learned"); r.claimed < r.raw || r.answered >= r.raw {
+			t.Fatalf("control: the first pass left the receipt of ci/v %+v, want it claimed and its answer still to apply", r)
+		}
+		if learnLate {
+			rig.receipt("learned", "ci/v", 5, stamp(50), 601, true)
+		}
+		rig.pass()
+		rig.intake()
+		for range 2 {
+			rig.pass()
+			rig.intake()
+		}
+		return rig, rig.githubRequests.Load()
+	}
+	_, named := passes(t, false)
+	if named == 0 {
+		t.Fatalf("control: the passes of a receipt that named its status version sent no GitHub request")
+	}
+	rig, learned := passes(t, true)
+	if learned != named {
+		t.Errorf("the passes after a receipt naming status 601 before the claim's answer sent %d GitHub requests, want %d as when the first receipt named it", learned, named)
+	}
+	if r := rig.row("learned"); r.answered < r.raw {
+		t.Errorf("the row that learned status 601 before the answer of a newer status holds %+v, want it answered", r)
 	}
 }
 
@@ -609,6 +677,9 @@ func TestASameEpochReceiptNamingTheAnsweredStatusVersionReadsNothingMore(t *test
 		rig := newVersionRig(t)
 		rig.graphQLAt = func(context string) string { return statusContextAt(context, "failure", tie) }
 		rig.receipt("learned", "ci/x", 5, time.Time{}, 0, false)
+		if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 7}); err != nil {
+			t.Fatal(err)
+		}
 		rig.cover()
 		rig.pass()
 		rig.intake()
@@ -693,58 +764,6 @@ func TestAStaleSkipLeavesADebtAReceiptOpenedAfterThePage(t *testing.T) {
 	}
 	if r := rig.row("late-ci/t"); !r.checked {
 		t.Errorf("control: the page's skip left the unchanged receipt of late-ci/t open to the scan (%+v)", r)
-	}
-}
-
-// The record holds success 102 and a marker of the context's failure 103 of the same second.
-// GraphQL names a status older than 102 but newer than the lost receipt 101, so its answer settles
-// the receipt and keeps the marker. A later delivery of the failure clears the marker.
-// Mutant: the marker cleared before the answer is ordered against the held status (the held
-// success reads whole after the repair and after the older delivery; fails).
-func TestAStatusOlderThanTheHeldOneLeavesTheContextsMarker(t *testing.T) {
-	t.Parallel()
-	rig := newVersionRig(t)
-	second := stamp(50)
-	rig.graphQLAt = func(context string) string { return statusContextAt(context, "pending", stamp(49)) }
-	rig.receipt("lost-101", "ci/n", 3, stamp(48), 101, true)
-	atCopy := func(msg Message) Message {
-		msg.StreamEpoch = rig.copyEpoch
-		return msg
-	}
-	held := testStatus{readerSHA, "ci/n", "success", 102, second, nil}
-	applyEach(t, rig.pool, atCopy(held.delivery(t, 4)), atCopy(statusMarker(t, readerSHA, "ci/n", 5)))
-	marked := func() bool {
-		t.Helper()
-		head := readHead(t, rig.pool, testRepo, readerSHA)
-		gap, ok := head.Touched("ci/n")
-		return ok && gap.Reason == GapBodyOmitted && len(statusesOf(head, "ci/n")) == 0
-	}
-	if !marked() {
-		t.Fatal("control: the marker of failure 103 does not withhold the held success")
-	}
-	if err := rig.read(rig.debt("lost-101").receiptDebt); err != nil {
-		t.Fatalf("read the receipt of status 101: %v", err)
-	}
-	rig.intake()
-	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 1 || rest != 0 {
-		t.Fatalf("the repair sent %d GraphQL reads and %d REST status list reads, want one GraphQL read", graphQL, rest)
-	}
-	if r := rig.row("lost-101"); r.answered < r.raw {
-		t.Fatalf("control: GraphQL naming a later status left receipt 101 unanswered (%+v)", r)
-	}
-	if !marked() {
-		t.Error("an older answer of ci/n cleared the marker of a failure after the held success")
-	}
-	applyEach(t, rig.pool, atCopy(testStatus{readerSHA, "ci/n", "pending", 101, stamp(48), nil}.delivery(t, 7)))
-	if !marked() {
-		t.Errorf("a delivery of status 101, older than the held success 102, cleared the marker of the failure after it")
-	}
-	failure := testStatus{readerSHA, "ci/n", "failure", 103, second, nil}
-	applyEach(t, rig.pool, atCopy(failure.delivery(t, 8)))
-	head := readHead(t, rig.pool, testRepo, readerSHA)
-	if marked() || !reflect.DeepEqual(statusesOf(head, "ci/n"), []cievidence.Status{failure.served()}) {
-		t.Errorf("control: a delivery of the failure 103 left the marker (%t) and statuses %+v; want cleared and %+v",
-			marked(), statusesOf(head, "ci/n"), failure.served())
 	}
 }
 
