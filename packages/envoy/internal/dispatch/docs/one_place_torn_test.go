@@ -67,6 +67,16 @@ func moveBackIntoTheList(_ *testing.T, tree *pmdoc.Node) {
 	tree.Children = append(copyOfNode(tree).Children[:1], append([]*pmdoc.Node{list}, tree.Children[4:]...)...)
 }
 
+func requireTornAccept(t *testing.T, d *onePlaceDocument, want string) {
+	t.Helper()
+	if err := d.accept(tornBob); err != nil {
+		t.Fatalf("accept the suggestion: %v", err)
+	}
+	if left := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); left != want {
+		t.Errorf("the accept leaves\n\t%s\nwant\n\t%s", left, want)
+	}
+}
+
 func runTornRows(t *testing.T, rows []tornRow) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -95,12 +105,7 @@ func runTornRows(t *testing.T, rows []tornRow) {
 				d.requireRefusedAccept(t, tornBob)
 				return
 			}
-			if err := d.accept(tornBob); err != nil {
-				t.Fatalf("accept the suggestion: %v", err)
-			}
-			if left := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); left != row.accepted {
-				t.Errorf("the accept leaves\n\t%s\nwant\n\t%s", left, row.accepted)
-			}
+			requireTornAccept(t, d, row.accepted)
 		})
 	}
 }
@@ -407,10 +412,7 @@ func TestASettlementEndsWhereAMarkOfTornWordsStandsOnFrontMatter(t *testing.T) {
 		t.Errorf("the settlement of the deleted paragraph left the document at version %d, want one after %d", after, before)
 	}
 	d.require(t, tornWhole)
-	if err := d.accept(tornBob); err != nil {
-		t.Fatalf("accept the replace suggestion: %v", err)
-	}
-	d.requireDrawn(t, "after the accept", tornAccepted)
+	requireTornAccept(t, d, tornAccepted)
 }
 
 func TestAChangeOfTheRecordAloneIsToldInNoEvent(t *testing.T) {
