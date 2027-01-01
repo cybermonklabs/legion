@@ -953,6 +953,7 @@ go_test(
     embed = [":telemetry"],
     shards = 1,  # keep
     deps = [
+        "//packages/envoy/internal/testnats",  # keep
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
