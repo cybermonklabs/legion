@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/identity/oidcissuer"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -15,13 +16,14 @@ import (
 func TestARefusedNameSaysWhoHoldsItAndWhatToDo(t *testing.T) {
 	t.Parallel()
 	const (
-		name      = "ses_held"
-		person    = "ada@example.com"
-		stranger  = "grace@example.com"
-		signIn    = "0b9a4f8e-6d1c-4a52-9a3e-7f2b1c0d9e8a"
-		laterSign = "5c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
-		machine   = "example-box@example-project.iam.gserviceaccount.com"
-		account   = "system:serviceaccount:example-ns:example-worker"
+		name        = "ses_held"
+		person      = "ada@example.com"
+		stranger    = "grace@example.com"
+		signIn      = "0b9a4f8e-6d1c-4a52-9a3e-7f2b1c0d9e8a"
+		laterSign   = "5c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+		machine     = "example-box@example-project.iam.gserviceaccount.com"
+		account     = "system:serviceaccount:example-ns:example-worker"
+		oidcAccount = "oidc:actors:example-space"
 	)
 	ownPerson, ownSignIn := exchange.PersonPrincipal(person), oauthwire.ConsentedPrincipal(person, signIn)
 	for _, c := range []struct {
@@ -56,6 +58,8 @@ func TestARefusedNameSaysWhoHoldsItAndWhatToDo(t *testing.T) {
 			want: "The session name 'ses_held' belongs to another identity: a machine's own Google identity, which holds it until 90 days after the last token minted under it expires and may not trade under it now. Ask under a name of your own."},
 		{name: "a pod's account", holder: kubernetes.Principal(account), claimant: ownPerson,
 			want: "The session name 'ses_held' belongs to another identity: a Kubernetes service account's pods, which hold it until 90 days after the last token minted under it expires. Ask under a name of your own."},
+		{name: "an OIDC issuer's workload account", holder: oidcissuer.Principal(oidcAccount), claimant: ownPerson,
+			want: "The session name 'ses_held' belongs to another identity: the instances of an OIDC issuer's workload account, which hold it until 90 days after the last token minted under it expires. Ask under a name of your own."},
 		{name: "a workflow", holder: github.Principal("example-org/example-repo", ".github/workflows/release.yaml", "refs/heads/main"), claimant: ownPerson,
 			want: "The session name 'ses_held' belongs to another identity: a GitHub Actions workflow, which holds it until 90 days after the last token minted under it expires. Ask under a name of your own."},
 		{name: "a workflow's results", holder: oauthwire.ResultPrincipal("example-org/example-repo", ".github/workflows/ci.yaml"), claimant: ownPerson,
@@ -68,7 +72,7 @@ func TestARefusedNameSaysWhoHoldsItAndWhatToDo(t *testing.T) {
 			if got != c.want {
 				t.Errorf("heldNameHint(%s held by %q, to %q) =\n%s\nwant\n%s", name, c.holder, c.claimant, got, c.want)
 			}
-			for _, secret := range []string{signIn, machine, account, stranger} {
+			for _, secret := range []string{signIn, machine, account, stranger, oidcAccount} {
 				if strings.Contains(got, secret) {
 					t.Errorf("the hint %q names %q", got, secret)
 				}

@@ -154,10 +154,16 @@ const replayAcquire = 30 * time.Second
 
 const taskCustodyTerminalLine = "legion daemon leaves the terminal facts of claims in task custody to their task observation"
 
+// replayTerminal does at the boot what follows a stored state and what a daemon that ended before it left undone: it
+// applies the terminal facts that none applied, and it lets the notices go that wait for an architect that has
+// said it is ready.
 func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
 	var terminal, owed []supervise.Claim
 	var ids []string
 	for _, c := range claims {
+		if supervise.SaidReady(c.State) {
+			w.claimReady(c)
+		}
 		switch {
 		case stopsChildArchitect(c):
 			owed, ids = append(owed, c), append(ids, terminalEventID(c, architectStopped))

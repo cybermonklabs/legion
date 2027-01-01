@@ -597,6 +597,8 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 // same connection (publishBatch).
 var errHandoverProbeFailed = errors.New("the probe after the failed handover found its NATS connection not answering")
 
+var errHandoverCut = errors.New("cut short")
+
 // handOverKept hands the copy just kept on role's kept lane to the session holding the role now,
 // when one claimed it while the keep was in flight and that copy is the one the role's drain
 // would hand over next.
@@ -713,10 +715,10 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, kept *roleF
 	if err == nil {
 		return busAnswer, nil
 	}
-	const cut = "hand role %s's kept copy of %s over, cut short: %w (%v)"
+	const cut = "hand role %s's kept copy of %s over, %w: %w (%v)"
 	for _, refusal := range []error{bus.ErrWindowDeadline, bus.ErrReplyPathShut} {
 		if errors.Is(err, refusal) {
-			return nil, fmt.Errorf(cut, role, item.EventID, refusal, err)
+			return nil, fmt.Errorf(cut, role, item.EventID, errHandoverCut, refusal, err)
 		}
 	}
 	if ctx.Err() == nil {
@@ -727,7 +729,7 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, kept *roleF
 		}
 	}
 	if ended := ctx.Err(); ended != nil {
-		return nil, fmt.Errorf(cut, role, item.EventID, ended, err)
+		return nil, fmt.Errorf(cut, role, item.EventID, errHandoverCut, ended, err)
 	}
 	slog.Warn("dispatch outbox: the copy kept for a role was not handed to the holder that claimed it",
 		"role", role, "event_id", item.EventID, "error", err)
