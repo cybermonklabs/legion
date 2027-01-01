@@ -254,7 +254,6 @@ func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, da
 		EnvoyURL:                 fakes.Envoy,
 		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
 		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
-		DashboardAssets:          testserver.HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     apitest.ServiceVerifierAt(t, fakes.ServiceIssuer),
 		ProjectRepositoryReaders: callerProjectRepositoryReaders,
@@ -301,7 +300,6 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		DocumentLogger:           callerQuiet,
 		AgentStream:              agentStream,
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
-		DashboardAssets:          testserver.HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.TourPrincipalLogin, apitest.TourPrincipal),
 		CiStamps:                 testserver.StampedCIStamps{},
 	}
