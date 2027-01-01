@@ -1301,6 +1301,27 @@ func TestABurstOfQuestionsReusesTheConnectionsOfTheOneBefore(t *testing.T) {
 	}
 }
 
+func TestAQuestionWhoseKeptConnectionTheBrokerClosesIsAskedAgain(t *testing.T) {
+	caller := newSigner(t)
+	var arrived atomic.Int64
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if arrived.Add(1) == 2 {
+			panic(http.ErrAbortHandler)
+		}
+		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+	}))
+	testcleanup.Add(t, broker.Close)
+	rig := newRig(t, func(o *ciphertoken.Options) { o.BrokerURL, o.WaitArm = broker.URL, testwait.BoundArm(t) })
+	for _, token := range []string{"token-on-a-new-connection", "token-on-the-kept-connection"} {
+		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
+			t.Fatalf("%s: %v", token, err)
+		}
+	}
+	if got := arrived.Load(); got != 3 {
+		t.Errorf("the broker was asked %d times, want once for the first token and twice for the second", got)
+	}
+}
+
 func TestAnUnreachableBrokerURLWithACredentialPrintsNoneOfIt(t *testing.T) {
 	const token = "madeUpBrokerToken0123"
 	refused := testport.Refused(t)
