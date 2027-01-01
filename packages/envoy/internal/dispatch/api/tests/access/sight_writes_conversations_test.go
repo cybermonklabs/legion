@@ -5,6 +5,7 @@ package access_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -267,6 +268,9 @@ func (w *sightWalk) asAgent(writer sightCaller) {
 		} else {
 			handoff["phase"] = apitest.SightHandoffPhase
 			ask("a handoff that cites a hidden issue", post, v+"/issues/{key}/handoffs", on+"/handoffs", handoff)
+			named := maps.Clone(handoff)
+			named["issue"] = visible
+			ask("a handoff that cites a hidden issue", post, v+"/handoffs", v+"/handoffs", named)
 		}
 	}
 }

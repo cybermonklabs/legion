@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `POST /api/v2/handoffs` records a handoff of the issue that its body names in `issue`. It keeps every rule of `POST /api/v2/issues/{key}/handoffs`, which answers as before, and a repeat under one `Idempotency-Key` gets the kept answer at both addresses.
+time: 2027-01-01T04:00:00Z
+custom:
+  Issue: INFRA-10471
