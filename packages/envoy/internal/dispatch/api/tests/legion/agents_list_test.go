@@ -121,6 +121,26 @@ func TestTheAgentsListTellsARunningAnEndedAndAnUnknownSessionApart(t *testing.T)
 	}
 }
 
+func TestTheAgentsListSaysWhichSessionsTheListenerKnowsByTheirRecordsAlone(t *testing.T) {
+	t.Parallel()
+	recorded := apitest.StatesSession(listRunning, apitest.StatesSeen)
+	recorded["from_record"], recorded["state"] = true, "unresponsive"
+	rig := newAgentsListRig(t, testserver.TestServerOptions{}, recorded, apitest.StatesSession("ses-list-box", apitest.StatesSeen))
+	rig.recordEnded(t, listEnded)
+	for query, rows := range map[string]int{"": 2, "ids=" + strings.Join([]string{listRunning, "ses-list-box", listEnded}, ","): 3} {
+		answer := rig.list(t, query)
+		told := map[any]any{}
+		for _, item := range answer.Items {
+			if from, named := item["from_record"]; named {
+				told[item["session_id"]] = from
+			}
+		}
+		if len(answer.Items) != rows || !reflect.DeepEqual(told, map[any]any{listRunning: true}) {
+			t.Errorf("GET /api/v2/agents?%s lists %v and says from_record of %v, want %d rows and true for %s alone", query, answer.sessionIDs(), told, rows, listRunning)
+		}
+	}
+}
+
 func TestTheAgentsListFindsTheHolderOfARole(t *testing.T) {
 	t.Parallel()
 	rig := newAgentsListRig(t, testserver.TestServerOptions{},

@@ -50,7 +50,6 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"LegionRoleClaim.state":           "a role claim's state",
 	"MergeBotRunV2.status":            "a workflow run's status",
 	"MergeBotShadowRunV2.status":      "a workflow run's status",
-	"MergeBotTreeCheckV2.state":       "a tree check's state",
 	"MessageDelivery.state":           "a delivery attempt's state",
 	"MyReviewRow.state":               "a review's verdict",
 	"PassRecord.state":                "a reconcile pass's state",

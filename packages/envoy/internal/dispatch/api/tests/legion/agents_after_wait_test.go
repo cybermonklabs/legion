@@ -3,10 +3,12 @@
 package legion_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -27,14 +31,14 @@ const (
 
 // newAgainRig lists a session of SEEN, one of OTHER and one that no project is recorded for, which makes each read of them
 // ask for the pod bindings. turn makes SEEN private.
-func newAgainRig(t *testing.T, reader *eventfulPodReader) (f *testserver.SightFixture, read func(target string) string, turn func()) {
+func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
 	t.Helper()
 	session := func(id, role string) string {
 		return fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[%s],"last_seen":200,"topics":["notifications.dispatch.issue.>"]}`, id, id, role)
 	}
 	listener := agentPodTestServer(t, `[`+session(againLeaves, `"`+againRole+`"`)+`,`+session(againStays, `"`+againRole+`"`)+`,`+session(againUnplaced, ``)+`]`)
 	reader.BindingsField = map[string]podview.Binding{againLeaves: {Pod: againLeavingPod}, againStays: {Pod: againStayingPod}}
-	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader}), nil)
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER"} {
 		apitest.SeedExec(t, f.Rig.Database, "place a session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, id, project)
@@ -81,7 +85,7 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 	check := func(t *testing.T, asked read, during func(reader *eventfulPodReader, event func())) {
 		t.Parallel()
 		reader := &eventfulPodReader{}
-		f, get, turn := newAgainRig(t, reader)
+		f, get, turn := newAgainRig(t, reader, nil)
 		target := strings.ReplaceAll(asked.target, "{key}", f.Seen.Issue)
 		if before := get(target); !strings.Contains(before, `"`+againLeaves+`"`) || !strings.Contains(before, `"`+againStays+`"`) {
 			t.Fatalf("UNKNOWN: before the change GET %s answers %s, want both placed sessions in it", target, before)
@@ -108,6 +112,57 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 		if strings.Contains(asked.target, "/agents/pods") {
 			t.Run("the series, "+asked.target, func(t *testing.T) {
 				check(t, asked, func(reader *eventfulPodReader, event func()) { reader.atSeries = event })
+			})
+		}
+	}
+}
+
+// failingViewerReads closes the connection of each read of what a caller sees, once it is on.
+type failingViewerReads struct{ on atomic.Bool }
+
+func (reads *failingViewerReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if reads.on.Load() && strings.Contains(query.SQL, "VisibleProjectsSQL") {
+		_ = conn.Close(ctx)
+	}
+	return ctx
+}
+
+func (*failingViewerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// These routes read their rows after the wait, so none of them answers by what it read of its caller before.
+func TestAReadOfAgentsIsAnErrorWhereItsCallerCannotBeReadAfterTheWait(t *testing.T) {
+	t.Parallel()
+	comma, each := strings.Join([]string{againStays, againUnplaced}, ","), "id="+againStays+"&id="+againUnplaced
+	bringsPods := []string{"/api/v2/agents?include=pod&ids=" + comma, "/api/v1/agents/pods?" + each, "/api/v2/agents/pods?" + each}
+	for name, world := range map[string]struct {
+		public  bool
+		targets []string
+	}{
+		"every project is public": {true, bringsPods},
+		"a project is private":    {false, append([]string{"/api/v1/agents", "/api/v2/agents", "/api/v2/agents/states?" + each}, bringsPods...)},
+	} {
+		for _, target := range world.targets {
+			t.Run(name+", "+target, func(t *testing.T) {
+				t.Parallel()
+				reader, reads := &eventfulPodReader{}, &failingViewerReads{}
+				f, read, _ := newAgainRig(t, reader, apitest.TracePublicSocketStore(t, storetest.Open(t), reads))
+				if world.public {
+					apitest.SeedExec(t, f.Rig.Database, "every project is public", `update projects set visibility = 'public'`)
+				}
+				read(target)
+				fail := func() { reads.on.Store(true) }
+				if world.public {
+					reader.atSeries = fail
+				} else {
+					reader.atBindings = fail
+				}
+				response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightOutsider)
+				if !reads.on.Load() {
+					t.Fatalf("UNKNOWN: GET %s did not make the wait that the failure happens in", target)
+				}
+				if response.Code < http.StatusInternalServerError || strings.Contains(response.Body.String(), againStays) {
+					t.Errorf("GET %s answers %d %s, want an error that names no session", target, response.Code, response.Body)
+				}
 			})
 		}
 	}

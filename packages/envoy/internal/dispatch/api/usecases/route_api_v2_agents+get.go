@@ -9,23 +9,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/agents", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:       routing.SightOpenOnly,
 		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
 		Read:        core.ReadNoHistoryNoted("Writes nothing, except with include=pod, which GET /api/v2/agents/pods answers too: " + apilegion.AgentPodsRead.WriteNote),
 		Description: agentsV2Description,
 		Handler:     (&Server{Server: s}).listAgentsV2,
-		Resource:    "agents", Kind: core.KindCollectionForAPI, Key: "{session_id}",
+		Resource:    "agents", Kind: routing.KindCollection, Key: "{session_id}",
 		Query: agentsV2Query{},
-		List:  core.ListBoundsForAPI{Default: core.DefaultListLimit, Max: core.MaxListLimit, Counts: true},
+		List:  routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: agentsPage{}},
-		Authorities: []core.AuthorityRuleForAPI{{
-			Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "include"}, Value: agentsIncludeAsks, Scopes: core.RouteScopeSet{model.ScopePerson},
+		Authorities: []routing.AuthorityRule{{
+			Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "include"}, Value: agentsIncludeAsks, Scopes: routing.Scopes{model.ScopePerson},
 		}},
 		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(
 			core.SessionPositionRefusal,
@@ -34,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AgentPodsReadOnly, Code: apicode.ReadOnlyToken},
 			apicode.Refusal{Condition: apicode.AgentPodsDelegated, Code: apicode.DelegationOnlyToken},
 		)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
 
@@ -46,7 +47,8 @@ var agentsV2Description = fmt.Sprintf("The agent sessions that the caller may re
 	"Dispatch does not know and a role that nobody holds have no item and change nothing else in the answer, so an answer "+
 	"with no item is 200 and not 404. "+core.AgentRosterScope+" Each item has the session as the listener describes it, with open_asks, the "+
 	"open asks it asked on open issues and on documents that the caller can open, and last_activity, the time of its "+
-	"newest event, null for none. "+
+	"newest event other than a check-in reminder (check_in.reminded, which Dispatch records under the session that it "+
+	"reminds), null for none. "+core.AgentFromRecordText+" "+
 	"state is live or unresponsive for a session that runs, as the listener judges its last registration; gone for one "+
 	"that has ended, which the copy no longer holds; and unknown where the listener has not answered, so Dispatch cannot "+
 	"tell. A session that is gone or unknown has its last title, last_seen 0, and no dir, machine, host, role or "+

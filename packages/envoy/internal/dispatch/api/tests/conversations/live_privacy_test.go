@@ -65,6 +65,11 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *privac
 
 func newPublicRigAt(t *testing.T, tracer pgx.QueryTracer, noticeLost bool, at clock.Clock) *privacyRig {
 	t.Helper()
+	return newPublicRigWith(t, tracer, noticeLost, testserver.TestServerOptions{Clock: at})
+}
+
+func newPublicRigWith(t *testing.T, tracer pgx.QueryTracer, noticeLost bool, options testserver.TestServerOptions) *privacyRig {
+	t.Helper()
 	memory := agentstream.NewMemory()
 	rig := &privacyRig{asked: new(atomic.Int32), held: &testserver.HeldWrites{}, tokens: ciphertokentest.NewStubBroker(t)}
 	rig.source = &historyTestSource{Memory: memory, history: func(ctx context.Context, session, before string) (agentstream.Frame, error) {
@@ -75,9 +80,8 @@ func newPublicRigAt(t *testing.T, tracer pgx.QueryTracer, noticeLost bool, at cl
 	if tracer != nil {
 		database = apitest.TracePublicSocketStore(t, database, tracer)
 	}
-	rig.lostProjectRig = newLostProjectRigOn(t, database, noticeLost, testserver.TestServerOptions{
-		AgentStream: rig.source, BrokerTokens: apitest.StubBrokerTokens(t, rig.tokens), Clock: at,
-	}, rig.held.Listen)
+	options.AgentStream, options.BrokerTokens = rig.source, apitest.StubBrokerTokens(t, rig.tokens)
+	rig.lostProjectRig = newLostProjectRigOn(t, database, noticeLost, options, rig.held.Listen)
 	for _, login := range []string{bob, carol, dave} {
 		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, "full", "OPEN")
 	}

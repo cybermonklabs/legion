@@ -5,6 +5,8 @@ package conversations_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,7 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -176,6 +181,55 @@ func TestAnAgentsAnswerWaitsForTheCallersAccessOnlyWhileAProjectIsPrivate(t *tes
 					t.Errorf("%s answered %d %s while the caller's access could not be read, want an error without the agent's words: %t",
 						asked.what, answer.Code, answer.Body, private)
 				}
+			}
+		})
+	}
+}
+
+// The first read stands only while the server heard of no change, and each answer that stands on it leaves one line in the
+// log, which names the route and nobody.
+func TestEachAnswerThatStandsOnTheReadBeforeTheWaitIsLoggedOnce(t *testing.T) {
+	t.Parallel()
+	for name, heard := range map[string]bool{"the server heard of no change": false, "the server heard of a change": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database, logs := &brokenDatabase{}, new(logtest.Recorder)
+			rig := newPublicRigWith(t, database, true, testserver.TestServerOptions{Clock: clocktest.New(time.Now()), Logger: slog.New(logs)})
+			rig.list(t, access.PrincipalPerson, bob)
+			requests := slices.DeleteFunc(waitedRequests(""), func(asked waitedRequest) bool { return asked.content != vaultWords })
+			before := len(logs.Records())
+			answers := rig.changeWhileTheAgentAnswers(t, requests, vaultAgent, bob, "", func() {
+				database.broken.Store(true)
+				if heard {
+					api.ServerSocketAccessForTest(rig.Served).Invalidate()
+				}
+			})
+			database.broken.Store(false)
+			want := map[string]int{}
+			for index, asked := range requests {
+				if !heard {
+					path, _, _ := strings.Cut(fmt.Sprintf(asked.path, "{session_id}"), "?")
+					want[asked.method+" "+path] = 1
+				}
+				if shows := strings.Contains(answers[index].Body.String(), vaultWords); shows == heard || (answers[index].Code >= http.StatusInternalServerError) != heard {
+					t.Errorf("%s answered %d %s, want an error: %t", asked.what, answers[index].Code, answers[index].Body, heard)
+				}
+			}
+			stood := map[string]int{}
+			for _, record := range logs.Records()[before:] {
+				if !strings.Contains(record.Message, "the read before it stands") {
+					continue
+				}
+				fields := apitest.RefusalRecordFields(record)
+				stood[fields["operation"]]++
+				for _, named := range []string{bob, vaultAgent, "VAULT"} {
+					if line := fmt.Sprint(record.Message, fields); strings.Contains(line, named) {
+						t.Errorf("the line names %s: %s", named, line)
+					}
+				}
+			}
+			if !maps.Equal(stood, want) {
+				t.Errorf("the log says of these routes that their first read stands: %v, want %v", stood, want)
 			}
 		})
 	}

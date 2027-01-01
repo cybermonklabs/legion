@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
 
@@ -42,8 +43,8 @@ type AgentPod struct {
 }
 
 type agentPodsQuery struct {
-	core.PageQuery `dispatch:"private"`
-	ID             []string `query:"id"`
+	routing.PageQuery `dispatch:"private"`
+	ID                []string `query:"id"`
 }
 
 func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +54,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Deps.PodView == nil {
-		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
+		routing.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
 	roster, ok := s.AnsweredRoster(w, r)
@@ -79,7 +80,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	rows, unread := s.PodsOf(ctx, w, visibility, ids)
 	seen := func(id string) bool { return visibility.Seen[id] }
 	if slices.ContainsFunc(ids, seen) {
-		if ctx, _, err = s.ViewerAfterWait(ctx); err == nil {
+		if ctx, _, err = core.SnapshotViewerOf(ctx, s.Database()); err == nil {
 			visibility, err = s.RosterVisibilityAfterWait(ctx, ids, visibility)
 		}
 		if err != nil {
@@ -103,7 +104,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.PodViewUnavailable, message)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
 }
 
 // PodsOf answers the pod of each session of ids that the caller sees and that runs in one, ordered by

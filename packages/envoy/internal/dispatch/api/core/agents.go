@@ -68,6 +68,10 @@ const AgentRosterScope = "Project-based visibility fails closed while private pr
 	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
 	"the owner attested by the pod."
 
+const AgentFromRecordText = "from_record is true on a session that the listener knows by its stored record alone, with " +
+	"no registration, and is left out of every other row; such a session takes every delivery mode where its " +
+	"capabilities are empty."
+
 type RosterVisibility struct {
 	Seen         map[string]bool            `json:"-" dispatch:"private"`
 	Bindings     map[string]podview.Binding `json:"-" dispatch:"private"`
@@ -95,7 +99,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 	stop := timed.Span()
 	s.ReadPodBindings(ctx, w, &result)
 	stop()
-	if ctx, _, err = s.ViewerAfterWait(ctx); err == nil {
+	if ctx, _, err = SnapshotViewerOf(ctx, s.Database()); err == nil {
 		result, err = s.RosterVisibilityAfterWait(ctx, ids, result)
 	}
 	return ctx, result, err
@@ -116,7 +120,7 @@ func (s *Server) ReadPodBindings(ctx context.Context, w http.ResponseWriter, vis
 }
 
 // RosterVisibilityAfterWait says again which of ids the caller sees, by their projects as ctx carries
-// them now (ViewerAfterWait) and by the pod bindings of before, which it does not wait for again.
+// them now and by the pod bindings of before, which it does not wait for again.
 func (s *Server) RosterVisibilityAfterWait(ctx context.Context, ids []string, before RosterVisibility) (RosterVisibility, error) {
 	result, _, err := s.decideRoster(ctx, ids, before)
 	return result, err
@@ -156,6 +160,17 @@ func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVi
 func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session string) (context.Context, bool, error) {
 	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, []string{session}, nil)
 	return ctx, visibility.Seen[session], err
+}
+
+// SeesAgentsAfterWait is which of sessions the caller of ctx sees by the same rule, with the caller's projects read again
+// since a wait, and the context that carries them.
+func (s *Server) SeesAgentsAfterWait(ctx context.Context, w http.ResponseWriter, sessions ...string) (context.Context, map[string]bool, error) {
+	ctx, _, err := SnapshotViewerOf(ctx, s.Database())
+	if err != nil {
+		return ctx, nil, err
+	}
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, sessions, nil)
+	return ctx, visibility.Seen, err
 }
 
 // A pod_owner of null stands for bindings that are not read yet, and rules no session out.
