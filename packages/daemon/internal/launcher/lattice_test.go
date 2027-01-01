@@ -401,6 +401,79 @@ func TestLatticeSocketReportsDurability(t *testing.T) {
 	}
 }
 
+// A save receipt names the working copy it reports. With two task copies, a later recorded save of
+// copy B does not cover copy A, whose own save stayed local, and a tool that wrote a path in copy A
+// from copy B gets copy A's receipt.
+func TestALatticeSaveReceiptNamesTheWorkingCopyItReports(t *testing.T) {
+	t.Parallel()
+	dir, _ := latticeTestWorkspaces(t)
+	copyA, copyB := dir+".a", dir+".b"
+	for _, task := range []string{copyA, copyB} {
+		if err := os.MkdirAll(filepath.Join(task, ".jj"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(task, ".jj/repo"), []byte(filepath.Join(dir, ".jj/repo")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	socketRoot := testtmp.Dir(t, "lattice-save-0123456789/sock")
+	run := latticeLoopRunner(func(c workspace.Command) workspace.Result {
+		if c.Dir == copyA {
+			return workspace.Result{ExitCode: 1, Stderr: "UNAVAILABLE: save unavailable"}
+		}
+		return workspace.Result{Stdout: `{"state":"RECORDED"}`}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	socket, done := serveLattice(ctx, Config{Workspace: dir, WatchmanDir: socketRoot, containerInit: func() bool { return true }}, "https://lattice.example.test", run, t.Logf)
+	defer func() { cancel(); <-done }()
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	type receipt struct {
+		WorkingCopy string   `json:"workingCopy"`
+		State       string   `json:"state"`
+		NotCovered  []string `json:"notCovered"`
+	}
+	ask := func(request map[string]string) receipt {
+		t.Helper()
+		payload, _ := json.Marshal(request)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/save", strings.NewReader(string(payload)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("save request %v had HTTP status %d, want 200", request, resp.StatusCode)
+		}
+		var answer receipt
+		if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+	if a := ask(map[string]string{"cwd": copyA}); a.WorkingCopy != copyA || a.State != "local" {
+		t.Errorf("the receipt of a tool in copy A = %+v, want copy A (%s) and local", a, copyA)
+	}
+	if b := ask(map[string]string{"cwd": filepath.Join(copyB, "src")}); b.WorkingCopy != copyB || b.State != "recorded" {
+		t.Errorf("the later receipt of a tool in copy B = %+v, want copy B (%s) and recorded: it covers copy B alone", b, copyB)
+	}
+	written := filepath.Join(copyA, "notes.txt")
+	if cross := ask(map[string]string{"cwd": copyB, "path": written}); cross.WorkingCopy != copyA || cross.State != "local" {
+		t.Errorf("the receipt of a tool in copy B that wrote %s = %+v, want copy A (%s) and local", written, cross, copyA)
+	}
+	outside := filepath.Join(t.TempDir(), "notes.txt")
+	if other := ask(map[string]string{"cwd": copyB, "path": outside}); other.WorkingCopy != copyB || other.State != "recorded" {
+		t.Errorf("the receipt of a tool in copy B that wrote %s outside the working copies = %+v, want copy B (%s)", outside, other, copyB)
+	}
+}
+
 // TestALatticeSaveAnswerNamesARoleWhoseOwnRepositoryConfigChanged: the contained save loads the
 // provisioned Jujutsu repository config, so a role's change to its own copy is not in the save. The
 // answer names that role's config and no role whose copy matches, and the launcher copies no config.

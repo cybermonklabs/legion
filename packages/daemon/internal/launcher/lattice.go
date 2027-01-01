@@ -596,19 +596,26 @@ func serveLatticeSocket(ctx context.Context, base string, queue *latticeSaveQueu
 	return path, done
 }
 
+// serveRequest answers a tool's save request with the receipt of one working copy, which the
+// receipt names: the working copy that holds the path the tool wrote, when the request names one of
+// this issue's working copies, and otherwise the one that holds the tool's working directory.
 func (q *latticeSaveQueue) serveRequest(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Cwd string }
+	var request struct{ Cwd, Path string }
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 	if err != nil || json.Unmarshal(body, &request) != nil {
 		http.Error(w, "expected a working directory", http.StatusBadRequest)
 		return
 	}
-	dir := latticeWorkspaceDir(q.issue, request.Cwd)
-	if dir == "" {
-		http.Error(w, "working directory is outside this issue's Lattice working copies", http.StatusBadRequest)
-		return
+	dir := ""
+	for _, asked := range []string{request.Path, request.Cwd} {
+		if candidate := latticeWorkspaceDir(q.issue, asked); candidate != "" {
+			if _, err := latticeWorkspace(q.issue, candidate); err == nil {
+				dir = candidate
+				break
+			}
+		}
 	}
-	if _, err := latticeWorkspace(q.issue, dir); err != nil {
+	if dir == "" {
 		http.Error(w, "working directory is outside this issue's Lattice working copies", http.StatusBadRequest)
 		return
 	}
@@ -630,14 +637,17 @@ func (q *latticeSaveQueue) serveRequest(w http.ResponseWriter, r *http.Request) 
 		}
 		report = localLatticeSave("2 s wait expired", "workspace changes since the last confirmed save", latticeScratchPath).withUncovered(q.roles.notCovered()...)
 	}
+	report.WorkingCopy = dir
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(report)
 }
 
 type latticeSaveReport struct {
-	State      string   `json:"state"`
-	Reason     string   `json:"reason,omitempty"`
-	NotCovered []string `json:"notCovered"`
+	// WorkingCopy is the working copy whose save the receipt reports, with the issue's working copy.
+	WorkingCopy string   `json:"workingCopy"`
+	State       string   `json:"state"`
+	Reason      string   `json:"reason,omitempty"`
+	NotCovered  []string `json:"notCovered"`
 	// superseded: a newer pod took over the working copy, and said is the save command's answer.
 	superseded bool
 	said       string

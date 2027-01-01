@@ -36,8 +36,8 @@ const (
 	livePluginVariable  = "LEGION_TEST_CLAUDE_PLUGIN_DIR"
 
 	latticeServer = "https://lattice.example.test:8443"
-	saveReceipt   = `{"state":"stored","reason":"saved for the tool","notCovered":["/legion/scratch","build/out"]}`
-	saveLine      = "Lattice save: stored (saved for the tool). Not covered: /legion/scratch, build/out."
+	saveReceipt   = `{"workingCopy":"/legion/workspaces/acme/widgets/demo-1","state":"stored","reason":"saved for the tool","notCovered":["/legion/scratch","build/out"]}`
+	saveLine      = "Lattice save of /legion/workspaces/acme/widgets/demo-1: stored (saved for the tool). Not covered: /legion/scratch, build/out."
 	writeThenFail = "printf saved > written.txt; exit 3"
 	livePrompt    = "Do the step of the task."
 )
@@ -382,7 +382,7 @@ func TestTheAgentProgramRunsThePluginsLatticeSaveHook(t *testing.T) {
 		if !strings.Contains(run.next, "the notes of the task") {
 			t.Error("the model request after the Read lacks the file's text")
 		}
-		if strings.Contains(run.next, "Lattice save:") {
+		if strings.Contains(run.next, "Lattice save") {
 			t.Error("the model request after the Read has a save line")
 		}
 		if len(run.saves) != 0 {

@@ -70,13 +70,14 @@ interface HookRun {
 
 const LATTICE = "https://lattice.example.test:8443"
 const UNSPECIFIED = "Not covered: workspace changes since the last confirmed save, /legion/scratch."
+const WORKING_COPY = "/legion/workspaces/acme/widgets/demo-1"
 const RECEIPT = {
+  workingCopy: WORKING_COPY,
   state: "stored",
   reason: "saved for the tool",
   notCovered: ["/legion/scratch", "build/out"],
 }
-const RECEIPT_LINE =
-  "Lattice save: stored (saved for the tool). Not covered: /legion/scratch, build/out."
+const RECEIPT_LINE = `Lattice save of ${WORKING_COPY}: stored (saved for the tool). Not covered: /legion/scratch, build/out.`
 const WRITING_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "mcp__legion__legion"]
 const READ_ONLY_TOOLS = ["Read", "Glob", "Grep", "LS"]
 const PLUGIN_ROOT = `\${CLAUDE_PLUGIN_ROOT}`
@@ -368,7 +369,12 @@ test("the plugin root's shared hooks start no save hook, and the Lattice plugin 
       (groups ?? []).flatMap((group) =>
         group.hooks
           .filter((hook) => (hook.args ?? []).some((word) => word.includes("lattice-save-hook")))
-          .map((hook) => ({ event, matcher: group.matcher, args: hook.args, timeout: hook.timeout })),
+          .map((hook) => ({
+            event,
+            matcher: group.matcher,
+            args: hook.args,
+            timeout: hook.timeout,
+          })),
       ),
     )
   expect(saves(await hookFile(join(pluginRoot, "hooks", "hooks.json")))).toEqual([])
@@ -393,7 +399,9 @@ test.each(WRITING_TOOLS)(
     )
 
     expect(savedContext(runs, "PostToolUse")).toBe(RECEIPT_LINE)
-    expect(requests).toEqual([{ method: "POST", path: "/save", body: { cwd: work } }])
+    expect(requests).toEqual([
+      { method: "POST", path: "/save", body: expect.objectContaining({ cwd: work }) },
+    ])
     answeredAlone(runs)
   },
   30_000,
@@ -406,6 +414,46 @@ test("in a Lattice pod, a Bash call that failed (PostToolUseFailure) asks the la
 
   expect(savedContext(runs, "PostToolUseFailure")).toBe(RECEIPT_LINE)
   expect(requests).toEqual([{ method: "POST", path: "/save", body: { cwd: work } }])
+  answeredAlone(runs)
+}, 30_000)
+
+// A receipt names the working copy it reports. A tool that writes another checkout by path asks
+// for that path, and its line names the working copy the launcher reports, not the session's.
+test("in a Lattice pod, an Edit of another checkout by path asks for that path and hands the model that checkout's receipt", async () => {
+  const { dir, work } = await place()
+  const other = join(dir, "demo-1.a")
+  const written = join(other, "notes.txt")
+  const save = launcher(dir, () =>
+    Response.json({
+      workingCopy: other,
+      state: "local",
+      reason: "save command failed",
+      notCovered: [],
+    }),
+  )
+  const input = JSON.stringify({
+    session_id: "5c1f2e7a-0b3d-4c8e-9f61-2a7d4b9e0c13",
+    cwd: work,
+    hook_event_name: "PostToolUse",
+    tool_name: "Edit",
+    tool_input: { file_path: written, old_string: "old", new_string: "new", replace_all: false },
+    tool_response: { filePath: written },
+    tool_use_id: "toolu_01LatticeSaveHookCall",
+  })
+  const runs = await runHooks(
+    "PostToolUse",
+    "Edit",
+    input,
+    { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_SAVE_SOCKET: save.socket },
+    work,
+  )
+
+  expect(savedContext(runs, "PostToolUse")).toBe(
+    `Lattice save of ${other}: local (save command failed).`,
+  )
+  expect(save.requests).toEqual([
+    { method: "POST", path: "/save", body: { cwd: work, path: written } },
+  ])
   answeredAlone(runs)
 }, 30_000)
 
@@ -468,7 +516,7 @@ test("in a Lattice pod with no save socket variable the hook says the save is lo
   )
 
   expect(savedContext(runs, "PostToolUse")).toBe(
-    `Lattice save: local (launcher save socket unavailable). ${UNSPECIFIED}`,
+    `Lattice save of ${work}: local (launcher save socket unavailable). ${UNSPECIFIED}`,
   )
   answeredAlone(runs)
 }, 30_000)
@@ -491,7 +539,7 @@ test.each([
     )
 
     expect(savedContext(runs, "PostToolUse")).toBe(
-      `Lattice save: local (launcher save request failed). ${UNSPECIFIED}`,
+      `Lattice save of ${work}: local (launcher save request failed). ${UNSPECIFIED}`,
     )
     answeredAlone(runs)
   },
@@ -499,14 +547,14 @@ test.each([
 )
 
 test("a launcher that never answers gives the local line when the 2 s wait expires, within about 3 s", async () => {
-  const { runs, requests } = await saveAfter(
+  const { runs, requests, work } = await saveAfter(
     "PostToolUse",
     "Write",
     () => new Promise<Response>(() => {}),
   )
 
   expect(savedContext(runs, "PostToolUse")).toBe(
-    `Lattice save: local (2 s wait expired). ${UNSPECIFIED}`,
+    `Lattice save of ${work}: local (2 s wait expired). ${UNSPECIFIED}`,
   )
   expect(requests).toHaveLength(1)
   answeredAlone(runs)
@@ -517,7 +565,7 @@ test("a launcher that never answers gives the local line when the 2 s wait expir
 }, 30_000)
 
 test("a launcher that refuses the request gives the local line", async () => {
-  const { runs } = await saveAfter(
+  const { runs, work } = await saveAfter(
     "PostToolUse",
     "Bash",
     () =>
@@ -527,23 +575,28 @@ test("a launcher that refuses the request gives the local line", async () => {
   )
 
   expect(savedContext(runs, "PostToolUse")).toBe(
-    `Lattice save: local (launcher refused the save request). ${UNSPECIFIED}`,
+    `Lattice save of ${work}: local (launcher refused the save request). ${UNSPECIFIED}`,
   )
   answeredAlone(runs)
 }, 30_000)
 
 test.each([
-  ["a state it does not know", { state: "saved", notCovered: [] }],
-  ["no notCovered list", { state: "stored" }],
-  ["a notCovered entry that is not a string", { state: "stored", notCovered: [7] }],
+  ["a state it does not know", { workingCopy: WORKING_COPY, state: "saved", notCovered: [] }],
+  ["no notCovered list", { workingCopy: WORKING_COPY, state: "stored" }],
+  [
+    "a notCovered entry that is not a string",
+    { workingCopy: WORKING_COPY, state: "stored", notCovered: [7] },
+  ],
+  ["no working copy", { state: "recorded", notCovered: [] }],
+  ["an empty working copy", { workingCopy: "", state: "recorded", notCovered: [] }],
   ["null", null],
 ])(
   "a launcher answer with %s gives the invalid-result local line",
   async (_what, answer) => {
-    const { runs } = await saveAfter("PostToolUse", "Write", () => Response.json(answer))
+    const { runs, work } = await saveAfter("PostToolUse", "Write", () => Response.json(answer))
 
     expect(savedContext(runs, "PostToolUse")).toBe(
-      `Lattice save: local (launcher returned an invalid save result). ${UNSPECIFIED}`,
+      `Lattice save of ${work}: local (launcher returned an invalid save result). ${UNSPECIFIED}`,
     )
     answeredAlone(runs)
   },
@@ -551,19 +604,22 @@ test.each([
 )
 
 test("a launcher answer that is not JSON gives the failed-request local line, as in Oh My Pi", async () => {
-  const { runs } = await saveAfter("PostToolUse", "Write", () => new Response("saved\n"))
+  const { runs, work } = await saveAfter("PostToolUse", "Write", () => new Response("saved\n"))
 
   expect(savedContext(runs, "PostToolUse")).toBe(
-    `Lattice save: local (launcher save request failed). ${UNSPECIFIED}`,
+    `Lattice save of ${work}: local (launcher save request failed). ${UNSPECIFIED}`,
   )
   answeredAlone(runs)
 }, 30_000)
 
 test.each([
-  [{ state: "recorded", notCovered: [] }, "Lattice save: recorded."],
   [
-    { state: "local", reason: 7, notCovered: ["notes.txt"] },
-    "Lattice save: local. Not covered: notes.txt.",
+    { workingCopy: WORKING_COPY, state: "recorded", notCovered: [] },
+    `Lattice save of ${WORKING_COPY}: recorded.`,
+  ],
+  [
+    { workingCopy: WORKING_COPY, state: "local", reason: 7, notCovered: ["notes.txt"] },
+    `Lattice save of ${WORKING_COPY}: local. Not covered: notes.txt.`,
   ],
 ])(
   "the receipt leaves out a reason that is not a string and an empty Not covered list: %j",
