@@ -322,6 +322,17 @@ func (n *Names) gone(ctx context.Context, sel Selection, name string) (told bool
 	return told
 }
 
+// ReplacedElsewhere reports whether the session's record shows that another process replaced the
+// current consumer of sel, or has begun to. It is false where the record cannot be read.
+func (n *Names) ReplacedElsewhere(ctx context.Context, sel Selection) bool {
+	now, err := n.read(ctx, sel.Logical)
+	if err != nil {
+		return false
+	}
+	current, op := now.Record.Current, now.Record.Op
+	return current != "" && current != sel.Record.Current || op != nil && op.Kind == OpReplace && op.Owner != n.cfg.Owner
+}
+
 func (n *Names) found(ctx context.Context, info *jetstream.ConsumerInfo) {
 	if n.cfg.Found != nil {
 		n.cfg.Found(ctx, info)

@@ -60,11 +60,16 @@ func (r *restartRig) goneThenCut(t *testing.T) (gone *jetstream.ConsumerInfo, he
 
 func (r *restartRig) goneAtItsRecord(t *testing.T, ends func()) landedRestart {
 	t.Helper()
+	return r.goneAtItsRecordBy(t, func() { r.vanishes(t) }, ends)
+}
+
+func (r *restartRig) goneAtItsRecordBy(t *testing.T, goes, ends func()) landedRestart {
+	t.Helper()
 	record, consumers := bus.SessionResumeSubject(landedCreateSession), r.deps.consumers.consumers
 	if r.mode == consumernames.ModeFresh {
 		record = "$KV." + consumernames.SessionBucket + "."
 	}
-	consumers.SetRequeueFault(func() bool { r.vanishes(t); r.stall.stallFirst(1, record); return false })
+	consumers.SetRequeueFault(func() bool { goes(); r.stall.stallFirst(1, record); return false })
 	defer consumers.SetRequeueFault(nil)
 	restarted := make(chan landedRestart, 1)
 	go func() {
@@ -244,6 +249,17 @@ func (r *restartRig) createsSecond(t *testing.T, gone *jetstream.ConsumerInfo) {
 func restartRecordRows() []restartRow {
 	const fixed, lost = consumernames.ModeFixed, consumerRestartLost
 	return []restartRow{
+		{name: "another process replaces the consumer before an update of the relay's restart, whose own write then gets no answer", only: consumernames.ModeFresh, want: []countedRestart{{reason: metrics.Other}}, play: func(t *testing.T, r *restartRig) {
+			r.leavesMessage(t)
+			gone := r.info(t)
+			failed := r.goneAtItsRecordBy(t, func() { r.replaceElsewhere(t, r.mode) }, func() {
+				r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+				r.calls.Advance(bus.SessionConsumerCallTimeout)
+			})
+			if failed.pull != nil || r.info(t).Name == gone.Name {
+				t.Fatalf("the plant did not take: the restart whose record's write got no answer = %+v, and the consumer is %s, want another than %s", failed, r.info(t).Name, gone.Name)
+			}
+		}},
 		{name: "another process's restart stops between its delete and its create, and the relay's restart makes the consumer", only: fixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
 			r.cutElsewhere(t)
 			if next := r.starts(t); !next.start.Created {

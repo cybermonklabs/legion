@@ -8,13 +8,13 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 )
 
@@ -497,7 +497,13 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			}
 		}
 		s.logRecreate(sessionID, info, startSeq-1, cause)
-		begins := sync.OnceFunc(func() { s.stepRecreates(ctx, info, cause) })
+		begun := false
+		begins := func() {
+			if !begun {
+				begun = true
+				s.stepRecreates(ctx, info, cause)
+			}
+		}
 		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
 			begins()
 			return create(ctx, name, start)
@@ -506,7 +512,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
 				continue
 			}
-		} else if cause == recreateConsumerGone {
+		} else if cause == recreateConsumerGone && !begun && !s.replacedElsewhere(ctx, sel) {
 			begins()
 		}
 		if err := s.freshAnswer(sessionID, err); err != nil {
@@ -515,6 +521,12 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		s.reportNarrowed(sessionID, s.droppedFilterSubjects(info.Config, filters))
 		return s.publishedOver(ctx, replaced, result, filters, info)
 	}
+}
+
+func (s *SessionConsumers) replacedElsewhere(ctx context.Context, sel consumernames.Selection) bool {
+	read, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
+	defer cancel()
+	return s.fresh.names.ReplacedElsewhere(read, sel)
 }
 
 func (s *SessionConsumers) publishedOver(ctx context.Context, sel consumernames.Selection, result SessionConsumerStart, filters []string, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
