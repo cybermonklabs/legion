@@ -79,7 +79,7 @@ type ServiceTokenVerifier interface {
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
-// listener's holds its session (queueForUnknownSession, message_queue_publish.go): the bus client
+// listener's holds its session (QueueForUnknownSession, api/conversations/message_queue_publish.go): the bus client
 // (*bus.Client) where the deployment has NATS, and in dispatchd-test, the testhooks build, an
 // AgentPublishRecorder in a process that has none.
 type AgentPublisher interface {
@@ -274,7 +274,7 @@ type Deps struct {
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
 	// DashboardAssets is the store of the files every dashboard build published, its source maps
-	// among them, which GET /api/v2/source-maps/{file} reads (getSourceMap). routes.BuildAppContext
+	// among them, which GET /assets/{chunk}.js.map reads (platform.SourceMapRoute). routes.BuildAppContext
 	// adapts the router's asset store to it; nil, as in the Go test rigs that build no store,
 	// answers every map 404.
 	DashboardAssets DashboardAssets
@@ -782,8 +782,8 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.Deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		return model.Actor{}, false, Errorf(apicode.OIDCIssuerUnavailable,
-			"the service-account token issuer cannot be reached; try again in a minute")
+		return model.Actor{}, false, DependencyRefusal(r.Context(), err, Errorf(apicode.OIDCIssuerUnavailable,
+			"the service-account token issuer cannot be reached; try again in a minute"), nil)
 	}
 	if err != nil {
 		reason := oidc.Reason(err)
@@ -1034,6 +1034,7 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 // reads as the sign-in issuer's.
 func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
+		accesslog.ClosedByClient(w, err)
 		code, message := identity.Refusal(err)
 		WriteError(w, r, code, message)
 		return
@@ -1351,8 +1352,7 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
-				return model.Actor{}, Errorf(apicode.ActorSessionMismatch,
-					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+				return model.Actor{}, AnotherSessionError()
 			}
 			if session == "" {
 				person, _ := apiform.PersonLogin(actor)
@@ -1364,6 +1364,13 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 		}
 	}
 	return personActor(actor, session), nil
+}
+
+// AnotherSessionError refuses a request whose session parameter names a session other than the one
+// its credential acts for.
+func AnotherSessionError() *apicode.Refused {
+	return Errorf(apicode.ActorSessionMismatch,
+		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 }
 
 func (s *Server) PersonOf(r *http.Request) (model.Actor, error) {
@@ -1940,7 +1947,7 @@ func IssueStatus(ctx context.Context, key string, read OwnerRead) (string, bool,
 // refuse on their own: a claim (issue_claim.go), a PATCH outside a closed issue's allow-list
 // (issue_patch.go), a check result, which a closed issue takes for an after_merge or
 // default_branch check (results.go), and a document rebuild with supplied markdown
-// (artifact_rebuild.go), which the document service refuses with docs.ErrIssueClosed
+// (api/documents/artifact_rebuild.go), which the document service refuses with docs.ErrIssueClosed
 // (docs/rebuild.go; writeHandlerError turns it into the same 409 ISSUE_CLOSED).
 type ClosedWrite bool
 

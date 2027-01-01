@@ -35,7 +35,7 @@ func startKeptLanes(t *testing.T) keptLanes {
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	reads := envoybustest.StartUnreadableReads(t, url)
-	client, err := envoybustest.Connect([]string{reads.URL()})
+	client, err := envoybustest.Connect([]string{reads.URL()}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}

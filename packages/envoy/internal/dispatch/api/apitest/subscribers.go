@@ -27,6 +27,7 @@ type FakeListener struct {
 	Sessions        []map[string]any
 	StoppedSessions map[string]listenerwire.StoppedSessionInfo
 	HandedOver      map[string]bool
+	Successors      map[string][]string
 	Calls           []UnsubscribeCall
 	Attempts        int
 	FailUnsubscribe bool
