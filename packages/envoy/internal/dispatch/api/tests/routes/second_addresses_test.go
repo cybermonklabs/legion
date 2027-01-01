@@ -78,9 +78,18 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 			compared[address.Name()]++
 		}
 	}
+	answered := map[string]bool{}
+	for row, answer := range readCallerAnswers(t).byRow(t) {
+		if answer.Status < http.StatusBadRequest {
+			answered[row.method+" "+row.pattern] = true
+		}
+	}
 	for _, address := range walk {
 		if compared[address.Name()] != 1 {
 			t.Errorf("%d parts compare %s, want one", compared[address.Name()], address.Name())
+		}
+		if public := address.public.method + " " + address.public.pattern; !answered[public] {
+			t.Errorf("the recorded answers hold none below 400 for %s, so no body of %s is compared", public, address.Name())
 		}
 	}
 }
@@ -164,9 +173,6 @@ func compareSecondAddresses(t *testing.T) {
 				if !bytes.Equal(got, want) {
 					t.Errorf("%s gets %s at the internal address, want the public one's answer: %s", caller, got, want)
 				}
-			}
-			if len(answered["the public address"]) == 0 {
-				t.Error("no caller was answered, so no body was compared")
 			}
 		})
 	}
