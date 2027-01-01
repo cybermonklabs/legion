@@ -246,6 +246,36 @@ func TestAnEntryIsInACallListByEachOfItsNames(t *testing.T) {
 	}
 }
 
+// A route can stand under /api/internal too, where only the programs of Dispatch call it. A list that
+// names a case at /api/v2 gives a run nothing there.
+func TestACallListReachesNoCaseAtASecondAddress(t *testing.T) {
+	t.Parallel()
+	row := listedHoldRow(&core.Server{})
+	row.Internal = core.InternalAddress{Programs: []core.Program{"a program of the test"}}
+	routes := requestkit.MountRowForTest(row)
+	if len(routes) != 2 || routes[0].AtInternal() || !routes[1].AtSecondAddress() {
+		t.Fatalf("the row stands at %d addresses, want one at /api/v2 and one under /api/internal", len(routes))
+	}
+	public, internal := http.MethodDelete+" /api/v2/made-up-holds", http.MethodDelete+" /api/internal/made-up-holds"
+	for address, want := range map[goingtools.Address]string{
+		{Method: http.MethodDelete, Pattern: "/api/v2/made-up-holds", Case: "claim"}:       public,
+		{Method: http.MethodDelete, Pattern: "/api/v2/issues/{key}/claim"}:                 public,
+		{Method: http.MethodDelete, Pattern: "/api/internal/made-up-holds", Case: "claim"}: internal,
+	} {
+		calls := http.NewServeMux()
+		var reached []string
+		for _, route := range routes {
+			going.CallList{address: true}.Mount(calls, route, http.NotFound)
+			if _, pattern := calls.Handler(httptest.NewRequest(route.Method, route.Pattern, nil)); pattern != "" {
+				reached = append(reached, pattern)
+			}
+		}
+		if !slices.Equal(reached, []string{want}) {
+			t.Errorf("a list with %s reaches %q, want %s alone", address, reached, want)
+		}
+	}
+}
+
 // The server starts with no list of calls that names one which no route serves.
 func TestTheServerStartsWithNoListThatNamesAnUnservedCall(t *testing.T) {
 	t.Parallel()

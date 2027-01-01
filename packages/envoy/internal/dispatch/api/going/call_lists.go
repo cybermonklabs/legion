@@ -24,13 +24,13 @@ func (list CallList) Holds(route core.ApiRoute) bool {
 }
 
 // Mount serves route on calls where the list names it, and of a route with cases those that the
-// list names.
+// list names. An entry's own address stands at /api/v2, so it names no case of an internal route.
 func (list CallList) Mount(calls *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
 	listed := list.Holds(route)
 	if route.HasCases() {
 		reached := map[string]bool{}
 		for _, entry := range route.Entries {
-			if list.Holds(entry.Route) {
+			if list.Holds(entry.Route) && (!route.AtInternal() || list[entry.Route.CaseOf]) {
 				reached[addressOf(entry.Route).String()] = true
 			}
 		}
