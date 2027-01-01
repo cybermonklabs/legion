@@ -3266,9 +3266,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every other scan of a bucket leaves an unread key that its watch went past out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
   A watch does not go past a block that the server cannot open, so beside one such a scan fails once its watch has delivered nothing for its time limit (`kvwatch.ErrScanTimedOut`), a starting listener's among them.
   The other servers can still hold such a message whole, and a purge deletes their copies too, so the pass that purges old interest markers purges nothing beside an unread row (`kvwatch.ScanFailOnUnread`).
-  A read of a listener's copy waits for each key that the leader lists, and asks the leader once for the record of a key that its watch did not deliver.
+
+- A read of a listener's copy waits for each key that the leader lists, and asks the leader once for the record of a key that its watch did not deliver.
   Where the leader cannot read that record, the read waits for the key no longer, and one WARN names the bucket and the key.
   The copy then keeps a row that it already holds for the key, and else follows its bucket without one (`kvwatch.Watcher.Unread`).
+  A read also waits for the newest record of its keys, and where the leader cannot read that one, for the newest that it can read.
+  It asks the leader for the first record after the last one delivered, which the server finds past a damaged record, so a large bucket costs no read of each key.
+  The server answers alike where it cannot open a block there, and then a healthy record behind the block holds the read open by its own key, which was listed and did not come.
+  So a copy of a bucket whose every record is damaged is complete and empty, with one WARN for each key.
   A webhook that names no pull request passes over a CI record that the copy lacks for that cause.
   A session whose record the copy lacks for that cause is not taken for an ended one, so a role stays with it (`session.SessionRegistry.RefreshNewestFromLeader`).
   A role whose claim the copy lacks for that cause is not granted to another process of its holder's session by the claim's age (`store.Registry.RoleClaimUnread`).
