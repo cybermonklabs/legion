@@ -422,7 +422,7 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 		Source:         "envoy",
 		SourceEventID:  item.EventID,
 		Topic:          bus.ExceptionTopicPrefix + item.Topic,
-		DedupeKey:      "envoy.exception." + exceptionID,
+		DedupeKey:      bus.DeliveryExceptionDedupePrefix + exceptionID,
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "delivery exception: " + reason,
 		Payload:        string(payload),
