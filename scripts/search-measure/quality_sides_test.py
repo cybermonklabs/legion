@@ -2,7 +2,6 @@
 that the stand-in's search records show, and runs with items created, edited and deleted between
 them."""
 
-import io
 import itertools
 import json
 import re
@@ -14,7 +13,7 @@ import unittest
 import uuid
 from collections import Counter, namedtuple
 from concurrent.futures import Future
-from contextlib import ExitStack, redirect_stderr
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from http.server import HTTPServer
 from itertools import pairwise
@@ -32,7 +31,6 @@ from quality_run import (MISSING_RECORD, MODES, NOT_EVERY_PROJECT, SavedRun, _ke
                          parse_time, read_saved_run, write_saved_run)
 from quality_score_test import run_main
 from quality_set_test import ISSUE, ITEM, agent, held_out
-from score_set import main
 from stand_in_dispatch import QuietHandler, file_path, problem, records_page, refusal, serving
 
 ARMS, RERANK = "Dispatch-Meaning-Vector-Arms", "Dispatch-Reranker"
@@ -1124,11 +1122,11 @@ class ReadPaceTest(unittest.TestCase):
             made.append(options.get("pace"))
             raise RuntimeError("no Dispatch in this test")
 
-        with patch("score_set.ReadOnlyDispatch", client), redirect_stderr(io.StringIO()):
+        with patch("score_set.ReadOnlyDispatch", client):
             for command in self.commands():
                 with self.subTest(command=command[0]):
                     made.clear()
-                    self.assertEqual(main([*command, "--read-pace", "3"]), 1)
+                    run_main(self, [*command, "--read-pace", "3"], 1)
                     self.assertEqual(made[:1], [3.0])
 
     def test_read_pace_must_be_finite_nonnegative_seconds(self):
@@ -1136,9 +1134,9 @@ class ReadPaceTest(unittest.TestCase):
         with patch("score_set.ReadOnlyDispatch", lambda **options: made.append(options)):
             for command in self.commands():
                 for pace in ("-3", "nan", "inf"):
-                    with self.subTest(command=command[0], pace=pace), redirect_stderr(io.StringIO()) as stderr:
-                        self.assertEqual(main([*command, "--read-pace", pace]), 1)
-                        self.assertIn("--read-pace", stderr.getvalue())
+                    with self.subTest(command=command[0], pace=pace):
+                        _, err = run_main(self, [*command, "--read-pace", pace], 1)
+                        self.assertIn("--read-pace", err)
         self.assertEqual(made, [])
 
 

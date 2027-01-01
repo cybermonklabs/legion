@@ -13,7 +13,9 @@ import { createPortal } from "react-dom";
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
+import type { TransformReferenceAnchors } from "./markdown-anchors";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import { ATTACH_BATCH } from "./markdown-paint";
 import { nodeCount } from "./node-count";
 import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
@@ -30,11 +32,9 @@ import { isSessionMessage, type TextSource } from "./text-references";
 import { TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
-  ATTACH_BATCH,
   type BeforeMarkdownAttach,
   MarkdownPortals,
   type PaintMarkdown,
-  type TransformReferenceAnchors,
   useRenderedMarkdown,
 } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
