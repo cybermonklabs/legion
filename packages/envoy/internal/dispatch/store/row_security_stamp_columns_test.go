@@ -52,7 +52,6 @@ func seedStampSources(t *testing.T, database *Store) {
 	changeRow(t, database, `alter table comment_list_marks disable trigger comment_list_marks_guard;
 		alter table comment_watermarks disable trigger comment_watermarks_guard;
 		alter table graph_tuples alter column who drop not null`)
-	setSessionHistory(t, database, "2026-01-01")
 	for _, statement := range []string{
 		`update agent_sessions set seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
