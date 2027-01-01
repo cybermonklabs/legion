@@ -507,7 +507,6 @@ func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
 			t.Cleanup(server.Close)
 			reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: server.URL, Token: "token"}
 			r.registerExecutor(reg.URL, reg.Token)
-			// Only reconciliations use the fixture's short timeout.
 			runs := NewExecutorDirectory(r.log, 0)
 			var sid uuid.UUID
 			if tc.name == "renewal" {
@@ -694,7 +693,6 @@ func (o observedRunReply) Run(ctx context.Context, run executor.Run) error {
 	return err
 }
 
-// renewalTestStop leaves room for database scheduling while these fixtures renew frequently.
 const renewalTestStop = DefaultStop
 
 func startCallAcrossRenewals(t *testing.T, r *rig, hideRegistration bool, endpoints func(*Config)) (*Driver, uuid.UUID, event.Event, *incarnationReads) {
@@ -1033,8 +1031,6 @@ func TestARejectedAcquireReconcileCannotBlockTheTurn(t *testing.T) {
 	if held == nil {
 		t.Fatal("acquire reconciliation named a lease the driver does not hold")
 	}
-	// Cross the original Stop while reconciliation is blocked, but only after a renewal lands.
-	// CPU and database scheduling must not spend the synthetic driver deadline.
 	for _, step := range []time.Duration{d.cfg.Renew, d.cfg.Stop - d.cfg.Renew} {
 		next := clk.Now().Add(d.cfg.Renew)
 		testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "the next renewal timer to arm", func() bool {
@@ -1042,7 +1038,6 @@ func TestARejectedAcquireReconcileCannotBlockTheTurn(t *testing.T) {
 		})
 		at := clk.Now().Add(step)
 		clk.Advance(step)
-		// Observe the committed renewal without taking the session loop's notification.
 		testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "a renewal to land while acquire reconciliation is blocked", func() bool {
 			d.renewer.mu.Lock()
 			defer d.renewer.mu.Unlock()

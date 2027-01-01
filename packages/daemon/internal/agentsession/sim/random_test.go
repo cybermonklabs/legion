@@ -687,8 +687,6 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	})
 
 	var alive []*simDriver
-	// A later input can background the tool and release the lease before the
-	// start fault sees its holder. Queue the input batch first for these faults.
 	batch := (p.killOnStart > 0 || p.pauseOnStart > 0) && len(p.inputs) > 1 && p.dupInTurn == ""
 	if !batch {
 		alive = []*simDriver{w.startDriver(), w.startDriver()}
