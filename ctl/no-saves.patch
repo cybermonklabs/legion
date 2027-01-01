@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/src/codex/codex-server.ts b/packages/claude-envoy/src/codex/codex-server.ts
+index 60e42f1312e5..e79542198747 100644
+--- a/packages/claude-envoy/src/codex/codex-server.ts
++++ b/packages/claude-envoy/src/codex/codex-server.ts
+@@ -2487,7 +2487,6 @@ function startCodexThreadRuntime(
+           })
+         },
+         ...(native === undefined ? { reopen } : { native }),
+-        savesAtStopMs: SAVES_AT_STOP_MS,
+         startSignal: stopping.signal,
+         stateDirectory,
+         title,

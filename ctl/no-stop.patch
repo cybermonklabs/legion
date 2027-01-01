@@ -1,0 +1,516 @@
+diff --git a/packages/claude-envoy/src/claude-record-delivery.ts b/packages/claude-envoy/src/claude-record-delivery.ts
+index 25e72b4c5553..ff722173b5a1 100644
+--- a/packages/claude-envoy/src/claude-record-delivery.ts
++++ b/packages/claude-envoy/src/claude-record-delivery.ts
+@@ -937,7 +937,6 @@ interface PersonEntry {
+   readonly delivery: DispatchDelivery
+   readonly recipient: string
+   readonly open: () => boolean
+-  readonly isOnNative: () => boolean
+   readonly holds: Set<Promise<void>>
+   readonly stopped: PromiseWithResolvers<"withdrawn" | "not-known">
+   readonly withdrawnInputs: PromiseWithResolvers<readonly string[]>
+@@ -1097,7 +1096,6 @@ export function createClaudeRecordDelivery(
+               delivery: candidate,
+               recipient,
+               open: lifetime.isOpen,
+-              isOnNative: () => input.endsOnNative?.(identity) !== undefined,
+               holds: new Set(),
+               stopped: Promise.withResolvers(),
+               withdrawnInputs: Promise.withResolvers(),
+@@ -1763,7 +1761,7 @@ export function createClaudeRecordDelivery(
+       madeSinceStop.clear()
+       const hold = Promise.withResolvers<void>()
+       const captured = [...people].filter(
+-        (entry) => entry.recipient === input.identity.id && entry.open() && !entry.isOnNative(),
++        (entry) => entry.recipient === input.identity.id && entry.open(),
+       )
+       const waiting = captured.filter((entry) => entry.state === "waiting")
+       for (const entry of waiting) entry.holds.add(hold.promise)
+diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
+index 92ed852b15a6..533b971cd70d 100644
+--- a/packages/claude-envoy/src/envoy-channel-server.ts
++++ b/packages/claude-envoy/src/envoy-channel-server.ts
+@@ -2757,10 +2757,9 @@ function recordedDeliveryPath(context: RecordedDeliveryContext): ChannelDelivery
+     notice: (content, addressed, identity, session) =>
+       (vars.recordDelivery ?? legacyDelivery).notice(content, addressed, identity, session),
+     status: (content, line) => (vars.recordDelivery ?? legacyDelivery).status(content, line),
+-    markWaitingPersonMessages: () => {
+-      const relayed = () => (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages()
+-      return vars.native?.markStop(relayed) ?? relayed()
+-    },
++    markWaitingPersonMessages: () =>
++      vars.native?.markStop() ??
++      (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages(),
+   }
+ }
+ 
+@@ -2782,13 +2781,11 @@ function recordedTurnStop(context: RecordedTurnStopContext): ChannelTurnStop | u
+         async stopTurn(turn) {
+           const records = vars.recordDelivery
+           const outcome = await stopHost.stopTurn(turn)
+-          const onNative = vars.native?.stopped(outcome)
+-          if (outcome.outcome !== "stopped" || options.hostRecords === undefined) {
+-            await onNative
+-            return outcome
+-          }
+-          const named = await Promise.all([onNative, records?.savedWithdrawals(outcome.withdrawn)])
+-          return { outcome: "stopped", withdrawn: [...new Set(named.flatMap((ids) => ids ?? []))] }
++          const onNative = await vars.native?.stopped(outcome)
++          if (onNative !== undefined) return onNative
++          if (outcome.outcome !== "stopped" || options.hostRecords === undefined) return outcome
++          const withdrawn = await records?.savedWithdrawals(outcome.withdrawn)
++          return { outcome: "stopped", withdrawn: withdrawn ?? [] }
+         },
+       }
+ }
+diff --git a/packages/claude-envoy/src/native-channel.ts b/packages/claude-envoy/src/native-channel.ts
+index 1aad799444ab..9139ccad766e 100644
+--- a/packages/claude-envoy/src/native-channel.ts
++++ b/packages/claude-envoy/src/native-channel.ts
+@@ -140,6 +140,8 @@ const followedIn = (view: RecordView): readonly string[] =>
+ const agrees = (followed: readonly string[], { topic, kind }: FollowChange): boolean =>
+   followed.includes(topic) === (kind === "follow")
+ 
++type StopOutcome = { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
++
+ export interface NativeChannel {
+   settled(session: string): Promise<void>
+   isOpen(session: string): boolean
+@@ -160,8 +162,10 @@ export interface NativeChannel {
+   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
+   deliveryModesChanged(): void
+   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
+-  markStop(relayed: () => StopQueueMark): StopQueueMark
+-  stopped(outcome: { readonly outcome: string }): Promise<readonly string[]>
++  markStop(): StopQueueMark | undefined
++  stopped<Outcome extends { readonly outcome: string }>(
++    outcome: Outcome,
++  ): Promise<Outcome | StopOutcome | undefined>
+   close(): Promise<void>
+ }
+ 
+@@ -458,30 +462,27 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
+       const roles = role === undefined ? [] : [parseRoleClaimKey(listenerRoleKey(role))]
+       replaced = { way: leaving, roles, left }
+     },
+-    markStop(relayed) {
++    markStop() {
+       const current = standing()
+-      const own = current === undefined ? relayed() : undefined
+-      const ending = current?.way ?? way
+-      if (ending === undefined) return own ?? relayed()
+-      const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
++      if (current === undefined) return undefined
++      const marked: NativeStop = { runtime: current.way.runtime, named: Promise.withResolvers() }
+       stop = marked
+       return {
+         async ids() {
+-          const ends = current?.session.stop() ?? ending.transport.stopUnfinished()
+-          ends?.catch(() => undefined)
++          const ends = current.session.stop()
++          ends.catch(() => undefined)
+           marked.ends = ends
+-          return (await own?.ids?.()) ?? []
++          return []
+         },
+-        noteRefused: () => own?.noteRefused?.(),
+-        finish(withdrawn, withdrawnInputs) {
++        finish(withdrawn) {
+           marked.named.resolve(withdrawn)
+-          return own?.finish(withdrawn, withdrawnInputs) ?? []
++          return []
+         },
+       }
+     },
+     async stopped(outcome) {
+       const marked = stop
+-      if (marked?.ends === undefined) return []
++      if (marked?.ends === undefined) return undefined
+       const { ends, runtime } = marked
+       marked.ends = undefined
+       const late = Promise.withResolvers<readonly StoppedMessage[]>()
+@@ -507,7 +508,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
+           )
+         })
+         .catch(failed("the Stop did not end"))
+-      return named
++      return outcome.outcome === "stopped" ? { outcome: "stopped", withdrawn: named } : outcome
+     },
+     async close() {
+       const ways = [
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+index b661e982e52c..f0e85e8a2b5f 100644
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -279,7 +279,6 @@ export interface OpenSessionMail {
+ export interface Unfinished {
+   readonly ended: Promise<void>;
+   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+-  stop(): Promise<readonly StoppedMessage[]>;
+   close(): Promise<void>;
+ }
+ 
+@@ -2202,68 +2201,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     });
+   }
+ 
+-  const stop = (): Promise<readonly StoppedMessage[]> => {
+-    const all = [...open].flatMap((entry) =>
+-      entry.person === undefined ||
+-      entry.rendered.dispatchActor?.kind !== "user" ||
+-      entry.mail.givenAt !== undefined
+-        ? []
+-        : [{ entry, person: entry.person }]
+-    );
+-    const isPlaced = ({ end, stopping }: OpenMail): boolean =>
+-      end !== undefined && stopping === undefined;
+-    const placed = all.filter(({ entry }) => isPlaced(entry));
+-    const waiting = all.filter(
+-      ({ entry }) =>
+-        !isPlaced(entry) &&
+-        !placed.some((other) => isSameMessage(other.entry.identity, entry.identity))
+-    );
+-    const learns = after(STOP_LEARNS_WITHIN_MS);
+-    const saves = after(STOP_SAVES_WITHIN_MS);
+-    const stopping = (
+-      entry: OpenMail,
+-      withdrawn: Promise<readonly StoppedMessage[]>
+-    ): Promise<readonly StoppedMessage[]> => {
+-      const end = withdrawn.finally(() => {
+-        if (entry.stopping === end && entry.stopped === undefined) delete entry.stopping;
+-      });
+-      entry.stopping = end;
+-      return end;
+-    };
+-    const ends = placed.map(({ entry, person }) => ({
+-      entry,
+-      person,
+-      end: stopping(entry, withdraw(entry, person)),
+-    }));
+-    let before: Promise<unknown> = Promise.all(ends.map(({ end }) => end));
+-    before.catch(() => undefined);
+-    for (const { entry, person } of waiting) {
+-      const end =
+-        entry.stopping ??
+-        stopping(
+-          entry,
+-          before.then(() => withdrawWaiting(entry, person, learns.passed))
+-        );
+-      entry.asking.abort(new Error(STOPPED));
+-      ends.push({ entry, person, end });
+-      before = end;
+-    }
+-    return Promise.all(
+-      ends.map(async ({ entry, person, end }) => {
+-        const stopped = await Promise.race([
+-          end,
+-          saves.passed.then(() => [{ delivery: person, end: "not-known" as const }]),
+-        ]);
+-        return isOfReplaced(entry) ? [] : stopped;
+-      })
+-    )
+-      .then((each) => each.flat())
+-      .finally(() => {
+-        learns.cancel();
+-        saves.cancel();
+-      });
+-  };
+-
+   return {
+     host,
+     options,
+@@ -2285,7 +2222,67 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+       putOff(() => true);
+       await Promise.allSettled(unanswered);
+     },
+-    stop,
++    stop() {
++      const all = [...open].flatMap((entry) =>
++        entry.person === undefined ||
++        entry.rendered.dispatchActor?.kind !== "user" ||
++        entry.mail.givenAt !== undefined
++          ? []
++          : [{ entry, person: entry.person }]
++      );
++      const isPlaced = ({ end, stopping }: OpenMail): boolean =>
++        end !== undefined && stopping === undefined;
++      const placed = all.filter(({ entry }) => isPlaced(entry));
++      const waiting = all.filter(
++        ({ entry }) =>
++          !isPlaced(entry) &&
++          !placed.some((other) => isSameMessage(other.entry.identity, entry.identity))
++      );
++      const learns = after(STOP_LEARNS_WITHIN_MS);
++      const saves = after(STOP_SAVES_WITHIN_MS);
++      const stopping = (
++        entry: OpenMail,
++        withdrawn: Promise<readonly StoppedMessage[]>
++      ): Promise<readonly StoppedMessage[]> => {
++        const end = withdrawn.finally(() => {
++          if (entry.stopping === end && entry.stopped === undefined) delete entry.stopping;
++        });
++        entry.stopping = end;
++        return end;
++      };
++      const ends = placed.map(({ entry, person }) => ({
++        entry,
++        person,
++        end: stopping(entry, withdraw(entry, person)),
++      }));
++      let before: Promise<unknown> = Promise.all(ends.map(({ end }) => end));
++      before.catch(() => undefined);
++      for (const { entry, person } of waiting) {
++        const end =
++          entry.stopping ??
++          stopping(
++            entry,
++            before.then(() => withdrawWaiting(entry, person, learns.passed))
++          );
++        entry.asking.abort(new Error(STOPPED));
++        ends.push({ entry, person, end });
++        before = end;
++      }
++      return Promise.all(
++        ends.map(async ({ entry, person, end }) => {
++          const stopped = await Promise.race([
++            end,
++            saves.passed.then(() => [{ delivery: person, end: "not-known" as const }]),
++          ]);
++          return isOfReplaced(entry) ? [] : stopped;
++        })
++      )
++        .then((each) => each.flat())
++        .finally(() => {
++          learns.cancel();
++          saves.cancel();
++        });
++    },
+     async handBack() {
+       hasLeft = true;
+       leaving.abort(new DOMException(CLOSED, "AbortError"));
+@@ -2305,7 +2302,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+       if (begun.length > 0) {
+         const untilEnded = (identity: HandledIdentity): Promise<void> | undefined =>
+           [...unended].find(([held]) => isSameMessage(held.identity, identity))?.[1];
+-        return { ended, untilEnded, stop, close: finish };
++        return { ended, untilEnded, close: finish };
+       }
+       await ended;
+       return undefined;
+diff --git a/packages/envoy-client/src/host/session-transport.ts b/packages/envoy-client/src/host/session-transport.ts
+index d54e2c5ff401..1469e7471cd0 100644
+--- a/packages/envoy-client/src/host/session-transport.ts
++++ b/packages/envoy-client/src/host/session-transport.ts
+@@ -138,7 +138,6 @@ export interface SessionTransport
+   status(): TransportPathStatus;
+   native(): NativeSession | undefined;
+   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+-  stopUnfinished(): Promise<readonly StoppedMessage[]> | undefined;
+   leave(): Promise<void>;
+   passOn(): SessionTransport;
+   chain(): Promise<readonly ReplacedSession[]>;
+@@ -474,7 +473,6 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
+     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
+     native: () => open?.native,
+     untilEnded: (identity) => unfinished?.untilEnded(identity),
+-    stopUnfinished: () => unfinished?.stop(),
+     async setDeliveryModes(modes) {
+       deliveryModes = modes;
+       await controller?.setDeliveryModes(modes);
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+index a229dd53d37e..b267e487aec9 100644
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -213,11 +213,7 @@ import {
+   takeFollowsOfEnvoyAgent,
+ } from "@legion/envoy-client/host/saved-follows";
+ import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
+-import type {
+-  HandedOn,
+-  SessionMailHarness,
+-  StoppedMessage,
+-} from "@legion/envoy-client/host/session-mail-host";
++import type { HandedOn, SessionMailHarness } from "@legion/envoy-client/host/session-mail-host";
+ import { wishesOnRelay } from "@legion/envoy-client/host/session-mail-news";
+ import { createToldSilences } from "@legion/envoy-client/host/session-outage";
+ import type {
+@@ -415,7 +411,6 @@ import {
+   StopUnreadError,
+   stopOutcome,
+   tellUnmarkedWithdrawn,
+-  type UntoldStopsHost,
+   type UntoldWithdrawals,
+   type UntoldWithdrawalsHost,
+   untoldStops,
+@@ -6725,20 +6720,6 @@ function installDelivery(
+     },
+   });
+ 
+-  const stopsUntoldIn = (
+-    session: string,
+-    records: RecordRuntime,
+-    owner: () => SubagentMailOwner,
+-    wasUnnamed: UntoldStopsHost["wasUnnamed"] = () => false
+-  ): UntoldWithdrawals =>
+-    untoldStops({
+-      ...untoldHost(session, records, owner),
+-      view: records.view,
+-      now: () => Date.now(),
+-      wasUnnamed,
+-      notKnown: OMP_STOP_NOT_KNOWN,
+-    });
+-
+   let savesUntoldLogged = false;
+   const createRelay = (
+     id: string,
+@@ -6896,14 +6877,11 @@ function installDelivery(
+       missing: undefined,
+       isMoved: false,
+       attachedEpoch: undefined,
+-      tellUntold:
+-        view.native.connectedAt === undefined
+-          ? untoldWithdrawals(
+-              view,
+-              Date.now(),
+-              untoldHost(id, records, () => owner)
+-            )
+-          : stopsUntoldIn(id, records, () => owner),
++      tellUntold: untoldWithdrawals(
++        view,
++        Date.now(),
++        untoldHost(id, records, () => owner)
++      ),
+     };
+     return owner;
+   };
+@@ -7100,7 +7078,7 @@ function installDelivery(
+     saveRepeatedFollows,
+     handOnNative,
+     nativeRemovals,
+-    stopsUntoldIn,
++    untoldHost,
+     createRelay,
+     tellUntold,
+     subscribeRelay,
+@@ -7290,14 +7268,6 @@ function withdrawnAttempts({ owner, pressedAt, saved }: StopWithdrawal): Withdra
+   return { attempts, names };
+ }
+ 
+-function bothWithdrawn(one: WithdrawnAttempts, other: WithdrawnAttempts): WithdrawnAttempts {
+-  const names = [...new Set([...one.names, ...other.names])];
+-  return {
+-    attempts: [...one.attempts, ...other.attempts],
+-    names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages),
+-  };
+-}
+-
+ function takeBack(owner: Relay | undefined, input: PendingDispatchInput): void {
+   owner?.records.takeBack(input.work);
+   input.cancellation.abort();
+@@ -8340,36 +8310,25 @@ function installAgentStream(
+           if (hasEnded || context?.isIdle?.() === true) settleAgentStreamTurn();
+         });
+     };
+-    let isAborted = true;
+-    const stoppedNatively = (
+-      ends: Promise<readonly StoppedMessage[]>,
+-      teller: SubagentMailOwner | undefined,
+-      unnamed?: Set<string>
+-    ): Promise<WithdrawnAttempts> =>
+-      ends.then(
++    const native = nativeOf(vars);
++    if (native !== undefined) {
++      let isAborted = true;
++      const stopped = native.session.stop().then(
+         (messages) => {
+           const { attempts, names } = withdrawnNatively(messages);
++          stop.withdrawn = () => ({ attempts, names: isAborted ? names : [] });
+           const unsure = messages.filter(({ end }) => end === "not-known");
+           for (const { delivery } of unsure) {
+-            unnamed?.add(handledAttemptKey(delivery.id, delivery.attempt));
++            native.unnamedStops.add(handledAttemptKey(delivery.id, delivery.attempt));
+           }
+-          if (unsure.length > 0 && teller !== undefined) tellUntold(teller);
+-          return { attempts, names: isAborted ? names : [] };
++          if (unsure.length > 0) tellUntold(native);
+         },
+-        (error: unknown) => {
++        (error: unknown) =>
+           logger.warn("envoy: a Stop could not take this session's messages back", {
+             error: messageFor(error),
+             sessionID: session,
+-          });
+-          return NOTHING_WITHDRAWN;
+-        }
++          })
+       );
+-    const native = nativeOf(vars);
+-    if (native !== undefined) {
+-      const ends = native.session.stop();
+-      const stopped = stoppedNatively(ends, native, native.unnamedStops).then((withdrawn) => {
+-        stop.withdrawn = () => withdrawn;
+-      });
+       try {
+         abortTurn();
+         void stopped.then(closeWithdrawal);
+@@ -8379,16 +8338,9 @@ function installAgentStream(
+       }
+       return;
+     }
+-    const unfinished = vars.way?.transport.stopUnfinished();
+     const withdrawal = withdrawForStop(context, turn);
+     const { owner, pressedAt } = withdrawal;
+     stop.withdrawn = () => withdrawnAttempts(withdrawal);
+-    const onNative =
+-      unfinished &&
+-      stoppedNatively(unfinished, owner).then((withdrawn) => {
+-        const relayed = stop.withdrawn;
+-        stop.withdrawn = () => bothWithdrawn(withdrawn, relayed());
+-      });
+     const taking = [...pendingInputsIn({ owner })].filter(
+       (input) => input.state === "reserved" && input.takeEnded === undefined
+     );
+@@ -8411,11 +8363,9 @@ function installAgentStream(
+       if (owner !== undefined) for (const input of taking) void saveStop(owner, input, pressedAt);
+       const cards = unwritten.cardsStopped(session, stopSaver(owner, pressedAt));
+       const { removed, unplaced } = withdrawal;
+-      if (onNative === undefined && removed.length + unplaced.length + cards.length === 0)
+-        closeWithdrawal();
+-      else void Promise.all([saved, onNative, ...cards]).then(closeWithdrawal);
++      if (removed.length + unplaced.length + cards.length === 0) closeWithdrawal();
++      else void Promise.all([saved, ...cards]).then(closeWithdrawal);
+     } catch (error) {
+-      isAborted = false;
+       void finishStopWithdrawal(turn, withdrawal, false);
+       for (const input of taking) delete input.takeEnded;
+       failStop(error);
+@@ -9570,7 +9520,7 @@ function installSessionWays(
+     enterAgentStream,
+     takeNativeOrders,
+     nativeRemovals,
+-    stopsUntoldIn,
++    untoldHost,
+     roleTopicFollows,
+     registrationState,
+     tmuxPlaces,
+@@ -9716,12 +9666,13 @@ function installSessionWays(
+       unnamedStops: new Set(),
+       directMail: new Map(),
+       passOver: async () => undefined,
+-      tellUntold: stopsUntoldIn(
+-        sessionID,
+-        records,
+-        () => mail,
+-        ({ id, attempt }) => mail.unnamedStops.has(handledAttemptKey(id, attempt))
+-      ),
++      tellUntold: untoldStops({
++        ...untoldHost(sessionID, records, () => mail),
++        view: records.view,
++        now: () => Date.now(),
++        wasUnnamed: ({ id, attempt }) => mail.unnamedStops.has(handledAttemptKey(id, attempt)),
++        notKnown: OMP_STOP_NOT_KNOWN,
++      }),
+       registry: createNativeRegistry({
+         sessionID,
+         clientInstanceID: registrationState.clientInstanceID,
