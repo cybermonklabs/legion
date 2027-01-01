@@ -252,9 +252,11 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	if kind == releaseEnd && m.claim.UpdateRound != "" {
 		write = m.leaveRoundForRelease
 	}
-	if m.endReports(kind) {
-		stored := write
+	switch stored := write; {
+	case kind == askedStopEnd && m.claim.Role == claim.RoleArchitect && !m.claim.treeRoot():
 		write = func(ctx context.Context) error { return m.durableWrite(ctx, StateQueued, stored) }
+	case m.endReportsOver(kind):
+		write = func(ctx context.Context) error { return m.overWrite(ctx, stored) }
 	}
 	if err := write(ctx); err != nil {
 		return err
@@ -432,19 +434,32 @@ func (m *Machine) endKeepsTask(kind endKind) bool {
 	return false
 }
 
-// endReports reports whether an end's write reports the claim's durable state (OnDurableState). A child architect's
-// asked stop reports it, and the daemon ends the architect's subtree. A worker's stop or its own exit reports it too:
-// the end leaves the claim queued with no process, and over on a done issue (ClaimOver), so the daemon's task
-// observation of that state wakes the issue's task reconcile, which releases a task the claim no longer works. The
-// tree's root architect and the controller hold no task, and report neither.
-func (m *Machine) endReports(kind endKind) bool {
-	switch m.claim.Role {
-	case claim.RoleArchitect:
-		return kind == askedStopEnd && !m.claim.treeRoot()
-	case claim.RoleController:
+// endReportsOver reports whether an end's write reports the claim's durable state where the write leaves the claim
+// over (ClaimOver): a worker's stop or its own exit on a done issue. The claim then runs no process and never runs
+// again, so the daemon's task observation of that state wakes the issue's task reconcile, which releases a task the
+// claim no longer works. An end that leaves the claim queued on an open issue reports nothing, as before. An
+// architect's and the controller's ends hold no task; a child architect's asked stop reports in any case (ended).
+func (m *Machine) endReportsOver(kind endKind) bool {
+	if m.claim.Role == claim.RoleArchitect || m.claim.Role == claim.RoleController {
 		return false
 	}
 	return kind == stopEnd || kind == askedStopEnd || kind == exitEnd
+}
+
+// overWrite makes the claim write write and reports the claim's queued state where the store answers that the write
+// left it over. A write the database did not take owes that report to the write that lands, which makes it only
+// where its own answer is over (makeOwedReports).
+func (m *Machine) overWrite(ctx context.Context, write func(context.Context) error) error {
+	if err := write(ctx); err != nil {
+		if m.owedWrite != nil {
+			m.owedWrite.reports = append(m.owedWrite.reports, owedReport{state: StateQueued, claim: copyClaim(m.claim), ifOver: true})
+		}
+		return err
+	}
+	if ClaimOver(&m.claim) {
+		m.report(copyClaim(m.claim), StateQueued)
+	}
+	return nil
 }
 
 type endStops int
