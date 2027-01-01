@@ -184,6 +184,8 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			if again.Header().Get("Idempotency-Replayed") != "?1" {
 				t.Errorf("%s: the row's second answer under one key has the headers %v, want it replayed", prefix, again.Header())
 			}
+			other := strings.Replace(form.String(), "<blue>", "<teal>", 1)
+			forms.answers(t, prefix+", another file under that key", upload(other, keyed...), http.StatusUnprocessableEntity, `{"code":"KEY_REUSED",`)
 		}
 
 		answer, err := apptest.Call(t.Context(), scratchops.AddSwatch, client, address, []string{"ACME"}, nil, scratchops.NewSwatch{Name: "dusk", Content: new("red")})

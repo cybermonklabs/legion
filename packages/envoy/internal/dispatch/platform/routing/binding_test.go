@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -52,6 +53,49 @@ func boundOperation(path string) Operation[boundInput, boundOutput] {
 	return Operation[boundInput, boundOutput]{
 		Huma:  huma.Operation{Method: http.MethodPost, Path: path},
 		Query: boundQuery{},
+		Body:  RequestBody{Kind: BodyJSON, Type: boundBody{}},
+	}
+}
+
+// TestTheCompositionRefusesAnOperationThatStatesOtherTypesThanItsHandlers: the decoder and the
+// document read the types that an operation states, and its handler the ones it is compiled with.
+func TestTheCompositionRefusesAnOperationThatStatesOtherTypesThanItsHandlers(t *testing.T) {
+	t.Parallel()
+	composed := func(binding Binding) error {
+		return Compose(humago.New(http.NewServeMux(), huma.DefaultConfig("routing test", "1")), testLayer(nil, func(*http.Request) *Request { return &Request{} }, nil), []Binding{binding})
+	}
+	bound := func(change func(*Operation[boundInput, boundOutput])) Binding {
+		operation := boundOperation("/stated")
+		operation.Answers.Response = boundAnswer{}
+		change(&operation)
+		return Bind(operation, func(context.Context, *boundInput) (*boundOutput, error) { return &boundOutput{}, nil }, Hooks{})
+	}
+	type pointerOutput struct{ Body *boundAnswer }
+	nullable := func(stated bool) Binding {
+		return Bind(Operation[In[struct{}, struct{}], pointerOutput]{
+			Huma: huma.Operation{Method: http.MethodGet, Path: "/stated"}, Answers: AnswerSet{Response: boundAnswer{}, Nullable: stated},
+		}, func(context.Context, *In[struct{}, struct{}]) (*pointerOutput, error) { return &pointerOutput{}, nil }, Hooks{})
+	}
+	for _, c := range []struct {
+		name    string
+		binding Binding
+		refusal string
+	}{
+		{"its handler's types", bound(func(*Operation[boundInput, boundOutput]) {}), ""},
+		{"another query", bound(func(op *Operation[boundInput, boundOutput]) { op.Query = boundBody{} }), "it states the query routing.boundBody, and its handler has routing.boundQuery"},
+		{"no query", bound(func(op *Operation[boundInput, boundOutput]) { op.Query = nil }), "it states the query struct {}, and its handler has routing.boundQuery"},
+		{"another body", bound(func(op *Operation[boundInput, boundOutput]) { op.Body.Type = boundQuery{} }), "it states the body routing.boundQuery, and its handler has routing.boundBody"},
+		{"no body", bound(func(op *Operation[boundInput, boundOutput]) { op.Body = RequestBody{} }), "it states the body struct {}, and its handler has routing.boundBody"},
+		{"a union with an arm of another type", bound(func(op *Operation[boundInput, boundOutput]) {
+			op.Body = RequestBody{Kind: BodyStateUnion, Arms: map[string]reflect.Type{"dry": reflect.TypeFor[boundBody](), "wet": reflect.TypeFor[boundQuery]()}}
+		}), "it states the body wet routing.boundQuery, and its handler has routing.boundBody"},
+		{"another answer", bound(func(op *Operation[boundInput, boundOutput]) { op.Answers.Response = boundBody{} }), "it states the answer routing.boundBody, and its handler has routing.boundAnswer"},
+		{"an answer that can be null", nullable(true), ""},
+		{"an answer that it does not state as null", nullable(false), "it states the answer routing.boundAnswer, and its handler has *routing.boundAnswer"},
+	} {
+		if err := composed(c.binding); (err == nil) != (c.refusal == "") || err != nil && !strings.HasSuffix(err.Error(), c.refusal) {
+			t.Errorf("an operation that states %s is refused with %v, want %q", c.name, err, c.refusal)
+		}
 	}
 }
 
@@ -315,6 +359,22 @@ type optionalQuery struct {
 	State string `query:"state"`
 }
 
+type defaultedQuery struct {
+	Mentions bool `query:"mentions" default:"true"`
+	Closed   bool `query:"closed" default:"false"`
+	Days     int  `query:"days" default:"7" min:"1"`
+}
+
+// TestACallSendsAFalseWhoseDefaultIsTrue: the server would read a false that is left out as true.
+func TestACallSendsAFalseWhoseDefaultIsTrue(t *testing.T) {
+	t.Parallel()
+	for query, want := range map[defaultedQuery]string{{}: "mentions=false", {Mentions: true, Closed: true, Days: 3}: "closed=true&days=3&mentions=true"} {
+		if values, err := encodeQuery(query); err != nil || values.Encode() != want {
+			t.Errorf("the query %+v is sent as %q, %v, want %q", query, values.Encode(), err, want)
+		}
+	}
+}
+
 func TestACallSendsAPointersZeroValueAndLeavesOutWhatIsNotSet(t *testing.T) {
 	op := Operation[In[optionalQuery, struct{}], struct{}]{
 		Huma: huma.Operation{Method: http.MethodDelete, Path: "/bound"}, Query: optionalQuery{},
@@ -344,6 +404,18 @@ func TestAnAnswerThatHasNoBodyDecodesToTheEmptyBody(t *testing.T) {
 		if err != nil || answer.Output == nil || answer.Output.Status != status || answer.Header.Get("ETag") != `"v2"` {
 			t.Errorf("an answer %d of an operation with a JSON body decoded as %+v, %v, want its status and headers", status, answer, err)
 		}
+	}
+}
+
+// TestAProblemAtASuccessStatusIsARefusal: a repeat whose first answer is not kept is answered a problem with the
+// first answer's status.
+func TestAProblemAtASuccessStatusIsARefusal(t *testing.T) {
+	t.Parallel()
+	_, err := boundOperation("/bound").Decode(http.StatusCreated, http.Header{"Content-Type": {"application/problem+json"}},
+		[]byte(`{"type":"about:blank","title":"Answer Not Kept","status":201,"detail":"it is not kept","code":"ANSWER_NOT_KEPT","error":"it is not kept"}`))
+	problem, refused := errors.AsType[*Problem](err)
+	if !refused || problem.Code() != "ANSWER_NOT_KEPT" || problem.GetStatus() != http.StatusCreated || problem.Error() != "it is not kept" {
+		t.Errorf("the answer decoded with %v, want the refusal ANSWER_NOT_KEPT at 201", err)
 	}
 }
 

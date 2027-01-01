@@ -44,3 +44,20 @@ func TestAnOperationThatNoBindingBindsIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestAnOperationThatNoSetDeclaresIsNamed composes the scratch module with its set and without it: a
+// server that serves an operation states it in the API documents.
+func TestAnOperationThatNoSetDeclaresIsNamed(t *testing.T) {
+	t.Parallel()
+	module := app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
+		return app.Built{Operations: scratchhandlers.Bindings(routing.Hooks{})}
+	}}
+	modules := append(app.Modules(), module)
+	if named := app.BuildSets(modules, []*routing.Set{scratchops.Operations}, everyRouteDeps).Undocumented(); len(named) > 0 {
+		t.Errorf("with the module's set listed, the composition names %s", strings.Join(named, "; "))
+	}
+	named := app.BuildSets(modules, nil, everyRouteDeps).Undocumented()
+	if len(named) != len(scratchops.Operations.Operations()) || !slices.Contains(named, "module scratch serves GET /scratch/paints/{name}, which no set of humadoc.Sets declares") {
+		t.Errorf("with no set listed, the composition names %q, want each of the module's operations", named)
+	}
+}

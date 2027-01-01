@@ -55,9 +55,12 @@ type Composition struct {
 // MountAPI composes the module list and mounts what it composed on mux: package api's table, whose
 // route indexes and going catalogue read the composed routes, and whose rows that share a /api/v1
 // route's core read that route's class through the composition, and each module's operations, on
-// Huma. It refuses to mount routes the composition cannot serve (Build).
+// Huma. It refuses to mount routes the composition cannot serve (Build), and an operation that the API
+// documents would leave out (Undocumented).
 func MountAPI(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
-	return MountModules(modules)(mux, lifetime, deps)
+	composition := Build(modules, deps)
+	composition.Faults = append(composition.Faults, composition.Undocumented()...)
+	return composition.Mount(mux, lifetime)
 }
 
 // MountModules is MountAPI over modules in place of the module list.

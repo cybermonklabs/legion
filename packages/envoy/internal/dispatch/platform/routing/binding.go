@@ -209,14 +209,16 @@ func (in *In[Q, B]) File() UploadFile {
 // A lookup gets the path's values and no request, since the chain also judges a write that nobody has
 // sent: whether a caller may write what it reads.
 //
-// AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
-// before the server answers it from what it stored under the key. The first runs before the key is
-// looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// AuthorizeBeforeRun, AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do
+// now, before the server answers it from what it stored under the key. The first runs before the check of the
+// command bar's run that the write names, and the second before the key is looked up. The third gets the body of
+// the stored success, before it is answered again, and answers what this caller gets: that body, or a cut of it.
+// An error of any refuses the request, and a nil hook checks nothing.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, path PathValues, hole, prefix string) (id string, err error)
+	AuthorizeBeforeRun     func(ctx context.Context, request *Request) error
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
 }
@@ -234,13 +236,14 @@ type HookNeeds struct {
 // Binding is one operation with its handler and its module's hooks, ready for the composition to
 // register on a Huma API at each version it serves.
 type Binding struct {
-	facts    OperationFacts
-	hooks    Hooks
-	typed    bool
-	handled  bool
-	register func(api huma.API, registered huma.Operation)
-	handler  http.HandlerFunc
-	reader   func(*http.Request) (any, error)
+	facts     OperationFacts
+	hooks     Hooks
+	misstated string
+	typed     bool
+	handled   bool
+	register  func(api huma.API, registered huma.Operation)
+	handler   http.HandlerFunc
+	reader    func(*http.Request) (any, error)
 }
 
 // WithInputReader gives an operation the decoder does not read (OperationFacts.Decoded) its module's
@@ -250,11 +253,63 @@ func (binding Binding) WithInputReader(read func(*http.Request) (any, error)) Bi
 	return binding
 }
 
+// misstated says where the facts of an operation state another type than its handler has, and is empty
+// where they agree. The decoder and the document read the facts, so the first request would meet a
+// difference, and the document would stay wrong. An interface holds any stated type.
+func misstated(facts OperationFacts, query, body, output reflect.Type) string {
+	differs := func(what string, stated, handled reflect.Type) string {
+		if stated == handled || handled.Kind() == reflect.Interface {
+			return ""
+		}
+		return fmt.Sprintf("it states the %s %v, and its handler has %v", what, stated, handled)
+	}
+	typeOf := func(value any) reflect.Type {
+		if value == nil {
+			return reflect.TypeFor[struct{}]()
+		}
+		return reflect.TypeOf(value)
+	}
+	if reason := differs("query", typeOf(facts.Query), query); reason != "" {
+		return reason
+	}
+	switch facts.Body.Kind {
+	case BodyNone:
+		if reason := differs("body", typeOf(nil), body); reason != "" {
+			return reason
+		}
+	case BodyJSON, BodyUpload:
+		if facts.Body.Type == nil {
+			break
+		}
+		if reason := differs("body", typeOf(facts.Body.Type), body); reason != "" {
+			return reason
+		}
+	case BodyStateUnion, BodyKindUnion:
+		for _, arm := range slices.Sorted(maps.Keys(facts.Body.Arms)) {
+			if reason := differs("body "+arm, facts.Body.Arms[arm], body); reason != "" {
+				return reason
+			}
+		}
+	}
+	if output.Kind() != reflect.Struct || facts.Answers.Response == nil {
+		return ""
+	}
+	answer, given := output.FieldByName("Body")
+	if !given || answer.Type.Kind() == reflect.Func || answer.Type == reflect.TypeFor[[]byte]() {
+		return ""
+	}
+	handled := answer.Type
+	if facts.Answers.Nullable && handled.Kind() == reflect.Pointer {
+		handled = handled.Elem()
+	}
+	return differs("answer", typeOf(facts.Answers.Response), handled)
+}
+
 // Bind binds a typed operation to its handler, which reads only its input and returns its output
 // or an error.
 func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q, B]) (*O, error), hooks Hooks) Binding {
 	facts := op.Facts()
-	return Binding{facts: facts, hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, registered huma.Operation) {
+	return Binding{facts: facts, hooks: hooks, misstated: misstated(facts, reflect.TypeFor[Q](), reflect.TypeFor[B](), reflect.TypeFor[O]()), typed: true, handled: h != nil, register: func(api huma.API, registered huma.Operation) {
 		huma.Register(api, registered, func(ctx context.Context, _ *In[Q, B]) (*O, error) {
 			request, ok := RequestOf(ctx)
 			if !ok {
@@ -308,8 +363,8 @@ type Layer struct {
 }
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
-// serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, and one that lacks a lookup its policy reads, so no nil lookup is reached at request
+// serves its operation. Before it serves anything, it refuses a binding whose form or types do not match
+// its operation, and one that lacks a lookup its policy reads, so no nil lookup is reached at request
 // time.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
@@ -333,6 +388,9 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 		case facts.Decoded() && binding.reader != nil:
 			return fmt.Errorf("%s %s of module %s: the decoder reads its request, and its binding gives an input reader too",
 				facts.Ref.Method, facts.Ref.Path, facts.Module)
+		}
+		if binding.misstated != "" {
+			return fmt.Errorf("%s %s of module %s: %s", facts.Ref.Method, facts.Ref.Path, facts.Module, binding.misstated)
 		}
 		needs := layer.Needs(facts)
 		for _, hook := range []struct {
@@ -465,7 +523,8 @@ type Answer[O any] struct {
 	WriteRecipients json.RawMessage
 }
 
-// Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
+// Decode decodes one answer of op: a refusal as a *Problem error, which is an answer of status 400 and above
+// or a problem of any status, as a repeat is answered whose first answer is not kept; a JSON
 // answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
 // content type; a stream into its frames, each ending at a blank line. An answer 204 or 304 has no
@@ -476,7 +535,7 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 
 func (op Operation[I, O]) decode(status int, header http.Header, body []byte, strict bool) (Answer[O], error) {
 	answer := Answer[O]{Status: status, Header: header}
-	if status >= http.StatusBadRequest {
+	if media, _, _ := mime.ParseMediaType(header.Get("Content-Type")); status >= http.StatusBadRequest || media == "application/problem+json" {
 		var refusal refusalform.ErrorBody
 		if err := json.Unmarshal(body, &refusal); err != nil {
 			return answer, fmt.Errorf("%s %s answered %d with no refusal body: %w", op.Huma.Method, op.Huma.Path, status, err)
@@ -605,7 +664,7 @@ func encodeBody(body any) (encoded io.Reader, contentType string, err error) {
 
 // Call sends op to the server at base, at its /api/v2 path: the path values in the pattern's order,
 // query (a value of op's query type) and body, a value sent as JSON or an Upload. query's zero
-// members are left out, but a pointer to a zero value is sent. It decodes the answer as Decode does, but
+// members are left out, but a pointer to a zero value is sent, and so is a false whose default is true. It decodes the answer as Decode does, but
 // passes over a member that the output type lacks, at any depth, since a server newer than the
 // client can add one. A test calls through apptest.Call, which refuses such a member.
 func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base string, path []string, query any, body any) (Answer[O], error) {
@@ -722,7 +781,7 @@ func encodeQuery(query any) (url.Values, error) {
 			}
 			values[field.Key] = append(values[field.Key], each...)
 		default:
-			sent := !member.IsZero()
+			sent := !member.IsZero() || member.Kind() == reflect.Bool && field.HasFallback && field.Fallback.Bool()
 			if sent && member.Kind() == reflect.Pointer {
 				member = member.Elem()
 			}
