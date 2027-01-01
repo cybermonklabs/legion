@@ -80,7 +80,7 @@ var callerCases = []callerCase{
 	findExact("r1-Q2", "scripts/plant2/black.py", "# Plant Q2\nimport subprocess\nsubprocess.run(\n    [\n        \"envoy\",\n        \"send\",\n        \"--message-file\",\n        \"-\",\n        recipient,\n    ],\n)\n", 5, "envoy send is split: use envoy topic publish TOPIC --message-file - or envoy session send SESSION --message-file -"),
 	findExact("r1-Q3", "scripts/plant2/host.ts", "// Plant Q3\nawait host.run(\"envoy\", [\"role\", \"--json\", \"ops-lead\"])\n", 2, "envoy role is retired: use envoy role view ROLE --json"),
 	findExact("r1-Q4", "scripts/plant2/control.sh", "#!/bin/sh\n# Plant Q4\nenvoy notify topic hi\n", 3, "envoy notify is split: use envoy topic publish TOPIC --message TEXT or envoy session send SESSION --message TEXT"),
-	findExact("r1-Q5", "scripts/plant2/multiline.go", "// Plant Q5\ncmd := exec.CommandContext(ctx,\n\t\"envoy\",\n\t\"broadcast\",\n)\n", 3, "envoy broadcast is retired: use envoy session broadcast"),
+	find("r1-Q5", "scripts/plant2/multiline.go", "// Plant Q5\ncmd := exec.CommandContext(ctx,\n\t\"envoy\",\n\t\"broadcast\",\n)\n", 3, "envoy broadcast "),
 	limited(byFileType, "r1-Q5-txt", "scripts/plant2/multiline-go.txt", "// Plant Q5\ncmd := exec.CommandContext(ctx,\n\t\"envoy\",\n\t\"broadcast\",\n)\n"),
 
 	find("r2-A01", "docs/a.md", "Run `~/.local/bin/envoy ps --json`.\n", 1, envoyPs),
@@ -333,7 +333,7 @@ var callerCases = []callerCase{
 	find("d3-R1m", "cmd/a/main.go", "exec.Command(\"sudo\", \"-E\", \"envoy\", \"role\", \"--json\", role)\n", 1, "envoy role "),
 	find("d3-R1n", "scripts/a.py", "subprocess.run(['envoy', 'role', '--json', role], check=True)\n", 1, "envoy role "),
 	find("d3-R1o", "deploy/a.yaml", "command: [\"envoy\", \"role\"]\nargs: [\"--json\", \"ops-lead\"]\n", 1, "envoy role "),
-	findExact("d3-R1p", "docs/a.md", "Run `envoy role --json`.\n", 1, "envoy role is retired: use envoy role view"),
+	find("d3-R1p", "docs/a.md", "Run `envoy role --json`.\n", 1, "envoy role "),
 	find("d3-R2a", "docs/a.md", "Run `envoy session list && envoy ps`.\n", 1, envoyPs),
 	find("d3-R2d", "docs/a.md", "```sh\nenvoy session list && envoy ps\n```\n", 2, envoyPs),
 	find("d3-R2e", "docs/a.md", "Run `./bin/envoy session list && envoy ps`.\n", 1, envoyPs),

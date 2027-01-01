@@ -1041,6 +1041,27 @@ func TestTheFormCheckReadsTheMigrationTable(t *testing.T) {
 	}
 }
 
+// TestTheFormCheckNamesTheCommandPathsWhereTheProgramPicksNoRow builds the check from a fixture
+// table, whose new forms no real table holds, and reads old forms for which the program picks no
+// row of it: envoy broadcast alone, and envoy role --json with no ROLE. The check names the command
+// path of each new form of the command's rows, each path once and in the order of the table.
+func TestTheFormCheckNamesTheCommandPathsWhereTheProgramPicksNoRow(t *testing.T) {
+	check := newFormCheck([]clikit.MigrationRow{
+		{Old: "envoy broadcast WORD...", Class: retired, New: []string{"envoy zz yy --message TEXT"}},
+		{Old: "envoy broadcast --all-machines", Class: retired, New: []string{"envoy zz yy --all-machines"}},
+		{Old: "envoy role ROLE", Class: retired, New: []string{"envoy zz xx ROLE"}},
+		{Old: "envoy role --json ROLE", Class: retired, New: []string{"envoy ww ROLE --json"}},
+	})
+	for _, tc := range []struct{ path, text, want string }{
+		{"cmd/a/main.go", "cmd := exec.Command(\"envoy\", \"broadcast\")\n", "envoy broadcast is retired: use envoy zz yy"},
+		{"docs/a.md", "Run `envoy role --json`.\n", "envoy role is split: use envoy zz xx or envoy ww"},
+	} {
+		if found := check.text(tc.path, []byte(tc.text)); len(found.forms) != 1 || found.forms[0].problem != tc.want {
+			t.Errorf("the check found %+v in %q, want one form: %s", found.forms, tc.text, tc.want)
+		}
+	}
+}
+
 // TestTheFormCheckSaysUnknownWhenItReadsNothing runs the check over an empty list, a tracked path it
 // cannot read, files with no envoy text, and a YAML file with envoy that the YAML parser refuses.
 func TestTheFormCheckSaysUnknownWhenItReadsNothing(t *testing.T) {
