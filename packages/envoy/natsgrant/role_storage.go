@@ -16,9 +16,10 @@ const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 
 // RoleStorage is the grant of the role service's storage identity, on which its engine keeps the
 // leases, the succession, the outcomes and the role mailboxes, reads what other programs record, and
-// stores its notices and wakes. It writes the groups' records only to put back a spoiled value and to
-// bring one of their two buckets up to the other, but it may delete any key there, since the right to
-// purge a stream names no key. The identity takes no call: those come on the role service's other sign-in.
+// stores its notices and wakes. It may write the groups' records in both of their buckets and delete any
+// key there, since the right to purge a stream names no key. The role service does neither yet: the
+// rights are for the release that fills a lost bucket. The identity takes no call: those come on the
+// role service's other sign-in.
 //
 // It names every stream, and every read is one that the stream's leader answers. It names nothing of
 // fan-out's state bucket: a stored-message get there would also read the key of the wakes.

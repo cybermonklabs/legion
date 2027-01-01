@@ -275,14 +275,20 @@ func TestTheRemovalOfASessionsInterestsDropsTheKeptListOfItsRoles(t *testing.T) 
 
 func TestTheRemovalOfASessionsInterestsTakesARoleThatItsCallerMayNotKnowOfToo(t *testing.T) {
 	t.Parallel()
-	rig := onlyService(t)
+	rig := newSidesRig(t, onListener(sidesSmall, sidesSecret), onService())
 	owner := rig.registerAs(t, sidesHolder, "outside@example.com", "", "INFRA", "PRIV")
-	rig.takes(t, owner, sidesHolder, sidesSmall)
-	rig.takes(t, owner, sidesHolder, sidesSecret)
+	for _, role := range []string{sidesSmall, sidesSecret, sidesRole} {
+		rig.takes(t, owner, sidesHolder, role)
+	}
 	rig.makePrivate(t, "PRIV")
 	requireStatus(t, rig.callShared(t, http.MethodDelete, "/v1/interests/"+sidesHolder, ""), http.StatusNoContent, "a removal by a caller who may not know of one role")
-	if claim, lease := rig.claimAtListener(t, sidesSmall), rig.lease(t, sidesSecret); claim.HolderSessionID != "" || lease.Holder != nil {
-		t.Errorf("after the removal the claim is %+v and the private role's lease %+v (holder %+v), want nobody to hold either", claim, lease, lease.Holder)
+	for _, role := range []string{sidesSmall, sidesSecret} {
+		if claim := rig.claimAtListener(t, role); claim.HolderSessionID != "" {
+			t.Errorf("after the removal %s is still held: %+v", role, claim)
+		}
+	}
+	if lease := rig.lease(t, sidesRole); lease.Holder != nil {
+		t.Errorf("after the removal the service's role is still held by %+v", lease.Holder)
 	}
 }
 

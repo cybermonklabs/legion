@@ -237,7 +237,8 @@ func TestTheLargestMessageThatIsNotCountedIsTakenByTheServiceWhichItselfRefusesO
 				if err := json.Unmarshal(request.Envelope, &item); err != nil {
 					t.Fatal(err)
 				}
-				item.PayloadSummary = strings.Repeat(row.unit, units)
+				item.Payload = strings.Repeat(row.unit, units)
+				item.PayloadSummary = contracts.OneLineSummary(item.Payload)
 				envelope, err := json.Marshal(item)
 				if err != nil {
 					t.Fatal(err)

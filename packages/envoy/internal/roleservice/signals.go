@@ -44,7 +44,7 @@ func NewSignals(registry *metrics.Registry) *Signals {
 		clock: registry.NewFloatGauge("envoy_role_service_clock_difference_seconds",
 			"How far this replica's clock and the store's were apart in the last minute pass"),
 		groupStores: registry.NewFloatGauge("envoy_role_service_group_stores_differ",
-			"1 while the two stores of the groups' records do not agree or one of them is missing or cannot be read"),
+			"1 while the two stores of the groups' records do not hold the same good record of each group, or nobody serves a group"),
 		side: registry.NewFixedGauge("envoy_role_service_group_side",
 			"1 for the side that the record of a group names in the last minute pass, missing for no record",
 			metrics.Label{Name: "group", Values: []string{"small", "rest"}}, metrics.Label{Name: "side", Values: sideNames}),

@@ -25,7 +25,10 @@ const linkAge = 30 * 24 * time.Hour
 func TidyLease(f Facts, mailWaits bool) (Lease, Tidy) {
 	l := f.Lease
 	if l.Holder == nil {
-		last := Latest(l.ReleasedAt, l.GapAt)
+		last := l.ReleasedAt
+		if l.GapAt.After(last) {
+			last = l.GapAt
+		}
 		if !last.IsZero() && f.Now.Sub(last) >= CopyAge {
 			return l, Delete
 		}
@@ -46,12 +49,4 @@ func TidyLease(f Facts, mailWaits bool) (Lease, Tidy) {
 		return l, Delete
 	}
 	return l, Keep
-}
-
-// Latest is the later one of two times.
-func Latest(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
 }

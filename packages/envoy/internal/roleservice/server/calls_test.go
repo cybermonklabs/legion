@@ -381,7 +381,7 @@ func fill(t *testing.T, s *service, role string, messages int) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, rolestore.NewSeen(time.Now), signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, &rolestore.Seen{}, signals, logger)
 	require.NoError(t, err)
 	defer end()
 	engine := roleservice.New(stores, roleservice.Options{Now: time.Now, Logger: logger, Signals: signals})

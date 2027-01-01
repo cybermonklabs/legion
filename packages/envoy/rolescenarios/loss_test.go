@@ -216,7 +216,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 }
 
-// The service has taken the roles over from the listener, and nobody writes the records of the groups again.
+// The service has taken the roles over from the listener.
 func TestARoleGoesOnWithOneStoreOfTheGroups(t *testing.T) {
 	t.Parallel()
 	stores := []string{"KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}
@@ -254,13 +254,19 @@ func TestARoleGoesOnWithOneStoreOfTheGroups(t *testing.T) {
 					}
 				}
 			}
-			r.pass()
-			differ("both stores are there", "0")
+			same := func(when string) {
+				t.Helper()
+				r.serve(groupOf(service), groupOf(service))
+				r.pass()
+				differ(when, "0")
+			}
+			same("both stores hold the records")
 
 			rolestoretest.SetBack(t, r.cluster, r.admin, stream, old)
 			goesOn("one store is set back to the listener")
 			r.pass()
-			differ("after a pass", "0")
+			differ("one store is set back to the listener", "1")
+			same("both hold the records again")
 
 			rolestoretest.Delete(t, r.admin, stream)
 			goesOn("one store is away")
@@ -270,8 +276,11 @@ func TestARoleGoesOnWithOneStoreOfTheGroups(t *testing.T) {
 			differ("one store is away", "1")
 
 			rolestoretest.Make(t, r.cluster, r.admin, rolestoretest.Configs()[stream])
+			goesOn("one store was made again and is empty")
 			r.pass()
-			differ("the store was made again and a pass came", "0")
+			differ("one store was made again and is empty", "1")
+			same("the new one has the records too")
+
 			rolestoretest.Delete(t, r.admin, stores[1-i])
 			goesOn("the other store is away")
 		})

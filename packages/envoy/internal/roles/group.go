@@ -35,7 +35,7 @@ type Group struct {
 	LeasesLostAt time.Time
 	// RestoredAt is when the mailboxes or the links were last restored or made again.
 	RestoredAt time.Time
-	// Number is higher at each write of the record, 0 where the text does not say.
+	// Number is higher at each write of the record, and alone says which of two records is the newer one.
 	Number uint64
 	// Roles are the claim keys of the small group's roles, empty in the other record: a role that the
 	// small group does not name belongs to the rest. A person writes this list, so each key names a
@@ -65,7 +65,7 @@ type groupWire struct {
 	StartedAt    *int64     `json:"started_at"`
 	LeasesLostAt *int64     `json:"leases_lost_at"`
 	RestoredAt   *int64     `json:"restored_at"`
-	Number       uint64     `json:"number,omitzero"`
+	Number       uint64     `json:"number"`
 	Roles        *[]string  `json:"roles,omitzero"`
 }
 
@@ -84,6 +84,8 @@ func (g Group) check(key string) error {
 		return fmt.Errorf("a move with no start")
 	case key == bus.RoleGroupRest && len(g.Roles) > 0:
 		return fmt.Errorf("%s names roles", bus.RoleGroupRest)
+	case g.Number == 0:
+		return fmt.Errorf("it has no number")
 	case g.Number > groupNumberMax:
 		return fmt.Errorf("number %d is above %d, the largest that every JSON reader keeps", g.Number, uint64(groupNumberMax))
 	}
@@ -150,8 +152,7 @@ func EncodeGroup(key string, g Group) ([]byte, error) {
 }
 
 // DecodeGroup reads the record under key. It refuses an unknown or a missing field, so a reader never
-// takes a record that it understands in part. Only the number may be missing. The error of a record of a
-// later version is ErrNewerGroup.
+// takes a record that it understands in part. The error of a record of a later version is ErrNewerGroup.
 func DecodeGroup(key string, raw []byte) (Group, error) {
 	var version struct {
 		V int64 `json:"v"`

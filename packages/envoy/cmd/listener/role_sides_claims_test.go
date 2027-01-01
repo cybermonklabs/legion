@@ -403,7 +403,21 @@ func TestTheFormerHolderOfARoleOfTheServiceNamesItNoMore(t *testing.T) {
 	if !rig.follows(t, sidesHolder, lane) {
 		t.Fatal("UNKNOWN: the holder of the controller's role does not follow its notice lane")
 	}
+	recorded := func() bool {
+		t.Helper()
+		record, found, err := rig.deps.known.Read(testwait.Context(t), sidesHolder)
+		if err != nil || !found {
+			t.Fatalf("read the known-session record of %s: found %t, %v", sidesHolder, found, err)
+		}
+		return slices.Contains(record.Topics, lane)
+	}
+	if !recorded() {
+		t.Fatal("UNKNOWN: the known-session record of the holder lacks the notice lane that it registered for")
+	}
 	rig.takes(t, next, sidesOther, controller)
+	if recorded() {
+		t.Error("after the takeover the former holder's known-session record still has the controller's notice lane")
+	}
 	if named := rig.heartbeat(t, former, sidesHolder, "epoch-1"); len(named) != 0 {
 		t.Errorf("the former holder's heartbeat names %v, want no role", named)
 	}

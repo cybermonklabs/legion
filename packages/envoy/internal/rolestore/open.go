@@ -127,6 +127,9 @@ var ErrGroupCovered = errors.New("a value that is no record lies over the last g
 func unfit(bucket string, config jetstream.StreamConfig) error {
 	outcomes := bucket == bus.RoleOutcomesBucket
 	switch {
+	case bucket == bus.RoleGroupsBucket && config.Metadata[topology.RoleGroupKeysMetadataKey] == topology.RoleGroupKeysUnwritten:
+		return fmt.Errorf("bucket %s %w, and whoever installs it still has to write them (%s is %s)",
+			bucket, ErrGroupsUnwritten, topology.RoleGroupKeysMetadataKey, topology.RoleGroupKeysUnwritten)
 	case config.MaxMsgsPerSubject < KeptValues && !outcomes:
 		return fmt.Errorf("bucket %s keeps %d values of a key, not %d (max_msgs_per_subject)", bucket, config.MaxMsgsPerSubject, KeptValues)
 	case config.AllowRollup:
@@ -137,9 +140,6 @@ func unfit(bucket string, config jetstream.StreamConfig) error {
 		return fmt.Errorf("bucket %s lets nobody delete a key (deny_purge)", bucket)
 	case outcomes && config.MaxAge != rolelease.CopyAge:
 		return fmt.Errorf("bucket %s keeps an outcome for %s, not for %s", bucket, config.MaxAge, rolelease.CopyAge)
-	case bucket == bus.RoleGroupsBucket && config.Metadata[topology.RoleGroupKeysMetadataKey] == topology.RoleGroupKeysUnwritten:
-		return fmt.Errorf("bucket %s %w, and whoever installs it still has to write them (%s is %s)",
-			bucket, ErrGroupsUnwritten, topology.RoleGroupKeysMetadataKey, topology.RoleGroupKeysUnwritten)
 	}
 	return nil
 }

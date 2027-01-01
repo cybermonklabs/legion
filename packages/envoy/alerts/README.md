@@ -152,14 +152,12 @@ Each of these rules has the owner `catchup`.
 Each number is that of the record that says who serves the group, and it rises at each write.
 The rule takes the highest number of each listener as its newest: the side is a label, so a listener that follows a move starts a new series, and the one before it still counts for 5 minutes.
 The listener with the lower number follows an old record: it can serve roles that have moved to the role service, or hand on roles that it should serve.
-But where the one with the higher number shows an age of its read from 10 seconds on, that one waits and the other one is right: `cmd/role-service/README.md`, "What a listener does with a role", says what ends it.
+But where the one with the higher number has `envoy_listener_role_group_stopped` at 1, the record under that number is gone from both buckets, and a listener that started later follows an older one.
+A record under a higher number ends that: `cmd/role-service/README.md`, "The two buckets of the groups' records".
 Read `envoy_listener_role_group_store` of that listener, which names what each of the two buckets last said to it, and its lines `listener has no record that says who serves a group of roles`.
 A server that a listener is connected to and that no longer hears from the others answers with old values: compare `envoy_listener_role_group_read_age_seconds`, and restart that listener once the server is back.
 While a group is on the service and its stores are gone, restart no listener.
 
-A record can also be set back to a lower number, with a later `restored_at` or `leases_lost_at`.
-Then the listener with the higher number is the one that stays behind.
-If the side changed too, the alert comes up to 5 minutes later, since the listeners that follow the record show the higher number until their old series have gone.
 The series of a listener that has ended also counts for 5 minutes, so a move right after a rollout can fire the alert until it has gone.
 
 ### envoy_role_group_stopped

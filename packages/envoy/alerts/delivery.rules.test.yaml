@@ -975,9 +975,9 @@ tests:
       - {eval_time: 7m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 8m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
 
-  # The record is set back to a lower number with a restore noted: one listener follows it at 3m, and the other one stays
-  # on the higher number. The first one's old series still counts for 5 minutes, so the alert comes that much later.
-  - name: 'envoy_role_group_listeners_differ: a listener that stays on the higher number after a restore'
+  # The newest record is lost: one listener starts again at 3m and follows an older one, and the other one stays on the
+  # higher number. The first one's old series still counts for 5 minutes, so the alert comes that much later.
+  - name: 'envoy_role_group_listeners_differ: a listener that starts again after the newest record was lost'
     interval: 1m
     input_series:
       - series: 'envoy_listener_role_group_number{group="group.rest",side="service",pod="envoy-listener-a",instance="10.0.0.21:9020"}'

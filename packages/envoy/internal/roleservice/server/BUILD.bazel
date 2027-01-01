@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
 
+# keep
+SIDES_CASES = ["TestTheBuiltProgramsFollowWhoServesARole"]
+
 go_library(
     name = "server",
     srcs = [
@@ -53,10 +56,11 @@ go_test(
         "send_test.go",
         "sender_test.go",
         "server_test.go",
+        "sides_cases_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES),
+        anchored(PLAIN_CASES + SIDES_CASES),
     ],  # keep
     embed = [":server"],
     deps = [
@@ -108,6 +112,37 @@ go_test_part(
     args = [
         "-test.run",
         anchored(PLAIN_CASES),
+    ],
+    data = [
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/role-service",
+    ],
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": command,
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath %s)" % label,
+            }],
+        }
+        for command, label in {
+            "broker": "//packages/envoy/cmd/cipherd",
+            "envoy-listener": "//packages/envoy/cmd/listener",
+            "envoy-role-service": "//packages/envoy/cmd/role-service",
+        }.items()
+    ])},
+    services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "server_sides_cases_test",
+    size = "medium",
+    of = "server_test",
+    args = [
+        "-test.run",
+        anchored(SIDES_CASES),
     ],
     data = [
         "//packages/envoy/cmd/cipherd",

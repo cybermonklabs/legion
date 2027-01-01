@@ -60,21 +60,15 @@ type HeldLeases interface {
 
 // GroupRecords says who serves the roles. A record that is missing says SideMissing. Without the small group's
 // nobody knows which roles are in it, so the rest is SideMissing too.
-//
-// Read gives StoreTime beside an error too if a store said its time, so that a wrong clock is known then.
-//
-// The records can lie in more than one place, so that a loss of one stops no role. Each minute pass asks
-// MakeWhole to repair such a loss. It changes nothing that Read says, and writes no record that is nowhere left.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
-	MakeWhole(ctx context.Context) error
 }
 
 // Side is who serves a group of roles.
 type Side uint8
 
 const (
-	// SideMissing is a group without a record that this service may follow. Nobody serves it.
+	// SideMissing is a group without a record. Nobody serves it.
 	SideMissing Side = iota
 	// SideMoving is a group that nobody serves now.
 	SideMoving
@@ -90,7 +84,7 @@ type Groups struct {
 }
 
 // Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
-// group that does not move. Number is higher at each write of the record, 0 for a record that states none.
+// group that does not move. Number is higher at each write of the record.
 type Group struct {
 	Side         Side
 	From         Side

@@ -6,55 +6,29 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // leader is what the leader of one store says of a group at one read. cut is a store that fails after that.
 type leader struct {
-	said     GroupSaid
-	revision uint64
-	group    Group
-	cut      bool
+	said  GroupSaid
+	group Group
+	cut   bool
 }
 
-func (l leader) text(t testing.TB) []byte {
-	switch l.said {
-	case GroupNewer:
-		return []byte(`{"v":2,"side":"service"}`)
-	case GroupGood:
-		text, err := EncodeGroup(bus.RoleGroupRest, l.group)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return text
-	}
-	return nil
-}
-
-// answer is what a read makes of l, if the store said nothing newer before: older says whether it did.
-func (l leader) answer(older bool) GroupAnswer {
-	answer := GroupAnswer{Said: l.said, Revision: l.revision, Group: l.group}
-	if older {
-		answer.Said = GroupOlder
-	}
-	if l.cut {
-		answer = answer.Cut()
+func (l leader) answer() GroupAnswer {
+	answer := GroupAnswer{Said: l.said, Group: l.group}
+	if l.cut && l.said != GroupNewer {
+		answer.Said = GroupUnread
 	}
 	return answer
 }
 
-func (l leader) judged() bool { return l.said != GroupSpoiled && l.said != GroupUnread }
+func (l leader) fails() leader { l.cut = true; return l }
 
 func (l leader) String() string {
-	name := [...]string{GroupAbsent: "none", GroupSpoiled: "spoiled", GroupUnread: "-", GroupNewer: "newer", GroupGood: ""}[l.said]
-	if l.said == GroupGood {
-		name = shown(l.group)
-	}
-	if l.revision > 0 {
-		name += fmt.Sprintf("@%d", l.revision)
-	}
+	name := [...]string{GroupAbsent: "none", GroupGood: shown(l.group), GroupSpoiled: "spoiled", GroupUnread: "-", GroupNewer: "newer"}[l.said]
 	if l.cut {
 		name += " cut"
 	}
@@ -62,406 +36,438 @@ func (l leader) String() string {
 }
 
 func shown(g Group) string {
-	if g.Side == "" {
-		return "nobody"
-	}
 	name := fmt.Sprintf("%s %d", g.Side, g.Number)
-	for note, at := range map[string]time.Time{" started": g.StartedAt, " lost": g.LeasesLostAt} {
-		if !at.IsZero() {
-			name += note
-		}
+	if !g.StartedAt.IsZero() {
+		name += " started"
+	}
+	if !g.LeasesLostAt.IsZero() {
+		name += " lost"
 	}
 	if !g.RestoredAt.IsZero() {
 		name += " restored"
 	}
-	return name
+	return strings.Join(append([]string{name}, g.Roles...), " ")
 }
 
-// gives is a good record, at a revision that goes by its number.
+func (j JoinedGroup) String() string {
+	if j.Stop != "" {
+		return string(j.Stop)
+	}
+	return shown(j.Group)
+}
+
 func gives(side GroupSide, number uint64, change ...func(*Group)) leader {
-	l := leader{said: GroupGood, revision: 10 + number, group: Group{Side: side, Number: number}}
+	l := leader{said: GroupGood, group: Group{Side: side, Number: number}}
 	for _, c := range change {
 		c(&l.group)
 	}
 	return l
 }
 
-func (l leader) at(revision uint64) leader { l.revision = revision; return l }
-func (l leader) fails() leader             { l.cut = true; return l }
+func (m *GroupMemory) reads(first, second leader) JoinedGroup {
+	ask := m.Ask(bus.RoleGroupSmall)
+	ask.Hears(0, first.answer())
+	ask.Hears(1, second.answer())
+	return ask.Join()
+}
 
+// The rows are the orders of reads by which a process once followed a wrong record, or stopped for nothing.
 func TestWhatAProcessFollowsOverSeveralReads(t *testing.T) {
 	const listener, service = GroupListener, GroupService
-	silent, none, newer := leader{said: GroupUnread}, leader{}, leader{said: GroupNewer, revision: 1}
+	silent, none, spoiled, newer := leader{said: GroupUnread}, leader{}, leader{said: GroupSpoiled}, leader{said: GroupNewer}
+	reviewer, tester := names("ACME.reviewer"), names("ACME.tester")
 	type read struct {
 		first, second leader
 		want          string
 	}
 	for name, reads := range map[string][]read{
-		"a later release writes into a store that was made again": {
-			{gives(service, 8), gives(service, 8), "service 8"},
-			{gives(service, 8), newer, "nobody"},
+		"two values under one number, and then the first store is silent": {
+			{gives(service, 8), gives(listener, 8), "contradicted"},
+			{silent, gives(listener, 8), "contradicted"},
+			{none, gives(listener, 8), "contradicted"},
+			{silent, silent, "unread"},
+			{gives(listener, 8), gives(listener, 8), "contradicted"},
+			{gives(listener, 9), silent, "listener 9"},
+		},
+		"two values under one number, and then the second store is silent": {
+			{gives(service, 8), gives(listener, 8), "contradicted"},
+			{gives(service, 8), silent, "contradicted"},
+			{gives(service, 8), none, "contradicted"},
+			{gives(service, 8), gives(service, 8), "contradicted"},
+			{silent, gives(service, 9), "service 9"},
+		},
+		"two records under one number, and one of them is remembered": {
+			{gives(listener, 7), silent, "listener 7"},
+			{gives(listener, 7), gives(service, 7), "contradicted"},
+			{gives(listener, 7), silent, "contradicted"},
 			{gives(service, 8), silent, "service 8"},
 		},
-		"a loss is read, then not, then with a lower number": {
-			{gives(service, 8), gives(listener, 7, lost(noon)), "service 8 lost"},
-			{gives(service, 8), silent, "service 8 lost"},
-			{silent, gives(listener, 7, lost(noon)), "nobody"},
+		"two records under one number, and the other one answers alone": {
+			{gives(listener, 7), silent, "listener 7"},
+			{silent, gives(service, 7), "contradicted"},
+			{gives(listener, 7), silent, "contradicted"},
+			{gives(listener, 7), none, "contradicted"},
+			{gives(service, 8), silent, "service 8"},
 		},
-		"one store drops a loss, and then names its older record": {
-			{gives(listener, 7, lost(noon)), silent, "listener 7 lost"},
-			{gives(service, 8), silent, "service 8 lost"},
-			{gives(listener, 7, lost(noon)), silent, "nobody"},
+		"a store is behind the other one": {
+			{gives(service, 8), gives(listener, 7), "service 8"},
+			{gives(service, 8), gives(listener, 7), "service 8"},
+			{none, gives(service, 8), "service 8"},
+			{gives(listener, 7), gives(service, 8), "service 8"},
+			{gives(listener, 7), none, "older"},
+			{none, none, "older"},
+			{gives(listener, 7), silent, "unread"},
 		},
-		"the same without numbers": {
-			{gives(listener, 0, lost(noon)), silent, "listener 0 lost"},
-			{gives(service, 0).at(11), silent, "service 0 lost"},
-			{gives(listener, 0, lost(noon)), silent, "nobody"},
+		"a later release, whatever its number": {
+			{gives(service, 8), gives(service, 8), "service 8"},
+			{gives(service, 8), newer, "later_release"},
+			{newer, none, "later_release"},
+			{newer, newer, "later_release"},
+			{newer, silent, "later_release"},
+			{gives(service, 8), silent, "service 8"},
 		},
 
 		"two sides under one number, one after the other": {
 			{gives(service, 5), silent, "service 5"},
-			{silent, gives(listener, 5), "nobody"},
-			{gives(listener, 5), gives(listener, 5), "listener 5"},
-		},
-		"two sides without a number, one after the other": {
-			{gives(service, 0), silent, "service 0"},
-			{silent, gives(listener, 0), "nobody"},
-			{gives(listener, 0).at(11), gives(listener, 0), "listener 0"},
-		},
-		"the listener in the copy alone, after the service without a number": {
-			{gives(service, 0), silent, "service 0"},
-			{none, gives(listener, 5), "nobody"},
-			{gives(service, 0), gives(service, 6), "service 6"},
+			{silent, gives(listener, 5), "contradicted"},
+			{gives(listener, 5), gives(listener, 5), "contradicted"},
+			{gives(listener, 6), gives(listener, 5), "listener 6"},
 		},
 		"a start in one of two records under one number": {
 			{gives(service, 5), silent, "service 5"},
-			{silent, gives(service, 5, started(noon)), "nobody"},
+			{silent, gives(service, 5, started(noon)), "contradicted"},
 		},
-		"the other side with a later loss": {
+		"a start with a loss, and then the same start without it": {
+			{gives(service, 8, started(noon), lost(noon)), silent, "service 8 started lost"},
+			{silent, gives(service, 8, started(noon)), "contradicted"},
+		},
+		"the other side under the same number, with a later loss": {
 			{gives(service, 5), silent, "service 5"},
-			{silent, gives(listener, 5, lost(noon)), "listener 5 lost"},
-			{silent, gives(listener, 5, lost(noon)), "listener 5 lost"},
+			{silent, gives(listener, 5, lost(noon)), "contradicted"},
 		},
-		"the other side at a later revision of one store": {
-			{gives(service, 0), silent, "service 0"},
-			{gives(listener, 0).at(11), silent, "listener 0"},
-			{gives(service, 0), silent, "nobody"},
+		"a loss that is noted under the old number": {
+			{gives(listener, 7), gives(listener, 7), "listener 7"},
+			{gives(listener, 7, lost(noon)), gives(listener, 7), "contradicted"},
+			{gives(listener, 8, lost(noon)), gives(listener, 7), "listener 8 lost"},
+		},
+
+		"two lists of roles, and the store of the first fails": {
+			{gives(service, 8, tester).fails(), silent, "unread"},
+			{silent, gives(service, 8, reviewer), "contradicted"},
+			{gives(service, 9, tester), gives(service, 8, reviewer), "service 9 ACME.tester"},
+		},
+		"two lists of roles, one alone and then both": {
+			{silent, gives(service, 8, tester), "service 8 ACME.tester"},
+			{gives(service, 8, reviewer), gives(service, 8, tester), "contradicted"},
+			{silent, gives(service, 8, tester), "contradicted"},
+		},
+		"a list and no list": {
+			{gives(listener, 5, reviewer), gives(listener, 5), "contradicted"},
+			{silent, gives(listener, 5), "contradicted"},
 		},
 
 		"a store fails after it gave a higher number": {
-			{gives(service, 8).fails(), gives(listener, 7), "nobody"},
-			{silent, gives(listener, 7), "nobody"},
+			{gives(service, 8).fails(), gives(listener, 7), "unread"},
+			{silent, gives(listener, 7), "unread"},
+			{none, gives(listener, 7), "older"},
 			{gives(service, 8), gives(listener, 7), "service 8"},
 		},
 		"a store fails after it gave the other side": {
-			{gives(service, 7).fails(), gives(listener, 7), "nobody"},
+			{gives(service, 7).fails(), gives(listener, 7), "contradicted"},
+		},
+		"a store fails after it gave what the other one has": {
+			{gives(service, 7).fails(), gives(service, 7), "service 7"},
 		},
 		"a store fails after it gave a record of a later release": {
-			{newer.fails(), gives(listener, 7), "nobody"},
+			{newer.fails(), gives(listener, 7), "later_release"},
 			{silent, gives(listener, 7), "listener 7"},
 		},
-		"a store fails after it gave a later restore": {
-			{gives(service, 8), gives(service, 8), "service 8"},
-			{gives(listener, 1, restored(noon)).fails(), silent, "nobody"},
-			{gives(listener, 1, restored(noon)), silent, "listener 1 restored"},
+		"a store fails after it gave a higher number with a loss, and the other one has the loss too": {
+			{gives(listener, 7, lost(noon)), gives(service, 9).fails(), "unread"},
+			{silent, gives(listener, 7, lost(noon)), "unread"},
+			{silent, gives(service, 9), "service 9"},
 		},
-		"a store fails after it gave a later restore, and the other one has none": {
-			{gives(service, 8), gives(service, 8), "service 8"},
-			{gives(listener, 1, restored(noon)).fails(), gives(listener, 7), "nobody"},
-			{silent, gives(listener, 7), "nobody"},
-			{silent, gives(service, 8), "service 8 restored"},
-		},
-		"a store fails after it gave a loss, and then names an older record with it": {
-			{silent, gives(service, 9, lost(noon)).fails(), "nobody"},
-			{silent, gives(listener, 7, lost(noon)), "nobody"},
+		"one store alone fails after a higher number, and then names its older record": {
+			{silent, gives(service, 9, lost(noon)).fails(), "unread"},
+			{silent, gives(listener, 7, lost(noon)), "unread"},
 			{silent, gives(service, 9, lost(noon)), "service 9 lost"},
 		},
 
-		"a restored record beside a higher number that is lower than before": {
-			{silent, gives(service, 8), "service 8"},
-			{gives(listener, 1, restored(noon)), gives(service, 7), "service 7 restored"},
-			{gives(listener, 1, restored(noon)), gives(service, 7), "service 7 restored"},
-			{silent, gives(service, 7), "service 7 restored"},
-			{gives(listener, 1, restored(noon)), silent, "nobody"},
+		"a lower number with a later loss": {
+			{gives(service, 8), gives(listener, 7, lost(noon)), "service 8"},
+			{gives(service, 8), silent, "service 8"},
+			{silent, gives(listener, 7, lost(noon)), "unread"},
+			{none, gives(listener, 7, lost(noon)), "older"},
+		},
+		"one store drops a loss, and then names its older record": {
+			{gives(listener, 7, lost(noon)), silent, "listener 7 lost"},
+			{gives(service, 8), silent, "service 8"},
+			{gives(listener, 7, lost(noon)), none, "older"},
+		},
+		"a lower number with a later restore": {
+			{gives(service, 8), gives(service, 8), "service 8"},
+			{gives(listener, 1, restored(noon)).fails(), gives(listener, 7), "unread"},
+			{gives(listener, 1, restored(noon)), gives(listener, 7), "older"},
+			{gives(listener, 9, restored(noon)), gives(listener, 7), "listener 9 restored"},
+		},
+		"a restored record beside a later release, and then alone": {
+			{gives(service, 8), gives(service, 8), "service 8"},
+			{gives(listener, 1, restored(noon)), newer, "later_release"},
+			{gives(listener, 1, restored(noon)), none, "older"},
 		},
 		"a restore that does not name the loss, and then the loss again": {
 			{gives(service, 8, lost(noon)), gives(service, 8, lost(noon)), "service 8 lost"},
-			{gives(service, 3, restored(later)), silent, "service 3 lost restored"},
-			{silent, gives(listener, 2, lost(noon)), "nobody"},
+			{gives(service, 3, restored(later)), none, "older"},
+			{none, gives(listener, 2, lost(noon)), "older"},
 		},
-		"a restored record that first stood beside a later release": {
-			{gives(service, 8), gives(service, 8), "service 8"},
-			{gives(listener, 1, restored(noon)), newer, "nobody"},
-			{gives(listener, 1, restored(noon)), silent, "listener 1 restored"},
-		},
-		"a loss that the other store noted, in a record that is older than what this one said": {
-			{gives(service, 8), gives(listener, 7, lost(noon)), "service 8 lost"},
-			{gives(listener, 7, lost(noon)), gives(listener, 8), "nobody"},
-		},
-		"such a record without a number": {
-			{gives(service, 0), gives(listener, 0, lost(noon)).at(1), "nobody"},
-			{gives(listener, 0, lost(noon)).at(1), silent, "nobody"},
-		},
-		"a lower number than was read since the loss came": {
-			{gives(service, 0), gives(listener, 7, lost(noon)), "nobody"},
-			{silent, gives(listener, 8), "nobody"},
-			{gives(listener, 7, lost(noon)), gives(service, 0).at(20), "nobody"},
-			{silent, gives(listener, 8), "listener 8 lost"},
-		},
-		"a lower number with the loss of a read that was cut": {
-			{gives(listener, 7, lost(noon)), gives(service, 9).fails(), "nobody"},
-			{silent, gives(listener, 7, lost(noon)).at(1), "nobody"},
-			{silent, gives(service, 9), "service 9 lost"},
-		},
-		"a loss by which nobody was served keeps the numbers": {
-			{silent, gives(listener, 9), "listener 9"},
-			{gives(service, 0), gives(listener, 7, lost(noon)), "nobody"},
-			{gives(service, 8), gives(service, 8), "nobody"},
-		},
-		"a loss by which nobody was served, and then a record that has it": {
-			{silent, gives(listener, 9), "listener 9"},
-			{gives(service, 0), gives(listener, 7, lost(noon)), "nobody"},
-			{gives(service, 8, lost(noon)), gives(service, 8, lost(noon)), "service 8 lost"},
-		},
-		"no number after one that came with the loss beside a later release": {
-			{gives(listener, 7, lost(noon)), newer, "nobody"},
-			{gives(listener, 0, lost(noon)), gives(listener, 0), "nobody"},
-			{gives(listener, 7, lost(noon)), silent, "listener 7 lost"},
-		},
-		"one store is set back to an older record": {
-			{silent, gives(service, 0), "service 0"},
-			{gives(service, 0), gives(listener, 0).at(9), "service 0"},
-		},
-		"a loss in one of two records that contradict each other": {
+		"an earlier loss after a later one": {
 			{gives(service, 9), gives(service, 9), "service 9"},
-			{gives(service, 8, lost(noon)), gives(listener, 8), "nobody"},
-			{gives(service, 8, lost(noon)), silent, "nobody"},
-			{silent, gives(listener, 8), "nobody"},
-			{gives(service, 10), silent, "service 10 lost"},
+			{gives(service, 1, lost(later)).fails(), silent, "unread"},
+			{gives(listener, 2, lost(noon)), gives(listener, 2, lost(noon)), "older"},
+		},
+		"an older record with a loss beside the number that was read before": {
+			{gives(service, 8), gives(listener, 7, lost(noon)), "service 8"},
+			{gives(listener, 7, lost(noon)), gives(listener, 8), "contradicted"},
+		},
+		"a loss in one of two lower records that contradict each other": {
+			{gives(service, 9), gives(service, 9), "service 9"},
+			{gives(service, 8, lost(noon)), gives(listener, 8), "older"},
+			{gives(service, 8, lost(noon)), none, "older"},
+			{gives(service, 10), silent, "service 10"},
+		},
+
+		"a record without a number, which is a spoiled one": {
+			{spoiled, gives(listener, 7, lost(noon)), "listener 7 lost"},
+			{spoiled, none, "unread"},
+			{spoiled, spoiled, "unread"},
+			{none, gives(listener, 7, lost(noon)), "listener 7 lost"},
+		},
+		"both stores are set back": {
+			{gives(service, 10), silent, "service 10"},
+			{gives(listener, 4), gives(listener, 4), "older"},
+		},
+		"the other store has the same number, and the first is set back": {
+			{gives(service, 8), silent, "service 8"},
+			{gives(listener, 7), gives(listener, 8), "contradicted"},
+		},
+		"the first store moves the group, and is silent then": {
+			{gives(listener, 7), gives(listener, 7), "listener 7"},
+			{gives(service, 8), gives(listener, 7), "service 8"},
+			{silent, gives(listener, 7), "unread"},
+			{gives(service, 8), gives(listener, 7), "service 8"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var memory GroupMemory
 			for i, r := range reads {
-				join, answers := memory.Join(bus.RoleGroupRest), [2]GroupAnswer{}
-				for store, l := range []leader{r.first, r.second} {
-					answers[store] = l.answer(l.judged() && memory.Ask(store, bus.RoleGroupRest)(l.revision, l.text(t)) != nil)
-				}
-				if got := shown(join(answers[0], answers[1]).Group); got != r.want {
+				if got := memory.reads(r.first, r.second).String(); got != r.want {
 					t.Errorf("read %d, %s and %s: %s, want %s", i+1, r.first, r.second, got, r.want)
 				}
+			}
+			if got := memory.Ask(bus.RoleGroupRest).Join(); got.Stop != StopMissing || got.Remembered != 0 {
+				t.Errorf("the other group is judged by this one: %+v", got)
 			}
 		})
 	}
 }
 
-func TestALateAnswerLowersNothing(t *testing.T) {
-	var memory GroupMemory
-	read := func() func(first, second GroupAnswer) JoinedGroup { return memory.Join(bus.RoleGroupRest) }
-	early := read()
-	if got := read()(on(GroupService, 8, lost(noon)), on(GroupService, 8, lost(noon))); shown(got.Group) != "service 8 lost" {
-		t.Fatalf("the first answers are joined to %+v", got)
-	}
-	for _, late := range []GroupAnswer{on(GroupListener, 7, lost(noon)), on(GroupListener, 0)} {
-		if got := early(late, late); got.Group.Side != GroupListener {
-			t.Errorf("answers that were asked for before are joined to %+v, want %+v", got, late.Group)
-		}
-		if got := read()(late, late); got.Group.Side != "" {
-			t.Errorf("then an older record is followed: %+v", got)
-		}
+// A call asks, and another one asks and hears both stores before the first one has its answers.
+func TestALateAnswerIsNoOlderRecord(t *testing.T) {
+	const listener, service = GroupListener, GroupService
+	silent, none := leader{said: GroupUnread}, leader{}
+	for name, c := range map[string]struct {
+		before, between, late [2]leader
+		want                  string
+		said                  [2]GroupSaid
+	}{
+		"a lower number": {
+			[2]leader{none, none}, [2]leader{gives(service, 8), silent}, [2]leader{gives(listener, 7), gives(listener, 7)},
+			"service 8", [2]GroupSaid{GroupGood, GroupGood}},
+		"a lower number in one store, and nothing from the other": {
+			[2]leader{gives(listener, 7), silent}, [2]leader{silent, gives(service, 8)}, [2]leader{gives(listener, 7), silent},
+			"service 8", [2]GroupSaid{GroupGood, GroupUnread}},
+		"no record": {
+			[2]leader{none, none}, [2]leader{gives(service, 8), gives(service, 8)}, [2]leader{none, none},
+			"service 8", [2]GroupSaid{GroupGood, GroupGood}},
+		"no answer": {
+			[2]leader{none, none}, [2]leader{gives(service, 8), gives(service, 8)}, [2]leader{silent, silent},
+			"unread", [2]GroupSaid{GroupUnread, GroupUnread}},
+		"a number that was lower before the call asked": {
+			[2]leader{gives(service, 8), silent}, [2]leader{gives(service, 9), silent}, [2]leader{gives(listener, 7), none},
+			"older", [2]GroupSaid{GroupOlder, GroupOlder}},
+		"a number below one whose store failed": {
+			[2]leader{none, none}, [2]leader{gives(service, 9).fails(), silent}, [2]leader{gives(listener, 8), gives(listener, 8)},
+			"unread", [2]GroupSaid{GroupGood, GroupGood}},
+		"no record, and the store of the other call failed": {
+			[2]leader{none, none}, [2]leader{gives(service, 9).fails(), silent}, [2]leader{none, none},
+			"unread", [2]GroupSaid{GroupAbsent, GroupAbsent}},
+		"a number below two records that contradict each other": {
+			[2]leader{none, none}, [2]leader{gives(service, 8), gives(listener, 8)}, [2]leader{gives(listener, 7), none},
+			"contradicted", [2]GroupSaid{GroupGood, GroupGood}},
+		"another record under the same number": {
+			[2]leader{none, none}, [2]leader{gives(service, 8), silent}, [2]leader{gives(listener, 8), none},
+			"contradicted", [2]GroupSaid{GroupGood, GroupAbsent}},
+		"the same number in two stores, and both calls are late": {
+			[2]leader{gives(listener, 9), silent}, [2]leader{silent, gives(listener, 7, lost(noon))}, [2]leader{gives(listener, 7), silent},
+			"unread", [2]GroupSaid{GroupOlder, GroupUnread}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var memory GroupMemory
+			memory.reads(c.before[0], c.before[1])
+			late := memory.Ask(bus.RoleGroupSmall)
+			newest := memory.reads(c.between[0], c.between[1]).Remembered
+			late.Hears(0, c.late[0].answer())
+			late.Hears(1, c.late[1].answer())
+			got := late.Join()
+			if got.String() != c.want || [2]GroupSaid{got.Said[0].Said, got.Said[1].Said} != c.said {
+				t.Errorf("the late answers are joined to %s, as %+v, want %s and %v", got, got.Said, c.want, c.said)
+			}
+			if got.Remembered != newest || memory.newest(bus.RoleGroupSmall).Number != newest {
+				t.Errorf("then the number %d is remembered, want %d", got.Remembered, newest)
+			}
+		})
 	}
 }
 
-// heard is what a process has heard after some reads, as the rules of the groups' records count it, which are in the
-// specs of INFRA-7055 (rule 12) and INFRA-9913: the highest number since the group was last served by a later loss or
-// restore, the highest since the latest one came, and what each store said last since then.
-type heard struct {
-	highest, since uint64
-	read, served   notes
-	last           [2]*leader
-}
-
-type notes struct{ lost, restored bool }
-
-func notesOf(g Group) notes { return notes{!g.LeasesLostAt.IsZero(), !g.RestoredAt.IsZero()} }
-
-func (n notes) and(other notes) notes {
-	return notes{n.lost || other.lost, n.restored || other.restored}
-}
-
-func (l *leader) gives() bool { return l.group.Side != "" }
-
-func (l *leader) whole() bool { return l.gives() && !l.cut }
-
-func (h heard) older(i int, l *leader) bool {
-	switch last := h.last[i]; {
-	case last == nil, h.read.and(notesOf(l.group)) != h.read:
-		return false
-	case l.group.Number > 0:
-		return l.group.Number < last.group.Number
-	default:
-		return l.revision < last.revision
-	}
-}
-
-// breaks names the rule that an answer breaks, and gives what the process has heard with it. fresh is the answer of a
-// process that has read nothing.
-func (h heard) breaks(said [2]*leader, got, fresh Group) (string, heard) {
-	next, serves, newer, anew := h, got.Side != "", false, false
-	for _, l := range said {
-		newer = newer || l.said == GroupNewer
-		next.read = next.read.and(notesOf(l.group))
-		anew = anew || l.whole() && h.served.and(notesOf(l.group)) != h.served
-	}
-	brings := next.read != h.read
-	if brings {
-		h.last, h.since = [2]*leader{}, 0
-		next.last = h.last
-	}
-	old, whole := false, false
-	for i, l := range said {
-		whole = whole || l.whole()
-		switch {
-		case !l.gives():
-		case h.older(i, l):
-			old = true
-		default:
-			next.last[i] = l
+// rule says what a process follows, by the rule of INFRA-7055 for the two stores and by nothing of the program: every
+// record that it has read, in the order of the reads, decides. before was read until the call asked, and between by
+// another call since then.
+func rule(before, between []leader, said [2]leader) string {
+	top := func(all []leader) (number uint64) {
+		for _, l := range all {
+			number = max(number, l.group.Number)
 		}
+		return number
 	}
-	highest, lower := max(said[0].group.Number, said[1].group.Number), h.highest
-	next.highest, next.since = max(h.highest, highest), max(h.since, highest)
-	if anew {
-		lower = h.since
+	own := said[:]
+	all := slices.Concat(before, between, own)
+	highest := top(all)
+	counts := func(l leader) bool {
+		late := (l.said == GroupGood || l.said == GroupAbsent) && l.group.Number >= top(before) && highest > top(own) &&
+			slices.ContainsFunc(between, func(b leader) bool { return b.group.Number == highest && !b.cut })
+		return !l.cut && (l.said == GroupGood && l.group.Number == highest || late)
 	}
-	if serves {
-		next.served = next.read
-		if anew {
-			next.highest = next.since
+	hidden := func(l leader) bool { return l.cut || l.said == GroupUnread || l.said == GroupSpoiled }
+	older := func(l leader) bool { return l.group.Number < top(before) }
+	switch {
+	case said[0].said == GroupNewer || said[1].said == GroupNewer:
+		return "later_release"
+	case counts(said[0]) || counts(said[1]):
+		records := map[string]bool{}
+		for _, l := range all {
+			if l.group.Number == highest {
+				records[shown(l.group)] = true
+			}
 		}
-	}
-	apart := next.last[0] != nil && next.last[1] != nil && JoinGroup(
-		GroupAnswer{Said: GroupGood, Group: next.last[0].group}, GroupAnswer{Said: GroupGood, Group: next.last[1].group}).Group.Side == ""
-	for _, last := range next.last {
-		if last != nil {
-			lower = max(lower, last.group.Number)
+		if len(records) > 1 {
+			return "contradicted"
 		}
+		return slices.Collect(maps.Keys(records))[0]
+	case hidden(said[0]) || hidden(said[1]):
+		return "unread"
+	case highest == 0:
+		return "missing"
+	case older(said[0]) && older(said[1]):
+		return "older"
 	}
-	switch cut := said[0].cut || said[1].cut; {
-	case serves && newer:
-		return "somebody serves beside a record of a later release", next
-	case serves && !whole:
-		return "somebody serves by no record", next
-	case serves && got.Number < lower:
-		return "a lower number is followed", next
-	case serves && apart:
-		return "two records are followed one after the other that nobody may follow at once", next
-	case serves && notesOf(got) != next.read:
-		return "the answer leaves out a loss or a restore that was read, or names one that was not", next
-	case brings && !cut && (got.Side != fresh.Side || got.Number != fresh.Number || !got.StartedAt.Equal(fresh.StartedAt)):
-		return "a read with a later loss or restore gives another answer than in a process that has read nothing, " + shown(fresh), next
-	case !serves && whole && !newer && !apart && !cut && !old && highest >= lower:
-		return "nobody serves, and no rule says so", next
-	}
-	return "", next
+	return "unread"
 }
 
-// TestEverySequenceOfReads tries each sequence of three reads of a few answers of each store. Two sequences after which
-// a process has heard the same and remembers the same go on as one.
+// TestEverySequenceOfReads tries each sequence of reads of a few answers, however long, and each of them beside another
+// call that reads after it asked. Two sequences after which a process has read the same records and remembers the same
+// go on as one.
 func TestEverySequenceOfReads(t *testing.T) {
 	const listener, service = GroupListener, GroupService
-	said := []*leader{}
-	for _, l := range []leader{
-		{said: GroupUnread}, {}, {said: GroupNewer, revision: 1}, leader{said: GroupNewer, revision: 1}.fails(),
-		gives(listener, 0).at(4), gives(listener, 0).at(9), gives(listener, 7), gives(listener, 8),
-		gives(service, 0).at(4), gives(service, 0).at(9), gives(service, 7), gives(service, 8),
-		gives(listener, 0, lost(noon)).at(4), gives(listener, 7, lost(noon)), gives(service, 8, lost(noon)),
-		gives(listener, 7, restored(noon)), gives(service, 8, started(noon)), gives(listener, 7).fails(), gives(service, 8).fails(), gives(service, 8, lost(noon)).fails(), gives(service, 0).at(9).fails(),
-	} {
-		said = append(said, &l)
+	records := []leader{
+		gives(listener, 7), gives(service, 8), gives(listener, 8), gives(service, 8, names("ACME.tester")),
+		gives(service, 8, lost(noon)), gives(GroupMoving, 9, moves(listener)), gives(service, 9),
 	}
+	said := []leader{{said: GroupUnread}, {}, {said: GroupSpoiled}, {said: GroupNewer}, leader{said: GroupNewer}.fails()}
+	for _, l := range records {
+		said = append(said, l, l.fails())
+	}
+	few := []leader{{said: GroupUnread}, {}, records[0], records[1], records[2], records[6], records[6].fails()}
 	type process struct {
-		past  groupPast
-		heard heard
-		reads string
+		newest newestGroup
+		read   uint
+		told   string
 	}
-	type store struct {
-		revision, number uint64
-		side             GroupSide
-		started          bool
-		notes            notes
-	}
-	of := func(s storePast) store {
-		return store{s.revision, s.group.Number, s.group.Side, !s.group.StartedAt.IsZero(), notesOf(s.group)}
-	}
-	type number struct {
-		highest uint64
-		notes   notes
-	}
-	since := func(g Group) number { return number{g.Number, notesOf(g)} }
 	type state struct {
-		stores        [2]store
-		noted, served number
-		heard         heard
+		newest          string
+		whole, disputed bool
+		read            uint
 	}
-	type asked struct {
-		store store
-		noted notes
-		said  *leader
-	}
-	older := map[asked]bool{}
-	answer := func(past groupPast, i int, l *leader) GroupAnswer {
-		if l.said == GroupUnread {
-			return l.answer(false)
-		}
-		ask := asked{of(past.stores[i]), notesOf(past.noted), l}
-		is, known := older[ask]
-		if !known {
-			memory := GroupMemory{read: map[string]groupPast{bus.RoleGroupRest: past}}
-			is = memory.Ask(i, bus.RoleGroupRest)(l.revision, l.text(t)) != nil
-			older[ask] = is
-		}
-		return l.answer(is)
-	}
-	tried, broken, now := 0, map[string]string{}, []process{{}}
-	breaks := func(rule, reads string) {
-		if broken[rule] == "" {
-			broken[rule] = reads
-		}
-	}
-	for range 3 {
-		next := map[state]process{}
-		for _, p := range now {
-			for _, first := range said {
-				for _, second := range said {
-					tried++
-					past, joined := p.past.hears(answer(p.past, 0, first), answer(p.past, 1, second))
-					_, fresh := groupPast{}.hears(answer(groupPast{}, 0, first), answer(groupPast{}, 1, second))
-					rule, heard := p.heard.breaks([2]*leader{first, second}, joined.Group, fresh.Group)
-					after := state{[2]store{of(past.stores[0]), of(past.stores[1])}, since(past.noted), since(past.served), heard}
-					if _, known := next[after]; known && rule == "" {
-						continue
-					}
-					reads := fmt.Sprintf("%s [%s | %s] %s;", p.reads, first, second, shown(joined.Group))
-					if rule != "" {
-						breaks(rule, reads)
-						continue
-					}
-					next[after] = process{past, heard, reads}
+	with := func(read uint, answers ...leader) uint {
+		for _, l := range answers {
+			for i, r := range records {
+				if l.group.Number > 0 && r.group.Equal(l.group) {
+					read |= 1 << i
 				}
 			}
 		}
-		now = slices.Collect(maps.Values(next))
-		for _, p := range now {
-			for _, side := range []GroupSide{listener, service} {
-				if _, joined := p.past.hears(gives(side, 9).answer(false), GroupAnswer{Said: GroupUnread}); joined.Group.Side != side {
-					breaks("then the highest number of all in the first store is not followed", p.reads)
+		return read
+	}
+	pastOf := func(read uint) (past []leader) {
+		for i, r := range records {
+			if read&(1<<i) != 0 {
+				past = append(past, r)
+			}
+		}
+		return past
+	}
+	memoryOf := func(p process) *GroupMemory {
+		return &GroupMemory{read: map[string]newestGroup{bus.RoleGroupSmall: p.newest}}
+	}
+	tried, late := 0, 0
+	known, next := map[state]bool{{newest: shown(Group{})}: true}, []process{{}}
+	for len(next) > 0 {
+		p := next[0]
+		next = next[1:]
+		past := pastOf(p.read)
+		for _, answers := range pairs(said) {
+			tried++
+			memory := memoryOf(p)
+			got := memory.reads(answers[0], answers[1])
+			told := func() string { return fmt.Sprintf("%s [%s | %s] %s;", p.told, answers[0], answers[1], got) }
+			if want := rule(past, nil, answers); got.String() != want {
+				t.Fatalf("%s want %s", told(), want)
+			}
+			newest := memory.newest(bus.RoleGroupSmall)
+			if got.Remembered != newest.Number {
+				t.Fatalf("%s it says that it remembers %d, and remembers %d", told(), got.Remembered, newest.Number)
+			}
+			if out := memory.reads(gives(service, 10), answers[1]); answers[1].said != GroupNewer && out.String() != "service 10" {
+				t.Fatalf("%s then a higher number in the first store alone is not followed: %s", told(), out)
+			}
+			read := with(p.read, answers[0], answers[1])
+			if s := (state{shown(newest.Group), newest.whole, newest.disputed, read}); !known[s] {
+				known[s] = true
+				next = append(next, process{newest, read, told()})
+			}
+		}
+		for _, other := range pairs(few) {
+			for _, own := range pairs(few) {
+				late++
+				memory := memoryOf(p)
+				ask := memory.Ask(bus.RoleGroupSmall)
+				memory.reads(other[0], other[1])
+				ask.Hears(0, own[0].answer())
+				ask.Hears(1, own[1].answer())
+				if got, want := ask.Join().String(), rule(past, other[:], own); got != want {
+					t.Fatalf("%s a call asks, another one reads %s and %s, and the first hears %s and %s: %s, want %s",
+						p.told, other[0], other[1], own[0], own[1], got, want)
 				}
 			}
 		}
-		t.Logf("%d reads were tried, and %d ways to go on are left", tried, len(now))
 	}
-	for rule, reads := range broken {
-		t.Errorf("%s:%s", rule, strings.TrimSuffix(reads, ";"))
+	t.Logf("%d reads and %d late ones were tried, after which a process can know %d different things", tried, late, len(known))
+}
+
+func pairs(of []leader) (all [][2]leader) {
+	for _, first := range of {
+		for _, second := range of {
+			all = append(all, [2]leader{first, second})
+		}
 	}
+	return all
 }
