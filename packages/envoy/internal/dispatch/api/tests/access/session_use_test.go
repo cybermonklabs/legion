@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
@@ -268,7 +269,7 @@ func TestSessionUseBookkeepingDoesNotCommitAKeyedContentWrite(t *testing.T) {
 			return
 		}
 		if run == 1 {
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBody{Code: "BEFORE_CONTENT", Error: "the content write did not run"})
+			routing.WriteJSON(w, http.StatusInternalServerError, core.ErrorBody{Code: "BEFORE_CONTENT", Error: "the content write did not run"})
 			return
 		}
 		testserver.AnswerRun(run, w, r)

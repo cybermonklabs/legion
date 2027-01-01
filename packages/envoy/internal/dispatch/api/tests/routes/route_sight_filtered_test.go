@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const filteredBefore = "it said so when this list was made"
@@ -38,7 +39,7 @@ func filteredSightFaults(routes []core.ApiRouteForTest, listed map[string]string
 	served := map[string]bool{}
 	for route := range core.AnsweringRoutes(routes) {
 		name := route.Method + " " + route.Pattern
-		if route.Version != core.ApiV2 || route.Sight != core.SightFilteredForAPI || served[name] {
+		if route.Version != core.ApiV2 || route.Sight != routing.SightFiltered || served[name] {
 			continue
 		}
 		served[name] = true
@@ -56,12 +57,12 @@ func TestEachRouteThatAnswersARestrictedMemberSaysWhy(t *testing.T) {
 		t.Fatal(strings.Join(faults, "\n"))
 	}
 	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Version == core.ApiV2 && route.Sight == core.SightOpenOnlyForAPI
+		return route.Version == core.ApiV2 && route.Sight == routing.SightOpenOnly
 	})
 	if at < 0 {
 		t.Fatal("the server serves no route that refuses a restricted member")
 	}
-	routes[at].Sight = core.SightFilteredForAPI
+	routes[at].Sight = routing.SightFiltered
 	if faults := filteredSightFaults(routes, filteredSights); len(faults) != 1 || !strings.HasPrefix(faults[0], routes[at].Method+" "+routes[at].Pattern+" says SightFiltered") {
 		t.Errorf("after %s %s was opened the list says %q", routes[at].Method, routes[at].Pattern, faults)
 	}

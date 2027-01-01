@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type lookedUpPost struct {
@@ -72,12 +73,12 @@ func newLookUpRigOn(t *testing.T, on *switchRig) *lookUpRig {
 	}
 	ran := func(w http.ResponseWriter, r *http.Request) {
 		rig.runs.Add(1)
-		core.WriteJSON(w, http.StatusOK, map[string]string{"entry": r.Pattern, "issue": r.PathValue("key")})
+		routing.WriteJSON(w, http.StatusOK, map[string]string{"entry": r.Pattern, "issue": r.PathValue("key")})
 	}
 	note := faultEntry(http.MethodPost, "/issues/{key}/made-up-notes", faultNote{})
 	note.ResultsScope, note.Handler = true, ran
 	tried := note
-	tried.Pattern, tried.Kind, tried.DelegationRead = note.Pattern+"/dry-run", core.KindComputationForAPI, true
+	tried.Pattern, tried.Kind, tried.DelegationRead = note.Pattern+"/dry-run", routing.KindComputation, true
 	vote := faultEntry(http.MethodPost, "/issues/{key}/made-up-votes", faultVote{})
 	vote.Handler = ran
 	comment := testserver.ServedRow(t, rig.Served, http.MethodPost, "/issues/{key}/comments")
@@ -104,12 +105,12 @@ func newLookUpRigOn(t *testing.T, on *switchRig) *lookUpRig {
 			}}
 	}
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lookedUpComment{}}, Shape: comment.Shape,
+		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: routing.OnlyV2,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: lookedUpComment{}}, Shape: comment.Shape,
 		Refusals: missing, By: lookUp("note"), Cases: core.Cases{"note": {Entry: comment, Path: found, Takes: []string{"id"}}},
 	}, core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-posts", Versions: core.OnlyV2ForAPI,
-		Query: switchedQuery{}, Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lookedUpPost{}}, Shape: note.Shape,
+		Method: http.MethodPost, Pattern: "/made-up-posts", Versions: routing.OnlyV2,
+		Query: switchedQuery{}, Body: routing.RequestBody{Kind: routing.BodyJSON, Type: lookedUpPost{}}, Shape: note.Shape,
 		Refusals: missing, By: lookUp("note", "vote"),
 		Cases: core.Cases{
 			"note": {Entry: note, Path: found, Takes: []string{"id"}},
@@ -316,8 +317,8 @@ func TestARefusalOfASwitchNamesTheStepsThatAreDone(t *testing.T) {
 	rig := newSwitchRig(t)
 	entry := testserver.ServedRow(t, rig.Served, http.MethodPost, "/issues/{key}/comments")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI, Shape: entry.Shape,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: switchedComment{}},
+		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: routing.OnlyV2, Shape: entry.Shape,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: switchedComment{}},
 		Cases: core.Cases{"comment": {Entry: entry, Path: map[string]string{"key": "issue"}}},
 	})
 	caller := testserver.NewBrokerCaller(t)
@@ -371,7 +372,7 @@ func TestAListBehindASwitchGoesOnAtTheAddressThatWasSent(t *testing.T) {
 	}
 	entry := testserver.ServedRow(t, rig.Served, http.MethodGet, "/issues")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-work", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, List: entry.List,
+		Method: http.MethodGet, Pattern: "/made-up-work", Versions: routing.OnlyV2, Shape: entry.Shape, List: entry.List,
 		Query: testserver.WithKinds(entry.Query, "issue"), By: core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{"issue": {Entry: entry}},
 	})

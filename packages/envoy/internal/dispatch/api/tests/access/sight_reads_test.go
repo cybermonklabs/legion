@@ -19,13 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 	w.t.Helper()
 	name := sightRouteName(route)
 	for _, call := range w.f.Calls(route, w.f.Hidden) {
-		if w.f.NobodysCall(call).Target == call.Target && route.Sight == core.SightPathForTest {
+		if w.f.NobodysCall(call).Target == call.Target && route.Sight == routing.SightPath {
 			continue
 		}
 		for _, reader := range []sightCaller{w.restricted, w.outsider} {
@@ -41,7 +42,7 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 				w.t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.Target, reader.who,
 					response.Code, response.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller))
 			}
-			if call.Short || rule && route.Sight != core.SightPathForTest {
+			if call.Short || rule && route.Sight != routing.SightPath {
 				continue
 			}
 			missingCall := w.f.MissingCall(route, call)
@@ -50,9 +51,9 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 			same := response.Code == missing.Code && hidden == absent && apitest.SightSameHeaders(response.Header(), call, missing.Header(), missingCall)
 			switch {
 			case rule:
-			case route.Sight == core.SightProjectSettingsForTest && reader.who == sightRestrictedReader:
+			case route.Sight == routing.SightProjectSettings && reader.who == sightRestrictedReader:
 				same = same && response.Code == http.StatusForbidden && apitest.GateRefusalOf(response).Code == apicode.RestrictedMember.Name()
-			case route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest:
+			case route.Sight == routing.SightPath || route.Sight == routing.SightProjectSettings:
 				same = same && (api.ServerHeldByTheHiddenTargetCheckForTest(w.f.Rig.Served, route) || testserver.RefusedByTheGate(route, response))
 			default:
 				same = testserver.RefusedByTheGate(route, response)

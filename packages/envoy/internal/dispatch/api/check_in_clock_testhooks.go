@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func checkInClockOf(base clock.Clock) checkins.Clock {
@@ -35,5 +36,5 @@ func (s *server) setCheckInClock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset.Set(time.Duration(input.OffsetSeconds) * time.Second)
-	core.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
+	routing.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
 }

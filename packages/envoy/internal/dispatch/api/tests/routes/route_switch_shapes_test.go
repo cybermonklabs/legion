@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -60,7 +61,7 @@ func (shape switchedShape) inTheLists() bool {
 
 func (shape switchedShape) row(s *core.Server) core.RouteRow {
 	row := core.RouteRowForTest{
-		Method: shape.method, Pattern: shape.address, Versions: core.OnlyV2ForAPI,
+		Method: shape.method, Pattern: shape.address, Versions: routing.OnlyV2,
 		Description: "One address for each kind.", By: shape.by, Cases: core.Cases{},
 	}
 	var parameters, members []reflect.StructField
@@ -86,9 +87,9 @@ func (shape switchedShape) row(s *core.Server) core.RouteRow {
 		method, pattern, _ := strings.Cut(stated.entry, " ")
 		entry := testserver.RegisteredRow(s, method, pattern)
 		row.Cases[name] = core.Case{Entry: entry, Path: stated.path}
-		row.Shape, row.List, row.NoSession, row.RefusalForm = entry.Shape, entry.List, entry.NoSession, core.RefusalProblem
+		row.Shape, row.List, row.NoSession, row.RefusalForm = entry.Shape, entry.List, entry.NoSession, routing.RefusalProblem
 		if entry.Body.Kind != 0 {
-			row.Body = core.RequestBodyForAPI{Kind: entry.Body.Kind, Optional: entry.Body.Optional}
+			row.Body = routing.RequestBody{Kind: entry.Body.Kind, Optional: entry.Body.Optional}
 			for _, field := range reflect.VisibleFields(reflect.TypeOf(entry.Body.Type)) {
 				members = add(members, "json", field)
 			}
@@ -99,14 +100,14 @@ func (shape switchedShape) row(s *core.Server) core.RouteRow {
 			}
 		}
 		for _, field := range stated.path {
-			if _, chosen := own[field]; !chosen && !core.PatternNames(shape.address, field) {
+			if _, chosen := own[field]; !chosen && !routing.PatternNames(shape.address, field) {
 				own[field] = ""
 			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(own)) {
 		switch text := reflect.TypeFor[*string](); {
-		case row.Body.Kind == core.BodyJSONForAPI && shape.method != http.MethodDelete:
+		case row.Body.Kind == routing.BodyJSON && shape.method != http.MethodDelete:
 			members = add(members, "json", reflect.StructField{Name: "Own", Type: text, Tag: reflect.StructTag(`json:"` + name + `"` + own[name])})
 		default:
 			parameters = add(parameters, "query", reflect.StructField{Name: "Own", Type: text, Tag: reflect.StructTag(`query:"` + name + `"` + own[name])})

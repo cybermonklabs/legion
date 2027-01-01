@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // findNamedTargets fills in the stand-ins that name a row, each once its caller is known to read
@@ -52,9 +53,9 @@ func (s *Server) namedRow(ctx context.Context, q core.Queryer, viewer model.View
 	if owner == "" {
 		return requestkit.DocumentOfNoIssue(ctx, q, viewer, target.Document)
 	}
-	of := core.ProjectPathProjectForAPI
+	of := routing.ProjectPathProject
 	if target.Owner.IssueKey != nil {
-		of = core.ProjectPathIssueForAPI
+		of = routing.ProjectPathIssue
 	}
 	if _, sees, err := core.ReadCallerRow(ctx, q, of, core.StepPath{"key": owner}, viewer); err != nil || !sees {
 		return "", err
@@ -69,7 +70,7 @@ func issueNamed(ctx context.Context, q core.Queryer, viewer model.Viewer, ref st
 	}
 	var read []string
 	for _, key := range keys {
-		_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathIssueForAPI, core.StepPath{"key": key}, viewer)
+		_, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathIssue, core.StepPath{"key": key}, viewer)
 		if err != nil {
 			return "", err
 		}
