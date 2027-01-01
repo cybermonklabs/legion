@@ -43,6 +43,14 @@ func TaskPullBinding(ctx context.Context, q store.Queryer, repository string, nu
 	return issue, task, err
 }
 
+func TaskBoundPullIdentity(ctx context.Context, q store.Queryer, issue, task, repository string, number int) (ReportPullIdentity, error) {
+	var identity ReportPullIdentity
+	err := q.QueryRow(ctx, `select coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)
+		from workflow_task_pull_requests where repo = $1 and number = $2 and issue_key = $3 and task_key = $4`,
+		strings.ToLower(repository), number, issue, task).Scan(&identity.RepositoryID, &identity.PullID)
+	return identity, err
+}
+
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
 func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, number int) (TaskPullHead, error) {
 	return scanTaskPullHead(q.QueryRow(ctx, taskPullHeadFields+`,
@@ -51,6 +59,17 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
 		strings.ToLower(repository), number))
+}
+
+// ReadTaskPullHeadForPull uses immutable pull IDs when the binding records them.
+func ReadTaskPullHeadForPull(ctx context.Context, q store.Queryer, pull report.ResultPullRequest) (TaskPullHead, error) {
+	if pull.RepositoryID == 0 && pull.PullID == 0 {
+		return ReadTaskPullHead(ctx, q, pull.Repository, pull.Number)
+	}
+	if pull.RepositoryID <= 0 || pull.PullID <= 0 {
+		return TaskPullHead{}, nil
+	}
+	return readIdentifiedTaskPullHead(ctx, q, pull)
 }
 
 func readIdentifiedTaskPullHead(ctx context.Context, q store.Queryer, pull report.ResultPullRequest) (TaskPullHead, error) {
@@ -321,12 +340,12 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		var facts taskPullState
 		var readiness *taskPullWindowReadiness
 		var conflictInvalidatedAt *time.Time
-		var configured, baseCurrent, rulesRefCurrent, policyFenceCurrent, latestIdentity bool
+		var configured, baseCurrent, rulesRefCurrent, latestIdentity bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
 			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts, &facts.unprovedReceipts,
-			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &policyFenceCurrent, &latestIdentity,
+			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &latestIdentity,
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest, &facts.namedObservationOnly); err != nil {
 			return err
 		}
@@ -338,10 +357,10 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			readiness.Head == p.Head && readiness.BaseRef == p.Base && !readiness.ReadAt.IsZero() &&
 			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
 			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
-		p.GitHubReadiness = readiness.forPull(p, configured, sameReadinessSubject, baseCurrent, rulesRefCurrent && policyFenceCurrent)
+		p.GitHubReadiness = readiness.forPull(p, configured, sameReadinessSubject, baseCurrent, rulesRefCurrent)
 		facts.currentConflict = sameReadinessSubject && latestIdentity && baseCurrent &&
 			(conflictInvalidatedAt == nil || readiness.ReadAt.After(*conflictInvalidatedAt)) && readiness.Conflict == "CONFLICTING"
-		if sameReadinessSubject && rulesRefCurrent && (p.State == "merged" || policyFenceCurrent) &&
+		if sameReadinessSubject && rulesRefCurrent &&
 			readiness.Rules != nil && readiness.Rules.Checks.Read {
 			facts.reviewCheckPolicy = readiness
 		}
@@ -707,8 +726,6 @@ var taskPullEvidenceQuery = `
 	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
 	       coalesce(w.github_readiness#>>'{rules,ref}' =
 	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref), false),
-	       (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
-	          (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo),
 	       coalesce(case when w.github_readiness->>'conflict' = 'CONFLICTING' then
 	           h.repo = (select p.repo from pull_request_heads p
 	                     where p.number = h.number and p.pull_repository_id = h.pull_repository_id

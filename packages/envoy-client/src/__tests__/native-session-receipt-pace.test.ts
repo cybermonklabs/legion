@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { gapIdOf } from "../../test/native/hex-id";
 import {
+  A,
+  after,
+  handles,
+  mailOf,
+  pageOf,
+  placesOf,
+  takesReceipt,
+} from "../../test/native/replaced-bench";
+import {
   ack,
   copy,
   currentReceipt,
@@ -216,4 +225,27 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     refuse(rig, other).answer("mail", page(copies));
     expectAfter(finish(rig, 2), 10_000, 3, 2);
   });
+});
+
+test("HB12: a confirmed place that the answer about another mailbox shows lower goes again with growing pauses", () => {
+  const rig = after({ [A]: { status: "taken" } });
+  const own = [mailOf(session, 1), mailOf(session, 2)];
+  rig.answer("mail", pageOf({ [A]: 1, [session]: 2 }, [mailOf(A, 1), ...own]));
+  handles(rig, "own1", "own2");
+  while (rig.state.attempts.some(({ kind }) => kind === "receipt")) takesReceipt(rig);
+  expect(rig.state.mailbox.answered?.seq).toBe(2n);
+  handles(rig, "A1");
+  const before = sent(rig);
+  const places = new Map([...currentReceipt(rig).places, ...at(1)]);
+  const lower = () => rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places });
+  lower();
+  for (const [nth, ms] of [5_000, 10_000].entries()) {
+    const from = rig.now;
+    rig.advance(from + ms - 1);
+    expect(sent(rig)).toBe(before + nth);
+    rig.advance(from + ms);
+    expect(sent(rig)).toBe(before + nth + 1);
+    expect(placesOf(rig)).toEqual({ A: 1, own: 2 });
+    lower();
+  }
 });

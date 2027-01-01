@@ -30,6 +30,7 @@ type Unsent struct {
 	partReads   map[string]*refs.ItemIndexRead
 	references  map[string][]refs.Target
 	events      []*Event
+	requestless map[string]bool
 }
 
 type known struct {
@@ -252,6 +253,25 @@ func (u *Unsent) changedRequests(artifactIDs []string) (newest *Ask, changed []s
 		}
 	}
 	return newest, changed
+}
+
+func (u *Unsent) keepRequestless(artifactIDs []string) {
+	if u.requestless == nil {
+		u.requestless = make(map[string]bool, len(artifactIDs))
+	}
+	for _, artifactID := range artifactIDs {
+		u.requestless[artifactID] = true
+	}
+}
+
+// Requestless is whether the transaction read, under the owner's lock, that no open approval
+// request names the document, and has opened none since.
+func (u *Unsent) Requestless(artifactID string) bool {
+	if !u.held() || !u.requestless[artifactID] {
+		return false
+	}
+	newest, _ := u.changedRequests([]string{artifactID})
+	return newest == nil
 }
 
 func isNewerRequest(ask, than Ask) bool {
