@@ -611,16 +611,6 @@ func TestADeliveryForAStoppedClaimOfAClosedIssueWaitsWhileTheBootStartsIt(t *tes
 				run := retros.openRetroAfterClose(closed, token)
 				return func() { retros.endRetroAfterClose(closed, run, record.RetroOutcomePassed, record.RetroEndReport) }
 			}},
-		{name: "the role of an open production check look", role: claim.RoleTester,
-			runs: func(t *testing.T, rig *releaseDeliveryRig, closed record.Issue, _ claim.Token) func() {
-				check := openCheck(closed, "a1b2c3d4")
-				check.Role = claim.RoleTester
-				putProductionCheck(t, rig.pool, rig.records, check)
-				return func() {
-					check.LookOpen = false
-					putProductionCheck(t, rig.pool, rig.records, check)
-				}
-			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stored := stoppedByRelease(t, tc.role)

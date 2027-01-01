@@ -109,22 +109,30 @@ func TestAnAfterMergePassStaysOnTheDefaultBranchAfterASideMerge(t *testing.T) {
 	putMerge(t, 69, "main", apitest.AfterMergeC1, apitest.AfterMergeC0)
 	putMerge(t, 70, "main", afterMergeH1, apitest.AfterMergeM)
 	pass := rig.Record(t, issue, "k5", "tester", "pass", apitest.AfterMergeM)
+	defaultPass := rig.Record(t, issue, "k6", "tester", "pass", apitest.AfterMergeM)
 	check := func(t *testing.T) {
 		t.Helper()
-		read := rig.Read(t, issue)["k5"]
+		reads := rig.Read(t, issue)
 		basis := apitest.BranchBasis("main", apitest.AfterMergeM)
-		stands := read.Result(t, pass).CommitStands
-		if read.ComparedNothing != "" || !slices.Equal(read.ComparedWith, []apitest.AfterMergeBasis{basis}) ||
-			stands.Answer != "at_basis" || stands.Basis == nil || *stands.Basis != basis {
-			t.Fatalf("compared with %+v (%q); result stands %+v and pass stands %+v; want only %+v with the result standing at it",
-				read.ComparedWith, read.ComparedNothing, stands, read.PassStands, basis)
+		for check, result := range map[string]string{"k5": pass, "k6": defaultPass} {
+			read := reads[check]
+			stands := read.Result(t, result).CommitStands
+			if read.ComparedNothing != "" || !slices.Equal(read.ComparedWith, []apitest.AfterMergeBasis{basis}) ||
+				stands.Answer != "at_basis" || stands.Basis == nil || *stands.Basis != basis {
+				t.Fatalf("check %s compared with %+v (%q); result stands %+v and pass stands %+v; want only %+v with the result standing at it",
+					check, read.ComparedWith, read.ComparedNothing, stands, read.PassStands, basis)
+			}
+			apitest.WantStands(t, "pass at the default-branch merge", read.PassStands, "yes", "", []string{result}, apitest.AfterMergeM)
 		}
-		apitest.WantStands(t, "pass at the default-branch merge", read.PassStands, "yes", "", []string{pass}, apitest.AfterMergeM)
 	}
 	t.Run("only default-branch merges", check)
 	t.Run("later side-branch merge", func(t *testing.T) {
 		putMerge(t, 71, side, sideHead, sideMerge)
+		onSide := rig.Record(t, issue, "k6", "tester", "pass", sideMerge)
 		check(t)
+		if stands := rig.Read(t, issue)["k6"].Result(t, onSide).CommitStands; stands.Answer != "other_commit" {
+			t.Fatalf("the default-branch check counted an intermediate merge: %+v", stands)
+		}
 	})
 	t.Run("side-branch merge with no stored merge time", func(t *testing.T) {
 		putMerge(t, 71, side, sideHead, sideMerge)

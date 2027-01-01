@@ -87,6 +87,7 @@ type pluginGate struct {
 
 func gateEnvironment(environ []string, providerEnvDir string, block *config.Tmux, account paneuser.Account) (map[string]string, error) {
 	env := tmux.PaneUserEnvironment(environ, account)
+	env["PI_CONFIG_FILES"] = runtime.NoSettingsFile
 	if block != nil {
 		maps.Copy(env, block.PaneEnv)
 		if len(block.PiConfigFiles) > 0 {

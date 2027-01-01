@@ -347,7 +347,7 @@ function DeclineView({
             submitGuard.cancelled();
           }}
           onSubmit={(note) =>
-            submitGuard.guard(() => {
+            submitGuard.guard("decline", () => {
               held?.supersede();
               write.mutate({
                 ask,

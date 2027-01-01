@@ -49,7 +49,7 @@ Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: su
 Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
 
 The API tests live in `internal/dispatch/api/tests/<subject>`, with one test program per subject.
-Use the package and timeout described in `docs/testing/gos-package-deadline.md` at the repository root when running an API test directly.
+Use the package and timeout described in `AGENTS.md` when running an API test directly.
 
 Run the module's tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
