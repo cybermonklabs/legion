@@ -1250,6 +1250,7 @@ go_test(
         "//packages/envoy/cipherfake",
         "//packages/envoy/cipherfake/accountsession",
         "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/cipherwire",

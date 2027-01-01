@@ -7,6 +7,7 @@ import (
 
 	internal "github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 type Rig = internal.Rig
@@ -61,4 +62,10 @@ func NewDelegationRig(t *testing.T, opts ...Option) *DelegationRig {
 
 func PodExchangeForm(token, session string) url.Values {
 	return internal.PodExchangeForm(token, session)
+}
+
+// ProfileNameRefused is why the broker holds no profile of this name, and nil where it can hold one.
+func ProfileNameRefused(name string) error {
+	_, err := policy.NameToSlug(name)
+	return err
 }

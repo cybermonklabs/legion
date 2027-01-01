@@ -769,7 +769,8 @@ func withAccessMemo(ctx context.Context) context.Context {
 // The read that asks a question first starts it on the list's clock rather than on ctx (start),
 // and waits for it as every other read does, so a row whose context ends, because a project hid
 // it or its own clock ran out, ends its own wait and no question another row waits on: each
-// question is asked once for the list. A kept answer older than projectaccess.CacheTTL is asked
+// question is asked once for the list. A row still waiting when the list's clock ends waits on for
+// the answer that the broker kept (storedAnswer). A kept answer older than projectaccess.CacheTTL is asked
 // again, as is one cut short (accessMemoEntry.cut), so atDecision's second collection reads afresh
 // exactly what aged; a kept failure stands for the list, so a project Dispatch could not answer
 // for leaves off every row naming it at the cost of one read, and no other row. Once the list's
@@ -794,7 +795,7 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 				return entry.answer, entry.err
 			}
 			if !entry.wait(ctx) {
-				return projectaccess.Answer{}, ctx.Err()
+				return memo.storedAnswer(ctx, entry)
 			}
 			return entry.answer, entry.err
 		}
@@ -803,7 +804,7 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 			memo.joined()
 		}
 		if !entry.wait(ctx) {
-			return projectaccess.Answer{}, ctx.Err()
+			return memo.storedAnswer(ctx, entry)
 		}
 		if !entry.cut && !projectaccess.Stale(m.Projects, answeredAt(entry.answer, entry.err)) {
 			return entry.answer, entry.err
@@ -894,6 +895,22 @@ func (entry *accessMemoEntry) wait(ctx context.Context) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// storedAnswer is entry's answer for a row whose ctx ended while it waited. The end of the list's clock
+// ends the question to Dispatch, and its read then turns to the answer that the broker kept, which has
+// until projectaccess.KeptClock's end: the row waits for that read, and takes its answer or failure as
+// it is. A row that a project hid, one on a shorter clock of its own and a list whose caller went away
+// wait no longer.
+func (memo *accessMemo) storedAnswer(ctx context.Context, entry *accessMemoEntry) (projectaccess.Answer, error) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && memo.list.Err() != nil {
+		select {
+		case <-entry.done:
+			return entry.answer, entry.err
+		case <-projectaccess.KeptClock(ctx).Done():
+		}
+	}
+	return projectaccess.Answer{}, ctx.Err()
 }
 
 // slot takes one of the list's MaySeeAtOnce questions of Dispatch, waiting while ctx lasts, and

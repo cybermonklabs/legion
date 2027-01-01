@@ -134,6 +134,15 @@ func KeptWithin(ctx, whole context.Context) context.Context {
 	return context.WithValue(ctx, keptWithinKey{}, whole)
 }
 
+// KeptClock is the clock on which a read on ctx reads the kept answers: KeptWithin's whole, and ctx where
+// its caller named none.
+func KeptClock(ctx context.Context) context.Context {
+	if whole, ok := ctx.Value(keptWithinKey{}).(context.Context); ok {
+		return whole
+	}
+	return ctx
+}
+
 func keptContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if whole, ok := ctx.Value(keptWithinKey{}).(context.Context); ok {
 		return whole, func() {}
