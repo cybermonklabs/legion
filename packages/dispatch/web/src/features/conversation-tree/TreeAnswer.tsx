@@ -5,6 +5,7 @@ import { usePageRead } from "../../api/page-error";
 import { issueAsksQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { AskOptionList } from "../ask-body/AskOptionList";
+import { AnswerActionsSlot } from "../ask-body/answer-actions-slot";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { AskCard } from "../inbox/AskCard";
 import { useAnswersSent } from "../inbox/outstanding-answers";
@@ -12,16 +13,25 @@ import { TREE_WORDS } from "./tree-words";
 
 export const ANSWERING = "data-tree-answering";
 
+/** The place a question's row keeps for its Answer button, outside the answer's own box. */
+export const ANSWER_ACTIONS = "data-tree-answer-actions";
+
+/** Where the focus is in an answer: its own box, or its Answer button in the row. */
+export const IN_ANSWER = `[${ANSWERING}], [${ANSWER_ACTIONS}]`;
+
 export function TreeAnswer({
   askId,
   issueKey,
   answering,
+  actionsSlot = null,
   change = false,
   onClose,
 }: {
   readonly askId: string;
   readonly issueKey: string;
   readonly answering: boolean;
+  /** The place the row keeps for the Answer button on a line it draws anyway. */
+  readonly actionsSlot?: HTMLElement | null;
   readonly change?: boolean;
   readonly onClose: () => void;
 }): ReactNode {
@@ -102,7 +112,9 @@ export function TreeAnswer({
       ref={box}
       {...{ [ANSWERING]: ask.id }}
     >
-      <AskCard ask={ask} frame="outline" onAnswered={() => setSent(true)} thread="collapsed" />
+      <AnswerActionsSlot.Provider value={actionsSlot}>
+        <AskCard ask={ask} frame="outline" onAnswered={() => setSent(true)} thread="collapsed" />
+      </AnswerActionsSlot.Provider>
     </div>
   );
 }

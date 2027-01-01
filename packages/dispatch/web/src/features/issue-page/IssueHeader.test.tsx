@@ -1102,42 +1102,66 @@ test.each([
   }
 });
 
-test("Close issue is held while a title save is out, sends nothing then, and takes a press once that save lands", async () => {
+test("Close issue pressed while a title save is out is kept, goes once that save lands, and both answers leave the new title and Done", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const titleSave = Promise.withResolvers<IssueDetails>();
+  const closeSave = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
-    input.status === "done" ? { ...issue, status: "done" } : titleSave.promise
+    input.status === "done" ? closeSave.promise : titleSave.promise
   );
-  const view = renderHeader();
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
   const bodies = () => patchIssue.mock.calls.map(([, input]) => input);
 
   try {
-    await editTitle(user, "Review the plan");
+    const { heading } = await editTitle(user, "Review the plan");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(editTitleButton()).toHaveFocus());
     await waitFor(() => expect(bodies()).toEqual([{ title: "Review the plan" }]));
     const close = screen.getByRole("button", { name: CONTROL_LABELS.close_issue });
-    expect(close).toHaveAttribute("aria-disabled", "true");
-    expect(close).toHaveAttribute("aria-busy", "true");
+    expect(close, "Close issue was refused while the title's save was out").not.toHaveAttribute(
+      "aria-disabled"
+    );
     await user.click(close);
+    await waitFor(() => expect(close).toHaveTextContent(/^Closing…$/));
     await afterFrameAndTasks();
-    expect(bodies(), "Close issue sent a write while the title's save was out").toEqual([
+    expect(bodies(), "the close went out while the title's save was held").toEqual([
       { title: "Review the plan" },
     ]);
-    expect(close).toHaveTextContent(/^Close issue$/);
+    expect(
+      writesOf(queryClient)
+        .rows()
+        .map((write) => write.status)
+    ).toEqual(["sending", "queued"]);
 
     await act(async () => {
       titleSave.resolve({ ...issue, title: "Review the plan" });
       await titleSave.promise;
     });
-    await waitFor(() => expect(close).not.toHaveAttribute("aria-disabled"));
-    expect(close).not.toHaveAttribute("aria-busy");
-    await user.click(close);
     await waitFor(() =>
       expect(bodies()).toEqual([{ title: "Review the plan" }, { status: "done" }])
     );
     expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "done" }, keyedAttempt);
+    await act(async () => {
+      closeSave.resolve({
+        ...issue,
+        closed_at: "2026-09-12T10:00:00Z",
+        status: "done",
+        title: "Review the plan",
+      });
+      await closeSave.promise;
+    });
+
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(await screen.findByText("This issue is closed.")).toBeInTheDocument();
+    expect(heading).toHaveTextContent(/^Review the plan$/);
+    expect(screen.getByRole("combobox", { name: "Status Done" })).toHaveTextContent(/^Done$/);
+    expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])).toMatchObject({
+      status: "done",
+      title: "Review the plan",
+    });
+    expect(patchIssue).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
     patchIssue.mockRestore();
