@@ -29,7 +29,7 @@ bazel-failed-<check run id> artifact that untouched and the merge bot read.
 Evidence: the verdict step's judgment (leg/ordinary/verdict.json, from bazel-cache verdict: each
 target's outcome and native status, and the packages the command deleted), one file of bazel
 query labels for each failed target (its line 1 the label, then the source files and BUILD files
-of deps(label)), the same of the tools ci.yaml executes, ci.yaml's executed files
+of deps(label)), the same of the tools the workflow executes, the workflow's executed files
 (ci-executed.json), the failed targets' own rules (their tags and local attribute, from bazel
 query --output=streamed_jsonproto) and the checkout. A file it cannot show complete says so
 (complete false, reason), and the run then cannot land on it: a failed test that can read a state
@@ -104,7 +104,7 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 	var out string
 	fs.StringVar(&in.verdict, "verdict", "", "the verdict step's judgment of the ordinary run (bazel-cache verdict's verdict.json)")
 	fs.StringVar(&in.inputs, "inputs", "", "the directory of one bazel query file for each failed target")
-	fs.StringVar(&in.tools, "tools", "", "the bazel query file of the tools ci.yaml executes")
+	fs.StringVar(&in.tools, "tools", "", "the bazel query file of the tools the workflow executes")
 	fs.StringVar(&in.executed, "executed", "", "the files the run executes outside Bazel (ci-executed.json, from executed-inputs)")
 	fs.StringVar(&in.rules, "rules", "", "the failed targets' own rules (bazel query --output=streamed_jsonproto), for their tags and local attribute")
 	fs.StringVar(&in.oomKills, "oom-kills", "", "the out-of-memory kill counts before and after the ordinary run")
