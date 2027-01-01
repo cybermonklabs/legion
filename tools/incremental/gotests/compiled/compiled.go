@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -68,18 +69,21 @@ type object struct {
 	starts   [6]int
 	packages []string
 	files    []string
-	// first is the number of its first symbol among those of all files.
-	first int
+	// first is the number of its first symbol among those of all files. others are the packages that stand here too, and used the symbols that it only knows by
+	// their name: the number of each, or -1.
+	first  int
+	others []*object
+	used   []int32
 }
 
 // Program is what the compiler made of the packages asked for.
 type Program struct {
 	objects []*object
-	// byPackage are the files of the compiler, without those of the assembler, and named the symbols that other packages know by their name.
+	// byPackage are the files of the compiler, without those of the assembler.
 	byPackage map[string]*object
-	named     map[string]int
 	functions []Function
-	of        map[int]int
+	// of has for each symbol one more than the number of the function that it is, or 0.
+	of []int32
 }
 
 // Function is one function that the compiler made. A declaration can have many: those without a name in it, and one for each kind of type that a
@@ -92,9 +96,8 @@ type Function struct {
 	node  int
 	// inlined are the functions whose calls in it are replaced with their code, without those that stand in such code.
 	inlined []int
-	// label is its name where others use it, and says that somebody says of it that it ran.
+	// label is its name where others use it.
 	label string
-	says  bool
 }
 
 // Left reads the files of those packages that want says. dir is where the go command worked, by GOTMPDIR, and left what it gave to the linker, by
@@ -116,7 +119,7 @@ func read(list string, want func(pkg string) bool) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Program{byPackage: map[string]*object{}, named: map[string]int{}, of: map[int]int{}}
+	p := &Program{byPackage: map[string]*object{}}
 	for line := range strings.Lines(string(text)) {
 		rest, is := strings.CutPrefix(strings.TrimSpace(line), "packagefile ")
 		pkg, file, ok := strings.Cut(rest, "=")
@@ -216,7 +219,13 @@ func (o *object) symbol(i int) []byte {
 	return o.data[at : at+symbolSize]
 }
 
-func (o *object) name(i int) string { return o.text(o.at[blockSymbols] + uint32(i*symbolSize)) }
+func (o *object) called(i int) []byte {
+	s := o.symbol(i)
+	from := binary.LittleEndian.Uint32(s[4:])
+	return o.data[from : from+binary.LittleEndian.Uint32(s)]
+}
+
+func (o *object) name(i int) string { return string(o.called(i)) }
 func (o *object) kind(i int) byte   { return o.symbol(i)[10] }
 func (o *object) isText(i int) bool { return o.kind(i) == textKind || o.kind(i) == textKindFIPS }
 
@@ -236,37 +245,57 @@ func refAt(b []byte) ref {
 	return ref{binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint32(b[4:])}
 }
 
-// find says which symbol a name in a file means: its number among all, or, for what stands in no file here, what it is called.
-func (p *Program) find(o *object, r ref) (node int, outside string) {
-	local := -1
+// lines gives each place in a symbol that the linker fills in, with what belongs there, and each table beside a function that says what its
+// instructions do not: how the values that it was called with are shown, and what it does as it ends.
+func (o *object) lines(i int) iter.Seq2[[]byte, ref] {
+	return func(yield func(what []byte, r ref) bool) {
+		for all := o.part(blockRelocAt, blockRelocs, i, relocSize); len(all) > 0; all = all[relocSize:] {
+			if !yield(all[:15], refAt(all[15:])) {
+				return
+			}
+		}
+		for all := o.part(blockAuxAt, blockAuxs, i, auxSize); len(all) > 0; all = all[auxSize:] {
+			if all[0] == auxTables && !yield(all[:1], refAt(all[1:])) {
+				return
+			}
+		}
+	}
+}
+
+// node is the number among all of a symbol as a file names it, or -1 for what stands in no file here.
+func (o *object) node(r ref) int {
 	switch r.pkg {
 	case self:
-		local = o.starts[0] + int(r.i)
+		return o.first + int(r.i)
 	case hashed64:
-		local = o.starts[1] + int(r.i)
+		return o.first + o.starts[1] + int(r.i)
 	case hashed:
-		local = o.starts[2] + int(r.i)
+		return o.first + o.starts[2] + int(r.i)
 	case none:
-		if local = o.starts[3] + int(r.i); local >= o.defined() {
-			name := o.name(local)
-			if node, ok := p.named[name]; ok {
-				return node, ""
-			}
-			return -1, name
+		at := o.starts[3] + int(r.i)
+		if at < o.defined() {
+			return o.first + at
 		}
-	case builtin:
-		return -1, "builtin " + strconv.Itoa(int(r.i))
-	case 0:
-		return -1, "nothing"
-	default:
-		pkg := o.packages[r.pkg]
-		if other, ok := p.byPackage[pkg]; ok {
-			return other.first + int(r.i), ""
-		}
-		// The version of the package fixes what stands under the number.
-		return -1, pkg + " " + strconv.Itoa(int(r.i))
+		return int(o.used[at-o.defined()])
+	case builtin, 0:
+		return -1
 	}
-	return o.first + local, ""
+	if other := o.others[r.pkg]; other != nil {
+		return other.first + int(r.i)
+	}
+	return -1
+}
+
+// outside adds what a symbol is called that stands in no file here. Of a package from outside, its version fixes what stands under a number.
+func (o *object) outside(b []byte, r ref) []byte {
+	switch r.pkg {
+	case none:
+		b = append(b, o.called(o.starts[3]+int(r.i))...)
+		return append(b, 0)
+	case builtin, 0:
+		return binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(b, r.pkg), r.i)
+	}
+	return binary.LittleEndian.AppendUint32(append(append(b, o.packages[r.pkg]...), 0), r.i)
 }
 
 // at finds the file of a symbol.
@@ -286,19 +315,33 @@ func (p *Program) link() (err error) {
 		}
 	}()
 	slices.SortStableFunc(p.objects, func(x, y *object) int { return strings.Compare(x.pkg, y.pkg) })
-	next := 0
+	next, wanted := 0, map[string]int32{}
 	for _, o := range p.objects {
 		o.first = next
 		next += o.defined()
+		for _, pkg := range o.packages {
+			o.others = append(o.others, p.byPackage[pkg])
+		}
+		for i := o.defined(); i < o.starts[5]; i++ {
+			if name := o.called(i); wanted[string(name)] == 0 {
+				wanted[string(name)] = -1
+			}
+		}
+	}
+	for _, o := range p.objects {
 		for i := range o.defined() {
 			if i >= o.starts[1] && i < o.starts[3] || binary.LittleEndian.Uint16(o.symbol(i)[8:]) == staticABI {
 				continue
 			}
-			if name := o.name(i); name != "" {
-				if _, is := p.named[name]; !is {
-					p.named[name] = o.first + i
-				}
+			if name := o.called(i); wanted[string(name)] == -1 {
+				wanted[string(name)] = int32(o.first + i + 1)
 			}
+		}
+	}
+	p.of = make([]int32, next)
+	for _, o := range p.objects {
+		for i := o.defined(); i < o.starts[5]; i++ {
+			o.used = append(o.used, max(-1, wanted[string(o.called(i))]-1))
 		}
 	}
 	for _, o := range p.objects {
@@ -308,22 +351,20 @@ func (p *Program) link() (err error) {
 			}
 			f := Function{Name: o.name(i), node: o.first + i}
 			for aux := o.part(blockAuxAt, blockAuxs, i, auxSize); len(aux) > 0; aux = aux[auxSize:] {
-				if aux[0] != auxFunction {
-					continue
+				if aux[0] == auxFunction {
+					of, at := p.at(o.node(refAt(aux[1:])))
+					f.read(o, of.content(at))
 				}
-				node, _ := p.find(o, refAt(aux[1:]))
-				of, at := p.at(node)
-				p.function(o, &f, of.content(at))
 			}
-			p.of[f.node] = len(p.functions)
 			p.functions = append(p.functions, f)
+			p.of[f.node] = int32(len(p.functions))
 		}
 	}
 	return nil
 }
 
-// function reads what the compiler says of a function beside its instructions.
-func (p *Program) function(o *object, f *Function, info []byte) {
+// read takes what the compiler says of a function beside its instructions.
+func (f *Function) read(o *object, info []byte) {
 	number := func(at int) int { return int(int32(binary.LittleEndian.Uint32(info[at:]))) }
 	f.Line = number(functionNumber - 4)
 	files := number(functionNumber)
@@ -339,7 +380,7 @@ func (p *Program) function(o *object, f *Function, info []byte) {
 		}
 		// The call that was replaced stands in the function's own file.
 		f.Files = append(f.Files, o.files[binary.LittleEndian.Uint32(one[4:])])
-		if node, _ := p.find(o, refAt(one[12:])); node >= 0 {
+		if node := o.node(refAt(one[12:])); node >= 0 {
 			f.inlined = append(f.inlined, node)
 		}
 	}
@@ -360,17 +401,38 @@ type Said struct {
 	Without   int `json:"without"`
 }
 
-// unnamed are the numbers that the compiler gives to what has no name, one after the other in a package. Another function before it changes them.
-var unnamed = regexp.MustCompile(`(\.\.[A-Za-z]+[._]?)\d+$`)
+// unnumbered cuts off the number that the compiler gives to what has no name, one after the other in a package, as in pkg..stmp_12. Another function
+// before it changes that number.
+func unnumbered(name []byte) []byte {
+	at := len(name)
+	for at > 0 && name[at-1] >= '0' && name[at-1] <= '9' {
+		at--
+	}
+	word := at
+	if at > 0 && (name[at-1] == '.' || name[at-1] == '_') {
+		word--
+	}
+	from := word
+	for from > 0 && (name[from-1]|0x20 >= 'a' && name[from-1]|0x20 <= 'z') {
+		from--
+	}
+	if at == len(name) || from == word || !bytes.HasSuffix(name[:from], []byte("..")) {
+		return name
+	}
+	return name[:at]
+}
 
 // numbered is a function without a name outside of all functions.
 var numbered = regexp.MustCompile(`\.(glob\.|init)\.func\d+`)
 
 // Numbered says whether the compiler named a function after no declaration.
-func Numbered(name string) bool { return numbered.MatchString(name) }
+func Numbered(name string) bool { return strings.Contains(name, ".func") && numbered.MatchString(name) }
 
 // generated says whether the compiler made a function for the first values of a package's variables. Its lines are those of a variable.
 func (p *Program) generated(f *Function) bool {
+	if !strings.HasSuffix(f.Name, ".init") && !strings.Contains(f.Name, ".map.init.") {
+		return false
+	}
 	o, _ := p.at(f.node)
 	rest, is := strings.CutPrefix(strings.ReplaceAll(f.Name, "%2e", "."), o.pkg+".")
 	return is && (rest == "init" || strings.HasPrefix(rest, "map.init."))
@@ -380,7 +442,7 @@ func (p *Program) generated(f *Function) bool {
 const wraps = "<autogenerated>"
 
 // marks are the variables in which a function says that it ran. Where its byte stands there says nothing of the function.
-const marks = ".__legionRan"
+var marks = []byte(".__legionRan")
 
 // Say gives what each declaration comes to.
 func (p *Program) Say(home Home) (said *Said, err error) {
@@ -393,190 +455,175 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 	homes, count := make([][]string, len(p.functions)), map[string]int{}
 	for i := range p.functions {
 		f := &p.functions[i]
-		f.label, f.says = f.Name, false
+		f.label = f.Name
 		if !p.generated(f) {
 			homes[i] = home(f)
 		}
-		if f.says = len(homes[i]) > 0; !f.says {
+		if len(homes[i]) == 0 {
 			said.Without++
 			continue
 		}
 		said.Functions++
-		if numbered.MatchString(f.Name) {
+		if Numbered(f.Name) {
 			at := strings.Join(homes[i], " ")
 			count[at]++
 			f.label = fmt.Sprintf("number %d in %s", count[at], at)
 		}
 	}
+	w := &walk{p: p, known: make([]byte, len(p.of)), digests: make([]sum, len(p.of)), index: make([]int32, len(p.of)), low: make([]int32, len(p.of))}
 	for i := range p.functions {
 		f := &p.functions[i]
-		if f.says || !slices.Contains(f.Files, wraps) {
+		if len(homes[i]) > 0 {
+			w.named(f)
+			continue
+		}
+		if !slices.Contains(f.Files, wraps) {
 			continue
 		}
 		// Where the compiler builds the method into the function that it makes, this copy is what runs, and it says so in the name of the method.
 		for _, node := range f.inlined {
-			if at, ok := p.of[node]; ok && !slices.Contains(p.functions[at].Files, wraps) {
-				homes[i] = append(homes[i], homes[at]...)
+			if at := p.of[node]; at > 0 && !slices.Contains(p.functions[at-1].Files, wraps) {
+				homes[i] = append(homes[i], homes[at-1]...)
+			}
+		}
+		if len(homes[i]) > 0 {
+			w.named(f)
+		}
+	}
+	for _, o := range p.objects {
+		for i := range o.defined() {
+			if !o.isText(i) && bytes.Contains(o.called(i), marks) {
+				w.known[o.first+i] = ran
 			}
 		}
 	}
-	for i := range p.functions {
-		p.functions[i].says = len(homes[i]) > 0
-	}
-	w := &walk{p: p, digests: map[int]string{}, index: map[int]int{}, low: map[int]int{}, own: map[int][]byte{}}
-	parts := map[string][]string{}
+	parts := map[string][]sum{}
 	for i, ids := range homes {
 		if len(ids) == 0 {
 			continue
 		}
-		text := w.text(p.functions[i].node)
+		node := p.functions[i].node
+		o, at := p.at(node)
+		for _, r := range o.lines(at) {
+			if to := o.node(r); to >= 0 && w.known[to] == 0 {
+				w.visit(to)
+			}
+		}
+		text := w.sum(node, nil)
 		for _, id := range ids {
 			parts[id] = append(parts[id], text)
 		}
 	}
 	for id, all := range parts {
-		slices.Sort(all)
-		said.Code[id] = digest(slices.Compact(all)...)
+		said.Code[id] = together(all)
 	}
 	for _, o := range p.objects {
 		if o != p.byPackage[o.pkg] {
 			continue
 		}
 		for i := range o.defined() {
-			if name := o.name(i); strings.HasSuffix(name, "..inittask") {
-				said.Starts[o.pkg] = w.digest(o.first + i)
+			if !bytes.HasSuffix(o.called(i), []byte("..inittask")) {
+				continue
 			}
+			if w.known[o.first+i] == 0 {
+				w.visit(o.first + i)
+			}
+			said.Starts[o.pkg] = hex.EncodeToString(w.digests[o.first+i][:])
 		}
 	}
 	return said, nil
 }
 
-// walk finds the digests of what counts with its content. Such things can name each other in a circle, as types do, and then all of a circle have one
-// digest together (Tarjan).
+// sum is the beginning of a digest.
+type sum [16]byte
+
+func sumOf(b []byte) sum {
+	all := sha256.Sum256(b)
+	return sum(all[:len(sum{})])
+}
+
+func compare(x, y sum) int { return bytes.Compare(x[:], y[:]) }
+
+// together is one digest of many, whatever their order and however often each is there.
+func together(all []sum) string {
+	slices.SortFunc(all, compare)
+	var b []byte
+	for _, one := range slices.Compact(all) {
+		b = append(b, one[:]...)
+	}
+	whole := sumOf(b)
+	return hex.EncodeToString(whole[:])
+}
+
+// What is known of a symbol: nothing yet, its digest, or that it is where a function says that it ran.
+const (
+	done = 1
+	ran  = 2
+)
+
+// walk finds the digests of what counts with its content. Such things can name each other in a circle, as types do, and then each of them has the
+// digest of the whole circle in its own (Tarjan).
 type walk struct {
-	p       *Program
-	digests map[int]string
-	index   map[int]int
-	low     map[int]int
-	stack   []int
-	own     map[int][]byte
+	p          *Program
+	known      []byte
+	digests    []sum
+	index, low []int32
+	count      int32
+	stack      []int
+	text       []byte
 }
 
-// byName says whether a symbol counts by its name alone, and by which.
-func (w *walk) byName(node int) (string, bool) {
-	if i, ok := w.p.of[node]; ok && w.p.functions[i].says {
-		return w.p.functions[i].label, true
-	}
-	return "", false
+// named lets a function count by its name.
+func (w *walk) named(f *Function) {
+	w.digests[f.node], w.known[f.node] = sumOf([]byte("the function "+f.label)), done
 }
 
-// label is the name of a symbol, without what another symbol of the package can change in it.
-func (w *walk) label(o *object, i int) string {
-	if at, ok := w.p.of[o.first+i]; ok {
-		return w.p.functions[at].label
-	}
-	return unnamed.ReplaceAllString(o.name(i), "$1")
-}
-
-// lines calls a function with each place in a symbol that the linker fills in, and with each table beside a function that says what its instructions do
-// not: how the values that it was called with are shown, and what it does as it ends.
-func (w *walk) lines(o *object, i int, of func(what []byte, r ref)) {
-	for all := o.part(blockRelocAt, blockRelocs, i, relocSize); len(all) > 0; all = all[relocSize:] {
-		of(all[:15], refAt(all[15:]))
-	}
-	for all := o.part(blockAuxAt, blockAuxs, i, auxSize); len(all) > 0; all = all[auxSize:] {
-		if all[0] == auxTables {
-			of(all[:1], refAt(all[1:]))
-		}
-	}
-}
-
-// self is a symbol without what the others come to that it names.
-func (w *walk) self(node int) []byte {
-	if own, ok := w.own[node]; ok {
-		return own
-	}
+// sum is what a symbol comes to. Of those that stand in a circle with it, inside says what to take.
+func (w *walk) sum(node int, inside map[int]sum) sum {
 	o, i := w.p.at(node)
-	h := sha256.New()
-	s := o.symbol(i)
+	s, content := o.symbol(i), o.content(i)
+	b := w.text[:0]
+	if at := w.p.of[node]; at > 0 {
+		b = append(b, w.p.functions[at-1].label...)
+	} else {
+		b = append(b, unnumbered(o.called(i))...)
+	}
 	// Its kind, its size and what its place has to be a multiple of.
-	fmt.Fprintf(h, "%q %d %x\n", w.label(o, i), s[10], s[13:])
-	h.Write(o.content(i))
-	w.lines(o, i, func(what []byte, r ref) {
-		to, outside := w.p.find(o, r)
-		if to < 0 {
-			h.Write(what)
-			fmt.Fprintf(h, " outside %q\n", outside)
-			return
+	b = append(append(b, 0, s[10]), s[13:]...)
+	b = append(binary.LittleEndian.AppendUint32(b, uint32(len(content))), content...)
+	for what, r := range o.lines(i) {
+		to := o.node(r)
+		switch {
+		case to < 0:
+			b = o.outside(append(append(b, what...), 'o'), r)
+		case w.known[to] == ran:
+			// Without which byte it is.
+			b = append(append(b, what[:min(len(what), 7)]...), 'r')
+		case to == node && w.known[to] != done:
+			b = append(append(b, what...), 'i')
+		case w.known[to] == done:
+			b = append(append(append(b, what...), 'd'), w.digests[to][:]...)
+		default:
+			one := inside[to]
+			b = append(append(append(b, what...), 'c'), one[:]...)
 		}
-		if name, is := w.byName(to); is {
-			h.Write(what)
-			fmt.Fprintf(h, " %q\n", name)
-			return
-		}
-		if of, at := w.p.at(to); !of.isText(at) && strings.Contains(of.name(at), marks) {
-			h.Write(what[:min(len(what), 7)])
-			fmt.Fprint(h, " ran\n")
-			return
-		}
-		h.Write(what)
-		fmt.Fprint(h, " inside\n")
-	})
-	own := h.Sum(nil)
-	w.own[node] = own
-	return own
-}
-
-// inside are the symbols that one names and that count with their content.
-func (w *walk) inside(node int) (all []int) {
-	o, i := w.p.at(node)
-	w.lines(o, i, func(_ []byte, r ref) {
-		to, _ := w.p.find(o, r)
-		if to < 0 {
-			return
-		}
-		if _, is := w.byName(to); is {
-			return
-		}
-		if of, at := w.p.at(to); !of.isText(at) && strings.Contains(of.name(at), marks) {
-			return
-		}
-		all = append(all, to)
-	})
-	return all
-}
-
-// text is what a function with a declaration comes to.
-func (w *walk) text(node int) string {
-	all := []string{string(w.self(node))}
-	for _, to := range w.inside(node) {
-		if to == node {
-			all = append(all, "itself")
-			continue
-		}
-		all = append(all, w.digest(to))
 	}
-	return digest(all...)
+	w.text = b
+	return sumOf(b)
 }
 
-// digest is what a symbol comes to that counts with its content.
-func (w *walk) digest(node int) string {
-	if _, ok := w.digests[node]; !ok {
-		w.visit(node)
-	}
-	return w.digests[node]
-}
-
+// visit finds the digest of a symbol, and of all that it names.
 func (w *walk) visit(node int) {
-	w.index[node] = len(w.index)
-	w.low[node] = w.index[node]
+	w.count++
+	w.index[node], w.low[node] = w.count, w.count
 	w.stack = append(w.stack, node)
-	inside := w.inside(node)
-	for _, to := range inside {
-		if _, done := w.digests[to]; done {
+	o, i := w.p.at(node)
+	for _, r := range o.lines(i) {
+		to := o.node(r)
+		if to < 0 || w.known[to] != 0 {
 			continue
 		}
-		if _, seen := w.index[to]; !seen {
+		if w.index[to] == 0 {
 			w.visit(to)
 			w.low[node] = min(w.low[node], w.low[to])
 		} else {
@@ -586,44 +633,29 @@ func (w *walk) visit(node int) {
 	if w.low[node] != w.index[node] {
 		return
 	}
-	from := slices.Index(w.stack, node)
-	circle := slices.Clone(w.stack[from:])
+	from := len(w.stack) - 1
+	for w.stack[from] != node {
+		from--
+	}
+	circle := w.stack[from:]
 	w.stack = w.stack[:from]
-	if len(circle) == 1 && !slices.Contains(inside, node) {
-		all := []string{string(w.self(node))}
-		for _, to := range inside {
-			all = append(all, w.digests[to])
-		}
-		w.digests[node] = digest(all...)
+	if len(circle) == 1 {
+		w.digests[node], w.known[node] = w.sum(node, nil), done
 		return
 	}
-	// Each of them with what it names: of another one of the circle what that one is by itself.
-	each, within := make([]string, len(circle)), map[int]bool{}
+	// First each of them without the others, and then with what those are by themselves.
+	alone, each := map[int]sum{}, map[int]sum{}
 	for _, one := range circle {
-		within[one] = true
+		alone[one] = w.sum(one, nil)
 	}
-	for i, one := range circle {
-		all := []string{string(w.self(one))}
-		for _, to := range w.inside(one) {
-			if within[to] {
-				all = append(all, "circle", string(w.self(to)))
-			} else {
-				all = append(all, w.digests[to])
-			}
-		}
-		each[i] = digest(all...)
+	all := make([]sum, 0, len(circle))
+	for _, one := range circle {
+		each[one] = w.sum(one, alone)
+		all = append(all, each[one])
 	}
-	sorted := slices.Sorted(slices.Values(each))
-	whole := digest(sorted...)
-	for i, one := range circle {
-		w.digests[one] = digest(whole, each[i])
+	whole := together(all)
+	for _, one := range circle {
+		own := each[one]
+		w.digests[one], w.known[one] = sumOf(append([]byte(whole), own[:]...)), done
 	}
-}
-
-func digest(parts ...string) string {
-	h := sha256.New()
-	for _, part := range parts {
-		fmt.Fprintf(h, "%d:%s", len(part), part)
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
