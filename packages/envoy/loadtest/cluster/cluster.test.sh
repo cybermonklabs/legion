@@ -1834,15 +1834,12 @@ case $verb in
       "/work/loadgen prewarm-report "*) printf '%s\n' "$c" >>"$FAKE_DIR/prewarm-runs" ;;
       # loadgen prewarm-rate of a step's prewarm-log.txt, each call into prewarm-runs; it writes its
       # -out file, its passes' read bytes 4 GB, its last pass line at 10:20 and its rate 2 MB/s, and
-      # with FAKE_PREWARM_RATE_NONE exits 1, as loadgen does when no pass ended.
+      # with FAKE_PREWARM_RATE_NONE writes none and exits 1, as loadgen does when no pass ended.
       "/work/loadgen prewarm-rate "*)
         printf '%s\n' "$c" >>"$FAKE_DIR/prewarm-runs"
         graph_out=${c##* -out }
         mkdir -p "$FAKE_DIR/runner${graph_out%/*}"
-        if [ -n "${FAKE_PREWARM_RATE_NONE:-}" ]; then
-          printf '{"passes": []}\n' >"$FAKE_DIR/runner$graph_out"
-          exit 1
-        fi
+        [ -z "${FAKE_PREWARM_RATE_NONE:-}" ] || exit 1
         printf '{"form": "pass-end", "passes": [{"partitions": 2}], "totals": {"read_bytes": 4000000000}, "first_pass_start": "2026-12-22T10:00:01Z", "last_pass_end": "2026-12-22T10:20:00Z", "rate_bytes_per_s": 2000000}\n' >"$FAKE_DIR/runner$graph_out"
         ;;
       "cat /work/steps/"*"/prewarm-rate"*.json) cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
@@ -13144,8 +13141,8 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-late
 FAKE_PREWARM_RATE_NONE=1 FAKE_GRAPH_LATE=shape run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}" --pause-after-measured --pause-max 1m
 ((RC == 0)) || fail "a late shape exited $RC, not 0: $(cat "$tmp/out")"
 ! grep -qE '^(replay-mix|pg|neighbour)-' "$fake/runner-starts" || fail "a late step's replay, or a later step's, ran: $(grep -E '^(replay-mix|pg|neighbour)-' "$fake/runner-starts")"
-grep -qxE "shape [^ ]+ graphs-warm.json prewarm-log.txt prewarm-rate.json instance.json" "$fake/job-files-runs" ||
-  fail "the late step did not ship graphs-warm.json, prewarm-log.txt, prewarm-rate.json and instance.json: $(cat "$fake/job-files-runs")"
+grep -qxE "shape [^ ]+ graphs-warm.json prewarm-log.txt instance.json" "$fake/job-files-runs" ||
+  fail "the late step did not ship graphs-warm.json, prewarm-log.txt and instance.json alone, as loadgen prewarm-rate wrote no file: $(cat "$fake/job-files-runs")"
 jq -e --arg snap "$(jq -r .source.snapshot_time "$reuse")" --arg d "$deadline" '.late == true and .late_step == "shape" and .void_step == null
   and .late_note == "the shape'"'"'s own prewarm wait would have started the run after the dump turned 24 hours old: the run is late, and the campaign'"'"'s late-run rule decides whether its shape stops or the run moves to the next dump"
   and .late_times == {dump_snapshot: $snap, replay_start_deadline: $d}
