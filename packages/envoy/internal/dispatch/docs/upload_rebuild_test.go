@@ -322,18 +322,32 @@ func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err
 
 func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func(), loaded <-chan error) {
 	t.Helper()
+	return holdRoomLoadAt(t, service, artifactID, false)
+}
+
+func holdRoomLoadAt(t *testing.T, service *Service, artifactID string, afterRead bool) (let func(), loaded <-chan error) {
+	t.Helper()
 	load := service.srv.OnLoadDocument
 	reached := make(chan struct{})
 	release := make(chan struct{})
 	let = sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
 	var holding atomic.Bool
-	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+	hold := func(room string) {
 		if room == artifactID && holding.CompareAndSwap(false, true) {
 			close(reached)
 			<-release
 		}
-		return load(ctx, room, doc)
+	}
+	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+		if !afterRead {
+			hold(room)
+		}
+		err := load(ctx, room, doc)
+		if afterRead {
+			hold(room)
+		}
+		return err
 	}
 	result := make(chan error, 1)
 	go func() { result <- service.warmLiveDocument(context.Background(), artifactID) }()

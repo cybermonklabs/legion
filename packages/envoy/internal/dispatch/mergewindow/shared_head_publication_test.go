@@ -5,12 +5,9 @@ package mergewindow_test
 import (
 	"fmt"
 	"reflect"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -29,8 +26,8 @@ import (
 // and #7 at rank 40 (a non-top sibling) or 20 (tied). #9, at rank 5, conflicts with nothing;
 // every layer asks about it, so its answer carries a member's conflict with main. Peer #3 can
 // conflict with #6's change (so with #1's landing), peer #10 with #7's change, or with #4's own
-// where #4 is alone. #11 is a queue entry with no recorded head. #20 takes one place of a queue
-// cap of three (room) or of one (full).
+// where #4 is alone. #11, at rank 15, above both members, is a queue entry with no recorded head.
+// #20 takes one place of a queue cap of three (room) or of one (full).
 
 // This test reads the dimensions of a shared head from shared_head_own_facts_test.go, which names
 // each landing, holder, own fact, queue entry with no head and queue cap. ownStrictGreen is the
@@ -134,8 +131,6 @@ type stRealized struct {
 	base, stale, edge bool
 }
 
-// stSnapshot is the combination's snapshot, its two members' roles and the conflicts between a
-// member's lower layer and its peer.
 func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 	sibPlace := 40
 	if c.tie {
@@ -162,7 +157,7 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 		case ownRank:
 			upper.Rank = stOwed(r.number)
 		case ownReadiness:
-			upper.Unread = []string{mergewindow.UnreadChecks}
+			unreadChecks(&upper)
 		case ownStrict, ownStrictGreen:
 			upper.Unread = []string{mergewindow.UnreadQueue}
 			strict = true
@@ -190,12 +185,14 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 	prs = append(prs, pull(9, issueAt("ACME", 5)))
 	switch c.noHead {
 	case noHeadQueued:
-		prs = append(prs, pull(11, issueAt("ACME", 45), queued, func(p *mergewindow.PullRequest) {
+		prs = append(prs, pull(11, issueAt("ACME", 15), queued, func(p *mergewindow.PullRequest) {
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
 	case noHeadQueueUnread:
-		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
-			p.Approvals = nil
+		prs = append(prs, pull(11, issueAt("ACME", 15), func(p *mergewindow.PullRequest) {
+			if p.GitHubReadiness != nil {
+				p.GitHubReadiness.Review = "REVIEW_REQUIRED"
+			}
 			p.Unread = []string{mergewindow.UnreadQueue}
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
@@ -213,11 +210,11 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 		}
 	}
 	if strict {
-		s.BotHeadChecks = true
+		strictBot(&s)
 		for k := range s.PullRequests {
 			p := &s.PullRequests[k]
-			if !slices.Contains(p.Unread, mergewindow.UnreadQueue) || slices.Contains(green, p.Number) {
-				p.SuccessfulChecks = []string{"ci-ok"}
+			if slices.Contains(p.Unread, mergewindow.UnreadQueue) && !slices.Contains(green, p.Number) && p.GitHubReadiness.HeadChecks != nil {
+				headCIOKPending(p)
 			}
 		}
 	}
@@ -229,7 +226,6 @@ func stBuild(c stCase) (mergewindow.PassWindow, mergewindow.Snapshot, mergewindo
 	w := mergewindow.NewPassWindow(s)
 	a := answerOf(s.BaseSHA, w.Needed(), edges...)
 	var realized [2]stRealized
-	// The heads each role reads, named once: its lower layer's ("" for none) and its peer's.
 	var lowers, peers [2]string
 	for k, r := range roles {
 		if r.lower != 0 {
@@ -330,7 +326,6 @@ type stOutcome struct {
 	published, unsettled, strictGreen int
 }
 
-// stCloneAnswers is a copy of a that shares no file list with it.
 func stCloneAnswers(a mergewindow.Answers) mergewindow.Answers {
 	clone := make(mergewindow.Answers, len(a))
 	for key, given := range a {
@@ -440,9 +435,6 @@ func stCheck(c stCase) stOutcome {
 
 func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	t.Helper()
-	// Each combination's two evaluations leave all they allocate as garbage at once. A collector
-	// that lets the heap grow to five times what is live, not twice, spends about a fifth less CPU
-	// on the table. The callers run alone, since this setting is the whole process's.
 	defer debug.SetGCPercent(debug.SetGCPercent(400))
 	members := make([]stMember, 0, 72)
 	for landing := landClean; landing <= landLower; landing++ {
@@ -472,17 +464,9 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 		}
 	}
 	outcomes := make([]stOutcome, len(cases))
-	// Each worker takes the next combination from a shared counter, so no send hands one over.
-	var wg sync.WaitGroup
-	var next atomic.Int64
-	for range runtime.GOMAXPROCS(0) {
-		wg.Go(func() {
-			for k := int(next.Add(1) - 1); k < len(cases); k = int(next.Add(1) - 1) {
-				outcomes[k] = stCheck(cases[k])
-			}
-		})
-	}
-	wg.Wait()
+	inParallel(len(cases), func() func(int) {
+		return func(k int) { outcomes[k] = stCheck(cases[k]) }
+	})
 
 	var blind, admissions, newlyFree, violations, missed []string
 	published, confirmed, unsettled, strictGreen := 0, 0, 0, 0
@@ -585,7 +569,7 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	// realized one would show none of it.
 	for _, marker := range []string{
 		"the stack of #1, not up to date", "the stack of #4, not up to date", "the queue of #1", "the queue of #4",
-		"the Dispatch issue of #1", "the Dispatch issue of #4", "the checks of #1", "the checks of #4",
+		"the Dispatch issue of #1", "the Dispatch issue of #4", "the required checks of #1", "the required checks of #4",
 		"the Dispatch issue of #3", "the Dispatch issue of #10", "the state of #11", "Held[#3", "Held[#10@#7", "Held[#10@#4",
 	} {
 		if !slices.ContainsFunc(outcomes, func(o stOutcome) bool { return strings.Contains(o.v1, marker) || strings.Contains(o.v4, marker) }) {
@@ -598,12 +582,12 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 // member's base conflict must not change another member's judgement, the head's conclusion or the
 // admission list.
 //
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACap(t *testing.T) {
 	stRequireRule(t, capNone, []bool{false})
 }
 
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACapAtTiedRanks(t *testing.T) {
 	stRequireRule(t, capNone, []bool{true})
 }
@@ -611,12 +595,12 @@ func TestPublishingABaseSettledRunChangesNoJudgementWithoutACapAtTiedRanks(t *te
 // TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom: the same rule under a queue
 // cap with places free, in the combinations whose ranks do not tie.
 //
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom(t *testing.T) {
 	stRequireRule(t, capRoom, []bool{false})
 }
 
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanks(t *testing.T) {
 	stRequireRule(t, capRoom, []bool{true})
 }
@@ -624,12 +608,12 @@ func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanks
 // TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap: the same rule under a full queue
 // cap, in the combinations whose ranks do not tie.
 //
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap(t *testing.T) {
 	stRequireRule(t, capFull, []bool{false})
 }
 
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapAtTiedRanks(t *testing.T) {
 	stRequireRule(t, capFull, []bool{true})
 }

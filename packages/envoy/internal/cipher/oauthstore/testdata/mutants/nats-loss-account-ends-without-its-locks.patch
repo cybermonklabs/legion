@@ -1,0 +1,16 @@
+# nats-loss-account-ends-without-its-locks: the end of an account locks the tokens of one sign-in or login after the other, so it and a loss of the person can wait for each other.
+# package: ./internal/cipher/enroll/
+# must fail: TestTheEndOfAnAccountAndAnotherEndNeverBlockEachOther/a_loss_beside_two_sign-ins
+# must fail: TestTheEndOfAnAccountAndAnotherEndNeverBlockEachOther/a_loss_beside_a_machine_login
+--- a/packages/envoy/internal/cipher/enroll/person_subject.go
++++ b/packages/envoy/internal/cipher/enroll/person_subject.go
+@@ -44,9 +44,6 @@
+ 	}
+ 	signIns, err := store.SubjectSignInsTx(ctx, tx, person, account)
+ 	if err != nil {
+-		return SubjectRevoked{}, err
+-	}
+-	if err := lockSubjectLogins(ctx, tx, person, account, signIns); err != nil {
+ 		return SubjectRevoked{}, err
+ 	}
+ 	for _, id := range signIns {

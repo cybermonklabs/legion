@@ -95,9 +95,6 @@ export function tableLayout<Row>(
 ): LayoutColumns {
   const pinned = columns.filter((column) => column.pinned).map(({ id }) => id);
   const minimums = Object.fromEntries(columns.map((column) => [column.id, column.min]));
-  const whole = columns
-    .filter((column) => column.wrap === true || hasFilter(column))
-    .map(({ id }) => id);
   return {
     ids: columns.map((column) => column.id),
     rowAttribute,
@@ -111,7 +108,6 @@ export function tableLayout<Row>(
       phone: { columns: pinned, share: 1, widths: {}, flexibleMin: minimums[flexible] ?? 0 },
       flexible,
     },
-    ...(whole.length === 0 ? {} : { wholeHeaders: whole }),
   };
 }
 

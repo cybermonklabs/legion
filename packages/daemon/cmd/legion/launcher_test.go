@@ -350,7 +350,7 @@ func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 			t.Parallel()
 			var read *launcher.Config
 			var stdout, stderr bytes.Buffer
-			cmd := newLauncherCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.Config) error {
+			cmd := newLauncherCommandRunning(&stdout, &stderr, nil, func(_ context.Context, cfg launcher.Config) error {
 				read = &cfg
 				return nil
 			})
@@ -381,7 +381,7 @@ func TestTheLauncherAdoptsOrphansOnlyWhenItsCommandLineSaysSo(t *testing.T) {
 		}
 		var read *launcher.Config
 		var stdout, stderr bytes.Buffer
-		cmd := newLauncherCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.Config) error {
+		cmd := newLauncherCommandRunning(&stdout, &stderr, nil, func(_ context.Context, cfg launcher.Config) error {
 			read = &cfg
 			return nil
 		})

@@ -1,9 +1,11 @@
 // Package atefake runs local processes behind the Agent Substrate Control API.
 //
-// The fake matches the pinned fork in three areas only: request validation, where every served
-// RPC first refuses unknown fields and runs the fork's own validators with preview features off; store outcomes,
-// where it follows the fork's store checks for the resources it models; and the calls and states
-// that Legion's actor runtime, session owners and recovery tests use. ARCHITECTURE.md lists all three.
+// The fake matches the pinned fork in three areas only: request validation, where every Control
+// RPC that it serves first refuses unknown fields and runs the fork's own validators with every
+// preview gate off but ExternalVolumes, and that one on only for a request with the
+// Ate-Preview-Allowed header; store outcomes, where it follows the fork's store checks for the
+// resources it models; and the calls and states that Legion's actor runtime, session owners and
+// recovery tests use. ARCHITECTURE.md lists all three.
 package atefake
 
 import (

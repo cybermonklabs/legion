@@ -4,7 +4,7 @@ import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
-import { ANSWERING } from "./TreeAnswer";
+import { IN_ANSWER } from "./TreeAnswer";
 import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
 
@@ -27,6 +27,7 @@ export interface TreeKeys {
   readonly option: (key: string) => boolean;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
+  readonly openUnder: (id: string) => void;
   readonly select: (id: string) => void;
   readonly selected: string | null;
   readonly show: (id: string) => void;
@@ -48,7 +49,7 @@ function onOwnControl(): boolean {
 }
 
 function inAnswer(): boolean {
-  return document.activeElement?.closest(`[${ANSWERING}]`) != null;
+  return document.activeElement?.closest(IN_ANSWER) != null;
 }
 
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
@@ -267,10 +268,16 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       effect: "moves nothing",
       id: "tree-reject",
       keys: "r",
-      label: "Reject the proposal",
+      label: "Reject the proposal; on any other row, write a new row under it",
       run: () => {
-        const row = waiting();
-        if (row !== undefined) keys().acts.reject(row);
+        const row = current();
+        if (row === undefined) return;
+        if (!isProposalKind(row.kind) || row.state !== "proposed") {
+          keys().openUnder(row.id);
+          return;
+        }
+        const proposal = waiting();
+        if (proposal !== undefined) keys().acts.reject(proposal);
       },
     },
     {
@@ -339,11 +346,11 @@ export function useTreeKeys(keys: TreeKeys): void {
       leaveScope?.();
       leaveScope = null;
     };
-    list.addEventListener("focusin", enter);
+    list.addEventListener("focusin", enter, true);
     list.addEventListener("focusout", leave);
     if (list.contains(document.activeElement)) enter();
     return () => {
-      list.removeEventListener("focusin", enter);
+      list.removeEventListener("focusin", enter, true);
       list.removeEventListener("focusout", leave);
       leaveScope?.();
     };

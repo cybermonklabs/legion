@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -32,18 +31,13 @@ const (
 type missedRecord struct{ what, reason string }
 
 func heldToOneProject(caller ciphertoken.Caller) bool {
-	return (caller.ProjectScope == cipheroauth.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
-}
-
-func lostEveryProject(caller ciphertoken.Caller) bool {
-	return len(caller.Projects) == 0 && len(caller.RefusedProjects()) > 0
+	return boundToItsList(caller.ProjectScope, caller.ResultsOnly) && len(caller.Projects) == 1
 }
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
-	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Lost: lostEveryProject(caller), Broker: true}
-	if heldToOneProject(caller) {
-		use.Project = caller.Projects[0]
-	}
+	actor := BrokerSessionActor(caller)
+	use := namedSessionUse(actor, caller.Session)
+	use.Project, use.Broker = Deref(actor.Project), true
 	return s.recordSessionUse(ctx, use, nil)
 }
 
@@ -80,7 +74,8 @@ func (s *Server) ActThroughSession(r *http.Request, session string) error {
 }
 
 // ReadThroughSession records a read that names session as a use of it: only where a personal token
-// makes the read, and only where session is not known to act for another person.
+// makes the read, and only where session is not known to act for another person and is no Legion
+// daemon's.
 //
 // A read that leaves something out while session has no record gives wholeUnrecorded, which tells
 // whether it is whole all the same. It is asked once the record failed. Where it says no, or fails,
@@ -113,8 +108,8 @@ func HoldsPersonalToken(caller model.Actor) bool {
 	return caller.Credential != nil && caller.Credential.TokenID != ""
 }
 
-// RefusesAnotherPerson is whether err is the refusal of a session that acts for another person, and
-// no failure to read its owner.
+// RefusesAnotherPerson is whether err is the refusal of a session that acts for another person or is
+// a Legion daemon's, and no failure to read its owner.
 func RefusesAnotherPerson(err error) bool {
 	var refused *apicode.Refused
 	return errors.As(err, &refused) && refused.Code == apicode.ActorSessionMismatch
@@ -134,7 +129,8 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
 			return err
 		}
-		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
+		_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
+		if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 				"session", use.Session, "reason", reason, "count", s.SessionRecords.miss("use", reason), "error", err)
@@ -226,7 +222,7 @@ func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.Sessi
 }
 
 func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string, proof access.SessionProof) (bool, error) {
-	ctx = store.AsideFromRequest(asof.WithoutCut(ctx))
+	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
 	newest, err := writeSessionTie(ctx, pool, sessionUseSettings, session, person, proof)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return newest, err
@@ -273,7 +269,7 @@ func (records *sessionRecords) recorded(use store.SessionUse) bool {
 	records.order.MoveToFront(element)
 	last := element.Value.(*sessionRecord).use
 	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Lost == use.Lost && last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
+		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects) && slices.Equal(last.Lost, use.Lost)
 }
 
 func (records *sessionRecords) miss(what, reason string) int {

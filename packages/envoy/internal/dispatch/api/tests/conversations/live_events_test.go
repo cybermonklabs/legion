@@ -1197,20 +1197,17 @@ func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *test
 	}
 }
 
-// An events view names its kind and nothing else, and its resume a decimal event id; anything else
-// is refused and starts nothing.
+// An events view that names a session, or whose resume is no decimal event id, is refused and starts
+// nothing.
 func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
-	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
+	session := "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	for _, test := range []struct {
 		name  string
 		frame access.LiveSubscribe
 	}{
-		{"a window", testserver.LiveSubscribe("a", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveEventsViewForTest, Window: &core.DeliveryLiveWindow{Preset: &preset}}}, "")},
-		{"a query", testserver.LiveSubscribe("b", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveEventsViewForTest, Query: &query}}, "")},
-		{"an at", testserver.LiveSubscribe("c", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveEventsViewForTest, At: &at}}, "")},
 		{"a session", testserver.LiveSubscribe("d", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveEventsViewForTest}, SessionID: &session}, "")},
 		{"a since that is not a number", testserver.LiveSubscribe("e", testserver.EventsView(), `{"since":"seven"}`)},
 		{"a negative since", testserver.LiveSubscribe("f", testserver.EventsView(), `{"since":"-1"}`)},

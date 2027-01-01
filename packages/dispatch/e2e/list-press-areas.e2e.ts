@@ -14,11 +14,12 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { asSession } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { SELECTORS, threadsPath, threadsView } from "./issue-page-threads";
-import { expectView, viewRow } from "./issue-views";
+import { expectView, viewPanel } from "./issue-views";
 import { besideTouchTest } from "./mouse-beside-touch";
 import { readPresses, TOUCH_PRESS } from "./press-areas";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -399,7 +400,7 @@ async function linesOf(chips: Locator): Promise<number> {
 
 for (const [width, height] of CHOICE_HEIGHTS) {
   // SLOW(>=2s): a sign-in on a touch screen, and the conversation and the spec of an issue.
-  test(`by touch at ${width} px, the views of a conversation are ${height} px high, and each of them and each tab above takes its own 44 px press`, async ({
+  test(`by touch at ${width} px, each tab of an issue takes its own 44 px press, the document's tools on the Spec tab alone`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -410,20 +411,17 @@ for (const [width, height] of CHOICE_HEIGHTS) {
     });
     await byTouch(browser, width, async (page) => {
       const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
-      const views = page.getByRole("group", { exact: true, name: "View" }).getByRole("button");
       for (const [view, address] of [
-        ["All", "conversation"],
+        ["Conversation", "conversation"],
         ["Spec", "spec"],
       ] as const) {
         await page.goto(`/issues/${key}/${address}`);
         await expectView(page, view);
         const where = `${view} at ${width} px`;
-        const tools = viewRow(page).getByRole("button", { name: "Copy link to block" });
+        const tools = viewPanel(page, view).getByRole("button", { name: "Copy link to block" });
         await expect(tools, `the document's tools with ${where}`).toHaveCount(
           view === "Spec" ? 1 : 0
         );
-        await expectRow(views, 5, height, `the views, ${where}`);
-        expect(await linesOf(views), `the lines of the views, ${where}`).toBe(1);
         await expectClear(tabs, await tabs.count(), `the tabs, ${where}`);
       }
     });
@@ -483,19 +481,19 @@ besideTouchTest(
   }
 );
 
-const LONG_EPIC =
-  "An epic with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";
+const LONG_AUTHOR =
+  "An agent with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";
 
 async function seedGroups() {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: LONG_EPIC });
-  await patchIssue(epic.key, { labels: ["epic"] });
+  const author = boxSession("e2e-press-author", LONG_AUTHOR);
+  await setLiveSessions([author]);
   for (const status of ["todo", "in_progress", "testing"] as const) {
-    const child = await createIssue({ parent: epic.key, project: "CORE", title: status });
-    await patchIssue(child.key, { status });
+    const made = await createIssue({ project: "CORE", title: status }, asSession(author));
+    await patchIssue(made.key, { status });
   }
-  const loose = await createIssue({ project: "CORE", title: "An issue of no epic" });
-  await createAsk(loose.key, { question: "Is this the first band?" });
+  const own = await createIssue({ project: "CORE", title: "An issue of a person" });
+  await createAsk(own.key, { question: "Is this the first band?" });
   for (const key of ["LAB", "OPS"]) {
     await createProject({ key, name: `Project ${key}` });
     const issue = await createIssue({ project: key, title: `An issue of ${key}` });
@@ -504,7 +502,7 @@ async function seedGroups() {
   for (const owner of ["alice", "bob"]) await createPriority({ owner, title: `P of ${owner}` });
 }
 
-// SLOW(>=2s): three projects, an epic and its children are seeded, and four grouped lists drawn twice.
+// SLOW(>=2s): three projects and their issues are seeded, and four grouped lists drawn twice.
 test("by touch, the fold toggle of each group heading takes a 44 px press that covers no words and meets no other control, open and folded", async ({
   browser,
 }) => {
@@ -523,21 +521,25 @@ test("by touch, the fold toggle of each group heading takes a 44 px press that c
           name: "the List by status",
           path: "/projects/CORE/issues?group=status&nofilter=1",
         },
-        { count: 2, name: "the List by epic", path: "/projects/CORE/issues?group=epic&nofilter=1" },
+        {
+          count: 2,
+          name: "the List by author",
+          path: "/projects/CORE/issues?group=author&nofilter=1",
+        },
         { count: 2, name: "Priorities by owner", path: "/priorities?p.group=owner" },
       ]) {
         const where = `${name} at ${width} px`;
         await page.goto(path);
         await expect(headings, `the headings of ${where}`).toHaveCount(count);
-        if (name === "the List by epic") {
+        if (name === "the List by author") {
           const lines = await page
             .locator("tr[data-hand-off-container] td > div")
-            .filter({ has: page.getByRole("link", { name: LONG_EPIC }) })
+            .filter({ has: page.getByRole("button", { name: LONG_AUTHOR }) })
             .evaluate(
               (line) =>
                 new Set([...line.children].map((part) => part.getBoundingClientRect().top)).size
             );
-          expect(lines, "the epic's heading takes more than one line").toBeGreaterThan(1);
+          expect(lines, "the long author's heading takes more than one line").toBeGreaterThan(1);
         }
         await expectClear(headings, count, `${where}, open`);
         const open = headings.and(page.locator("[aria-expanded=true]"));

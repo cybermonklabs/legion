@@ -18,8 +18,6 @@ func AgentFrameTimingClosingForTest(v *AgentFrameTiming) int { return v.Closing 
 
 var AgentFrameTimingRelayForTest = AgentFrameTiming.relay
 
-type BroadcastRecoveryForTest = BroadcastRecovery
-
 func CommentListCacheEvictedForTest(v *CommentListCache) int { return v.evicted }
 
 type CommentListCacheForTest = CommentListCache
@@ -95,8 +93,6 @@ type CommentListStampFieldsForTest struct {
 
 type CommentListStampForTest = CommentListStamp
 
-type CreateMessageInputForTest = CreateMessageInput
-
 var ErrLiveSocketClosedForTest = errLiveSocketClosed
 
 func HubGenerationConnsForTest(v *hubGeneration) map[deliveryLiveConn]map[string]*deliverySub {
@@ -128,8 +124,6 @@ type LiveStreamFrameForTest = LiveStreamFrame
 
 type LiveSubscriptionStreamForTest = LiveSubscriptionStream
 
-const MaxDeliveryWindowForTest = maxDeliveryWindow
-
 const MaxEventPageForTest = MaxEventPage
 
 func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
@@ -155,8 +149,6 @@ func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
-
-type ShapedMessageForTest = ShapedMessage
 
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 

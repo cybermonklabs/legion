@@ -1,3 +1,4 @@
+import type { DispatchEvent } from "@legion/contracts";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -23,8 +24,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
-
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { keepAskRefusals } from "./ask-refusals";
 import {
   ApiError,
   isEventHeadUnavailable,
@@ -35,14 +36,15 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import { owedIndexWait } from "./owed-index";
 import {
   backgroundRead,
+  promote,
   type ReadContext,
   readContext,
   readingAs,
   sharedRead,
 } from "./read-purpose";
-import type { DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;
 
@@ -84,6 +86,7 @@ export function queryRetryDelay(
 export const APP_QUERY_DEFAULTS = {
   retry: queryRetry,
   retryDelay: queryRetryDelay,
+  refetchInterval: owedIndexWait,
   refetchOnWindowFocus: true,
   staleTime: 30_000,
 } as const;
@@ -115,7 +118,7 @@ export function heldAfterSearchTimeout(query: {
     (query.state.status === "success" &&
       query.state.fetchStatus === "idle" &&
       query.state.fetchFailureReason === null &&
-      isMeaningTimeoutResult(query.state.data))
+      (isMeaningTimeoutResult(query.state.data) || isCountTimeoutResult(query.state.data)))
   );
 }
 
@@ -125,6 +128,18 @@ function isMeaningTimeoutResult(data: unknown): boolean {
     typeof data === "object" &&
     "degraded" in data &&
     data.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT
+  );
+}
+
+function isCountTimeoutResult(data: unknown): boolean {
+  return (
+    data !== null &&
+    typeof data === "object" &&
+    "total_capped" in data &&
+    data.total_capped === true &&
+    "total" in data &&
+    "reachable" in data &&
+    data.total === data.reachable
   );
 }
 
@@ -159,13 +174,25 @@ interface FollowUp {
 const readContexts = new WeakMap<Query, ReadContext>();
 const unanswered = new WeakSet<Query>();
 
+function promoteWhenAPersonJoins(query: Query): void {
+  const fetch = query.fetch.bind(query);
+  query.fetch = (options, fetchOptions) => {
+    if (query.state.fetchStatus !== "idle" && readContext(false).purpose !== "background") {
+      promote(readContexts.get(query));
+    }
+    return fetch(options, fetchOptions);
+  };
+}
+
 function noteReadContext(event: QueryCacheNotifyEvent): void {
+  if (event.type === "added") promoteWhenAPersonJoins(event.query);
   if (event.type !== "updated") return;
   const { action, query } = event;
   if (action.type === "fetch") {
     const context = readContext(query.state.data === undefined);
-    const restarts = context.purpose === "background" && unanswered.has(query);
-    if (!restarts) readContexts.set(query, context);
+    if (context.purpose !== "background" || !owesAPersonsRead(query)) {
+      readContexts.set(query, context);
+    }
     unanswered.add(query);
     return;
   }
@@ -183,6 +210,11 @@ export function lastReadContext(query: Query): ReadContext | undefined {
   return readContexts.get(query);
 }
 
+export function owesAPersonsRead(query: Query): boolean {
+  const last = readContexts.get(query);
+  return last !== undefined && last.purpose !== "background" && unanswered.has(query);
+}
+
 export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
   readonly #followUps = new Map<string, FollowUp>();
@@ -194,6 +226,7 @@ export class DispatchQueryClient extends QueryClient {
 
   constructor(config?: QueryClientConfig) {
     super(config);
+    keepAskRefusals(this);
     const cache = this.getQueryCache();
     const onFocus = cache.onFocus.bind(cache);
     const onOnline = cache.onOnline.bind(cache);
@@ -349,6 +382,7 @@ export class DispatchQueryClient extends QueryClient {
     }
     const hash = query.queryHash;
     const context = readContext(false);
+    if (context.purpose !== "background") promote(readContexts.get(query));
     let followUp = this.#followUps.get(hash);
     if (followUp === undefined) {
       const ended = running
@@ -445,8 +479,7 @@ function noteRead(event: QueryCacheNotifyEvent): void {
   failedReads.set(query, { error, gone, nextPage });
 }
 
-function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
-  const query = client.getQueryCache().find({ exact: true, queryKey });
+export function failedRead(query: Query | undefined): FailedRead | undefined {
   return query === undefined ? undefined : failedReads.get(query);
 }
 
@@ -460,7 +493,9 @@ export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
       }),
     [client, queryHash]
   );
-  return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
+  return useSyncExternalStore(subscribe, () =>
+    failedRead(client.getQueryCache().find({ exact: true, queryKey }))
+  );
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();
@@ -527,6 +562,7 @@ export async function untilAnswered(client: QueryClient, queryHash: string): Pro
 export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promise<boolean> {
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (query === undefined) return false;
+  promote(readContexts.get(query));
   await fetchOut(query)?.then(
     () => undefined,
     () => undefined

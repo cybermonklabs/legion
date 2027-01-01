@@ -141,7 +141,7 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 	}
 }
 
-func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database *store.Store, write func()) {
+func withEmbeddingsGraphsBuiltAfter(t testing.TB, ctx context.Context, database *store.Store, write func()) {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname, pg_get_indexdef(c.oid)

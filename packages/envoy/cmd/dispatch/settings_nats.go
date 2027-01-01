@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -13,6 +15,12 @@ var natsSettings = declareSettingGroup(settingGroup{
 		{Name: "NATS_URLS", Default: "`envoy.natsUrls` from `envoy.json`", Required: "no",
 			Description: "Comma-separated NATS server URLs; a URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. Set, it overrides `envoy.json`; set but empty, it refuses startup." +
 				" Dispatch refuses a malformed list and gives the position of the rejected URL."},
+		{Name: config.NativeNATSURLsVariable, Required: "no",
+			Description: "Comma-separated URLs, in the form of `NATS_URLS`, of a second set of NATS servers: the one that native agents connect to." +
+				" Dispatch's live view of an agent then listens and asks on both sets; every other connection stays on `NATS_URLS` alone." +
+				" The second set takes the same login, `ENVOY_NATS_SOCKS5_PROXY` and `ENVOY_ALLOW_REMOTE_NATS`." +
+				" Unset, the live view has the one connection to `NATS_URLS`; set but empty or malformed, it refuses startup, naming the position of the rejected URL." +
+				" Dispatch starts while the second set is down or refuses the login, and keeps trying it in the background."},
 		{Name: "ENVOY_ALLOW_REMOTE_NATS", Required: "no",
 			Description: "Set to `1` to let Dispatch reach a NATS server that is not on this machine; without it Dispatch refuses one." +
 				" If this setting disallows a URL, the refusal gives that URL's position in the list: `NATS server URL <n> of <m> names another machine`."},
@@ -32,7 +40,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
 				fmt.Sprintf("The hub ends each NATS login at most %g minutes after it began, and no later than the token's expiry; a hub that draws the length of each login can end one as soon as %g minutes after it began, or sooner on a token with less than %g minutes left. ",
 					natscred.LoginLife.Minutes(), natscred.ShortestCalloutLife(natscred.LoginLife).Minutes(), natscred.LoginLife.Minutes()) +
-				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest, and an attempt that begins in the last %g minutes of the token it presented probes only a later token. Dispatch reconnects once the hub admits the probe, and the reconnect reads the file again. ",
+				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest. An attempt probes only a token that expires no sooner than the token Dispatch presented, and an attempt that begins in that token's last %g minutes only a later token. Dispatch reconnects once the hub admits the probe, and the reconnect reads the file again. ",
 					natscred.ServiceLoginRenewBefore.Minutes(), natscred.ServiceRenewBefore.Minutes()) +
 				"Dispatch refuses any other NATS credential variable set with this file and names both variables; this variable or a seed variable set to nothing but whitespace refuses startup naming only itself (`<NAME> is set but empty`)."},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
@@ -76,7 +84,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 
 const (
 	machineIDSetting     = "ENVOY_MACHINE_ID"
-	roleDeliverySetting  = "DISPATCH_ROLE_DELIVERY"
-	roleDeliveryListener = "listener"
-	roleDeliveryService  = "service"
+	roleDeliverySetting  = envconf.RoleDeliverySetting
+	roleDeliveryListener = envconf.RoleDeliveryListener
+	roleDeliveryService  = envconf.RoleDeliveryService
 )

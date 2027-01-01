@@ -36,6 +36,23 @@ func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
 	}
 }
 
+func TestACPRolesTakesEachRoleWhoseTextsNameOnlyCommands(t *testing.T) {
+	for _, role := range []string{"planner", "implementer", "tester", "reviewer", "merger"} {
+		for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+			cfg, err := LoadForValidation(writeConfigFile(t, file+"worker_backends: {"+role+": claude}\nacp_roles: ["+role+"]\n"), noEnv)
+			if err != nil {
+				t.Errorf("under %s, with the %s: %v", name, role, err)
+				continue
+			}
+			for _, other := range claim.Roles {
+				if cfg.ACPRole(other) != (string(other) == role) {
+					t.Errorf("under %s, acp_roles: [%s] gives ACPRole(%s) = %t", name, role, other, cfg.ACPRole(other))
+				}
+			}
+		}
+	}
+}
+
 func TestACPRolesTakesAModelKeyFromACommand(t *testing.T) {
 	const command = "cat /etc/model-key"
 	for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
@@ -85,9 +102,9 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 			kubernetesFile + "acp_roles: [implementer]\n",
 			"worker_backends.implementer",
 		},
-		"a role beside the implementer": {
-			kubernetesFile + claudeImplementer + "acp_roles: [reviewer]\n",
-			"implementer",
+		"a role whose text is not ready": {
+			kubernetesFile + "acp_roles: [architect]\n",
+			"only these roles",
 		},
 		"a name that is no issue role": {
 			kubernetesFile + claudeImplementer + "acp_roles: [cook]\n",

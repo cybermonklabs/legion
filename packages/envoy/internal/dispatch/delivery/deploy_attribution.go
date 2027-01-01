@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-type PullRequestDeploy struct {
-	DeployID   int64
-	RunID      *int64
-	DeployedAt time.Time
-	LeadTimed  bool
-}
-
 const attributionPassPullRequests = 200
 
 const attributionPassCalls = 100
@@ -214,7 +207,7 @@ func (r *Reconcile) firstHoldingDeploy(
 			if end, ok := mayCall(); !ok {
 				return 0, end, nil
 			}
-			answer, failure = r.branches.CommitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
+			answer, failure = r.branches.CommitHolds(ctx, r.pool, r.github, nil, pr.repo, candidate.commit, pr.merge, time.Now(), false)
 			budget.settle(1, 1)
 		}
 		if answer == HoldUnknown {
@@ -370,44 +363,4 @@ func pullRequestShipJoin(alias string) string {
 			from deploys d
 			where d.id = ` + alias + `.deploy_id
 		) ship on true`
-}
-
-const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
-	merged_at >= (
-		select min(earliest.deployed_at) from deploys earliest
-		where lower(earliest.repo) = (select lower(shipping.repo) from deploys shipping where shipping.id = ship.ship_deploy)
-	) as ship_lead_timed`
-
-func scanShippedPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
-	var deployID *int64
-	var deploy PullRequestDeploy
-	var deployedAt *time.Time
-	var leadTimed *bool
-	pr, err := scanPullRequest(row, &deployID, &deploy.RunID, &deployedAt, &leadTimed)
-	if err != nil {
-		return DeliveryPullRequest{}, err
-	}
-	if deployID != nil && deployedAt != nil {
-		deploy.DeployID, deploy.DeployedAt = *deployID, deployedAt.UTC()
-		deploy.LeadTimed = leadTimed != nil && *leadTimed
-		pr.Deploy = &deploy
-	}
-	return pr, nil
-}
-
-func ReadDeployedRepositories(ctx context.Context, q store.Queryer) (map[string]bool, error) {
-	rows, err := q.Query(ctx, `select distinct repo from deploys`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	repos := map[string]bool{}
-	for rows.Next() {
-		var repo string
-		if err := rows.Scan(&repo); err != nil {
-			return nil, err
-		}
-		repos[strings.ToLower(repo)] = true
-	}
-	return repos, rows.Err()
 }

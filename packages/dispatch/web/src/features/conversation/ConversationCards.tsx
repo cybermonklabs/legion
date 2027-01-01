@@ -28,7 +28,7 @@ import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
 import { type Thread as CommentThread, useMarginCommentEdit } from "../margin/useMarginItems";
-import { AgentName, type AgentPart, type AgentText, useAgentText } from "../refs/AgentName";
+import { AgentName, type AgentPart, type AgentText, Avatar, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -45,7 +45,6 @@ import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { Avatar } from "./Avatar";
 import { CommentDeliveryList, targetPart, useMentionRetry } from "./CommentDeliveryList";
 import type { ReplyTarget } from "./composer-model";
 import type { Conversation, MessageConversation } from "./conversation-model";
@@ -89,7 +88,7 @@ function useDeliveryRetry(
   });
 }
 
-const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap)";
+const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap) flex";
 
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);

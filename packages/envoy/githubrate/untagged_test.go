@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func untaggedLines(t *testing.T, counter *Counter) func() []map[string]any {
@@ -106,10 +108,6 @@ func TestAnUntaggedLineSkipsAWrappingTransport(t *testing.T) {
 	wantUntaggedLine(t, got[0], fakePath(t, server.URL)+"/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
 }
 
-type funcTransport func(*http.Request) (*http.Response, error)
-
-func (f funcTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
-
 func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, byPath(reset))
@@ -117,7 +115,7 @@ func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
 	counter.Register("ghs_first", "101")
 	lines := untaggedLines(t, counter)
 	counted := counter.Transport(server.URL, nil)
-	client := &http.Client{Transport: funcTransport(func(request *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		return counted.RoundTrip(request)
 	})}
 
@@ -142,7 +140,7 @@ func TestAnUntaggedPathIsLoggedOnceAcrossTransportOutcomes(t *testing.T) {
 	lines := untaggedLines(t, counter)
 	broken := errors.New("connection lost")
 	attempts := 0
-	client := &http.Client{Transport: counter.Transport(server.URL, funcTransport(func(request *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: counter.Transport(server.URL, roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		attempts++
 		if attempts == 1 {
 			return nil, broken

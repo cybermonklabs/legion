@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 )
 
-var _ cirecord.SummaryObserver = (*summaryWitness)(nil)
-
 func observedBy(_ *testing.T, witness *summaryWitness) cirecordtest.Option {
 	return cirecordtest.WithSummaryObserver(witness)
 }

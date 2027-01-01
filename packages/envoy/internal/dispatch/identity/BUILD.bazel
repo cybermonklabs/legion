@@ -1,9 +1,12 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "identity",
     srcs = [
         "cache.go",
+        "cache_testhooks.go",
         "domain_rule.go",
         "group_rule.go",
         "iap.go",
@@ -19,6 +22,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
@@ -30,6 +34,7 @@ go_test(
     name = "identity_test",
     srcs = [
         "bootlog_test.go",
+        "cache_hooks_test.go",
         "cache_test.go",
         "group_rule_fold_test.go",
         "iap_test.go",
@@ -46,8 +51,8 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",

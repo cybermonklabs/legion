@@ -29,17 +29,24 @@ func main() {
 		signal.Ignore(syscall.SIGPIPE)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl, barrierread.Open, kubeclient.InCluster)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, openers{stores: stores, routes: routes.OpenKubectl, stack: barrierread.Open, cluster: kubeclient.InCluster})
 	stop()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener, openCluster accountgate.Opener) int {
+type openers struct {
+	stores  seed.Stores
+	routes  routes.Opener
+	stack   barrierread.Opener
+	cluster accountgate.Opener
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, open openers) int {
 	if len(args) > 0 && args[0] == "census" {
 		return census.Command(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "seed" {
-		return seed.Command(ctx, args[1:], stdout, stderr, stores)
+		return seed.Command(ctx, args[1:], stdout, stderr, open.stores)
 	}
 	if len(args) > 0 && args[0] == "render" {
 		return render.Command(args[1:], stdout, stderr)
@@ -51,16 +58,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		return runIntake(ctx, args[1:], stdout, stderr, queue.Open)
 	}
 	if len(args) > 0 && args[0] == "routes" {
-		return routes.Command(ctx, args[1:], stdout, stderr, open)
+		return routes.Command(ctx, args[1:], stdout, stderr, open.routes)
 	}
 	if len(args) > 0 && args[0] == "topology" {
 		return topology.Command(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && (args[0] == "barrier-read" || args[0] == "step-read") {
-		return barrierread.Command(ctx, args[0], args[1:], stdout, stderr, openStack)
+		return barrierread.Command(ctx, args[0], args[1:], stdout, stderr, open.stack)
 	}
 	if len(args) > 0 && args[0] == "accounts-compare" {
-		return accountgate.Command(ctx, args[1:], stdout, stderr, openCluster)
+		return accountgate.Command(ctx, args[1:], stdout, stderr, open.cluster)
 	}
 	if len(args) > 0 && args[0] == "aws-role-token" {
 		return runAWSRoleToken(ctx, args[1:], stderr)
@@ -77,15 +84,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
-	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
+	seed.Command(ctx, []string{"--help"}, stdout, stderr, open.stores)
 	render.Command([]string{"--help"}, stdout, stderr)
 	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
 	stderrf(stderr, "%s", resendUsage)
-	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
+	routes.Command(ctx, []string{"--help"}, stdout, stderr, open.routes)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	census.Usage(stderr)
-	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
-	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, openCluster)
+	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, open.stack)
+	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, open.cluster)
 	awsRoleTokenUsage(stderr)
 	if help {
 		return 0

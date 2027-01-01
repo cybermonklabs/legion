@@ -24,15 +24,14 @@ func TestTheLiveNamesHaveExactlyOneCrossing(t *testing.T) {
 		live      = "envoy.live.session.>"
 		liveA     = "envoy.live.session.ses_a.ctx"
 		liveB     = "envoy.live.session.ses_b.ctx"
-		answer    = "_INBOX_envoy.session.ses_a.ctx.catchup.x"
 		elsewhere = "elsewhere.>"
 	)
 	clients, serving, fanout := natslayout.ClientsAccount, natslayout.ServingAccount, natslayout.FanoutAccount
 	stream := func(to, from, subject string, local natslayout.Local) func(*testing.T, *Input) {
 		return func(t *testing.T, in *Input) { importStream(t, &in.Layout, to, from, subject, local) }
 	}
-	service := func(to, from, subject, alias string) func(*testing.T, *Input) {
-		return func(t *testing.T, in *Input) { importService(t, &in.Layout, to, from, subject, alias) }
+	service := func(to, from, subject string) func(*testing.T, *Input) {
+		return func(t *testing.T, in *Input) { importService(t, &in.Layout, to, from, subject) }
 	}
 	for _, at := range []struct {
 		step   natslayout.Step
@@ -53,9 +52,9 @@ func TestTheLiveNamesHaveExactlyOneCrossing(t *testing.T) {
 			route                  func(*testing.T, *Input)
 		}{
 			{"stream-from-serving", clients, live, stream(clients, serving, live, natslayout.SameName())},
-			{"service-from-serving-under-an-alias", serving, liveA, service(serving, clients, liveA, answer)},
-			{"service-from-serving", serving, live, service(serving, clients, live, "")},
-			{"service-from-fanout-into-the-holder", fanout, live, service(fanout, at.holder, live, "")},
+			{"service-of-one-session-from-serving", serving, liveA, service(serving, clients, liveA)},
+			{"service-from-serving", serving, live, service(serving, clients, live)},
+			{"service-from-fanout-into-the-holder", fanout, live, service(fanout, at.holder, live)},
 			{"one-session-mapped-onto-another", clients, liveB, instead(stream(clients, at.holder, liveA, natslayout.MapTo(liveB)))},
 			{"another-subject-mapped-onto-a-live-name", clients, liveA, stream(clients, at.holder, "ordinary.x", natslayout.MapTo(liveA))},
 			{"no-crossing", clients, live, drop},
@@ -67,7 +66,6 @@ func TestTheLiveNamesHaveExactlyOneCrossing(t *testing.T) {
 			{"other-subjects-mapped-onto-every-live-name", clients, live, instead(stream(clients, at.holder, "ordinary.>", natslayout.MapTo(live)))},
 			{"crossing-under-another-name", clients, elsewhere, instead(stream(clients, at.holder, live, natslayout.MapTo(elsewhere)))},
 			{"crossing-listed-twice", clients, live, stream(clients, at.holder, live, natslayout.SameName())},
-			{"service-out-of-the-holder-under-a-live-name", at.holder, "ordinary.x", service(at.holder, fanout, "ordinary.x", liveA)},
 		} {
 			t.Run(string(at.step)+"/"+row.name, func(t *testing.T) {
 				in := fixtureInput(t, at.step)

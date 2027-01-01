@@ -69,6 +69,7 @@ export type ToolbarButtonProps = Omit<
   readonly joined?: "left" | "right";
   readonly size?: BarSize;
   readonly tone?: ToolbarButtonTone;
+  readonly trailingGlyph?: IconName;
 };
 
 export function ToolbarButton({
@@ -79,6 +80,7 @@ export function ToolbarButton({
   joined,
   size = "comfortable",
   tone = "quiet",
+  trailingGlyph,
   "aria-label": ariaLabel,
   onKeyDown,
   title,
@@ -107,6 +109,7 @@ export function ToolbarButton({
           <ToolbarGlyph glyph={glyph} />
           {label}
           {counted}
+          {trailingGlyph === undefined ? null : <Icon name={trailingGlyph} />}
         </>
       )}
     </button>

@@ -40,10 +40,7 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-			if err != nil {
-				t.Fatal(err)
-			}
+			stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 			holder, age := "", 2*time.Hour
 			if row.conflict {
 				holder, age = "ses_notice_holder", time.Second
@@ -146,10 +143,7 @@ func TestARefusedLookAtTheStreamKeepsTheLetterOwed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 	rig.holdClock(stored.Time.Add(2 * time.Hour))
 	head, err := readKeptLaneHead(t.Context(), rig.client(), lane)
 	if err != nil {
@@ -275,10 +269,7 @@ func TestARefusedNoticeRetrySettlesItsCopyAndDeliversTheNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 	rig.holdClock(stored.Time.Add(2 * time.Hour))
 	publish := first.cfg.publishDeadLetter
 	first.cfg.publishDeadLetter = func(ctx context.Context, subject string, letter contracts.Envelope, msgID string) error {

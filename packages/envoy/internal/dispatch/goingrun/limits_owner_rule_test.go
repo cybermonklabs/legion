@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -43,14 +44,14 @@ func TestARunThatItsPersonNoLongerSeesCountsAgainstTheirLimits(t *testing.T) {
 	} {
 		database := storetest.Open(t)
 		system := database.Pool
-		execTest(t, system, `alter table going_runs enable row level security`)
-		execTest(t, system, `create policy seen_projects on going_runs to dispatch_app
-			using (context ->> 'project' = any ((select dispatch_viewer_projects())::text[]))`)
+		execTest(t, system, `insert into projects (key, name, default_assignee, visibility)
+			values ('HID', 'Hidden', 'alice', 'private'), ('PUB', 'Public', 'alice', 'public')`)
+		execTest(t, system, `insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full')`)
 		requests := storetest.Request(t, database).Pool
 		as := func(login string) context.Context {
 			ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: reader.sees, Open: true})
 			return store.WithOwnerRules(ctx, "a route of this test",
-				[]store.OwnerRule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant})
+				[]ownerrule.Rule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant, store.OwnerStatesDerivedGraph})
 		}
 		queue := func(ctx context.Context, pool *store.Pool, login, project string, continues *string) Run {
 			t.Helper()

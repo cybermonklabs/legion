@@ -136,6 +136,11 @@ type heldConfig struct {
 	Config  rawConfig              `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Now     time.Time              `json:"ts"`
+	State   struct {
+		LastSeq   uint64 `json:"last_seq"`
+		Consumers int    `json:"consumer_count"`
+	} `json:"state"`
+	NumWaiting int `json:"num_waiting"`
 }
 
 func (h heldConfig) fromSettledLeader() bool {
@@ -173,27 +178,6 @@ func readConfig(ctx context.Context, conn Requester, subject string, missing uin
 		return heldConfig{}, false, code, fmt.Errorf("the answer on %s holds no config", subject)
 	}
 	return answer, true, code, nil
-}
-
-const ownLoginSubject = "$SYS.REQ.USER.INFO"
-
-// OwnAccount asks the server that conn is on for the account conn's login is in.
-func OwnAccount(ctx context.Context, conn Requester) (string, error) {
-	bounded, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	var answer struct {
-		Data struct {
-			Account string `json:"account"`
-		} `json:"data"`
-	}
-	err := request(bounded, conn, ownLoginSubject, nil, &answer)
-	if err == nil && answer.Data.Account == "" {
-		err = errors.New("the answer names no account")
-	}
-	if err != nil {
-		return "", fmt.Errorf("ask %s for this login's own account: %w", ownLoginSubject, err)
-	}
-	return answer.Data.Account, nil
 }
 
 func legacyConfig[C any](held rawConfig) (C, error) {

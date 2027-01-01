@@ -225,6 +225,7 @@ func rigListener(w http.ResponseWriter, r *http.Request) {
 }
 
 const rigDeliveryRepository = "example-org/broker-delivery"
+const rigDeliveryRepositoryID = 7385001
 
 func rigGitHub(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -239,7 +240,7 @@ func rigGitHub(w http.ResponseWriter, r *http.Request) {
 			"permissions": map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read"},
 		})
 	case r.Method == http.MethodGet && r.URL.Path == root:
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7385001, "full_name": rigDeliveryRepository, "default_branch": "main"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": rigDeliveryRepositoryID, "full_name": rigDeliveryRepository, "default_branch": "main"})
 	case r.Method == http.MethodGet && (r.URL.Path == root+"/commits/main" || r.URL.Path == root+"/commits/"+rigCommit):
 		if strings.Contains(r.Header.Get("Accept"), "vnd.github.sha") {
 			_, _ = io.WriteString(w, rigCommit)
@@ -1017,6 +1018,7 @@ func (p *recordingProxy) at(address string) http.Handler {
 			p.mu.Unlock()
 		}()
 		if ready {
+			request.Header.Del("Accept-Encoding")
 			forward.ServeHTTP(answer, request)
 		} else {
 			http.Error(answer, "the rig's proxy has no Dispatch yet", http.StatusServiceUnavailable)
@@ -1721,7 +1723,7 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 		"actor": actor, "body": fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the plugin's client"}`, issue, run),
 	})
 	call("result", "recordResult", issue, map[string]any{
-		"actor": actor, "check": rigCheck, "role": "tester", "verdict": "pass", "commit": rigCommit, "surface": "api",
+		"actor": actor, "check": rigCheck, "verdict": "pass", "commit": rigCommit, "surface": "api",
 		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "the " + run + " run's result through the plugin's client",
 		"negative_control": "a token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role",
 	})
@@ -1835,7 +1837,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
-		slug, err = client.UploadArtifact(ctx, issueKey, name, "# The "+run+" run's daemon document\n")
+		slug, err = client.UploadArtifact(ctx, issueKey, name, "# The "+run+" run's daemon document\n", "legion-document-rig-"+run+"-"+uuid.NewString())
 		return err
 	})
 	if refs.document == "" && slug != "" {
@@ -1848,7 +1850,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
-	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
+	endedAt := time.Now().UTC().Truncate(time.Microsecond)
+	stepID, step := uuid.NewString(), daemonStep(issueKey, endedAt.Add(-time.Second))
+	step.EndedAt = &endedAt
+	step.Result = new("passed")
 	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, stepWritten(step)) })
 	call("PutStepRating", false, func() error { return client.PutStepRating(ctx, issueKey, stepID, daemonRating(step)) })
 	call("PutStepExperiment", false, func() error {
@@ -1858,6 +1863,19 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("PutStepCommits", false, func() error {
 		commits, _ := stepCommitsOf(step)
 		return client.PutStepCommits(ctx, issueKey, stepID, commits)
+	})
+	call("IssueStepEnds", true, func() error {
+		ends, err := client.IssueStepEnds(ctx, issueKey)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(ends, func(got dispatch.StepEnd) bool {
+			return got.ID == stepID && got.Agent == step.Agent && got.Generation == step.Generation &&
+				got.EndedAt != nil && got.EndedAt.Equal(*step.EndedAt)
+		}) {
+			return fmt.Errorf("IssueStepEnds(%s) did not return the end of step %s", issueKey, stepID)
+		}
+		return nil
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
 	call("PutAttestation", false, func() error {
@@ -2039,7 +2057,7 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 		issue:    r.createIssue(rigP, "The broker's native task workflow", ""),
 		steps:    r.createIssue(rigP, "The broker's retained step reports", ""),
 		imported: r.createIssue(rigP, "The broker's imported workflow", ""),
-		delivery: r.createIssue(rigP, "The broker's verified document delivery",
+		delivery: r.createIssue(rigP, "The broker's verified delivery",
 			":::requirement{#delivery}\nThe daemon requests verified close using standing evidence.\n:::\n"),
 		plan: uuid.NewString(), worker: worker, step: uuid.NewString(), stepBinding: uuid.NewString(),
 		grants: map[string]dispatch.TaskGrant{}, requests: map[string]string{}, bindings: map[string]string{},
@@ -2096,6 +2114,8 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "The document is present on the default branch.",
 		"negative_control": "Removing the standing check result prevents verified close.",
 	}, http.StatusCreated, nil)
+	recordScratchProtectedMergesIn(r.t, r.dispatch.database, rigDeliveryRepository, rigDeliveryRepositoryID,
+		scratchProtectedMerge{issue: refs.delivery, commit: rigCommit})
 	return refs
 }
 
@@ -2224,14 +2244,27 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		waitProof := report.TaskWaitProof{
 			Task: task.Key, Attempt: grant.Attempt, Launch: 1, Session: session, TeamRun: team, BindingID: proof.BindingID,
 		}
+		declaration := report.TaskWaitDeclaration{
+			TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
+		}
+		call("DeclareTaskWaitBody", false, func() error {
+			body, err := json.Marshal(map[string]report.TaskWaitDeclaration{"task_wait": declaration})
+			if err != nil {
+				return err
+			}
+			// Dispatch gives the stored answer to a repeated key to each session of one login, so each daemon has its own.
+			answer, err := client.DeclareTaskWaitBody(ctx, refs.issue, uuid.NewString(), body)
+			if err == nil && (answer.Status != http.StatusOK || !answer.Echoed) {
+				return fmt.Errorf("the body of the declared wait returned HTTP %d, echoed %t, with body %s", answer.Status, answer.Echoed, answer.Body)
+			}
+			return err
+		})
 		call("DeclareTaskWait", false, func() error {
-			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitDeclaration{
-				TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
-			})
+			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, declaration)
 			return err
 		})
 		call("EndTaskWait", false, func() error {
-			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, waitProof)
+			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitEnd{TaskWaitProof: waitProof})
 			return err
 		})
 	}
@@ -2332,6 +2365,30 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		var err error
 		issue, err = client.IssueRow(ctx, refs.delivery)
 		return err
+	})
+	call("ReadVerificationCloseState", true, func() error {
+		state, err := client.ReadVerificationCloseState(ctx, refs.delivery, "")
+		if err != nil {
+			return err
+		}
+		if state.Issue != refs.delivery {
+			return fmt.Errorf("verification close read named %s, want %s", state.Issue, refs.delivery)
+		}
+		if issue.Status == "done" {
+			if state.State == "closed" && state.Disposition == "verified" && state.Verification == nil {
+				return nil
+			}
+			return fmt.Errorf("verification close read after close answered %+v, want the verified receipt", state)
+		}
+		if state.State != "open" || state.Request != nil || state.Verification == nil || len(state.Verification.Deliveries) != 1 {
+			return fmt.Errorf("verification close read answered %+v, want one open delivery before the close request", state)
+		}
+		delivery := state.Verification.Deliveries[0]
+		if delivery.Repository != rigDeliveryRepository || delivery.PullRequest != 42 || delivery.MergeCommit != rigCommit ||
+			delivery.HasResult == nil || !*delivery.HasResult || len(delivery.Checks) != 0 {
+			return fmt.Errorf("verification delivery %+v, want %s#42 at %s with a covering result and no outstanding checks", delivery, rigDeliveryRepository, rigCommit)
+		}
+		return nil
 	})
 	call("RequestClose", false, func() error {
 		closed, err := client.RequestClose(ctx, refs.delivery,
@@ -2513,9 +2570,10 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
 	report.write("k4")
 
-	rankReads := map[string]string{
-		"ProjectEvent":              fmt.Sprintf("/api/v2/events?after=%d&limit=1", projectEvent-1),
-		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
+	daemonReads := map[string]string{
+		"ProjectEvent":               fmt.Sprintf("/api/v2/events?after=%d&limit=1", projectEvent-1),
+		"IssueEvent on " + r.qIssue:  fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
+		"ReadVerificationCloseState": fmt.Sprintf("/api/v2/issues/%s/close?verification=all", daemon.tasks.delivery),
 	}
 	for _, write := range withP {
 		session := role.session
@@ -2536,7 +2594,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		if bad {
 			t.Errorf("with the token of %s, %s's %s = %s; the proxy recorded %+v: every row of the P table must be 2xx, and this one is a defect to report", rigP, write.client, write.write, write.outcome, write.records)
 		}
-		if route, rank := rankReads[write.write]; rank && write.client == "the daemon's client" {
+		if route, tracked := daemonReads[write.write]; tracked && write.client == "the daemon's client" {
 			if len(write.records) == 0 {
 				t.Errorf("the daemon's %s sent no authenticated read", write.write)
 			}
@@ -2575,7 +2633,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	}
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
-		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch", "SealReportLaunch",
+		"DeclareTaskWait", "DeclareTaskWaitBody", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch", "SealReportLaunch",
 		"CancelReportLaunch", "SubmitRunReport", "SubmitRunReportBody", "ApplyRunReport", "ReturnRunReport",
 		"CheckPreparedPull", "ImportTaskWorkflow", "ContinueTaskWorkflow",
 	} {

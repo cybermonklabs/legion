@@ -73,6 +73,7 @@ go_library(
         "phase_rows.go",
         "plan.go",
         "plan_tasks.go",
+        "pod_failures.go",
         "priority.go",
         "processed_under.go",
         "project.go",
@@ -168,6 +169,7 @@ go_library(
 )
 
 FENCE_READ_TESTS = [
+    "TestEachActorOwnerMethodRunsInTheFactsTransaction",
     "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
 ]
 
@@ -252,6 +254,7 @@ go_test(
         "joined_review_plan_test.go",
         "judged_tables_test.go",
         "key_names_test.go",
+        "late_counts_mixed_reader_test.go",
         "late_counts_test.go",
         "launches_test.go",
         "live_issues_test.go",
@@ -389,6 +392,7 @@ go_test(
     ],
     embed = [":record"],
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "x86_64",
@@ -420,6 +424,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workerevent",
+        "//packages/daemon/internal/workflow",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/lockwaittest",

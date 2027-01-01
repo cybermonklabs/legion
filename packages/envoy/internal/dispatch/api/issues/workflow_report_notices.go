@@ -110,7 +110,7 @@ func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode
 	if !submission || !keyed {
 		return
 	}
-	write.request = write.request.WithContext(store.WithoutBeforeCommit(write.request.Context()))
+	write.request = write.request.WithContext(store.AsideFromRequest(write.request.Context()))
 	_, _, err := s.commitRunReport(write, false, func(w *runReportWrite) (any, error) {
 		ctx := w.request.Context()
 		if w.writer.ProvesProjectDaemon(w.executingProject()) {

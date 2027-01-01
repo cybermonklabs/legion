@@ -202,12 +202,12 @@ envoy-probe role-send: sending publish.6a5e0007d684146c0b8148abbd12f177 as sessi
 
 `refused` with `forbidden_caller` means that the role service did not take the rights that the session stated, which is a fault of the setup and not of the message: bring this program, the auth service and the role service to releases that know the same members of `authority`.
 
-**A repeat with the same `--id` is the same message.** The stream drops the second copy, and the answer names the event id of the first.
+**A repeat with the same `--id` and the same text is the same message.** The stream drops the second copy, and the answer names the event id of the first.
 So after exit 4, or after `unavailable`, send it again with the printed id: the role gets the message once.
 That holds for 72 hours after the first send, after which the stream no longer knows the id.
 A message that was kept for the role's next holder is an exception: once it has been handed over or has expired, a repeat to a role with no live holder is kept as a new message with an event id of its own.
 If another session took the role in between, that session gets the message too, with an event id of its own, unless it is the sender itself.
-An id that another session's message holds is refused with `key_taken`.
+An id that another session's message holds, or this session's with another text, is refused with `key_taken`.
 
 ## The observation build
 

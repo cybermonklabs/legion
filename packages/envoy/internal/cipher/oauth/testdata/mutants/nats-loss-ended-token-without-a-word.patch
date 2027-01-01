@@ -3,11 +3,11 @@
 # must fail: TestALimitedMembersOwnSignInGivesNoToken
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -520,7 +520,6 @@
+@@ -531,7 +531,6 @@
  			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
  			return
  		}
 -		resp.SetExtra(oauthwire.ExtraProjectsRequired, true)
  	}
- 	if binding.ID != "" {
- 		if err := p.trackActorResponse(txCtx, binding, resp); err != nil {
+ 	taken, fixed, err := p.claimSession(txCtx, session, decided, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
+ 	if err != nil {

@@ -1,5 +1,11 @@
 export { Badge } from "./Badge";
-export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
+export {
+  Button,
+  type ButtonProps,
+  type ButtonVariant,
+  COMPACT_SECONDARY,
+  type InlineButtonProps,
+} from "./Button";
 export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
@@ -43,13 +49,15 @@ export {
   type BarSize,
   CHOICE,
   CHOICE_ROW,
-  CLEARANCE_FOR_28,
-  CLEARANCE_FOR_32,
   CONTROL_CLEARANCE,
   CONTROL_GAP,
   CONTROL_ROW,
   CONTROL_TARGET,
   CONTROL_WRAP,
+  MD_CLEARANCE_FOR_28,
+  NAVIGATION_GAP,
+  XL_CLEARANCE_FOR_28,
+  XL_CLEARANCE_FOR_32,
 } from "./control-size";
 export {
   AlertDialog,
@@ -73,7 +81,7 @@ export {
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
 export { DragHandle, type DragHandleProps } from "./DragHandle";
-export type { DialogPlacement } from "./dialog-look";
+export { type DialogPlacement, dialogTitleLook } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
   Description,
@@ -91,7 +99,6 @@ export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
 export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
-export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
   Listbox,
   ListboxAction,
@@ -156,6 +163,7 @@ export {
   type PopoverTriggerProps,
 } from "./Popover";
 export { PreviewCard, type PreviewCardProps } from "./PreviewCard";
+export { holdPageModal } from "./page-modal";
 export {
   scrollPanelToShow,
   scrollToShow,
@@ -207,3 +215,9 @@ export {
 } from "./ToolbarButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";
 export { TooltipsOff } from "./TooltipsOff";
+export {
+  type ListboxKeys,
+  type ListboxState,
+  type UseListboxOptions,
+  useListbox,
+} from "./use-listbox";

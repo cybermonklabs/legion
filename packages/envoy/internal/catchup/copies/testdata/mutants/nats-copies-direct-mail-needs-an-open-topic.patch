@@ -1,0 +1,22 @@
+# nats-copies-direct-mail-needs-an-open-topic: mail that names the session itself is withheld where no program may follow its subject.
+# package: ./internal/catchup/copies/
+# must fail: TestACopyOfAClosedTopicIsWithheld
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -5,6 +5,7 @@
+ 	"encoding/json"
+ 	"maps"
+ 	"slices"
++	"strings"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+@@ -98,7 +99,7 @@
+ 
+ func (v Viewer) closes(subject string) bool {
+ 	subject = contracts.PublicForm(subject)
+-	if _, controller := bus.ControllerNoticeRole(subject); controller || v.Reader.IsAddressedBy(subject) {
++	if _, controller := bus.ControllerNoticeRole(subject); controller || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
+ 		return false
+ 	}
+ 	return !slices.ContainsFunc(v.MayFollow, func(pattern string) bool { return contracts.FilterCovers(pattern, subject) })

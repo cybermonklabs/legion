@@ -20,7 +20,7 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const migration = 20261231232218
-	db := storetest.OpenThroughMigration(t, storetest.MigrationBefore(t, migration))
+	db := storetest.OpenWithout(t, migration)
 	pool := db.Pool
 	const issue = "LEG-1"
 	const task = "default/default"
@@ -37,15 +37,23 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 		if _, err := tx.Exec(ctx, `set local statement_timeout = 0; set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-			select $1, n + 100, 'workflow.task.changed', '{"kind":"session","id":"worker"}', '{}', false, $2, $2
-			from generate_series(1, 200000) n`, issue, minute(2))
+		_, err := tx.Exec(ctx, `with written as (
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select $1, n + 100, 'workflow.task.changed', '{"kind":"session","id":"worker"}', '{}', false, $2
+				from generate_series(1, 200000) n
+				returning id, created_at
+			)
+			insert into event_delivery_state (id, published_at) select id, created_at from written`, issue, minute(2))
 		return err
 	}); err != nil {
 		t.Fatalf("seed the issue's unrelated events: %v", err)
 	}
-	exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-		values ($1, 200101, 'issue.updated', '{"kind":"user","id":"alice"}', '{"blocked_by":["LEG-2"]}', false, $2, $2)`, issue, minute(3))
+	exec(`with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ($1, 200101, 'issue.updated', '{"kind":"user","id":"alice"}', '{"blocked_by":["LEG-2"]}', false, $2)
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written`, issue, minute(3))
 	run := seedNativeRun(t, pool, issue, plan.ID, nativeRun{task: task, started: minute(1), launchEnded: minute(5),
 		decision: report.TaskPass, accepted: &accepted})
 	exec(`update workflow_task_slots set attempt = $3, merges = true where issue_key = $1 and task_key = $2`, issue, task, run)
@@ -98,16 +106,26 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 				t.Fatalf("legacy dependency basis = %v, %v, want an unchanged basis for %s", basis, err, receipt)
 			}
 		}},
-		{"issue blockers", "unchanged_accepted", func(t *testing.T, q store.Queryer) {
-			rows, err := q.Query(ctx, `
-				select target_delivery.integrations, target_delivery.qualified, target_delivery.owed
-				from issues target`+store.IssueBlockerDecisionJoin("target")+` where target.key = $1`, issue)
+		{"issue blockers", "accepted", func(t *testing.T, q store.Queryer) {
+			var body string
+			if err := pool.QueryRow(ctx, `select prosrc from pg_proc where oid = 'issue_blocker_deliveries(text[])'::regprocedure`).Scan(&body); err != nil {
+				t.Fatal(err)
+			}
+			_, statement, _ := strings.Cut(body, "return query")
+			statement, _, found := strings.Cut(statement, ";\nend")
+			if !found {
+				t.Fatalf("issue_blocker_deliveries returns no one statement:\n%s", body)
+			}
+			rows, err := q.Query(ctx, strings.ReplaceAll(statement, "any(blockers)", "any($1::text[])"), []string{issue})
 			if err != nil {
 				t.Fatal(err)
 			}
-			type deliveryCounts struct{ Integrations, Qualified, Owed int64 }
+			type deliveryCounts struct {
+				Blocker                       string
+				Integrations, Qualified, Owed int64
+			}
 			counts, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[deliveryCounts])
-			if err != nil || counts != (deliveryCounts{}) {
+			if err != nil || counts != (deliveryCounts{Blocker: issue}) {
 				t.Fatalf("planned delivery counts = %+v, %v, want all zero for unchanged work", counts, err)
 			}
 		}},
@@ -133,7 +151,7 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 		}
 	}
 	check("before migration", false)
-	if err := storetest.MigrateThrough(ctx, db, migration); err != nil {
+	if _, err := storetest.MigrateVersions(ctx, db, []int{migration}); err != nil {
 		t.Fatalf("migrate the populated event log: %v", err)
 	}
 	if _, err := db.BuildOwedIndexes(ctx, nil, nil); err != nil {

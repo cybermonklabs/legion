@@ -117,7 +117,6 @@ type podUpdateRigOptions struct {
 	paused         func() (int64, bool)
 	pod            podFacts
 	claimStore     func(supervise.Store) supervise.Store
-	podRoundWanted bool
 }
 
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
@@ -215,12 +214,10 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		WakePace:           pace,
 		Paused:             opts.paused,
 		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		PodRoundWanted:     sup.wantPodRound,
 	}
 	if opts.claimStore != nil {
 		sup.deps.Store = opts.claimStore(st)
-	}
-	if opts.podRoundWanted {
-		sup.deps.PodRoundWanted = sup.wantPodRound
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
@@ -312,6 +309,12 @@ func (r *podUpdateRig) worker() context.Context {
 
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
+	r.s.reconcilePodUpdates(r.ctx, r.sweptClaims())
+}
+
+// sweptClaims reads the claims a sweep of the rig reconciles.
+func (r *podUpdateRig) sweptClaims() []supervise.Claim {
+	r.t.Helper()
 	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
@@ -319,7 +322,7 @@ func (r *podUpdateRig) tick() {
 	if r.podAwaited {
 		claims = withPodsAwaited(r.t, claims)
 	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	return claims
 }
 
 func withPodsAwaited(t *testing.T, claims []supervise.Claim) []supervise.Claim {
@@ -370,18 +373,18 @@ func (r *podUpdateRig) awaitInRound(role claim.Role, round string) supervise.Cla
 }
 
 // awaitInRoundOf waits, sweeping, until the claim records the update round. The round asks the
-// claim nothing.
+// claim nothing. It sweeps only when the claim has decided what the sweep before posted: a sweep
+// replaces the pod of an open round that nothing holds, which ends the round.
 func (r *podUpdateRig) awaitInRoundOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
 	recorded := func() bool { return r.machineClaim(token).UpdateRound == round }
-	landing := true
 	testwait.Eventually(r.t, fmt.Sprintf("%s: the update round %s on its claim", token, round), func() bool {
 		if recorded() {
 			return true
 		}
-		if landing {
-			landing = false
-			return false
+		r.awaitPostedOf(token, string(token))
+		if recorded() {
+			return true
 		}
 		r.tick()
 		return recorded()
@@ -1366,7 +1369,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
-	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = swept, conns, st
+	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store, sup.deps.PodRoundWanted = swept, conns, st, sup.wantPodRound
 	if r.wakePace != nil {
 		sup.deps.WakePace = r.wakePace(r.clock)
 	}

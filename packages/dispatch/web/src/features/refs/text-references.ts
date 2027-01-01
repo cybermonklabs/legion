@@ -1,11 +1,11 @@
+import type { Actor, GraphEdge } from "@legion/contracts";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
-
 import { dispatchOrigins } from "../../api/origins";
-import type { Actor, GraphEdge } from "../../api/types";
 import { routeItem } from "./block-reference";
 import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
+import { issueKeyPattern } from "./page-routes";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -160,6 +160,8 @@ export function uniquePrefixMatch(ids: Iterable<string>, prefix: string): string
 
 const blockIdCharacter = /[A-Za-z0-9_-]/;
 
+const keyAtStart = new RegExp(issueKeyPattern, "y");
+
 const referenceSpace = /[\t\n\f\r\p{Z}]/u;
 
 const mentionOpeners = "([\"'*_>`~|";
@@ -231,24 +233,12 @@ function keyEnds(text: string, end: number): boolean {
 }
 
 function keyAt(text: string, start: number): number | undefined {
-  let end = start + 1;
-  while (end < text.length && /[A-Z0-9]/.test(text.charAt(end))) {
-    end += 1;
-  }
-  const letters = end - start;
-  if (
-    letters < 2 ||
-    letters > 10 ||
-    end + 1 >= text.length ||
-    text.charAt(end) !== "-" ||
-    !/[1-9]/.test(text.charAt(end + 1))
-  ) {
+  keyAtStart.lastIndex = start;
+  const key = keyAtStart.exec(text);
+  if (key === null) {
     return undefined;
   }
-  end += 2;
-  while (end < text.length && /[0-9]/.test(text.charAt(end))) {
-    end += 1;
-  }
+  const end = start + key[0].length;
   return keyEnds(text, end) ? end : undefined;
 }
 

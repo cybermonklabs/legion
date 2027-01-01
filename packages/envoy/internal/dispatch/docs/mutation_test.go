@@ -15,7 +15,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -196,7 +199,7 @@ func TestReplaceTextUpdatesLiveDocumentAndSettlesVersion(t *testing.T) {
 	}
 }
 
-func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.T) {
+func TestReplaceTextRefusesAReplacementThatNamesNoVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "before\n")
@@ -209,11 +212,25 @@ func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.
 	}
 
 	stale := liveDocumentToken(t, service, artifactID)
-	if err := replace("after\n", nil); err != nil {
-		t.Fatalf("a replacement naming no token: %v, want it taken", err)
+	for _, unversioned := range []struct {
+		name         string
+		precondition *model.EditPrecondition
+	}{
+		{"nothing", nil},
+		{"a delete count alone", &model.EditPrecondition{DeleteCount: new(int64)}},
+	} {
+		if err := replace("after\n", unversioned.precondition); !errors.Is(err, ErrPreconditionRequired) {
+			t.Fatalf("a replacement naming %s = %v, want ErrPreconditionRequired", unversioned.name, err)
+		}
+		if text := documentText(t, service, artifactID); text != "before\n" {
+			t.Fatalf("the refused replacement naming %s left %q, want the text standing before it", unversioned.name, text)
+		}
+	}
+	if err := replace("after\n", stale); err != nil {
+		t.Fatalf("a replacement naming the live token: %v", err)
 	}
 	if text := documentText(t, service, artifactID); text != "after\n" {
-		t.Fatalf("the document reads %q after the replacement naming no token, want the replacement", text)
+		t.Fatalf("the document reads %q after the replacement that named its token, want the replacement", text)
 	}
 	var failed *ErrPreconditionFailed
 	if err := replace("again\n", stale); !errors.As(err, &failed) {
@@ -221,12 +238,6 @@ func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.
 	}
 	if text := documentText(t, service, artifactID); text != "after\n" {
 		t.Fatalf("the refused replacement left %q, want the text standing before it", text)
-	}
-	if err := replace("again\n", liveDocumentToken(t, service, artifactID)); err != nil {
-		t.Fatalf("a replacement naming the live token: %v", err)
-	}
-	if text := documentText(t, service, artifactID); text != "again\n" {
-		t.Fatalf("the document reads %q after the replacement that named its token, want the replacement", text)
 	}
 }
 
@@ -378,32 +389,63 @@ func TestClosedIssueRejectsLiveEditsAndNamedVersions(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "before\n")
 }
 
-func TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwnersReadFindsItOpen(t *testing.T) {
+func TestALiveWriteIsTakenOnceItsIssueReopenedThoughItsRoomHasNotHeardOfTheReopen(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-	waitForLandedAppends(t, service, artifactID)
-	if err := service.Evict(context.Background(), artifactID); err != nil {
-		t.Fatalf("evict the room the seed loaded: %v", err)
-	}
-	writeIssueClosed(t, database, "DOC-1", true)
-	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
-	requireRecordClosed(t, service, artifactID)
-	writeIssueClosed(t, database, "DOC-1", false)
+	for _, room := range []struct {
+		name    string
+		browser bool
+	}{{"a browser reads along", true}, {"no browser is connected", false}} {
+		t.Run(room.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "before")
+			fake := clocktest.New(time.Now())
+			service, server := newTestServiceInstanceOnClock(t, database, nil, fake)
+			seedServiceText(t, service, artifactID, "before")
+			waitForLandedAppends(t, service, artifactID)
+			if err := service.Evict(context.Background(), artifactID); err != nil {
+				t.Fatalf("evict the room the seed loaded: %v", err)
+			}
+			writeIssueClosed(t, database, "DOC-1", true)
+			var alice *docstest.Peer
+			if room.browser {
+				alice = connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
+			} else if err := service.srv.Apply(withOwnerVerified(context.Background()), artifactID, func(*crdt.Doc, func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
+				t.Fatalf("load the closed issue's room: %v", err)
+			}
+			requireRecordClosed(t, service, artifactID)
+			closedRoom := service.srv.GetDoc(artifactID)
+			writeIssueClosed(t, database, "DOC-1", false)
 
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	edit := []model.EditOp{{Op: "replace", Find: "before", With: "after"}}
-	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); !errors.Is(err, ErrIssueClosed) {
-		t.Fatalf("edit of a document whose room's record reads its issue closed, the issue open again = %v, want ErrIssueClosed", err)
+			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+			edit := []model.EditOp{{Op: "replace", Find: "before", With: "after"}}
+			if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); err != nil {
+				t.Fatalf("edit of a reopened issue's document whose room has not heard of the reopen = %v, want it taken", err)
+			}
+			requireRecordClosed(t, service, artifactID)
+			due := fake.Now().Add(service.settle)
+			fake.AwaitArmedAt(t, "the settlement of the edit", due)
+
+			service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
+			waitForRoomGone(t, service, artifactID, "DOC-1", closedRoom)
+			waitForDocumentText(t, service, artifactID, "after\n")
+			if room.browser {
+				requireEnds(t, alice, "the room that heard of the reopen kept the browser it had admitted read-only")
+			} else {
+				fake.AwaitArmedAt(t, "the settlement of the edit, after the room heard of the reopen", due)
+				fake.Advance(service.settle)
+			}
+			testwait.Until(t, `the settlement to version the document as "after\n"`, func() (string, bool) {
+				var markdown string
+				if err := database.Pool.QueryRow(context.Background(), `
+					select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+				`, artifactID).Scan(&markdown); err != nil {
+					t.Fatalf("read the settled version: %v", err)
+				}
+				return fmt.Sprintf("latest version %q", markdown), markdown == "after\n"
+			})
+		})
 	}
-	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
-	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); err != nil {
-		t.Fatalf("edit once the room heard the reopen: %v", err)
-	}
-	waitForDocumentText(t, service, artifactID, "after\n")
 }
 
 func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
@@ -1164,7 +1206,7 @@ func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testi
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		ledger := ledgerFrom(ctx)
 		for range 2 {
-			if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: plan, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree, pmdoc.ServedSchema())}, tree); err != nil {
+			if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: plan, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, renderedTree{tree: tree}, pmdoc.ServedSchema())}, tree); err != nil {
 				return err
 			}
 			if _, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: plan, Tree: tree}, []model.Actor{alice}, nil); err != nil {

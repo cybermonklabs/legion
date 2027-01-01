@@ -366,13 +366,6 @@ func WaitingOpeners(id string) []string {
 	return openers
 }
 
-// EmbeddedWaitingTypes returns the waiting types this build's migrations will flag on
-// a store that has not yet recorded which types wait on a person's answer.
-// Callers must not modify the returned slice.
-func EmbeddedWaitingTypes() []string {
-	return embedded.waitingOrder
-}
-
 // readingType is the typed block that holds a reading of a decision, which stands in a decision
 // block and in a block that waits on a person.
 const readingType = "reading"
@@ -774,8 +767,8 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			for name, value := range node.Attrs.Block {
-				if !eachAttributeElement(typ, name, value, yield) {
+			for _, name := range slices.Sorted(maps.Keys(node.Attrs.Block)) {
+				if !eachAttributeElement(typ, name, node.Attrs.Block[name], yield) {
 					return false
 				}
 			}

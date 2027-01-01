@@ -5,9 +5,6 @@ Every test macro that takes `services` reads this one table: bazel/go/defs.bzl's
 bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun_test, which wrap
 their test in a rules_itest service_test.
 
-postgres_dispatch_disk is postgres_dispatch without its reservation of 2,048 MiB for a medium test,
-so it keeps a medium test's files in the test's directory: name it for a medium test whose
-databases can pass twice 2,048 MiB, as those of dispatch_full_margin_memory_test do.
 clickhouse_migrated_in_memory uses //bazel/clickhouse:state_change_base: despite its name, its
 store always lacks at least one migration.
 """
@@ -54,16 +51,6 @@ SERVICES = {
             "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
-        },
-        data = [],
-    ),
-    "postgres_dispatch_disk": struct(
-        label = "//bazel/postgres:server_dispatch_disk",
-        env = {
-            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
-            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
-            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
-            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
         },
         data = [],
     ),
@@ -198,6 +185,17 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
         },
         data = [],
+    ),
+    "clickhouse_migrated_held": struct(
+        label = "//bazel/clickhouse:server_migrated_held",
+        env = {
+            "TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_migrated)",
+            "TELEMETRY_CLICKHOUSE_HOLDS_VIEWS": "1",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated_held.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated_held.http}",
+        },
+        data = ["//bazel/clickhouse:state_migrated"],
     ),
     "clickhouse_migrated_in_memory": struct(
         label = "//bazel/clickhouse:server_migrated_in_memory",

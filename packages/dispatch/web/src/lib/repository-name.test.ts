@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Project } from "@legion/contracts";
 import {
   GITHUB_REPOSITORY_NAMES,
   parseGitHubRepository,
@@ -7,12 +8,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
 import { keyedAttempt } from "../__tests__/keyed-attempt";
 import { boxTakes, rowsAsTyped, serverTakes } from "../__tests__/repository-rows";
 import { api } from "../api/client";
 import { repoParams, storedRepoParams } from "../api/paths";
-import type { Project } from "../api/types";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ArchitectureSourcesSection } from "../features/settings/ArchitectureSourcesSection";
 import { NOT_OWNER_NAME } from "../features/settings/classes";

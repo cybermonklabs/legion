@@ -160,9 +160,12 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 	if err != nil {
 		return nil, nil, []error{fmt.Errorf("read the sources of the varying columns: %w", err)}
 	}
-	versionOf := make(map[string]int, len(migrations))
+	writtenAt := make(map[string][]int, len(migrations))
 	for _, migration := range migrations {
-		versionOf[migration.Name] = migration.Version
+		writtenAt[migration.Name] = []int{migration.Version}
+		if migration.Baseline != nil {
+			writtenAt[migration.Name] = coveredVersions(migration)
+		}
 	}
 	found := map[column]varyingKind{}
 	var records []string
@@ -179,7 +182,7 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 		}
 		var versions []int
 		for _, source := range written {
-			versions = append(versions, versionOf[source.File])
+			versions = append(versions, writtenAt[source.File]...)
 		}
 		slices.Sort(versions)
 		found[c] = varyingKind{kind: k, versions: slices.Compact(versions)}
@@ -313,6 +316,17 @@ var dumpedBlocks = []guard{
 	{file: "20261229080223_retained_document_revisions.up.sql", statements: []string{"do $legacy$"}},
 }
 
+type declarations struct {
+	guards, dumped []guard
+	retired        []string
+}
+
+var shipped = declarations{guards: guards, dumped: dumpedBlocks}
+
+func (d declarations) all() []guard {
+	return slices.Concat(d.guards, d.dumped)
+}
+
 const (
 	choicesPath   = commandDir + "/varying.go"
 	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
@@ -340,7 +354,7 @@ If the line above names a right, an owner, a comment, a default privilege or a t
   - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
 
 The lists are in ` + choicesPath + `.
-The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty database starts from the newest baseline".
+The reasons are in the package doc of ` + commandDir + `/main.go.
 Test your change with the same server:
      DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
 ` + runAgain

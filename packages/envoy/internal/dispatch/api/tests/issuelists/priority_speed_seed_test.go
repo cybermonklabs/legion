@@ -168,7 +168,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	setTriggers("disable")
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, projects)
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, events)
+	apitest.CopySeededEvents(t, database, events)
 	apitest.CopySeededRows(t, database, "priority_nodes", apitest.SeededNodeColumns, priorities)
 	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
 	setTriggers("enable")

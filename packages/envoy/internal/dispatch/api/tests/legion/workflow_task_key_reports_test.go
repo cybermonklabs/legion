@@ -36,9 +36,13 @@ func confirmTaskKeyReportLaunch(t *testing.T, rig testserver.TaskWorkflowRig, at
 	apitest.WantStatus(t, "save the text of the task launch", rig.Call(t, http.MethodPut, path+apitest.DurableReportBind, rig.Daemon, report.Binding{
 		Session: session, TeamRun: team, BindingID: binding, ReadinessRevision: rig.LaunchRevision(t, attempt),
 		WorkerKey: &worker.Broker.Jkt,
-		TaskText:  &report.TaskText{Text: taskTextWork, PlanID: fixture.PlanID(t)},
+		TaskText:  &report.TaskText{Text: "Build it.", PlanID: fixture.PlanID(t)},
 	}), http.StatusOK)
-	apitest.WantStatus(t, "the original key reads the task text", rig.Call(t, http.MethodPost, path+"/task-text", worker, nil), http.StatusOK)
+	read := apitest.WantStatus(t, "the original key reads the task text", rig.AgentTask(t, session, worker), http.StatusOK)
+	opened := apitest.DecodeBody[report.AgentTask](t, read)
+	if opened.Attempt != attempt || opened.Launch != uint64(launch) || opened.BindingID != binding {
+		t.Fatalf("worker read %+v, want attempt %s launch %d and binding %s", opened, attempt, launch, binding)
+	}
 	return binding, path
 }
 
@@ -84,7 +88,7 @@ func TestASuccessorKeyCannotCorrectOrReplayAReturnedTaskReport(t *testing.T) {
 	}
 
 	t.Run("replay", func(t *testing.T) {
-		requireTextRefusal(t, "B's key may not recover A's saved write answer", submit(later, initial, key), apicode.RunReportForbidden)
+		apitest.RequireRefused(t, submit(later, initial, key), http.StatusForbidden, apicode.RunReportForbidden.Name())
 		repeated := apitest.WantStatus(t, "A's key recovers A's original reply", submit(original, initial, key), http.StatusOK)
 		if !apitest.Replayed(repeated) || repeated.Body.String() != first.Body.String() {
 			t.Fatalf("A's replay returned %s, want original %s", repeated.Body, first.Body)
@@ -94,7 +98,7 @@ func TestASuccessorKeyCannotCorrectOrReplayAReturnedTaskReport(t *testing.T) {
 		corrected := initial
 		corrected.AfterReceipt, corrected.Summary = accepted.ID, "Task A corrected"
 		correctionKey := uuid.NewString()
-		requireTextRefusal(t, "B's key may not correct A", submit(later, corrected, correctionKey), apicode.RunReportForbidden)
+		apitest.RequireRefused(t, submit(later, corrected, correctionKey), http.StatusForbidden, apicode.RunReportForbidden.Name())
 		if got := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, correctionKey); got != 0 {
 			t.Fatalf("the wrong key claimed %d request keys, want zero", got)
 		}
@@ -113,7 +117,7 @@ func TestAnArchitectReplacementKeyCannotSubmitForItsOpenPredecessor(t *testing.T
 	later := laterKeyForTaskConversation(t, rig.TaskWorkflowRig, rig.Bound.Token)
 	input := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{Summary: "Work before restart", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
 	key := uuid.NewString()
-	requireTextRefusal(t, "the restarted architect cannot submit for the original launch", rig.Serve(rig.ReportRequest(t, rig.Attempt, later, input, key)), apicode.RunReportForbidden)
+	apitest.RequireRefused(t, rig.Serve(rig.ReportRequest(t, rig.Attempt, later, input, key)), http.StatusForbidden, apicode.RunReportForbidden.Name())
 	if got := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); got != 0 {
 		t.Fatalf("the restarted architect claimed %d keys for the original launch, want zero", got)
 	}
@@ -129,7 +133,7 @@ func TestWrongReportBindingCannotClaimTheWorkersSavedKey(t *testing.T) {
 	binding, _ := confirmTaskKeyReportLaunch(t, rig.TaskWorkflowRig, rig.Attempt, rig.Team, rig.Bound.Token, 1, rig.Bound)
 	input := report.Submission{Launch: 1, BindingID: uuid.NewString(), Facts: report.Facts{Summary: "Completed", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
 	key := uuid.NewString()
-	requireTextRefusal(t, "the original worker cannot write using the wrong binding", rig.Serve(rig.ReportRequest(t, rig.Attempt, rig.Bound, input, key)), apicode.RunReportForbidden)
+	apitest.RequireRefused(t, rig.Serve(rig.ReportRequest(t, rig.Attempt, rig.Bound, input, key)), http.StatusForbidden, apicode.RunReportForbidden.Name())
 	if count := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); count != 0 {
 		t.Fatalf("the wrong binding claimed %d request keys, want zero", count)
 	}

@@ -5,11 +5,13 @@ package issues_test
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 func TestNoMigrationWritesAProjectedTable(t *testing.T) {
@@ -30,6 +32,7 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 	type migration struct{ name, sql string }
 	var suspects []migration
 	var texts []string
+	searchBodies := map[string]string{}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			t.Errorf("unexpected subdirectory in migrations: %s", entry.Name())
@@ -51,6 +54,9 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			upCount++
 		} else if strings.HasSuffix(entry.Name(), ".down.sql") {
 			downCount++
+		}
+		if slices.Contains(searchReadFiles, entry.Name()) {
+			maps.Copy(searchBodies, functionBodies(string(body)))
 		}
 		if couldWriteAProjection(string(body)) {
 			suspects = append(suspects, migration{entry.Name(), string(body)})
@@ -77,15 +83,31 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			actualDynamic = append(actualDynamic, name+": "+dyn.command)
 		}
 		for _, unresolved := range unresolvedDynamicSQL(name, suspect.sql, report) {
+			if name == openRoleFile && openRoleRuns(suspect.sql, unresolved) {
+				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
+				continue
+			}
+			if slices.Contains(searchReadFiles, name) && runsJudgedSearchRead(unresolved, searchBodies) {
+				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: a select of keyword search from search_items (%s)", name, unresolved))
+				continue
+			}
 			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
 		}
 	}
 	if read == 0 || upCount == 0 || downCount == 0 {
 		t.Fatalf("incomplete migration inventory: read=%d up=%d down=%d", read, upCount, downCount)
 	}
+	loaded, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedDynamic = slices.DeleteFunc(expectedDynamic, func(site string) bool {
+		file, _, _ := strings.Cut(site, ": ")
+		return pgmigratetest.CoveredAndGone(loaded, file)
+	})
 	slices.Sort(actualDynamic)
 	if !slices.Equal(actualDynamic, expectedDynamic) {
-		t.Errorf("dynamic migration commands = %v, want the three verified DDL sites %v", actualDynamic, expectedDynamic)
+		t.Errorf("dynamic migration commands = %v, want the verified DDL sites %v", actualDynamic, expectedDynamic)
 	}
 	t.Logf("%d migrations read (%d up, %d down), %d of them parsed, %d dynamic DDL commands verified and accounted for:\n  %s",
 		read, upCount, downCount, len(suspects), len(dynamicInventory), strings.Join(dynamicInventory, "\n  "))

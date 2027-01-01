@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type blockedAcrossProjects struct {
@@ -29,9 +30,12 @@ func newBlockedAcrossProjects(t *testing.T) blockedAcrossProjects {
 	return newBlockedAcrossProjectsWith(t, testserver.TestServerOptions{})
 }
 
+// newBlockedAcrossProjectsWith makes a world whose live views of a reader who does not see every row run in the role of requests. Its
+// routes run as the tables' owner, so a test that reads a value in both proves the server's own checks too.
 func newBlockedAcrossProjectsWith(t *testing.T, options testserver.TestServerOptions) blockedAcrossProjects {
 	t.Helper()
 	handler, database, deps := testserver.NewTestServer(t, options)
+	deps.Requests = storetest.Request(t, database)
 	world := blockedAcrossProjects{rig: testserver.HubOn(t, handler, database, deps, testserver.NewStillHubClock(), nil)}
 	apitest.SeedLegionProjects(t, handler, "SEEN", "HIDE")
 	apitest.NameLegionDaemon(t, handler, "SEEN", "http://legion-seen.internal:13370")
@@ -53,6 +57,11 @@ func (world blockedAcrossProjects) liveBoard(t *testing.T, login string) []byte 
 
 func (world blockedAcrossProjects) live(t *testing.T, login string, view core.DeliveryLiveView) []byte {
 	t.Helper()
+	return world.subscribe(t, login, view).Snapshot(t, legionIssueSub).Body
+}
+
+func (world blockedAcrossProjects) subscribe(t *testing.T, login string, view core.DeliveryLiveView) *testserver.FakeLiveConn {
+	t.Helper()
 	caller := model.BrowserActor(login)
 	viewer, err := api.ServerViewerOfForTest(api.DeliveryHubServerForTest(world.rig.Hub), t.Context(), caller)
 	if err != nil {
@@ -64,7 +73,7 @@ func (world blockedAcrossProjects) live(t *testing.T, login string, view core.De
 	conn := testserver.NewFakeLiveConn()
 	world.rig.Hub.Subscribe(conn, frame)
 	passLegionDue(t, world.rig)
-	return conn.Snapshot(t, legionIssueSub).Body
+	return conn
 }
 
 // TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked reads one board while every project is public, and again once the

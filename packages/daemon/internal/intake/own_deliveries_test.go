@@ -344,10 +344,9 @@ func TestARestartOfTheServerEndsNoReader(t *testing.T) {
 	server.Stop(t)
 	server.Start(t)
 	for _, conn := range []*nats.Conn{conn, r.js.Conn()} {
-		testwait.Eventually(t, "the connection to be back after the restart", conn.IsConnected)
-		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-			t.Fatalf("flush after the restart: %v", err)
-		}
+		testwait.Eventually(t, "a flush over the connection after the restart", func() bool {
+			return conn.FlushTimeout(time.Second) == nil
+		})
 	}
 	r.store(t, intakeReader, 2, nil)
 	requireReading("the message after the restart", func() bool { return len(read) == 1 })

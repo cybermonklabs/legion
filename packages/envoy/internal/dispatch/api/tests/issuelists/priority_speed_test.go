@@ -162,7 +162,7 @@ func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) fl
 	ctx := context.Background()
 	var failed error
 	allocs := testing.AllocsPerRun(speedScanRuns, func() {
-		if _, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, []string{}, summary); err != nil {
+		if _, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, nil, []string{}, summary); err != nil {
 			failed = err
 		}
 	})
@@ -195,7 +195,7 @@ func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGro
 	t.Helper()
 	ctx := context.Background()
 	faults := func() string {
-		body, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, []string{}, false)
+		body, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, nil, []string{}, false)
 		if err != nil {
 			t.Fatalf("read the priorities: %v", err)
 		}
@@ -214,7 +214,7 @@ func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGro
 	growth.body[0], growth.summary[0] = speedPriorityAllocs(t, corpus, false), speedPriorityAllocs(t, corpus, true)
 
 	apitest.CopySeededRows(t, corpus.database, "priority_tuples", apitest.SeededTupleColumns, corpus.moreRelations)
-	keys, _ := issuestest.PriorityCorpusSeed(t, corpus.database, corpus.priorities)
+	keys, _ := issuestest.ReadPriorityWalkStarts(t, corpus.database, corpus.priorities)
 	if len(keys) != speedCorpusRelations+speedCorpusMoreRelations {
 		t.Fatalf("the store answers %d advances relations once %d more are written, want %d",
 			len(keys), speedCorpusMoreRelations, speedCorpusRelations+speedCorpusMoreRelations)

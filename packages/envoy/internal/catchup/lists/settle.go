@@ -20,7 +20,7 @@ const (
 )
 
 // Settle reads a session until its copy, the log and fan-out's row agree, and puts right what differs. Each failure
-// is a *TryAgain.
+// is a *TryAgain. A loss that it finds goes into the record also where that is full.
 func (k *Keeper) Settle(ctx context.Context, store *stores.Store, session string, ask Ask) (State, error) {
 	return k.settle(ctx, session, &call{store: store, ask: ask})
 }
@@ -62,6 +62,7 @@ func (k *Keeper) decide(ctx context.Context, c *call, r *reading) (bool, error) 
 	if err != nil {
 		return false, err
 	}
+	r.notedListLost, r.notedListAgain = d.NotedListLost, d.NotedListAgain
 	if d.NumberTooHigh {
 		k.settings.Found(ListNumberTooHigh, r.Session)
 	}
@@ -87,7 +88,7 @@ func (k *Keeper) facts(ctx context.Context, c *call, r *reading) (mailrules.Reco
 	previous, through, _ := r.Log.Previous()
 	f := mailrules.ReconcileFacts{
 		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: r.finished, Before: r.before,
-		Row: r.row, RowID: r.rowID, RowKnown: true, Copied: stands(r.CopyAt), Fanout: r.fanout,
+		Row: r.row, RowID: r.rowID, RowLogID: r.Row.LogID, RowKnown: true, Copied: stands(r.CopyAt), Fanout: r.fanout,
 		Base: c.ask.Base, BaseWrite: c.ask.BaseWrite, Start: c.ask.Start, Whole: c.ask.Whole,
 		WholeWanted: r.Mark, PreviousLogID: previous, Through: through, LogLossAt: int64(r.Log.Loss.At),
 		LastCount: r.Copy.LastCount, LogLast: r.Log.Info.State.LastSeq, Now: c.now, AllSlicesPlaced: true,
@@ -96,7 +97,7 @@ func (k *Keeper) facts(ctx context.Context, c *call, r *reading) (mailrules.Reco
 	if err != nil {
 		return f, k.failed(r.Session, "the session's record is not readable", err)
 	}
-	f.OpenLostGap = open
+	f.OpenLostGap, f.NotedListLost, f.NotedListAgain = open, r.Record.NotedListLost, r.Record.NotedListAgain
 	if w := r.Copy.Writing; w != nil {
 		f.CopyNumbers = []mailrules.LogPosition{{LogID: w.LogID, LogSeq: w.Above}}
 	}
@@ -112,10 +113,10 @@ func (k *Keeper) facts(ctx context.Context, c *call, r *reading) (mailrules.Reco
 			return f, err
 		}
 	}
-	f.RecordsCurrent = r.counts
+	f.RecordsCurrent, f.RestoreNoted = r.counts, r.Record.RecordsID == r.RecordAt.StoreID
 
 	first := r.Log.Info.State.FirstSeq
-	named := r.row.LogID == r.Log.Name && r.row.LogSeq != 0
+	named := r.rowNumber() != 0
 	f.RowExpired = named && r.row.LogSeq < first
 	if named && !f.RowExpired && !(r.counts && (r.names(r.finished) || r.names(r.before))) {
 		if r.atRow, err = k.readAt(ctx, c, r, r.row.LogSeq); err != nil {
@@ -181,7 +182,7 @@ func baseFacts(f mailrules.ReconcileFacts) mailrules.ListBaseFacts {
 }
 
 func (k *Keeper) judge(ctx context.Context, c *call, r *reading, f *mailrules.ReconcileFacts) (mailrules.ReconcileDecision, error) {
-	if !r.counts && f.BackupReached && f.AllSlicesPlaced && r.byRow() == nil && r.row.LogSeq == 0 {
+	if !r.counts && f.BackupReached && f.AllSlicesPlaced && r.rowNumber() == 0 {
 		if !c.holder {
 			return mailrules.ReconcileDecision{}, &TryAgain{Why: "only the comparison of all lists can find the session's last entry"}
 		}
@@ -205,7 +206,7 @@ func (k *Keeper) judge(ctx context.Context, c *call, r *reading, f *mailrules.Re
 			if f.NewestRead {
 				return d, &TryAgain{Why: "the last entry does not answer the rules"}
 			}
-			above := r.row.LogSeq
+			above := r.rowNumber()
 			if c.ask.Base != nil {
 				above = max(above, c.ask.Base.LogSeq)
 			}
@@ -263,7 +264,9 @@ func (k *Keeper) takeOver(ctx context.Context, c *call, r *reading, d mailrules.
 	if err := k.adopt(ctx, c, r, *d.Entry, d.WholeWanted, r.owes); err != nil {
 		return err
 	}
-	k.settings.Done(TakenOver)
+	if c.wrote {
+		k.settings.Done(TakenOver)
+	}
 	return nil
 }
 
@@ -271,6 +274,9 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 	list := r.bodies[entry.WriteID]
 	rights := func(record *stores.Session) error {
 		record.ContextID = list.ContextID
+		if entry.Kind == "list" && r.finished != nil && r.finished.Kind == "handover" {
+			record.GivenAgain = nil
+		}
 		return nil
 	}
 	known := r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID
@@ -299,17 +305,10 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 
 func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.ReconcileDecision, answer mailrules.ListBaseDecision) (bool, error) {
 	finished := *r.finished
-	above := func(entry *mailrules.ListEntry) bool {
-		return entry != nil && entry.LogID == r.Log.Name && entry.Number > finished.Number && entry.WriteID != finished.WriteID
+	stood, foreign, err := k.stood(ctx, c, r, *d.Entry)
+	if err != nil {
+		return false, err
 	}
-	foreign := d.Entry.WriteID != finished.WriteID || above(r.newest) || r.atRow != nil && above(r.atRow.Entry)
-	if finished.LogID == r.Log.Name && r.atFinished == nil {
-		var err error
-		if r.atFinished, err = k.readAt(ctx, c, r, finished.Number); err != nil {
-			return false, err
-		}
-	}
-	stood := finished.LogID == r.Log.Name && r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID
 	switch {
 	case d.Alarm && foreign:
 		k.settings.Found(ListForeign, r.Session)
@@ -328,19 +327,35 @@ func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.Re
 			return false, err
 		}
 	}
-	var recovered *mailrules.ListEntry
-	if d.Entry.WriteID != finished.WriteID {
-		recovered = d.Entry
-	}
-	if taken, err := k.rewrite(ctx, c, r, recovered, &d.Above, d.WholeWanted); err != nil || taken {
+	if taken, err := k.rewrite(ctx, c, r, r.recovers(d.Entry), &d.Above, d.WholeWanted); err != nil || taken {
 		return false, err
 	}
 	return false, k.finish(ctx, c, r, false)
 }
 
+func (k *Keeper) stood(ctx context.Context, c *call, r *reading, selected mailrules.ListEntry) (stood, foreign bool, err error) {
+	finished := *r.finished
+	above := func(entry *mailrules.ListEntry) bool {
+		return entry != nil && entry.LogID == r.Log.Name && entry.Number > finished.Number && entry.WriteID != finished.WriteID
+	}
+	foreign = selected.WriteID != finished.WriteID || above(r.newest) || r.atRow != nil && above(r.atRow.Entry)
+	if finished.LogID != r.Log.Name {
+		return false, foreign, nil
+	}
+	if r.atFinished == nil {
+		if r.atFinished, err = k.readAt(ctx, c, r, finished.Number); err != nil {
+			return false, foreign, err
+		}
+	}
+	return r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID, foreign, nil
+}
+
 func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 	w := r.Copy.Writing
 	if w.LogID != r.Log.Name {
+		if err := k.readsLanding(ctx, c, r); err != nil {
+			return false, err
+		}
 		taken, err := k.rewrite(ctx, c, r, nil, nil, r.Mark)
 		if err != nil || taken {
 			return false, err
@@ -351,13 +366,25 @@ func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 	if w.TakenUp != nil {
 		since = max(since, *w.TakenUp)
 	}
-	if c.now-since < WriterHas.Milliseconds() {
+	if !c.holds(r) && c.now-since < WriterHas.Milliseconds() {
 		if Why(w.Why) == Renewal && !c.ask.AllSlices {
 			return true, nil
 		}
 		return false, ErrBeingWritten
 	}
 	return false, k.finish(ctx, c, r, true)
+}
+
+func (k *Keeper) readsLanding(ctx context.Context, c *call, r *reading) error {
+	got, err := c.store.ReadList(ctx, r.Session)
+	if err != nil {
+		return k.failed(r.Session, "the last entry was not read", fromLog(err))
+	}
+	if r.landing, err = k.entry(c, r, got); err != nil {
+		return err
+	}
+	r.met = true
+	return nil
 }
 
 func (k *Keeper) askComparison(ctx context.Context, c *call, r *reading, seq uint64) error {
@@ -370,7 +397,7 @@ func (k *Keeper) askComparison(ctx context.Context, c *call, r *reading, seq uin
 		if stands(at) && asked.Begun == nil {
 			return nil
 		}
-		got, err := c.store.WriteComparison(ctx, writeTimeout(ctx), at, stores.Comparison{Session: r.Session, ListSeq: seq, Since: c.now}, false)
+		got, err := c.store.WriteComparison(ctx, stores.WriteTimeout(ctx), at, stores.Comparison{Session: r.Session, ListSeq: seq, Since: c.now}, false)
 		if err == nil && got.Operation != stores.Stored && got.Current.Value.Seq == at.Value.Seq {
 			err = got.WriteError
 		}

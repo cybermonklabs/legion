@@ -29,6 +29,7 @@ function fixed(
 ): Continuation {
   return {
     cursor,
+    hurry: () => undefined,
     live: {
       key: "fixed",
       read: () => ({ cursor, loaded: 1, of: "fixed", query }),

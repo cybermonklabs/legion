@@ -127,7 +127,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   const dispatchUrl = `http://127.0.0.1:${dispatch.port}`;
   const jobEnvironment = (): Record<string, string | undefined> => ({
-    PATH: process.env.PATH,
+    PATH: process.env["PATH"],
     HOME: stateDir,
     DISPATCH_STATE_DIR: stateDir,
     DISPATCH_URL: dispatchUrl,
@@ -1678,7 +1678,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const listing = async (answer: () => Response, extra: readonly string[] = []) => {
       dispatchAnswer = answer;
       const session = {
-        PATH: process.env.PATH,
+        PATH: process.env["PATH"],
         HOME: stateDir,
         DISPATCH_STATE_DIR: stateDir,
         DISPATCH_URL: dispatchUrl,
@@ -1717,7 +1717,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           dispatchAnswer = () =>
             refused(
               "CHECK_NOT_THIS_JOBS",
-              `check ${sent().check} names the job "lint", and this token's job is "go-checks" (check run 7001, "go-checks"): a job writes results only for the checks that name it`
+              `check ${sent()["check"]} names the job "lint", and this token's job is "go-checks" (check run 7001, "go-checks"): a job writes results only for the checks that name it`
             );
           return runJob(withValue("--check", value), jobEnvironment());
         },
@@ -1729,7 +1729,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           dispatchAnswer = () =>
             refused(
               "COMMIT_NOT_THE_RUNS",
-              `the result is for commit ${sent().commit}, and this token's run tested commit ${SPEC_COMMIT}: a job writes results only for the commit that it tested`
+              `the result is for commit ${sent()["commit"]}, and this token's run tested commit ${SPEC_COMMIT}: a job writes results only for the commit that it tested`
             );
           return runJob(withValue("--commit", value), jobEnvironment());
         },

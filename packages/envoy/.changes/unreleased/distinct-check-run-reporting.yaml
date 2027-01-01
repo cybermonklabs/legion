@@ -19,10 +19,10 @@ body: |-
   surviving run unresolved and says the result is incomplete before any count, also
   where that writer marked the list complete while it left out a run or a newer
   result.
-  Webhook-owned heads request a full listing through the held-head backoff,
-  including after publication, and settle again once it restores the list, which
-  keeps a run that the listing leaves out. Recovery keeps canonical hashes and
-  unchanged legacy verification.
+  A head whose only fault is such a list asks for no read, unless its settlement was
+  refused for its size, since then nobody is told. It settles again once a full
+  listing, read for another reason, restores the list, which keeps a run that the listing
+  leaves out. Recovery keeps canonical hashes and unchanged legacy verification.
   A settlement reports one record of its commit, as before: where a commit is
   recorded under two names of its repository, one can lack a failure that the
   other holds.
@@ -70,7 +70,7 @@ body: |-
   The line `checks held a head` names such a head with `event_refused`.
   A listener that has just recorded a result of a head waits before it records more
   of that head: three times as long as the winning try took, at most one second, and
-  it ends two seconds before the time of the result that leads the next write runs
+  it ends two seconds before the time of the oldest result that waits runs
   out. So another listener, or Dispatch, whose write of a large record takes longer
   gets a chance to write.
   Dispatch itself does not wait. A listener records the repair answers for one

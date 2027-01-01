@@ -372,6 +372,21 @@ func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testi
 	}
 }
 
+func TestPublicSpellingsAreTheFormsOfAPrivateEventAndThePublicNameAlone(t *testing.T) {
+	t.Parallel()
+	const issue, record = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created", "notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
+	for name, want := range map[string][]string{
+		"private.PRIV." + issue:  {issue, "notifications.dispatch.issue.PRIV-1.comment.created"},
+		"private.PRIV." + record: {record},
+		issue:                    {issue},
+		"private.>":              {"private.>"},
+	} {
+		if got := PublicSpellings(name); !slices.Equal(got, want) {
+			t.Errorf("PublicSpellings(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestPrivateRecordSubjectContracts(t *testing.T) {
 	t.Parallel()
 	fixture := readSubjectProjectFixture(t)
