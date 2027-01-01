@@ -169,6 +169,12 @@ func TestWebhookIntakeCloudRunKeepsReceiverCapacityWarm(t *testing.T) {
 	require.GreaterOrEqual(t, scaling["minInstanceCount"].NumberValue()*slotsPerInstance, float64(pacedOfferSlots+slotsPerInstance),
 		"the warm pool needs capacity for both paced routes through their reply deadlines plus one instance of headroom")
 
+	require.True(t, scaling["maxInstanceCount"].IsNumber(), "the component must set its receiver's scale-out limit")
+	const githubWorkSeconds, slackWorkSeconds = 6.5, 1.5
+	const designOfferSlots = 1080 * max(githubWorkSeconds, slackWorkSeconds)
+	require.GreaterOrEqual(t, scaling["maxInstanceCount"].NumberValue()*slotsPerInstance, float64(designOfferSlots),
+		"the receiver must be able to admit 1,080 requests per second through its work budgets")
+
 	container := template["containers"].ArrayValue()[0].ObjectValue()
 	probe := container["startupProbe"].ObjectValue()
 	require.Equal(t, "/readyz", probe["httpGet"].ObjectValue()["path"].StringValue())

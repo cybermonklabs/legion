@@ -171,9 +171,9 @@ func newWebhookIntakeCloudRunReceiver(ctx *pulumi.Context, name, receiverName st
 		InvokerIamDisabled: pulumi.Bool(true),
 		DeletionProtection: pulumi.Bool(false),
 		Scaling: &cloudrunv2.ServiceScalingArgs{
-			// Keep enough slots for the paced offer through both reply deadlines, plus one instance of headroom.
 			ScalingMode:      pulumi.String("AUTOMATIC"),
 			MinInstanceCount: pulumi.Int(12),
+			MaxInstanceCount: pulumi.Int(100),
 		},
 		Template: &cloudrunv2.ServiceTemplateArgs{
 			ServiceAccount:                receiverEmail,
