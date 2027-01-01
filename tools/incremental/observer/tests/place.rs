@@ -6,6 +6,7 @@ mod common;
 use common::Scratch;
 use observer::{Ask, Settings};
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::Path;
 
 const ODD: &str = env!("CARGO_BIN_EXE_odd");
@@ -200,6 +201,40 @@ fn another_place_is_told_by_its_path_from_the_root() {
     let places = [("lib", "build/lib"), ("doc", "build/doc")];
     assert_eq!(told(&scratch.at, &words, "/nowhere", &places), [("WHERE".to_owned(), "lib".to_owned())]);
     assert!(told(&scratch.at, &words, "/nowhere", &[]).is_empty(), "the control: nobody named that place");
+}
+
+/// The client can name a place before the read and after it: a plug-in names its places once it runs, and can have read such a
+/// text by then. It reads only after a line comes. The shell asks where it is itself, so the question for the root is there each time.
+#[test]
+fn who_reads_what_holds_another_place_has_the_question_for_it() {
+    let scratch = Scratch::new("place-read");
+    let asks = |text: &str, places: &[(&str, &str)], is_late: bool| {
+        let line = format!("read go; exec grep -c {text} /proc/self/cmdline");
+        let command = ["/bin/sh", "-c", &line].map(OsString::from);
+        let env = [("PATH".to_owned(), OsString::from("/usr/bin:/bin"))];
+        let settings = common::settings(&scratch.at);
+        let mut watched = observer::start(&command, &scratch.at, &env, &settings, true).expect("it starts");
+        let (mut to, from) = watched.pipes().expect("its pipes");
+        let named = places.iter().map(|(name, at)| ((*name).to_owned(), at.as_bytes().to_vec())).collect::<Vec<_>>();
+        if !is_late {
+            watched.places(named.clone());
+        }
+        to.write_all(b"go\n").expect("it reads");
+        drop((to, std::io::read_to_string(from).expect("what it says")));
+        assert_eq!(watched.wait().expect("it ends"), 0, "{line}");
+        if is_late {
+            watched.places(named);
+        }
+        let all = common::all(&watched.whole(&[])).into_iter().map(|(ask, _)| ask);
+        all.filter(|ask| matches!(ask, Ask::Place(name) if !name.is_empty())).collect::<Vec<_>>()
+    };
+    let places = [("lib", "build/lib"), ("doc", "build/doc")];
+    for is_late in [false, true] {
+        let asks = |text, places| asks(text, places, is_late);
+        assert_eq!(asks("build/lib/x", &places), [Ask::Place("lib".to_owned())], "named after the read: {is_late}");
+        assert!(asks("build/lib/x", &[]).is_empty(), "the control: nobody named that place");
+        assert!(asks("build/other", &places).is_empty(), "the control: it holds no place");
+    }
 }
 
 #[test]
