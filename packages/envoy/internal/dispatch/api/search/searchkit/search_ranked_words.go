@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // SearchRankedWordsMax is the most different words that the keyword half of one search ranks by,
@@ -15,7 +17,7 @@ import (
 // PostgreSQL allows a process for each word of a search that one written piece of an index holds,
 // and a search that needs more fails. A search of more words, or whose words make more in a name,
 // reads no list of titles, since a title is found there only where it holds every word.
-const SearchRankedWordsMax = 150
+const SearchRankedWordsMax = contracts.SearchRankedWordsMax
 
 const searchRankedPiecesSQL = `select greatest(length(to_tsvector('english', $3::text)), length(to_tsvector('english', $4::text))) > $2::int,
        (select coalesce(jsonb_agg(jsonb_build_object('alias', d.alias, 'text', d.token, 'words', tsvector_to_array(to_tsvector('english', d.token))) order by d.at), '[]')

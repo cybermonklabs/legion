@@ -237,6 +237,11 @@ const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 // offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = 100
 
+// SearchRankedWordsMax is the most different words that the keyword half of a search of the present
+// ranks by. Generated from SEARCH_RANKED_WORDS_MAX in packages/contracts so the server's limit and the
+// one that the `dispatch search` command's help names are one number.
+const SearchRankedWordsMax = 150
+
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
 // the items that match the query under every narrowing of the search and the reader's visibility,
 // those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
