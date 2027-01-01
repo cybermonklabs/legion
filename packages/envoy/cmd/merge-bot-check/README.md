@@ -16,8 +16,9 @@ go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since 
 These commands only read. `required-set` requires `--repo owner/name` for a live read.
 The other commands default to `cybermonklabs/legion` and accept `--repo` to select another repository.
 GitHub reads use `GH_TOKEN` when set.
-`goal` and `verdict-time` send a read that GitHub refuses for a rate limit again at most 3 times, and not once GitHub has refused them for 30 minutes with no answer between.
-The command then stops with exit 3 and names the refusal; run it again once the limit lifts.
+`goal` and `verdict-time` send a read that GitHub refuses for a rate limit again at most 3 times.
+They send nothing again more than 30 minutes after the first refusal since GitHub last answered one of the command's reads, so a limit that lifts later stops the command at once.
+The command then stops every read with exit 3 and names the refusal; run it again once the limit lifts.
 `--github-api` changes the API base URL, including for local process checks.
 Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -48,16 +50,16 @@ func TestRateLimitRefusalsSendNoMoreThanMain(t *testing.T) {
 		{"verdict-time, no limit", false, core, at(10, 10), at(10, 10), nil, 1, 1},
 		{"goal, no limit", true, core, at(10, 10), at(10, 10), nil, 1, 1},
 		{"verdict-time, secondary limit for 3 minutes", false, core, at(10, 10), at(10, 13), secondary(""), 3, 3},
-		{"verdict-time, secondary limit for 2 hours", false, core, at(10, 10), at(12, 10), secondary(""), 4, 0},
-		{"verdict-time, secondary limit for 2 hours, Retry-After 60", false, core, at(10, 10), at(12, 10), secondary("60"), 4, 0},
+		{"verdict-time, secondary limit for 2 hours", false, core, at(10, 10), at(12, 10), secondary(""), 4, 11},
+		{"verdict-time, secondary limit for 2 hours, Retry-After 60", false, core, at(10, 10), at(12, 10), secondary("60"), 4, 120},
 		{"verdict-time, core limit from 10:40 to 11:00", false, core, at(10, 40), at(11, 0), primary("core", time.Hour), 2, 2},
-		{"verdict-time, core limit for 2 hours from 10:40", false, core, at(10, 40), at(12, 40), primary("core", time.Hour), 2, 0},
-		{"verdict-time, core limit for 2 hours from 10:10", false, core, at(10, 10), at(12, 10), primary("core", time.Hour), 1, 0},
+		{"verdict-time, core limit for 2 hours from 10:40", false, core, at(10, 40), at(12, 40), primary("core", time.Hour), 2, 3},
+		{"verdict-time, core limit for 2 hours from 10:10", false, core, at(10, 10), at(12, 10), primary("core", time.Hour), 1, 3},
 		{"goal, core limit from 10:40 to 11:00", true, core, at(10, 40), at(11, 0), primary("core", time.Hour), 2, 2},
-		{"goal, core limit for 2 hours from 10:40", true, core, at(10, 40), at(12, 40), primary("core", time.Hour), 2, 0},
-		{"goal, core limit for 2 hours from 10:10", true, core, at(10, 10), at(12, 10), primary("core", time.Hour), 1, 0},
+		{"goal, core limit for 2 hours from 10:40", true, core, at(10, 40), at(12, 40), primary("core", time.Hour), 2, 3},
+		{"goal, core limit for 2 hours from 10:10", true, core, at(10, 10), at(12, 10), primary("core", time.Hour), 1, 3},
 		{"goal, search limit for 2 minutes", true, search, at(10, 10), at(10, 12), primary("search", time.Minute), 3, 3},
-		{"goal, search limit for 2 hours", true, search, at(10, 10), at(12, 10), primary("search", time.Minute), 4, 0},
+		{"goal, search limit for 2 hours", true, search, at(10, 10), at(12, 10), primary("search", time.Minute), 4, 120},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -66,7 +68,7 @@ func TestRateLimitRefusalsSendNoMoreThanMain(t *testing.T) {
 			end := tc.start.Add(2 * time.Hour)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			var sent, notModified atomic.Int64
+			var sent atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				now := clk.Now()
 				if !now.Before(end) {
@@ -76,7 +78,7 @@ func TestRateLimitRefusalsSendNoMoreThanMain(t *testing.T) {
 				}
 				sent.Add(1)
 				if r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
-					notModified.Add(1)
+					t.Errorf("a conditional read of %s; this harness counts every read as charged", r.URL)
 				}
 				if tc.refuse != nil && now.Before(tc.lifts) {
 					tc.refuse(w, now)
@@ -96,16 +98,59 @@ func TestRateLimitRefusalsSendNoMoreThanMain(t *testing.T) {
 			}
 			_, _, err := client.request(ctx, http.MethodGet, tc.path, nil)
 			total := sent.Load()
-			t.Logf("%s: %d requests, %d charged (%d conditional), over %s; main sends %d", tc.name, total, total-notModified.Load(), notModified.Load(), clk.Now().Sub(tc.start), tc.main)
+			t.Logf("%s: %d requests in the first 2 hours, each charged, over %s; main sends %d", tc.name, total, clk.Now().Sub(tc.start), tc.main)
 			switch answered := !tc.lifts.After(tc.start.Add(30 * time.Minute)); {
 			case answered && err != nil:
 				t.Errorf("a limit that lifts at %s gave %v; want an answer", tc.lifts.Format("15:04"), err)
 			case !answered && (err == nil || !strings.Contains(err.Error(), "refused for a rate limit")):
 				t.Errorf("a limit held past the deadline gave %v; want the refusal named", err)
 			}
-			if total != int64(tc.sends) || tc.main > 0 && total > int64(tc.main) {
+			if total != int64(tc.sends) || total > int64(tc.main) {
 				t.Errorf("%d requests; want %d, and main sends %d", total, tc.sends, tc.main)
 			}
 		})
+	}
+}
+
+func TestVerdictTimeLiveStopsAtTheRateLimitCap(t *testing.T) {
+	fixture := readFixture[map[string]any](t, "verdict-time", "pass")
+	manifest := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest")
+	var byEnded atomic.Int64
+	standIn := verdictTimeStandIn(t, fixture, (standInShape{}).beforeLabelWriter(), &byEnded)
+	defer standIn.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var refused atomic.Int64
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/issues/") && strings.HasSuffix(r.URL.Path, "/events") {
+			if refused.Add(1) > 100 {
+				cancel()
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit"}`)
+			return
+		}
+		standIn.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer gateway.Close()
+	t.Setenv("DISPATCH_URL", gateway.URL)
+	fake := clocktest.New(time.Now())
+	fake.MoveAtEachArm(t)
+	previous := requestClock
+	requestClock = fake
+	defer func() { requestClock = previous }()
+	record := filepath.Join(t.TempDir(), "record.json")
+	var stdout, stderr bytes.Buffer
+	code := run(ctx, []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", gateway.URL,
+		"--source-manifest", writeTestVerdictManifest(t, manifest), "--record", record}, &stdout, &stderr)
+	t.Logf("verdict-time with every issue-event read refused for a secondary limit: exit %d after %d refused reads", code, refused.Load())
+	if code != 3 || refused.Load() < 4 || refused.Load() > 32 || strings.Contains(stdout.String(), "PASS") ||
+		!strings.Contains(stderr.String(), "UNKNOWN: GitHub GET /repos/acme/widgets/issues/") || !strings.Contains(stderr.String(), "refused for a rate limit") {
+		t.Fatalf("exit=%d after %d refused reads; want 3 after 4 to 32 (8 readers, 4 sends each), naming the refusal: %s%s", code, refused.Load(), &stdout, &stderr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if replay := run(t.Context(), []string{"verdict-time", "--from-file", record}, &stdout, &stderr); replay != 3 || !strings.Contains(stderr.String(), "refused for a rate limit") {
+		t.Fatalf("replay exit=%d, want 3 naming the refusal: %s%s", replay, &stdout, &stderr)
 	}
 }

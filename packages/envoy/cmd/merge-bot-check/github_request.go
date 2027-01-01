@@ -45,6 +45,19 @@ func (l *rateLimits) answered() {
 	l.mu.Unlock()
 }
 
+func (l *rateLimits) open() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.since
+}
+
+func (l *rateLimits) end(refusal *rateLimitError) error {
+	if l.stop != nil {
+		l.stop(refusal)
+	}
+	return refusal
+}
+
 type rateLimitError struct {
 	method, path string
 	status, sent int
@@ -56,7 +69,7 @@ func (e *rateLimitError) Error() string {
 	if e.next.IsZero() {
 		return fmt.Sprintf("%s %d times; merge-bot-check sends a request again at most %d times, so run it again once the limit lifts", refusal, e.sent, rateLimitResends)
 	}
-	return fmt.Sprintf("%s since %s; a try at %s would pass merge-bot-check's %.0f-minute deadline after the first refusal, so run it again once the limit lifts",
+	return fmt.Sprintf("%s; GitHub has refused merge-bot-check's reads since %s with none answered between, and a try at %s would pass merge-bot-check's %.0f-minute deadline after that first refusal, so run it again once the limit lifts",
 		refusal, e.since.UTC().Format(time.RFC3339), e.next.UTC().Format(time.RFC3339), rateLimitDeadline.Minutes())
 }
 
@@ -97,6 +110,7 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 	var secondary time.Duration
 	limits := cmp.Or(c.rateLimits, &rateLimits{})
 	resends := 0
+	var refusal *rateLimitError
 	for {
 		if err := c.verdictBudget.wait(ctx); err != nil {
 			return nil, "", fmt.Errorf("GitHub %s %s: rate-limit wait: %w", method, path, err)
@@ -114,6 +128,11 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 		if err != nil {
 			return nil, "", err
 		}
+		if refusal != nil {
+			if err := c.withinDeadline(limits, refusal); err != nil {
+				return nil, "", err
+			}
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, "", requestFailed(method, req.URL.Path, err)
@@ -121,13 +140,15 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 		c.budget.note(resp.Header)
 		if c.budget.refused(resp) {
 			_ = resp.Body.Close()
-			if err := c.resend(limits, &resends, path, &rateLimitError{method: method, path: req.URL.Path, status: resp.StatusCode}); err != nil {
+			refusal = &rateLimitError{method: method, path: req.URL.Path, status: resp.StatusCode}
+			if err := c.resend(limits, &resends, path, refusal); err != nil {
 				return nil, "", err
 			}
 			continue
 		}
 		if resp.StatusCode == http.StatusUnauthorized && c.tokenCommand != "" {
 			_ = resp.Body.Close()
+			limits.answered()
 			if !canRenew {
 				return nil, "", fmt.Errorf("GitHub %s %s: HTTP 401 again with the new token --github-token-command gave (exit 0)", method, req.URL.Path)
 			}
@@ -149,7 +170,8 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			_ = json.Unmarshal(raw, &answer)
 			_ = resp.Body.Close()
 			if c.verdictBudget.retry(resp.StatusCode, resp.Header, answer.Message, &secondary) {
-				if err := c.resend(limits, &resends, path, &rateLimitError{method: method, path: req.URL.Path, status: resp.StatusCode}); err != nil {
+				refusal = &rateLimitError{method: method, path: req.URL.Path, status: resp.StatusCode}
+				if err := c.resend(limits, &resends, path, refusal); err != nil {
 					return nil, "", err
 				}
 				continue
@@ -168,11 +190,8 @@ func (c *apiClient) resend(limits *rateLimits, resends *int, path string, refusa
 	refusal.since = limits.refused(now)
 	next := c.verdictBudget.heldUntil()
 	if reset, held := c.budget.hold(strings.TrimPrefix(path, c.github)); held {
-		if reset.Before(now) {
-			reset = now
-		}
-		if reset = reset.Add(time.Second); reset.After(next) {
-			next = reset
+		if at := goalSendAt(reset, now); at.After(next) {
+			next = at
 		}
 	}
 	switch {
@@ -184,10 +203,17 @@ func (c *apiClient) resend(limits *rateLimits, resends *int, path string, refusa
 		*resends++
 		return nil
 	}
-	if limits.stop != nil {
-		limits.stop(refusal)
+	return limits.end(refusal)
+}
+
+func (c *apiClient) withinDeadline(limits *rateLimits, refusal *rateLimitError) error {
+	now := cmp.Or(c.clock, clock.Real()).Now()
+	since := limits.open()
+	if since.IsZero() || !now.After(since.Add(rateLimitDeadline)) {
+		return nil
 	}
-	return refusal
+	refusal.since, refusal.next = since, now
+	return limits.end(refusal)
 }
 
 const goalBudgetFloor = 5000
@@ -260,8 +286,16 @@ func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err erro
 	return true, nil
 }
 
+func goalSendAt(reset, now time.Time) time.Time {
+	if reset.Before(now) {
+		reset = now
+	}
+	return reset.Add(time.Second)
+}
+
 func goalWait(ctx context.Context, c clock.Clock, reset time.Time) error {
-	return c.Sleep(ctx, max(reset.Sub(c.Now()), 0)+time.Second)
+	now := c.Now()
+	return c.Sleep(ctx, goalSendAt(reset, now).Sub(now))
 }
 
 func (b *goalBudget) refused(resp *http.Response) bool {

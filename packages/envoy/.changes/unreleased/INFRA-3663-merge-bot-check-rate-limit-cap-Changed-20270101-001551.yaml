@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  `merge-bot-check goal` and `verdict-time` send a read that GitHub refuses for a rate limit again at most 3 times, and not once GitHub has refused them for 30 minutes with no answer between. The command then stops every read, exits 3 and names the refusal, where it used to wait and send again until the limit lifted.
+  `merge-bot-check goal` and `verdict-time` send a read that GitHub refuses for a rate limit again at most 3 times, and send nothing again more than 30 minutes after the first refusal since GitHub last answered one of the command's reads. At either bound the command stops every read, exits 3 and names the refusal, where it used to wait and send again until the limit lifted.
 time: 2027-01-01T00:15:51Z
 custom:
   Issue: INFRA-3663
