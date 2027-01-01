@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -1272,7 +1273,7 @@ func TestReaderRetriesAnUnansweredPollWithoutWarning(t *testing.T) {
 			case 1:
 				return nil, queue.ErrUnanswered
 			case 2:
-				return nil, status.Error(codes.PermissionDenied, "subscription denied")
+				return nil, fmt.Errorf("pull Pub/Sub messages: %w", status.Error(codes.PermissionDenied, "subscription denied"))
 			case 3:
 				return []queue.Taken{item}, nil
 			default:
@@ -1303,8 +1304,15 @@ func TestReaderRetriesAnUnansweredPollWithoutWarning(t *testing.T) {
 			t.Fatal("no delivery after the two unsuccessful polls")
 		}
 		synctest.Wait()
-		if got := strings.Count(logs.String(), "intake take failed"); got != 1 {
-			t.Fatalf("poll warnings = %d, want one for permission denial\n%s", got, logs.String())
+		logText := logs.String()
+		if got := strings.Count(logText, "intake take failed"); got != 1 {
+			t.Fatalf("poll warnings = %d, want one for permission denial\n%s", got, logText)
+		}
+		_, warning, _ := strings.Cut(logText, "intake take failed")
+		warning, _, _ = strings.Cut(warning, "\n")
+		if !strings.Contains(warning, "lane=other") || !strings.Contains(warning, "pull Pub/Sub messages:") ||
+			!strings.Contains(warning, "subscription denied") {
+			t.Fatalf("poll warning lost its lane or wrapped provider error: %s", warning)
 		}
 	})
 }

@@ -157,7 +157,7 @@ func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) 
 			reserved -= pull.reserve
 			if ctx.Err() == nil && !pull.interrupted && (result.err != nil || len(result.batch) == 0) {
 				if result.err != nil && !errors.Is(result.err, queue.ErrUnanswered) {
-					r.config.Logger.Warn("intake take failed", "lane", lane)
+					r.config.Logger.Warn("intake take failed", "lane", lane, "error", result.err)
 				}
 				if pollAfter == nil {
 					delay = r.config.Clock.NewTimer(pollPause)
