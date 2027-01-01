@@ -228,10 +228,16 @@ func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to
 func (r *UnansweredRelay) write(server net.Conn, line string, payload []byte) error {
 	r.writes.Lock()
 	defer r.writes.Unlock()
-	if _, err := io.WriteString(server, line); err != nil {
+	return writeRelayFrame(server, line, payload)
+}
+
+func writeRelayFrame(conn net.Conn, line string, payload []byte) error {
+	if len(payload) == 0 {
+		_, err := io.WriteString(conn, line)
 		return err
 	}
-	_, err := server.Write(payload)
+	frame := net.Buffers{[]byte(line), payload}
+	_, err := frame.WriteTo(conn)
 	return err
 }
 
@@ -384,13 +390,8 @@ func (r *UnansweredRelay) toClient(client, server net.Conn) {
 			}
 			line, payload = r.overcount(r.shifted(line, payload))
 		}
-		if _, err := io.WriteString(client, line); err != nil {
+		if err := writeRelayFrame(client, line, payload); err != nil {
 			return
-		}
-		if payload != nil {
-			if _, err := client.Write(payload); err != nil {
-				return
-			}
 		}
 		if strings.EqualFold(strings.TrimSpace(line), "PONG") {
 			r.mu.Lock()
