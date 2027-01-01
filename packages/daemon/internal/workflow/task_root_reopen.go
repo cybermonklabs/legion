@@ -87,9 +87,6 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if !taskSynchronize || issue.ClosedOnChecksAt == nil || (issue.Parent == nil) != claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil, nil
 	}
-	if record.OnNextChange(*issue) && issue.Phase != phase.Done {
-		return nil, nil
-	}
 	carry := place.Carry
 	if carry == nil {
 		if carry, err = e.pendingVersion(ctx, tx, *issue); err != nil {
