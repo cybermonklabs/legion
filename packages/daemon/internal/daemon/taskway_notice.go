@@ -240,7 +240,7 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	if err != nil {
 		return err
 	}
-	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRead it with `dispatch start-task`, and take it when you are ready.",
+	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRun `dispatch task start` when you are ready: it starts the task and prints its text.",
 		row.Issue, row.Task, row.Attempt, row.Launch)
 	now := n.now()
 	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())

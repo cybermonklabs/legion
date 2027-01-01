@@ -41,6 +41,8 @@ type bootTestSettings struct {
 	ExtraLeaseCaller          string
 	MigrateTestRetryBudget    time.Duration
 	DeliveryShortHolds        bool
+	IntakeTakeDeadline        clock.Deadline
+	CIRepairPassLimit         time.Duration
 	DeliveryStandbyReports    bool
 	CIOverdueAfter            time.Duration
 	SafeDeleteHooks           *safedeletehooks.Switches

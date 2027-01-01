@@ -271,7 +271,7 @@ export function owed(state: Session): boolean {
   return (
     [...refusals.pending].some(
       ([id, refusal]) =>
-        (canShow(id) && isRefusalInTime(state, refusal)) ||
+        (canShow(id) && isRefusalInTime(state, shown.get(id) ?? refusal)) ||
         attempts.some((open) => open.kind === "refuse" && open.messageId === id)
     ) ||
     isPlaceOut ||
@@ -379,9 +379,9 @@ export function callRefusals(turn: Turn): void {
   const shown = numbered(turn.state.refusals, turn.state);
   const refusals = paced(turn.state.refusals, (value, messageId) => {
     const at = shown.get(messageId);
-    const naming = { kind: "refuse", store: storeOf(value.store) } as const;
-    const isHeld = isHeldElsewhere(turn, naming);
-    if (at === undefined || isHeld || !can(turn, value)) return value;
+    if (at === undefined) return value;
+    const naming = { kind: "refuse", store: storeOf(at.store) } as const;
+    if (isHeldElsewhere(turn, naming) || !can(turn, value)) return value;
     const call = send(
       turn,
       {
@@ -393,12 +393,12 @@ export function callRefusals(turn: Turn): void {
           reason: value.reason,
         },
       },
-      { kind: "refuse", messageId, store: value.store }
+      { kind: "refuse", messageId, store: at.store }
     );
     update(turn, { elsewhere: named(turn.state.elsewhere, naming) });
     const pace = sent(value, call, turn.now, turn.random);
     later(turn, pace.wait?.until);
-    return pace;
+    return { ...pace, store: at.store };
   });
   update(turn, { refusals });
 }

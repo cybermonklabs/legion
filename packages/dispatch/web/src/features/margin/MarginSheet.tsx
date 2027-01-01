@@ -25,6 +25,7 @@ import {
   MarginComposerSlot,
   MarginKeptDrafts,
 } from "./CommentsTab";
+import { MarginThreadDialog } from "./MarginThreadDialog";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
 import type { AnsweredAsksFailure, PinnedAsksStatus } from "./useAnsweredAsks";
@@ -244,11 +245,6 @@ export function MarginSheet({
     openThread: phoneThread?.key,
     tab: tab.value,
     withoutCard: () => (sheet.closedByReader("thread") ? commentsTab.current : null),
-  });
-  const threadDialog = useDialog<HTMLElement>({
-    onClose: sheet.closeThread,
-    open: threadOpen,
-    restoreFocusTo: () => (restoreThread() === null ? null : threadCard.target()),
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
@@ -513,54 +509,43 @@ export function MarginSheet({
             />
           ) : null}
         </SheetBody>
-        {isPhoneViewport &&
-        phoneThread !== undefined &&
-        owner !== undefined &&
-        visibleArtifact !== undefined ? (
-          // biome-ignore lint/plugin: a native dialog section; the shared design's migration replaces it
-          <section
-            aria-label="Thread"
-            aria-modal="true"
-            // biome-ignore lint/plugin: a numeric layer; the shared design's migration replaces it
-            className={`fixed inset-0 z-20 flex flex-col ${card}`}
-            role="dialog"
-            ref={threadDialog.containerRef}
-          >
-            <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
-              <Button onClick={sheet.closeThread} pending={sheet.replySending} variant="ghost">
-                Back
-              </Button>
-            </header>
-            {}
-            <div className="min-h-0 flex-1 overflow-y-auto px-4" tabIndex={-1}>
-              <ThreadCard
-                actionFailure={actionFailures.get(phoneThread.key)}
-                artifactSlug={visibleArtifact.slug}
-                // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
-                className="min-h-full pb-32"
-                composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
-                expanded
-                hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}
-                editingCommentId={selection.editingCommentId}
-                savingCommentEditId={selection.savingCommentEditId}
-                onEditingChange={actions.onEditingChange}
-                isClosed={isClosed}
-                onAction={actions.onAction}
-                onEdit={actions.onEdit}
-                onRetryAction={actions.onRetryAction}
-                onSelect={() =>
-                  onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)
-                }
-                onToggle={sheet.closeThread}
-                owner={owner}
-                pendingAction={pendingActionIds.has(phoneThread.key)}
-                reply={sheet.reply}
-                thread={phoneThread}
-                viewerLogin={viewerLogin}
-              />
-            </div>
-          </section>
-        ) : null}
+        <MarginThreadDialog
+          drawer={drawer ? marginDrawer : undefined}
+          onClose={sheet.closeThread}
+          open={threadOpen && owner !== undefined}
+          replySending={sheet.replySending}
+          restoreFocusTo={() => (restoreThread() === null ? null : threadCard.target())}
+        >
+          {phoneThread === undefined ||
+          owner === undefined ||
+          visibleArtifact === undefined ? null : (
+            <ThreadCard
+              actionFailure={actionFailures.get(phoneThread.key)}
+              artifactSlug={visibleArtifact.slug}
+              // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
+              className="min-h-full pb-32"
+              composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+              expanded
+              hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}
+              editingCommentId={selection.editingCommentId}
+              savingCommentEditId={selection.savingCommentEditId}
+              onEditingChange={actions.onEditingChange}
+              isClosed={isClosed}
+              onAction={actions.onAction}
+              onEdit={actions.onEdit}
+              onRetryAction={actions.onRetryAction}
+              onSelect={() =>
+                onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)
+              }
+              onToggle={sheet.closeThread}
+              owner={owner}
+              pendingAction={pendingActionIds.has(phoneThread.key)}
+              reply={sheet.reply}
+              thread={phoneThread}
+              viewerLogin={viewerLogin}
+            />
+          )}
+        </MarginThreadDialog>
       </aside>
     </>
   );

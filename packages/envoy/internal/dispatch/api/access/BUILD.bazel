@@ -166,7 +166,6 @@ go_library(
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/fileerr",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",

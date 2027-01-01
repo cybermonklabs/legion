@@ -939,8 +939,13 @@ func (s *testerMainFailureStore) ConfirmMerge(ctx context.Context, id int64, lay
 
 func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
 	t.Helper()
-	r := newStagingRig(t)
-	g := wireLandingGitHub(r)
+	return testerBuildStagingOn(t, newStagingRig(t))
+}
+
+// testerBuildStagingOn wires r, whose group may hold the stacks given, to land by the build tester.
+func testerBuildStagingOn(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
+	t.Helper()
+	g := wireLandingGitHub(r, stacks...)
 	records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
 	r.b.Stagings = records
 	r.b.Modes[stagingRepo] = mergebot.ModeLand

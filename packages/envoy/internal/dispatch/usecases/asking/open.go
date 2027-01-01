@@ -59,7 +59,7 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	named := threads.PeopleIn(ask.Question, a.Origins)
 	var lock store.OwnerLock
 	var status *string
-	if err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
 		if lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner); err != nil {
 			return err
 		}
@@ -126,10 +126,11 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			appended = append(appended, refreshed)
 		}
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored(appended)
+	written.Events, written.CommittedAt = stored(appended), committed
 	written.Ask.OpenedEventID = &openedEvent.ID
 	written.Ask.WaitingOnPerson = waitsOn
 	return written, nil

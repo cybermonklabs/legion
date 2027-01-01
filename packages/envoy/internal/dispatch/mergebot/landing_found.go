@@ -5,9 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type unitState int
@@ -296,12 +297,13 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 }
 
 func hasLandTrailers(ctx context.Context, message, run string, allowMissing bool, members ...Member) (bool, error) {
-	cmd := exec.CommandContext(ctx, "git", "--git-dir=/dev/null", "interpret-trailers", "--parse", "--no-divider")
-	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
-	cmd.Stdin = strings.NewReader(message)
-	out, err := cmd.Output()
+	out, err := conflicts.GitCommand{
+		Env:    []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"},
+		Config: []string{"--git-dir=/dev/null"},
+		Stdin:  []byte(message),
+	}.Run(ctx, "interpret-trailers", "--parse", "--no-divider")
 	if err != nil {
-		return false, fmt.Errorf("git interpret-trailers: %w", err)
+		return false, err
 	}
 	var train []string
 	for line := range strings.SplitSeq(string(out), "\n") {

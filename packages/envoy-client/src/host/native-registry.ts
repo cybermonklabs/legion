@@ -29,6 +29,7 @@ export interface NativeRegistryOptions {
   readonly began: (topics: readonly string[]) => void;
   readonly ended: (topics: readonly string[]) => void;
   readonly roleMoved: (isHeld: boolean) => void;
+  readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
 }
 
 export interface NativeRegistry extends SessionRegistry {
@@ -38,6 +39,7 @@ export interface NativeRegistry extends SessionRegistry {
   roles(): readonly RoleName[];
   claimUnderWay(role: string): string | undefined;
   tellGrant(role: string, text: string): void;
+  giveUpClaim(role: string): void;
 }
 
 const roleName = (role: string): RoleName => parseRoleClaimKey(listenerRoleKey(role));
@@ -48,6 +50,7 @@ const roleOf = (topic: string): RoleName | undefined =>
 export function createNativeRegistry(options: NativeRegistryOptions): NativeRegistry {
   const { sessionID, native, listener, clock } = options;
   const held = new Map<string, RoleName>();
+  const lost = new Set<string>();
   const waiting = new Map<string, ReturnType<typeof Promise.withResolvers<boolean>>>();
   let known: Set<string> | undefined;
 
@@ -76,7 +79,11 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     }
   };
 
-  const otherHolder = async (role: string): Promise<string | undefined> => {
+  const giveUpClaim = (role: string): void => {
+    void native.releaseRole(roleName(role), "release").catch(() => undefined);
+  };
+  const giveUp = async (role: string): Promise<string | undefined> => {
+    if (options.awaitsRole?.(roleName(role)) !== true) giveUpClaim(role);
     const { holder } = await listener.getRole(role).catch(() => ({ holder: sessionID }));
     return holder === sessionID ? undefined : holder;
   };
@@ -124,12 +131,16 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       const key = roleKey(name);
       const isClaimedAgain = soft !== true && native.claimUnderWay(name) !== undefined;
       if (held.has(key) && !isClaimedAgain) return { claimed: true, warnings: [] };
+      if (lost.delete(key) && soft === true)
+        return { claimed: false, holder: (await giveUp(role)) ?? UNNAMED_HOLDER };
+      const isAskedFor = waiting.has(key) && options.awaitsRole?.(name) === true;
       const answer = waiting.get(key) ?? Promise.withResolvers<boolean>();
       waiting.set(key, answer);
       try {
         const claim = async (): Promise<boolean> => {
-          if (soft === true) native.wantRole(name, previousSessionID);
-          else if (!isClaimedAgain) await native.takeRole(name);
+          if (soft === true) {
+            if (!isAskedFor) native.wantRole(name, previousSessionID);
+          } else if (!isClaimedAgain) await native.takeRole(name);
           return await answer.promise;
         };
         const isHeld = await answerWithin(claim());
@@ -141,8 +152,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       } finally {
         if (waiting.get(key) === answer) waiting.delete(key);
       }
-      void native.releaseRole(name, "release").catch(() => undefined);
-      const holder = await otherHolder(role);
+      const holder = await giveUp(role);
       if (holder === undefined && soft !== true) {
         throw new LoggableError(
           `Envoy did not give this session role ${role}, and named no holder`
@@ -174,8 +184,11 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     roleAnswered(role, isHeld) {
       const key = roleKey(role);
       const isLost = held.has(key) && !isHeld;
-      if (isHeld) held.set(key, role);
-      else held.delete(key);
+      if (isLost) lost.add(key);
+      if (isHeld) {
+        held.set(key, role);
+        lost.delete(key);
+      } else held.delete(key);
       const answer = waiting.get(key);
       answer?.resolve(isHeld);
       if (answer === undefined || isLost) options.roleMoved(isHeld);
@@ -183,5 +196,6 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     roles: () => [...held.values()],
     claimUnderWay: (role) => native.claimUnderWay(roleName(role)),
     tellGrant: (role, text) => native.tellGrant(roleName(role), text),
+    giveUpClaim,
   };
 }
