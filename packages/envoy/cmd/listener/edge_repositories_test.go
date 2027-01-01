@@ -1077,6 +1077,24 @@ func TestAnEdgeRepositoriesRefusalRecordsTheUnrenewedClaims(t *testing.T) {
 	}
 }
 
+func TestAnEdgeRepositoryReadFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		elsewhere.Add(1)
+		_, _ = io.WriteString(w, `{"project":"PRIV","repositories":["acme/other"]}`)
+	}))
+	t.Cleanup(other.Close)
+	broker := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(broker.Close)
+	reader := newEdgeRepositories(broker.URL, listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
+		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", &cmdtest.LockedBuffer{}))
+	repositories, err := reader.read(t.Context(), "PRIV")
+	if !errors.Is(err, errRepositoriesUnknown) || elsewhere.Load() != 0 {
+		t.Fatalf("a read that the broker redirects answered %v, %v, and the other server got %d requests; want unknown repositories and no request", repositories, err, elsewhere.Load())
+	}
+}
+
 func TestAnEdgeRefreshReadsEachProjectOnItsOwn(t *testing.T) {
 	t.Parallel()
 	var slowWaiting atomic.Int32

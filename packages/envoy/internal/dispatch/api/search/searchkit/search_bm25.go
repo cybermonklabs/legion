@@ -1072,6 +1072,12 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		}
 		engine = read
 	}
+	if first := parameters.keywordListFirstBatch(); first != "" {
+		if _, err := tx.Exec(ctx, first); err != nil {
+			return searchBM25Read{}, err
+		}
+		reset = searchKeywordListFirstBatchReset + "; " + reset
+	}
 	read, ran, err := readBM25As(ctx, tx, parameters, engine, deadline)
 	if err != nil {
 		return read, err
