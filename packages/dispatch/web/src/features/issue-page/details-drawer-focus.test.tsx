@@ -5,13 +5,12 @@ import { act, type RenderResult, render, screen, waitFor, within } from "@testin
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
-import { whoAmIQuery } from "../../api/queries";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { openChoices } from "../../__tests__/issue-picks";
-import { DESKTOP_WIDTH, OVERLAY_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
+import { whoAmIQuery } from "../../api/queries";
+import { DESKTOP_WIDTH, issue, OVERLAY_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { IssueIdentityRow } from "./IssueIdentityRow";

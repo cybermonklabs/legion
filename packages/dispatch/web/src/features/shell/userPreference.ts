@@ -12,7 +12,6 @@ export type UserPreference =
   | "inbox.view"
   | "issue.details"
   | "issue.drawer"
-  | "issue.margin-sections"
   | "issue.page"
   | "issue.property-groups"
   | "project.board-edges"

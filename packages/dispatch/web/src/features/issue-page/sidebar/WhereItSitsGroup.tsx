@@ -28,6 +28,7 @@ import {
   rowMarks,
   useGroupMax,
 } from "./group-parts";
+import { OpensDetailsAt } from "./refusal-opens";
 import { useRelationTitles } from "./relation-titles";
 
 export const PARENT_ERROR_ID = "issue-parent-error";
@@ -78,19 +79,22 @@ export function WhereItSitsGroup({
     )
   );
   const sayDueDateFailure = (failure: DueDateControlFailure): ReactNode => (
-    <DetailsErrorLine
-      message={
-        failure.words === undefined
-          ? (closedStoppedNote(
-              { isClosed, stopped: failure.stopped },
-              `the due date of ${issue.key}`,
-              "due date"
-            ) ?? failure.message)
-          : DUE_DATE_REFUSALS[failure.words]
-      }
-      onRetry={isClosed ? undefined : failure.retry}
-      {...dueDateRetry}
-    />
+    <>
+      <OpensDetailsAt row="due-date" />
+      <DetailsErrorLine
+        message={
+          failure.words === undefined
+            ? (closedStoppedNote(
+                { isClosed, stopped: failure.stopped },
+                `the due date of ${issue.key}`,
+                "due date"
+              ) ?? failure.message)
+            : DUE_DATE_REFUSALS[failure.words]
+        }
+        onRetry={isClosed ? undefined : failure.retry}
+        {...dueDateRetry}
+      />
+    </>
   );
   const tasks = issue.progress?.tasks;
   return (
@@ -131,6 +135,7 @@ export function WhereItSitsGroup({
               />
             </div>
           ) : null}
+          {writes.parentSaveFailed ? <OpensDetailsAt row="parent" /> : null}
           {writes.parentSaveFailed ? (
             <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
               {closedStoppedNote(

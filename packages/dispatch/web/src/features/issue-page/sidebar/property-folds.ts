@@ -4,10 +4,18 @@ import { flushSync } from "react-dom";
 
 import { useUserPreference } from "../../shell/userPreference";
 import { DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "../details-rows";
+import type { PropertyGroupName } from "../page-structure";
 
-export const PROPERTY_GROUPS = ["people", "labels", "where", "review", "code", "about"] as const;
+export const PROPERTY_GROUPS = [
+  "people",
+  "labels",
+  "where",
+  "review",
+  "code",
+  "about",
+] as const satisfies readonly PropertyGroupName[];
 
-export type PropertyGroupName = (typeof PROPERTY_GROUPS)[number];
+export type { PropertyGroupName };
 
 export const GROUP_OF_ROW: Readonly<Record<DetailsRow, PropertyGroupName>> = {
   assignee: "people",

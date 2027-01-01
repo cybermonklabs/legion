@@ -31,6 +31,7 @@ import { PROPERTY_LABELS } from "../property-labels";
 import { useFollowing } from "../slots/following";
 import { useIssueSubscribers } from "../useIssueSubscribers";
 import { rowMarks } from "./group-parts";
+import { OpensDetailsAt } from "./refusal-opens";
 
 export const COUNT_THEM = "Count them";
 
@@ -203,6 +204,7 @@ const PeopleRows = memo(function PeopleRows({
               retrying={subscribers.fetching}
             />
           ) : null}
+          {unsubscribeRefusal === null ? null : <OpensDetailsAt row="subscribers" />}
           {unsubscribeRefusal === null ? null : (
             <DetailsErrorLine
               failure={unsubscribeRefusal.count}

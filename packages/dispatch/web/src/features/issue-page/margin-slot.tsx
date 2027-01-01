@@ -21,7 +21,7 @@ const MarginFillRegistry = createContext<(fill: MarginFill | undefined) => void>
 
 const MarginDrawsSlotContext = createContext(false);
 
-export type MarginDrawerCause = "reader" | "automatic";
+export type MarginDrawerCause = "reader" | "automatic" | "refusal";
 
 export const DOCKED_DRAWER_QUERY = "(min-width: 1280px)";
 

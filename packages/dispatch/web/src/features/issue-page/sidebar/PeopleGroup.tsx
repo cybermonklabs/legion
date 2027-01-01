@@ -17,6 +17,7 @@ import { firstUsable } from "../usable-control";
 import type { IssueHeaderWrites } from "../useIssueHeaderWrites";
 import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
 import { PeopleLists } from "./people-lists";
+import { OpensDetailsAt } from "./refusal-opens";
 
 export function PeopleGroup({
   editingRoute,
@@ -93,6 +94,7 @@ export function PeopleGroup({
               />
             </div>
           ) : null}
+          {routeFailureShown ? <OpensDetailsAt row="route" /> : null}
           {routeFailureShown ? (
             <DetailsErrorLine
               error={fieldFailure.error}

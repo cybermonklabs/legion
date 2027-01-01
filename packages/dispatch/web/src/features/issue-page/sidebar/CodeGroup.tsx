@@ -32,6 +32,7 @@ import {
   rowMarks,
   useGroupMax,
 } from "./group-parts";
+import { OpensDetailsAt } from "./refusal-opens";
 
 export function CodeGroup({
   fold,
@@ -59,17 +60,20 @@ export function CodeGroup({
     )
   );
   const sayRepoFailure = (failure: RepoControlFailure): ReactNode => (
-    <DetailsErrorLine
-      message={
-        closedStoppedNote(
-          { isClosed, stopped: failure.stopped },
-          `the repository of ${issue.key}`,
-          "repository"
-        ) ?? failure.message
-      }
-      onRetry={isClosed ? undefined : failure.retry}
-      {...repoRetry}
-    />
+    <>
+      <OpensDetailsAt row="repository" />
+      <DetailsErrorLine
+        message={
+          closedStoppedNote(
+            { isClosed, stopped: failure.stopped },
+            `the repository of ${issue.key}`,
+            "repository"
+          ) ?? failure.message
+        }
+        onRetry={isClosed ? undefined : failure.retry}
+        {...repoRetry}
+      />
+    </>
   );
   return (
     <PropertyGroup fold={fold} id={groupId("code")} title={GROUP_TITLES.code}>

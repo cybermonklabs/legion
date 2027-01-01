@@ -3,20 +3,12 @@ import { pageQuietText } from "../../../theme/shell-classes";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../shell/useDialog";
 import { stoppedWriteNote } from "../../writes/keyed-write";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow } from "../details-rows";
-import { pageChrome } from "../page-structure";
+import { PROPERTY_GROUP_NAMES, type PropertyGroupName, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
-import type { PropertyGroupName } from "./property-folds";
 
 export const PHONE_GROUP_MAX = 3;
 
-export const GROUP_TITLES: Readonly<Record<PropertyGroupName, string>> = {
-  about: "About",
-  code: "Code",
-  labels: "Labels",
-  people: "People",
-  review: "Review",
-  where: "Where it sits",
-};
+export const GROUP_TITLES = PROPERTY_GROUP_NAMES;
 
 export function groupId(group: PropertyGroupName): string {
   return `issue-property-group-${group}`;
