@@ -208,7 +208,18 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 			t.Fatalf("seed %d: %s of %s changed the document it started from", seed, what, described)
 		}
 	}
-	batch, err := runBatch(newBatchTree(tree), ops, nil, nil, notInTransaction)
+	type heldTree struct{ node, copied *pmdoc.Node }
+	var trees []heldTree
+	holdTree := func(tree *batchTree, _ model.EditOp) error {
+		trees = append(trees, heldTree{tree.node, tree.node.Clone()})
+		return nil
+	}
+	batch, err := runBatch(newBatchTree(tree), ops, holdTree, nil, notInTransaction)
+	for index, held := range trees {
+		if !held.node.EqualWithBlockIDs(held.copied) {
+			t.Fatalf("seed %d: an operation of %s changed the document before operation %d", seed, described, index)
+		}
+	}
 	same("a batch that reads nothing back", describedBatch(batch, err), describedBatch(apart(ops, nil)))
 	want, wantErr := apart(ops, blockReadBacks{})
 	start := validatedBatchTree(valid)
