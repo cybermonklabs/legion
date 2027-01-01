@@ -261,7 +261,16 @@ const (
 	kindHeads   = "heads"
 	kindMembers = "members"
 	kindLimits  = "limits"
+	kindStandIn = "stands in"
 )
+
+// own answers a question of the plug-in's own that rests on the tree.
+func (p *plugin) own(ctx context.Context, q question) full {
+	if q.of == kindStandIn {
+		return p.standsIn(ctx, q.name)
+	}
+	return heads(p.root, q.name)
+}
 
 func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error) {
 	answers := make([]any, len(questions))
@@ -277,8 +286,8 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			answers[i] = full{Value: asks{Asks: []question{}, Complete: "what a process uses shows only as it runs"}, Complete: true}
 		case q.kind == "may_keep":
 			answers[i] = full{Answer: "yes", Complete: true}
-		case q.kind == "own" && q.of == kindHeads:
-			answers[i] = heads(p.root, q.name)
+		case q.kind == "own" && (q.of == kindHeads || q.of == kindStandIn):
+			answers[i] = p.own(ctx, q)
 		case q.kind == "own" && q.of == kindMembers:
 			p.mu.Lock()
 			w, ok := p.units[q.name]

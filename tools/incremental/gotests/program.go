@@ -72,7 +72,7 @@ func (p *plugin) analyse(ctx context.Context, of listed) (*program, error) {
 			a.rests = append(a.rests, q)
 			continue
 		}
-		a.rests = append(a.rests, fact{q, heads(p.root, q.name).Answer})
+		a.rests = append(a.rests, fact{q, p.own(ctx, q).Answer})
 	}
 	if why := changedSince(a.source, began); why != "" {
 		a.complete = why
@@ -275,9 +275,33 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 		rests = append(rests, question{kind: "program", of: cc[0]})
 	}
 	if b.Repository != "" {
-		complete = "it holds C or assembly that includes files, and which ones the compiler finds is not followed"
+		rests = append(rests, own(kindStandIn, standInName(within(root, b.Repository), b.Included)))
 	}
 	return rests, complete
+}
+
+// standInName puts a directory and the names that outside code includes into the name of a question.
+func standInName(dir string, included []string) string {
+	text, _ := json.Marshal(append([]string{dir}, included...))
+	return string(text)
+}
+
+// standsIn says which file of the repository could stand in for an include of outside code. The compiler tells nobody which file it took.
+func (p *plugin) standsIn(ctx context.Context, name string) full {
+	var words []string
+	if err := json.Unmarshal([]byte(name), &words); err != nil || len(words) == 0 {
+		return full{Answer: false, Complete: "the question names no directory"}
+	}
+	dir := under(p.root, words[0])
+	included, file, err := analysis.StandsIn(ctx, dir, words[1:])
+	if err != nil {
+		return full{Answer: "nobody knows: " + err.Error(), Complete: "the repository gives no list of its files"}
+	}
+	index, err := command(ctx, dir, "git", "rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return full{Answer: included + " " + file, Complete: err.Error()}
+	}
+	return full{Answer: included + " " + file, RestsOn: []question{{kind: "file", of: within(p.root, index)}}, Complete: true}
 }
 
 // The kinds of keys under which a program's table says something: the program itself as a file, what a declaration is made of, which functions

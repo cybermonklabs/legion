@@ -1768,6 +1768,9 @@ func TestAFileTheRepositoryGainsTakesTheKeyFromAKeptRun(t *testing.T) {
 		if want := bin.Tests[0].Dir; res.Repository != want {
 			t.Errorf("run %d says that it searched the repository of %q, want %q", i, res.Repository, want)
 		}
+		if !slices.Equal(res.Included, []string{"one.h"}) {
+			t.Errorf("run %d says that it looked there for %q, want one.h", i, res.Included)
+		}
 	}
 	c.write("lib/one.h", "")
 	c.track()

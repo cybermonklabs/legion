@@ -91,6 +91,8 @@ type Result struct {
 	Summaries []*summary.Summary
 	// Repository is a directory of the repository whose list of files the analysis looked through, or empty.
 	Repository string
+	// Included are the names for which it looked there, in order (StandsIn).
+	Included []string
 }
 
 // AnalyserVersion identifies the running binary by the hash of its bytes.
@@ -122,6 +124,7 @@ type run struct {
 	audited    []link
 	repo       []string
 	searched   string
+	included   map[string]bool
 	variant    string
 	analysed   []string
 	mu         sync.Mutex
@@ -188,7 +191,7 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	r.stats.Own = len(r.own)
 	r.stats.StoreErrors = int(r.errs.Load())
 	r.stats.Seconds = time.Since(start).Seconds()
-	return &Result{Stats: r.stats, Analysed: r.analysed, Graph: g, Summaries: sums, Repository: r.searched}, nil
+	return &Result{Stats: r.stats, Analysed: r.analysed, Graph: g, Summaries: sums, Repository: r.searched, Included: slices.Sorted(maps.Keys(r.included))}, nil
 }
 
 func (r *run) packages() []Package {

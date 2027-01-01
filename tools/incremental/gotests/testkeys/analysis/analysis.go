@@ -73,6 +73,9 @@ type Binary struct {
 	// Repository is a directory of the repository whose list of files the analysis looked through, or empty.
 	Versions   []string
 	Repository string
+	// Included are the names of C and assembly files that outside code includes and for which it looked there: the analysis holds only
+	// where no file of the repository can stand in for one (StandsIn).
+	Included []string
 }
 
 // Load analyses the test binary of the package that pattern names, from dir.
@@ -96,7 +99,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	}
 	b := &Binary{
 		Path: listed.Target, Unknown: res.Graph.Unknown(), Build: store.Key(append([]string{"go-build/v2"}, res.Graph.Settings()...)...), Uses: res.Graph.Uses(), Starts: res.Graph.Starts(),
-		Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository,
+		Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Included: res.Included,
 	}
 	for _, s := range res.Summaries {
 		for _, p := range listed.Tests {
@@ -115,6 +118,11 @@ var Unlisted = golist.Unlisted
 
 // Version is the hash of the running program, which an analysis by another program is never mixed with.
 func Version() (string, error) { return keys.AnalyserVersion() }
+
+// StandsIn looks in the repository of a directory for a file that one of these includes could name, and gives both.
+func StandsIn(ctx context.Context, dir string, names []string) (name, file string, err error) {
+	return keys.StandsIn(ctx, dir, names)
+}
 
 // Closure lists the declarations that these reach by mention, themselves among them, by their place in uses.
 func Closure(uses []Use, from ...int32) []int32 { return keys.Closure(uses, from...) }

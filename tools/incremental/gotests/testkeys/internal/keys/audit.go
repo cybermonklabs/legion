@@ -151,30 +151,55 @@ func (r *run) shadow(ctx context.Context, names []string) (string, string, error
 				}
 			}
 		}
-		r.searched = root
-		out, err := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--full-name", "-z", "--", ":/").Output()
-		if err != nil {
-			var exit *exec.ExitError
-			if errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
-				first, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n")
-				return "", "", fmt.Errorf("%w: %s", err, first)
-			}
+		r.searched, r.included = root, map[string]bool{}
+		var err error
+		if r.repo, err = filesOf(ctx, root); err != nil {
 			return "", "", err
 		}
-		r.repo = strings.Split(string(out), "\x00")
 	}
+	for _, name := range names {
+		r.included[name] = true
+	}
+	name, file := standIn(r.repo, names)
+	return name, file, nil
+}
+
+// StandsIn looks in the repository of a directory for a file that one of these includes could name, and gives both.
+func StandsIn(ctx context.Context, dir string, names []string) (name, file string, err error) {
+	files, err := filesOf(ctx, dir)
+	if err != nil {
+		return "", "", err
+	}
+	name, file = standIn(files, names)
+	return name, file, nil
+}
+
+func filesOf(ctx context.Context, dir string) ([]string, error) {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "--full-name", "-z", "--", ":/").Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
+			first, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n")
+			return nil, fmt.Errorf("%w: %s", err, first)
+		}
+		return nil, err
+	}
+	return strings.Split(string(out), "\x00"), nil
+}
+
+func standIn(files, names []string) (name, file string) {
 	wanted := map[string]bool{}
 	for _, name := range names {
 		wanted[name] = true
 	}
-	for _, file := range r.repo {
+	for _, file := range files {
 		for suffix, more := file, true; more; _, suffix, more = strings.Cut(suffix, "/") {
 			if wanted[suffix] {
-				return suffix, file, nil
+				return suffix, file
 			}
 		}
 	}
-	return "", "", nil
+	return "", ""
 }
 
 // auditC reads the C, C++, assembly and header files of the module at root and the includes they

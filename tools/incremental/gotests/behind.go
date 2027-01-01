@@ -86,9 +86,13 @@ func (p *plugin) note(a *program, name, unit string, ran map[string]string) erro
 
 // commitOf names the commit of a tree, with a word where the tree has edits.
 func commitOf(ctx context.Context, root string) string {
-	out, err := command(ctx, root, "git", "describe", "--always", "--dirty=-with-edits", "--abbrev=12", "--exclude=*")
-	if out = strings.TrimSpace(out); err != nil || out == "" || strings.ContainsAny(out, " \n") {
+	out, err := command(ctx, root, "git", "rev-parse", "--short=12", "HEAD")
+	if err != nil || out == "" || strings.ContainsAny(out, " \n") {
 		return "unknown-commit"
+	}
+	// Without the option git writes its index anew, on which an answer of this plug-in rests (standsIn).
+	if edits, err := command(ctx, root, "git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"); err != nil || edits != "" {
+		out += "-with-edits"
 	}
 	return out
 }
