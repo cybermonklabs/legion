@@ -33,6 +33,9 @@ var ErrWriteConflict = errors.New("the session registration changed under every 
 
 var ErrEntryUnbound = errors.New("the session record is not the registration of its key")
 
+// SessionEntry is a session's registration, as its bucket holds it. ConsumerStay is the number of the session's stay on
+// this path that ConsumerStart and ConsumerCreatedAt are of (bus.SessionReturn), and 0 where the session had never come
+// back from another path. Once it has come back again, neither of the two counts.
 type SessionEntry struct {
 	SessionID      string     `json:"session_id,omitempty"`
 	Port           int        `json:"port"`
@@ -72,6 +75,7 @@ type SessionEntry struct {
 	// fan-out reads as today: the consumer holds every stored message of it.
 	ConsumerStart     uint64    `json:"consumer_start,omitempty"`
 	ConsumerCreatedAt time.Time `json:"consumer_created_at,omitzero"`
+	ConsumerStay      uint64    `json:"consumer_stay,omitempty"`
 	// ConsumerUnconfirmed marks a registration that was answered ConsumerStart before it knew its
 	// consumer (MarkConsumerUnconfirmed, PromisedStart).
 	ConsumerUnconfirmed string   `json:"consumer_unconfirmed,omitempty"`
@@ -301,7 +305,7 @@ const BucketMaxAge = bus.SessionBucketMaxAge
 // retention option over a bucket it created: BucketMaxAge, the life of the session's last
 // registration, and then the retention, LastSeenMemory and never less than that TTL
 // (retention), 4 hours at these values. The last-seen bucket must keep its records for no less
-// than this and the interest reaper's allowance.
+// than this and the interest reaper's allowance (cmd/listener's lastSeenMaxAge).
 const DefaultLastSeenWindow = BucketMaxAge + max(LastSeenMemory, BucketMaxAge)
 
 func WithSessionTTL(d time.Duration) SessionRegistryOption {
@@ -670,7 +674,7 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 // is reported to OnDelete, unless a delete of this registry's own is in flight for the session
 // (beginOwnDeleteLocked), whose marker it can be.
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
-	c.hear(entry)
+	aroundMoveHeard(c.apply)(entry)
 }
 
 func (c sessionCache) apply(entry kvwatch.Entry) {
@@ -886,9 +890,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // (SessionEntry.ToldResumeGap) where entry records none: only a registration whose answer told a
 // resume point's gap records one, so every other write, a heartbeat's among them, keeps the point
 // its session was told. It also carries the fields this build does not know of a registration
-// bound to sessionID (stampClaim), and an earlier start that the registration it replaces promised
-// (SessionEntry.PromisedStart), marked again. Every other field is entry's, so against another
-// listener's write it is last-writer-wins, as it always was.
+// bound to sessionID (stampClaim), and an earlier start that the registration it replaces promised in
+// the same stay (SessionEntry.PromisedStart, SessionEntry.ConsumerStay), marked again. Every other
+// field is entry's, so against another listener's write it is last-writer-wins, as it always was.
 //
 // The entry is written naming sessionID (SessionEntry.SessionID) and stamped with this moment, so
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an
@@ -1287,7 +1291,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 	}
 	kv, epoch := r.watcher.Handle()
 	for range entryWriteLosses {
-		stored, revision, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
+		stored, revision, found, err := r.readForClear(ctx, kv, sessionID)
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
 		}
@@ -1340,6 +1344,12 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		}
 	}
 	return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+}
+
+func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
+	stored, read, found, err := readEntryFromLeader(ctx, kv, sessionID)
+	stored, found, err = r.leaderSeam.afterLeaderRead(sessionID, stored, found, err)
+	return stored, read.Revision, found, err
 }
 
 type ClaimRegistration struct {
@@ -1883,7 +1893,7 @@ func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID
 }
 
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
-	return r.leaderSeam.storedByWriter(ctx, r, sessionID)
+	return r.leaderSeam.aroundStoredByWriter(sessionID, r.readStoredByWriter)(ctx, sessionID)
 }
 
 // ReadEntry reads sessionID's entry from the leader of the bucket's stream, and answers false where
@@ -1892,12 +1902,14 @@ func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) 
 // takes one that it could not read for none.
 func (r *SessionRegistry) ReadEntry(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
 	kv, _ := r.watcher.Handle()
-	entry, _, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
+	entry, _, found, err := r.readForClear(ctx, kv, sessionID)
 	if err != nil {
 		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, err)
 	}
 	return entry, found, nil
 }
+
+type storedByWriterRead func(ctx context.Context, sessionID string) (SessionEntry, bool, error)
 
 func (r *SessionRegistry) readStoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
 	kv, _ := r.watcher.Handle()

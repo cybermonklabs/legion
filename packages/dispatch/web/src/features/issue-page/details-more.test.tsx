@@ -8,12 +8,29 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type {
+  AskRead,
+  AskThread,
+  Comment,
+  CommentDelivery,
+  DispatchEvent,
+  HandoffSummary,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDetails,
+  IssueSteps,
+  LegionIssueResponse,
+  MessageDelivery,
+  MessageRead,
+  StepRecord,
+  Subscriber,
+  UserState,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
@@ -38,24 +55,6 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  AskRead,
-  AskThread,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  HandoffSummary,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDetails,
-  IssueSteps,
-  LegionIssueResponse,
-  MessageDelivery,
-  MessageRead,
-  StepRecord,
-  Subscriber,
-  UserState,
-} from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
@@ -81,7 +80,7 @@ import { focusPageMain } from "../shell/roving";
 import { dialogOpen } from "../shell/useDialog";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import {

@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -11,15 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
-
-var errFailNextAppend = errors.New("the safe-delete switch fail_next_append failed this append")
-
-func (s *Service) failNextAppend(room string) error {
-	if s.safeDeleteHooks.FailNextAppend(room) {
-		return errFailNextAppend
-	}
-	return nil
-}
 
 func (instance *roomInstance) queueParked(origin any) (uint64, *schemaAdmission) {
 	if instance == nil {
@@ -46,6 +36,12 @@ func (instance *roomInstance) storedParked(seq uint64) {
 	}
 	delete(instance.delivery.parkedChecks, seq)
 	instance.delivery.stored.wake()
+}
+
+// WaitForParkedEdits returns once each browser edit that came before one it builds on is stored or
+// dropped. A caller that must miss none first ends every socket that can bring another.
+func (s *Service) WaitForParkedEdits() {
+	s.parkedAppends.Wait()
 }
 
 func (s *Service) handOffParked(room string) {
@@ -90,7 +86,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		return
 	}
 	s.serviceSeams.runBeforeParkedAppend(room)
-	err := s.failNextAppend(room)
+	err := s.safeDeleteHooks.BeforeAppend(room)
 	var version persistence.Version
 	var cut [][2]uint64
 	started := time.Now()

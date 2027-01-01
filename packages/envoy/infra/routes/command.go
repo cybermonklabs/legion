@@ -42,7 +42,7 @@ const usageText = `usage: envoy-infra routes record --namespace <ns> --statefuls
     pod uid is not a UUID, or whose CA entry is not a 64-hex SHA-256, naming the field.
   Both refuse, exit 2 and before they read a pod, a hub whose StatefulSet has the volume hub-file, as
     a clustered hub with accountLayout has: each stage restarts its servers, so a record taken at env
-    cannot be compared. Reach a clean check before the first accountLayout.
+    cannot be compared. Such a hub starts with the stage authorization in its first deploy.
 `
 
 const timeout = 5 * time.Minute

@@ -1150,7 +1150,7 @@ describe("DispatchClient's writes", () => {
       ],
       [
         (dispatch: DispatchClient) => dispatch.related("DSP", { title: "Retry webhooks" }),
-        "http://dispatch.test/api/v1/projects/DSP/related",
+        "http://dispatch.test/api/v2/projects/DSP/related-searches?include=other_projects",
         checked,
         checked,
       ],
@@ -1159,7 +1159,6 @@ describe("DispatchClient's writes", () => {
           dispatch.dryRunResult("DSP-1", {
             actor,
             check: "k1",
-            role: "implementer",
             verdict: "pass",
             commit: "1111111111111111111111111111111111111111",
           }),

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { GraphReferences } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -14,7 +15,6 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { signOutItem } from "./__tests__/account-menu";
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
@@ -27,7 +27,6 @@ import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
-import type { GraphReferences } from "./api/types";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
@@ -48,7 +47,7 @@ import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-i
 import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
 import { stoppedWriteNote } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";

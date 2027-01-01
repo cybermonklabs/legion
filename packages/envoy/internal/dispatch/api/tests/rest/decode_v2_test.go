@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -229,6 +230,74 @@ func TestTheV2DecoderRefusesABadTime(t *testing.T) {
 	route := widgetListRoute(routing.ListBounds{})
 	for _, value := range []string{"2026-11-17", "1763370000", "yesterday", "2026-11-17T09:00:00"} {
 		assertQueryRefused(t, route, "/api/v2/widgets?from="+value, apicode.InvalidQuery, "from", "RFC3339")
+	}
+	for _, edge := range []time.Time{time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)} {
+		query, err := decodeQuery(t, route, "/api/v2/widgets?from="+edge.Format(time.RFC3339))
+		if err != nil || query.From == nil || !query.From.Equal(edge) {
+			t.Errorf("from=%s decoded to %v (%v), want that time", edge.Format(time.RFC3339), query.From, err)
+		}
+	}
+}
+
+func timeKeysOf(query reflect.Type) []string {
+	var keys []string
+	for index := range query.NumField() {
+		field := query.Field(index)
+		name, _, _ := strings.Cut(field.Tag.Get("query"), ",")
+		switch {
+		case field.Anonymous:
+			keys = append(keys, timeKeysOf(field.Type)...)
+		case field.Type == reflect.TypeFor[time.Time](), field.Type == reflect.TypeFor[*time.Time]():
+			keys = append(keys, name)
+		}
+	}
+	return keys
+}
+
+// encoding/json writes no time whose year in UTC is outside 0 to 9999, so an answer that gives the
+// time of its request back would have no body.
+func TestEachListRefusesATimeThatNoJSONAnswerHolds(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
+	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{}))
+	hoursAgo := func(hours int) string {
+		return time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format(time.RFC3339)
+	}
+	lists := 0
+	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, routes) {
+		if route.Method != http.MethodGet || !route.Decoded() || route.Query == nil {
+			continue
+		}
+		keys := timeKeysOf(reflect.TypeOf(route.Query))
+		if len(keys) == 0 {
+			continue
+		}
+		lists++
+		target := strings.NewReplacer("/issues/{key}", "/issues/"+issue.Key, "/projects/{key}", "/projects/CORE", "{session_id}", "s-1").Replace(route.Pattern)
+		read := func(key, at string) *httptest.ResponseRecorder {
+			query := url.Values{}
+			for index, each := range keys {
+				query.Set(each, hoursAgo(len(keys)-index))
+			}
+			query.Set(key, at)
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target+"?"+query.Encode(), nil, "alice")
+		}
+		for _, key := range keys {
+			t.Run(route.Pattern+" "+key, func(t *testing.T) {
+				for _, at := range []string{"9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00+01:00"} {
+					response := read(key, at)
+					code, said := testserver.RefusalOf(t, response)
+					if response.Code != http.StatusBadRequest || code != apicode.InvalidQuery.Name() || !strings.HasPrefix(said, key+" ") || !strings.Contains(said, "9999") {
+						t.Errorf("%s=%s answered %d %q, want 400 INVALID_QUERY that names %s and the years", key, at, response.Code, response.Body, key)
+					}
+				}
+			})
+		}
+	}
+	if lists == 0 {
+		t.Fatal("no list of /api/v2 takes a time")
 	}
 }
 

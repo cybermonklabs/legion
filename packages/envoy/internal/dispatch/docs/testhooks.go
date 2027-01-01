@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
@@ -23,10 +24,13 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -558,6 +562,41 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 	return nil
 }
 
+// RebuildStoredHistoryForTest replaces artifactID's stored history with one that holds markdown, as
+// a rebuild on another server does: no room of this process hears of it.
+func RebuildStoredHistoryForTest(ctx context.Context, database *store.Store, artifactID, markdown string) error {
+	tree, err := parseInput(markdown)
+	if err != nil {
+		return fmt.Errorf("parse the rebuilt document: %w", err)
+	}
+	seed, err := encodeDocumentTree(tree)
+	if err != nil {
+		return fmt.Errorf("encode the rebuilt document: %w", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin the rebuild: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return fmt.Errorf("lock the document: %w", err)
+	}
+	stored, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("read the head and the generation the rebuild replaces: %w", err)
+	}
+	versioned := NewPgVersioned(database)
+	versioned.owners = roomowner.New(uuid.NewString(), func(context.Context, string) error { return roombus.ErrOwnerGone })
+	claim, err := versioned.owners.Judge(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("judge the document's owner: %w", err)
+	}
+	if _, err := versioned.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim); err != nil {
+		return fmt.Errorf("rebuild the stored history: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
 // AppendTaskWithNoRoleForTest appends a plan_task that needs an issue and names no role to
 // artifactID's stored history: a block whose pointer breaks a rule (pmdoc.ErrBlockPointer).
 func AppendTaskWithNoRoleForTest(ctx context.Context, database *store.Store, artifactID string) error {
@@ -877,7 +916,7 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 	s.commitHooks.afterForkPointPosition.Store(&hook)
 }
 
-// OnColdForkDecodedForTest sets the hook coldDocument runs once it has folded the stored history
+// OnColdForkDecodedForTest sets the hook loadedUnderLock runs once it has folded the stored history
 // under the lock and decoded the result. It does not run where the store gives a document that the
 // edit can own. nil clears it.
 func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
@@ -1049,31 +1088,6 @@ type roomSettleDue struct{ time.Time }
 
 func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.Time = c.Now().Add(delay) }
 
-type settleSeams struct {
-	afterSettleLock         func(room string)
-	beforeSettleStart       func(room string)
-	afterSettleVersionWrite func(room string) error
-}
-
-func (seams *settleSeams) afterLock(room string) {
-	if seams.afterSettleLock != nil {
-		seams.afterSettleLock(room)
-	}
-}
-
-func (seams *settleSeams) beforeStart(room string) {
-	if seams.beforeSettleStart != nil {
-		seams.beforeSettleStart(room)
-	}
-}
-
-func (seams *settleSeams) afterVersionWrite(room string) error {
-	if seams.afterSettleVersionWrite != nil {
-		return seams.afterSettleVersionWrite(room)
-	}
-	return nil
-}
-
 type issueSeams struct {
 	beforeWakeRecords       func(room string)
 	afterWakeFoundNoRecord  func(room string)
@@ -1186,12 +1200,37 @@ func (seams *catchUpSeams) noteDecided(room string) {
 
 type closeGateSeams struct {
 	awaitingCloseGate func(room string)
+	service           *Service
 }
 
 func (seams *closeGateSeams) onGateWait(room string) {
 	if seams.awaitingCloseGate != nil {
 		seams.awaitingCloseGate(room)
 	}
+}
+
+func (seams *closeGateSeams) countClosesOf(service *Service) { seams.service = service }
+
+func (seams *closeGateSeams) afterClose(room string, err error) error {
+	if err == nil && seams.service != nil {
+		seams.service.hooks.countRoomClose(room)
+	}
+	return err
+}
+
+type deleteCloseSeams struct {
+	earlierPage4410 bool
+}
+
+func (seams *deleteCloseSeams) beforeDeleteClose(switches *safedeletehooks.Switches) {
+	seams.earlierPage4410 = switches.EarlierPageClosedWith4410()
+}
+
+func (seams *deleteCloseSeams) afterDeleteCode(chosen deleteClose) deleteClose {
+	if seams.earlierPage4410 {
+		return earlierPageClose(false, chosen.why)
+	}
+	return chosen
 }
 
 type roundTripSeams struct {
@@ -1274,12 +1313,15 @@ func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) 
 	}
 }
 
-func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
-	if h == nil {
-		return nil
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx, err error) (pgx.Tx, error) {
+	if err != nil || h == nil {
+		return tx, err
 	}
-	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName))
-	return err
+	if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName)); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("name the settlement transaction: %w", err)
+	}
+	return tx, nil
 }
 
 var (

@@ -432,6 +432,14 @@ func (w *TaskWorkflow) NeedsIndependentPass(task PlanTask) bool {
 // MergeProducer returns the one current attempt whose result binds the pull request and that
 // merges separately. It returns nil when no attempt binds the pull request or when more than one does.
 func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
+	producer := w.pullProducer(repo, number)
+	if producer == nil || !w.SeparatelyMerges(*w.Plan.TaskByKey(producer.TaskKey)) {
+		return nil
+	}
+	return producer
+}
+
+func (w *TaskWorkflow) pullProducer(repo string, number int) *TaskAttempt {
 	var producer *TaskAttempt
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
@@ -442,9 +450,6 @@ func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
 			return nil
 		}
 		producer = a
-	}
-	if producer == nil || !w.SeparatelyMerges(*w.Plan.TaskByKey(producer.TaskKey)) {
-		return nil
 	}
 	return producer
 }
@@ -551,11 +556,9 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	passed := make(map[string]bool, len(contributors))
 	unproved := make(map[string]string)
 	var missing []MissingEvidence
-	plannedChecks := w.MergePlanChecks(PlanTask(producer.Definition))
-	byID := make(map[string]PlanTask, len(w.Plan.Tasks))
+	plannedChecks := w.MergePlanChecks(*w.Plan.TaskByKey(producer.TaskKey))
 	contributed := make(map[string]bool, len(contributors))
 	for _, task := range w.Plan.Tasks {
-		byID[task.ID] = task
 		contributed[task.ID] = contributors[task.TaskKey()] != nil
 	}
 	for _, task := range w.Plan.Tasks {
@@ -571,7 +574,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
 				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
 				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
-				!acceptanceNeedsMerge(task, byID, contributed) {
+				!acceptanceNeedsMerge(w.Plan, task, contributed) {
 				continue
 			}
 			pass, err := carries(a, false)

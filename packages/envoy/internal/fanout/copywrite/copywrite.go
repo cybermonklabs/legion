@@ -51,6 +51,11 @@ const (
 	codeStoreFailed jetstream.ErrorCode = 10077
 )
 
+const (
+	missingTries = 20
+	missingWait  = 100 * time.Millisecond
+)
+
 // Answer holds how a copy ended, and a sequence: for Stored that of the entry that stands, for HeldBack that of
 // the entry with the highest number, and for LowerNumber the one that the session has in the stream now.
 type Answer struct {
@@ -79,17 +84,19 @@ type Config struct {
 	Noted          func(session string, note unanswered.Note)
 }
 
-// Result is the settled result of one queued copy.
+// Result is the settled result of one queued copy. Damaged is the number of the entry behind which the copy
+// went although the leader, which lists it, never gave it out; only the caller can tell the session of it.
 type Result struct {
-	Copy   route.Copy
-	Answer Answer
-	Before uint64
-	At     int64
-	Header native.CopyHeader
-	Gap    native.FanoutGap
-	Cause  Cause
-	Err    error
-	own    bool
+	Copy    route.Copy
+	Answer  Answer
+	Before  uint64
+	At      int64
+	Header  native.CopyHeader
+	Gap     native.FanoutGap
+	Damaged uint64
+	Cause   Cause
+	Err     error
+	own     bool
 }
 
 type request struct {
@@ -139,6 +146,7 @@ type Writer struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	ready    []*session
+	missing  sync.Map
 	quiet    int
 	pending  int
 	closed   bool
@@ -185,6 +193,17 @@ func (w *Writer) Known(name string, seq uint64, at int64) bool {
 // before it, and is written on condition: a lower number where that copy has ended, else before.
 func (w *Writer) Recover(name string, before uint64, at int64, condition uint64) bool {
 	return w.resume(name, func(s *session) { s.position = knownAt(before, condition, at) })
+}
+
+// Missing says that the caller counts entry seq as missing, although the leader may list it: the way down a
+// mailbox ends there, as it does at an entry that is gone, and no longer with RecoveryRequired.
+func (w *Writer) Missing(seq uint64) { w.missing.Store(seq, true) }
+
+func (w *Writer) at(seq uint64) (*nats.RawStreamMsg, error) {
+	if _, isMissing := w.missing.Load(seq); isMissing {
+		return nil, nats.ErrMsgNotFound
+	}
+	return w.mail.At(w.ctx, seq)
 }
 
 func (w *Writer) resume(name string, place func(*session)) bool {
@@ -436,16 +455,16 @@ func storedResult(raw *nats.RawStreamMsg) (Result, error) {
 	return r, err
 }
 
-// Floor is what a session's mailbox holds up to newest: the entry that its log number comes from, and the gaps
-// that stand above that one. A word can be written late, and a gap can name no number, so below either the
-// number is the highest one down to the next message or numbered gap of the same stay and log. It follows
-// Envoy-Mailbox-Before through get, which gives nats.ErrMsgNotFound for an entry that does not stand; the
-// mailbox ends there. An entry that cannot be read, or that names none of its own mailbox below it, is an error:
-// what lies under it is not known. The entry is nil where nothing gives a number.
-func Floor(newest *nats.RawStreamMsg, get func(seq uint64) (*nats.RawStreamMsg, error)) (floor *Result, gaps []Result, err error) {
+// Floor is the entry of a session's mailbox up to newest that the session's log number comes from. A word can
+// be written late, and a gap can name no number, so below either the number is the highest one down to the next
+// message or numbered gap of the same stay and log. It follows Envoy-Mailbox-Before through get, which gives
+// nats.ErrMsgNotFound for an entry that does not stand; the mailbox ends there. An entry that cannot be read, or
+// that names none of its own mailbox below it, is an error: what lies under it is not known. The entry is nil
+// where nothing gives a number.
+func Floor(newest *nats.RawStreamMsg, get func(seq uint64) (*nats.RawStreamMsg, error)) (floor *Result, err error) {
 	entry, err := storedResult(newest)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	session, of := newest.Subject[:strings.LastIndex(newest.Subject, ".")+1], entry.stay()
 	for {
@@ -455,30 +474,27 @@ func Floor(newest *nats.RawStreamMsg, get func(seq uint64) (*nats.RawStreamMsg, 
 				floor = &highest
 			}
 			if entry.number() != 0 && !entry.isRemoval() {
-				return floor, gaps, nil
-			}
-			if entry.isGap() {
-				gaps = append(gaps, entry)
+				return floor, nil
 			}
 		}
 		if entry.Before == 0 || entry.Header.LogID == of.logID && entry.Header.Change < of.change {
-			return floor, gaps, nil
+			return floor, nil
 		}
 		if entry.Before >= entry.Answer.Seq {
-			return nil, nil, errors.New("copywrite: mailbox chain does not go down; recovery is required")
+			return nil, errors.New("copywrite: mailbox chain does not go down; recovery is required")
 		}
 		raw, err := get(entry.Before)
 		if errors.Is(err, nats.ErrMsgNotFound) {
-			return floor, gaps, nil
+			return floor, nil
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if !strings.HasPrefix(raw.Subject, session) {
-			return nil, nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
+			return nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
 		}
 		if entry, err = storedResult(raw); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 }
@@ -582,6 +598,7 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			if read[0].Answer.Seq >= pos.seq {
 				pos.seq, pos.condition, pos.at = read[0].Answer.Seq, read[0].Answer.Seq, read[0].At
 			}
+			r.Damaged = max(r.Damaged, read[0].Damaged)
 			first := &read[len(read)-1]
 			first.own = first.Before == r.Before && first.stay() == req.stay() && first.Header.MessageID == req.copy.MessageID
 		}
@@ -706,7 +723,10 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 	var newest *nats.RawStreamMsg
 	var err error
 	if numbered {
-		newest, err = w.mail.At(w.ctx, at)
+		newest, err = w.refusedBy(at)
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			return entries{{Answer: Answer{Outcome: Stored, Seq: at}, Before: pos.seq, At: time.Now().UnixNano(), Damaged: at}}, nil
+		}
 	} else {
 		newest, err = w.mail.Newest(w.ctx, session)
 		if errors.Is(err, nats.ErrMsgNotFound) {
@@ -736,8 +756,24 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 	})
 }
 
+// refusedBy reads the entry that a refusal names. The mailboxes' leader can list an entry that it cannot give out:
+// it counts as missing once that leader has said so in twenty tries, and the next copy goes behind it.
+func (w *Writer) refusedBy(seq uint64) (*nats.RawStreamMsg, error) {
+	for try := 1; ; try++ {
+		entry, err := w.mail.At(w.ctx, seq)
+		if try == missingTries || !errors.Is(err, bus.ErrUnreadableSubject) {
+			return entry, err
+		}
+		select {
+		case <-w.ctx.Done():
+			return nil, w.ctx.Err()
+		case <-time.After(missingWait):
+		}
+	}
+}
+
 func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, error) {
-	newest, err := w.mail.At(w.ctx, from)
+	newest, err := w.at(from)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, nil
 	}
@@ -773,7 +809,7 @@ func (w *Writer) down(session string, from *nats.RawStreamMsg, on func(*Result) 
 		if entry.Before >= entry.Answer.Seq {
 			return nil, errors.New("copywrite: mailbox chain does not go down; recovery is required")
 		}
-		raw, err = w.mail.At(w.ctx, entry.Before)
+		raw, err = w.at(entry.Before)
 		if err != nil {
 			return read, fmt.Errorf("copywrite: mailbox chain is unreadable; recovery is required: %w", err)
 		}

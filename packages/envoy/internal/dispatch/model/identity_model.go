@@ -11,16 +11,6 @@ import (
 // DISPATCH_SCOPES in @legion/contracts.
 var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeSettings, ScopeIssueCreate}
 
-var browserCredential = &Credential{Scopes: Scopes}
-
-// BrowserActor is the caller a person's signed-in browser is: the person, with the cookie's
-// credential, so access.Resolve, which reads the credential, reads it as the browser it is. A later
-// slice builds the caller of every reader of a cookie here: api's OptionalActor, the GitHub proxy
-// and the document socket.
-func BrowserActor(login string) Actor {
-	return Actor{Kind: "user", ID: login, Credential: browserCredential}
-}
-
 // AgentToken is the safely displayable metadata for a human-owned agent token. Scopes is the
 // OAuth scopes the token holds, the set its bearer may act within, and Projects the projects it
 // lists, sorted and [] for none (access.CredentialCovers says what a list decides). RevokedBy is
