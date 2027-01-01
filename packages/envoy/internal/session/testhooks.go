@@ -3,8 +3,10 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -113,3 +115,7 @@ func (r *SessionRegistry) SetStoredByWriterSeamForTest(sessionID string, entry S
 	r.leaderSeam.set(sessionID, &storedByWriterResult{entry: entry, written: written, err: err})
 	return func() { r.leaderSeam.set(sessionID, nil) }
 }
+
+type seenRecordBound struct{ set time.Duration }
+
+func (b seenRecordBound) budget() time.Duration { return cmp.Or(b.set, lastSeenRecordBudget) }

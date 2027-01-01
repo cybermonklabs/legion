@@ -136,6 +136,10 @@ type taskPullState struct {
 	unownedJoin                                     bool
 	currentConflict                                 bool
 	reviewCheckPolicy                               *taskPullWindowReadiness
+	// unprovedReceipts, for a merged pull request only, are the carried receipts whose counting carry
+	// proves no joined input: the gate recorded it with no joined approval at its base, as while a
+	// check waits, and no post-merge proof at the merge commit or landed approval stands beside it.
+	unprovedReceipts []string
 	// latest marks the latest observation under its lowercased name, the one Pull returns.
 	latest bool
 }
@@ -163,6 +167,9 @@ type TaskWorkflow struct {
 	nextChangeHeld        bool
 	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
+	// forwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS as the context of the read
+	// holds it (WithForwardMergeManualResults); forwardMergeAwaitsDecisions applies it.
+	forwardMergeManualResults bool
 }
 
 // FixesDefect is the receipt of the defect report the slot's task fixes, as the newest plan
@@ -309,6 +316,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 			FailureRounds: []TaskFailureRound{}, Checks: []TaskCheckSet{}, PullRequests: []TaskPull{},
 			Defects: []TaskDefect{}, CIFailures: []TaskCIFailure{}},
 		byAttempt: map[string]taskAttemptState{}, byTaskKey: map[string]taskSlotState{}, bySlug: map[string]int{},
+		forwardMergeManualResults: forwardMergeManualResultsOf(ctx),
 	}
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
@@ -1792,11 +1800,11 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
 }
 
 // holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the
-// report of each joined input: the gate's joined carry before the merge, or the post-merge proof
-// (UnheldJoinedInputs), shows that the joined head or the protected merge commit holds that input's
-// passed commit. A joined delivery delivers its inputs' work too, and unknown evidence is not
-// delivery (R51). Each set of inputs is read before any delivery changes, so the order of the
-// attempts changes nothing.
+// report of each joined input (pullHoldsJoinedInput): the gate's joined carry before the merge, or
+// the post-merge proof (UnheldJoinedInputs), shows that the joined head or the protected merge
+// commit holds that input's passed commit. A joined delivery delivers its inputs' work too, and
+// unknown evidence is not delivery (R51). Each set of inputs is read before any delivery changes, so
+// the order of the attempts changes nothing.
 func (w *TaskWorkflow) holdJoinedDeliveries() {
 	joined := make(map[*TaskAttempt]map[string]*TaskAttempt)
 	for i := range w.Attempts {
@@ -1807,12 +1815,22 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 	for a, contributors := range joined {
 		pull := w.DeliveryPull(a)
 		for _, input := range contributors {
-			if input != a && !w.pullHoldsReport(pull, input.Report) {
+			if input != a && !w.pullHoldsJoinedInput(pull, input.Report) {
 				a.Delivered = false
 				break
 			}
 		}
 	}
+}
+
+// pullHoldsJoinedInput reports whether pull holds the report of a joined input as proof of the
+// input's work. At a merged pull request, a carry that the gate recorded with no joined approval at
+// its base, as while a check waits for its decider (R41), proves no joined input: the gate read no
+// tree for the joined work there, and the work may not be in the merge. Such an input needs the
+// post-merge proof against the merge commit (UnheldJoinedInputs), or a joined approval that landed.
+func (w *TaskWorkflow) pullHoldsJoinedInput(pull *TaskPull, receipt *report.Receipt) bool {
+	return w.pullHoldsReport(pull, receipt) &&
+		(pull.Head == receipt.Commit || !slices.Contains(w.pullFacts(pull).unprovedReceipts, receipt.ID))
 }
 
 // JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the
@@ -1823,23 +1841,24 @@ type JoinedInputProof struct {
 }
 
 // UnheldJoinedInputs returns, sorted by receipt, the joined inputs of source that its protected
-// merged pull request does not hold yet. A post-merge read of each against the protected merge
-// commit, the tree that landed, lets the pull request hold them (R51: a verified merge can deliver
-// another task's work). It returns nil when no post-merge proof applies: pull is not source's
-// protected merge at the head source reported or at a merge inclusion proof of the commit source
-// reported (as deriveAttempts counts delivery), source is delivered already, or the gate's joined
-// carry owns that head (HasJoinedApproval, also when the gate withdrew it). It also returns nil
-// when an input has no standing pass, or no launch review base to read from: that input stays
-// unknown, so the delivery stays held.
+// merged pull request does not hold yet (pullHoldsJoinedInput). A post-merge read of each against
+// the protected merge commit, the tree that landed, lets the pull request hold them (R51: a verified
+// merge can deliver another task's work). It returns nil when no post-merge proof applies: pull does
+// not hold source's report and holds no merge inclusion proof of the commit source reported (as
+// deriveAttempts counts delivery), source is delivered already, or the gate's joined carry owns that
+// head (HasJoinedApproval, also when the gate withdrew it). A carry of source's receipt that the
+// gate recorded while a check waited holds source's report, as it does for a delivery of one task,
+// but not the inputs': the read here proves them. It also returns nil when an input has no standing
+// pass, or no launch review base to read from: that input stays unknown, so the delivery stays held.
 func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) []JoinedInputProof {
 	if source == nil || source.Delivered || source.Report == nil || pull == nil || !pull.Protected ||
-		w.DeliveryMerge(pull) == "" || pull.Head != source.Report.Commit && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
+		w.DeliveryMerge(pull) == "" || !w.pullHoldsReport(pull, source.Report) && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
 		w.HasJoinedApproval(pull, source.Report.ID) {
 		return nil
 	}
 	var proofs []JoinedInputProof
 	for _, input := range w.MergeContributors(source) {
-		if input == source || w.pullHoldsReport(pull, input.Report) {
+		if input == source || w.pullHoldsJoinedInput(pull, input.Report) {
 			continue
 		}
 		launch := reportLaunch(input, pull.Repository)

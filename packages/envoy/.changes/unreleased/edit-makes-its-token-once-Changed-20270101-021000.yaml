@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  An agent's edit and the version it stores share one token of the edited document, where each made
+  its own. A guard makes the tokens of only what it names. A token is made in pieces, so that a long
+  document needs no copy of itself as JSON. Tokens, guards and answers stay the same.
+time: 2027-01-01T02:10:00Z
+custom:
+    Issue: edit-makes-its-token-once

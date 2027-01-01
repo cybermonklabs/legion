@@ -318,6 +318,7 @@ go_library(
         "session_copy.go",
         "session_delivery.go",
         "session_filter_fence.go",
+        "session_move.go",
         "session_presence.go",
         "session_reading.go",
         "session_relay.go",
@@ -375,6 +376,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/refusal",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/rolenotice",
@@ -385,6 +387,7 @@ go_library(
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
+        "//packages/envoy/internal/sessionpath",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/visible",
@@ -466,6 +469,7 @@ go_binary(
         "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/sessionmove/live:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -681,6 +685,7 @@ listener_variant(
 listener_variant(
     name = "listener_test_store_wait",
     program = ":listener_test_plain",
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
@@ -717,10 +722,10 @@ listener_variant(
     name = "listener_test_paced_relay",
     program = ":listener_test_plain",
     visibility = ["//packages/envoy/infra/core:__pkg__"],
-    x_defs = {
-        "main.relayPauseFirstBuild": "250ms",
-        "main.relayReceiptWaitBuild": "500ms",
-    },
+    x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"] + [
+        ("main.relayPauseFirstBuild", "250ms"),
+        ("main.relayReceiptWaitBuild", "500ms"),
+    ]},
 )
 
 go_binary(
@@ -1310,6 +1315,7 @@ go_test(
         "marker_gate_test.go",
         "membership_held_test.go",
         "merge_state_move_test.go",
+        "merge_state_pushes_test.go",
         "merge_state_readiness_review_test.go",
         "merge_state_rename_test.go",
         "merge_state_start_test.go",
@@ -1766,6 +1772,9 @@ go_test(
         "session_fresh_paths_test.go",
         "session_ids_query_test.go",
         "session_members_test.go",
+        "session_move_hooks_test.go",
+        "session_move_live_test.go",
+        "session_move_test.go",
         "session_old_end_test.go",
         "session_pages_test.go",
         "session_presence_rig_test.go",
@@ -1974,6 +1983,7 @@ go_test(
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",
+        "//packages/envoy/internal/sessionpath",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",

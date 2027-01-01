@@ -712,16 +712,23 @@ func equalNodeMarks(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mar
 		return n == o
 	}
 	countTreeWork(1)
-	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
+	if len(n.Children) != len(o.Children) || !equalOutsideChildren(n, o, attrs, marks) {
+		return false
+	}
+	for i := range n.Children {
+		if !equalNodeMarks(n.Children[i], o.Children[i], attrs, marks) {
+			return false
+		}
+	}
+	return true
+}
+
+func equalOutsideChildren(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
+	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) {
 		return false
 	}
 	for i := range n.Marks {
 		if !marks(n.Marks[i], o.Marks[i]) {
-			return false
-		}
-	}
-	for i := range n.Children {
-		if !equalNodeMarks(n.Children[i], o.Children[i], attrs, marks) {
 			return false
 		}
 	}
