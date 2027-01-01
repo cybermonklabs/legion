@@ -11,10 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func exactRecordedBases(repo, defaultBranch string, pulls []delivery.MergedPullRequest) []core.RecordedBase {
+// exactRecordedBases is the recorded non-default bases of pulls' merges that at's walk takes
+// (mergedIn).
+func exactRecordedBases(at mergeRepository, defaultBranch string, pulls []delivery.MergedPullRequest) []core.RecordedBase {
 	var bases []core.RecordedBase
 	for _, pull := range pulls {
-		if landed, known := pull.LandedMerge(); known && strings.EqualFold(landed.Repo, repo) &&
+		if landed, known := pull.LandedMerge(); known && mergedIn(landed, at) &&
 			landed.BaseRef != noMergedBranch && landed.BaseRef != defaultBranch && landed.MergeCommitSHA != "" {
 			bases = append(bases, core.RecordedBase{Branch: landed.BaseRef, Commit: landed.MergeCommitSHA, ExactOnly: true})
 		}
@@ -29,7 +31,11 @@ type landingVisit struct {
 	unreadParents []int
 }
 
-func sourcesOfLanding(visits map[int]landingVisit, winner delivery.MergedPullRequest, candidates []delivery.MergedPullRequest, originals []afterMergeStep) []core.RecordedBase {
+// sourcesOfLanding is the recorded bases of the sources that reached winner, the landing a read in at
+// selected. A candidate's merge is winner's where its number is winner's in winner's repository: by
+// GitHub's id in a read that crosses names, whose rows all carry at's id, and by name in one that does
+// not.
+func sourcesOfLanding(at mergeRepository, visits map[int]landingVisit, winner delivery.MergedPullRequest, candidates []delivery.MergedPullRequest, originals []afterMergeStep) []core.RecordedBase {
 	if len(visits) == 0 {
 		return nil
 	}
@@ -48,7 +54,7 @@ func sourcesOfLanding(visits map[int]landingVisit, winner delivery.MergedPullReq
 	}
 	add(winner.Number, false)
 	for _, candidate := range candidates {
-		if landed, known := candidate.LandedMerge(); known && landed.Number == winner.Number && strings.EqualFold(landed.Repo, winner.Repo) {
+		if landed, known := candidate.LandedMerge(); known && landed.Number == winner.Number && strings.EqualFold(at.asked(landed.Repo), at.asked(winner.Repo)) {
 			add(candidate.Number, false)
 		}
 	}
@@ -75,17 +81,25 @@ func sourcesOfLanding(visits map[int]landingVisit, winner delivery.MergedPullReq
 	return sources
 }
 
+// placeAfterMergeResults places each result that is not at its check's basis on a recorded base of
+// the after_merge selection of the repository it names. A result names the issue's own repository as
+// a read on a branch tells it (branchCommitRepositoryOf): by the GitHub id its write recorded where
+// the issue's read crossed names.
 func (c *ComparisonReader) placeAfterMergeResults(ctx context.Context, check *displaymodel.CheckBlock) {
 	scope, valid := checkapply.RepoScope(check.CIRepo)
 	if !valid || check.Repo == "" {
 		return
 	}
+	own := c.afterMerges[[2]string{check.IssueKey, mergeRepoKey(check.Repo, false)}]
 	for i := range check.Results {
 		result := &check.Results[i]
 		if result.CommitStands.Answer == model.CommitAtBasis {
 			continue
 		}
-		owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
+		owner := c.branchCommitRepositoryOf(ctx, check.IssueKey, result.CommitRepo, result.CommitRepoID, own.at)
+		if owner.other {
+			continue
+		}
 		repo := check.Repo
 		if owner.linked != "" {
 			repo = owner.linked
@@ -111,15 +125,18 @@ func (c *ComparisonReader) onRecordedBase(ctx context.Context, issue, repo, name
 	if c.discoveryFailedFor(issue, strings.ToLower(repo)) {
 		return answer
 	}
+	// GitHub is asked under the name the selection's read asks under: the repository's current name
+	// where the read crossed names (mergeRepository.asked), and repo where it did not.
+	walked := selection.at.asked(repo)
 	unknown := model.ResultCommitStands{Answer: model.CommitUnknown, Repo: named, Reason: model.ReasonReadFailed}
 	for _, base := range selection.recorded {
 		if base.ExactOnly {
 			continue
 		}
 		branch := base.Branch
-		membership := c.onRecordedBranch(ctx, repo, branch, commit, selection.branch)
+		membership := c.onRecordedBranch(ctx, walked, branch, commit, selection.branch)
 		if membership != delivery.BranchCarries && selection.merge.state == mergeAbsent {
-			fallback := c.onBranch(ctx, repo, selection.branch, commit)
+			fallback := c.onBranch(ctx, walked, selection.branch, commit)
 			if fallback == delivery.BranchCarries || membership == delivery.BranchDoesNotCarry {
 				branch, membership = selection.branch, fallback
 			}
@@ -131,7 +148,7 @@ func (c *ComparisonReader) onRecordedBase(ctx context.Context, issue, repo, name
 			answer = unknown
 			continue
 		}
-		switch c.holds(ctx, repo, commit, base.Commit) {
+		switch c.holds(ctx, walked, commit, base.Commit) {
 		case delivery.Holds:
 			return core.AtRecordedBase(named, branch, base.Commit)
 		case delivery.HoldUnknown:

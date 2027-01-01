@@ -202,9 +202,12 @@ var callers = []struct {
 	}},
 }
 
+func signInOf(member string) native.CanonicalScope {
+	return native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, Member: member}
+}
+
 func TestASuccessorSeesWhomItReplacedAndNoMoreProjects(t *testing.T) {
 	t.Parallel()
-	signIn := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}}
 	comment := func(project, members string) Copy {
 		return issueCopy(t, project, "comment.created", `{"id":"c1","body":"a plain reply",`+members+`}`)
 	}
@@ -214,25 +217,24 @@ func TestASuccessorSeesWhomItReplacedAndNoMoreProjects(t *testing.T) {
 	for _, caller := range callers {
 		t.Run(caller.name, func(t *testing.T) {
 			t.Parallel()
-			judged := func(member Member, list PrivateList, published Copy, proved ...string) Verdict {
-				reader := ReaderOf(reads, signIn, member)
+			judged := func(member string, list PrivateList, published Copy, proved ...string) Verdict {
+				reader := ReaderOf(reads, signInOf(member))
 				reader.Addressed, reader.Replaced = []string{replaced}, proved
 				return Judge(reader, list, caller.copyOf(contracts.LegacyAgentSubject(replaced), published))
 			}
-			for _, member := range []Member{LimitedMember, FullMember} {
+			for _, member := range []string{native.TokenMemberLimited, native.TokenMemberFull} {
 				requireShown(t, judged(member, privListed, naming, replaced), Cut, nil, []string{replaced, "a plain reply"}, []string{other, "ask-of-priv", "PRIV"})
 				requireShown(t, judged(member, privListed, naming), Cut, nil, []string{"a plain reply"}, []string{replaced, other, "ask-of-priv", "PRIV"})
 				requireShown(t, judged(member, privListed, ofPriv, replaced), Withheld, nil, nil, nil)
 			}
-			requireShown(t, judged(FullMember, listNotRead, naming, replaced), NotNow, nil, nil, nil)
-			requireShown(t, judged(FullMember, listNotRead, quoting, replaced), NotNow, nil, nil, nil)
+			requireShown(t, judged(native.TokenMemberFull, listNotRead, naming, replaced), NotNow, nil, nil, nil)
+			requireShown(t, judged(native.TokenMemberFull, listNotRead, quoting, replaced), NotNow, nil, nil, nil)
 		})
 	}
 }
 
 func TestAResultOrANoticeOfAnotherProjectWaitsForTheList(t *testing.T) {
 	t.Parallel()
-	signIn := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}}
 	for _, row := range []struct {
 		name, kind, payload string
 		hidden              Answer
@@ -248,9 +250,9 @@ func TestAResultOrANoticeOfAnotherProjectWaitsForTheList(t *testing.T) {
 			t.Run(caller.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
 				copied := caller.copyOf(ownSubject, published)
-				requireShown(t, Judge(ReaderOf(reads, signIn, FullMember), listNotRead, copied), NotNow, nil, nil, nil)
-				requireShown(t, Judge(ReaderOf(reads, signIn, FullMember), privListed, copied), row.hidden, row.err, nil, []string{"r-one"})
-				requireShown(t, Judge(ReaderOf(reads, signIn, LimitedMember), listNotRead, copied), row.hidden, row.err, nil, []string{"r-one"})
+				requireShown(t, Judge(ReaderOf(reads, signInOf(native.TokenMemberFull)), listNotRead, copied), NotNow, nil, nil, nil)
+				requireShown(t, Judge(ReaderOf(reads, signInOf(native.TokenMemberFull)), privListed, copied), row.hidden, row.err, nil, []string{"r-one"})
+				requireShown(t, Judge(ReaderOf(reads, signInOf(native.TokenMemberLimited)), listNotRead, copied), row.hidden, row.err, nil, []string{"r-one"})
 			})
 		}
 	}

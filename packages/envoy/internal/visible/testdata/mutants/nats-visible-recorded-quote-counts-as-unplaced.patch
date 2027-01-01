@@ -6,7 +6,7 @@
 # must fail: TestARecordWaitsForAnAnswerWhereItsDeliveryDoes
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -378,8 +378,6 @@
+@@ -259,8 +259,6 @@
  		}
  		unplacedHidden := false
  		switch {
