@@ -484,7 +484,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			err := rig.editsAround(t, document, editRequest{ops: replaces("The first place.", changed)}, func() {
 				test.meanwhile(t, between{rig: rig, document: document, page: page, signals: signals, rebuilds: rebuilds})
 				rig.documents.OnForkPointPositionForTest(func(room string) {
-					if room == document.id {
+					if trace := rig.tracer.current.Load(); room == document.id && trace != nil && trace.holdsTheLock() {
 						copies.Add(1)
 					}
 				})
