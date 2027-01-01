@@ -2000,7 +2000,7 @@ type stepModelsLaunchRead struct {
 	Session   string     `json:"session"`
 	BindingID string     `json:"binding_id"`
 	EndedAt   *time.Time `json:"ended_at"`
-	Retired   bool       `json:"retired"`
+	Retired   bool       `json:"-"`
 }
 
 type stepModelsRecordRead struct {
