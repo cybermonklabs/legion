@@ -3,9 +3,9 @@ import {
   AGENT_STREAM_PLAN_STATUSES,
   type AgentStreamPlanEntry,
   type AgentStreamSubagent,
-  type AgentStreamSubagentState,
   agentStreamSubagentEnded,
 } from "@legion/contracts/agent-stream";
+import { recordedEnd } from "./omp-job-ends";
 import { fields } from "./transcript-messages";
 
 export const SUBAGENT_LIFECYCLE = "task:subagent:lifecycle";
@@ -23,12 +23,6 @@ export function endsEval(message: unknown): boolean {
 export function runsTodoCommand(input: string): boolean {
   return /^\/todo[\s:]/.test(input);
 }
-
-const ENDS = new Map<unknown, AgentStreamSubagentState>([
-  ["completed", "completed"],
-  ["failed", "failed"],
-  ["aborted", "incomplete"],
-]);
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
@@ -157,7 +151,7 @@ export class SessionSubagents {
       });
       this.#endedIn.delete(id);
     } else {
-      const state = ENDS.get(frame.status);
+      const state = recordedEnd(frame)?.state;
       if (row === undefined || state === undefined) return;
       const { activity: _activity, ...rest } = row;
       this.#rows.set(id, { ...rest, title, state, endedAt: Date.now() });

@@ -1,7 +1,7 @@
 import type {
   AgentStreamToolCallView,
-  AgentStreamToolEnd,
   AgentStreamToolKind,
+  AgentStreamToolResultStatus,
   AgentStreamToolResultView,
   AgentStreamToolStatus,
 } from "./agent-stream-tools";
@@ -260,7 +260,7 @@ export interface AgentStreamImage {
 
 export interface AgentStreamToolResult {
   readonly toolCallId: string;
-  readonly status?: AgentStreamToolEnd;
+  readonly status?: AgentStreamToolResultStatus;
   readonly endedAt?: number;
   readonly view?: AgentStreamToolResultView;
   readonly toolName: string;

@@ -47,6 +47,7 @@ import {
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolChild,
+  readAgentStreamToolEnd,
 } from "@legion/contracts/agent-stream-tools";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
@@ -95,13 +96,19 @@ import {
 } from "./agent-stream-images";
 import { toolCallTitle } from "./agent-stream-tool-title";
 import {
+  type AgentStreamHostJob,
   type AgentStreamToolDescriber,
   type AgentStreamToolFrames,
+  type AgentStreamWork,
+  type AgentStreamWorkEnd,
   describedCall,
   describedResult,
+  noteWorkEnd,
   resultChildren,
   TOOL_STARTS_KEPT,
   toolCallIds,
+  waitedWork,
+  waitingState,
 } from "./agent-stream-tools";
 import { contentText } from "./card-content";
 import { LoopSlice } from "./loop-slice";
@@ -116,6 +123,7 @@ export interface AgentStreamEvent {
   readonly timestamp: number | undefined;
   readonly origin: string;
   readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
+  readonly readWorkEnds?: () => readonly AgentStreamWorkEnd[];
   readonly content?: unknown;
   readonly eventKind?: AgentStreamEventKind;
 }
@@ -146,6 +154,7 @@ interface HostMessage {
   readonly id?: unknown;
   readonly origin?: unknown;
   readonly readBackgroundJobs?: AgentStreamEvent["readBackgroundJobs"];
+  readonly readWorkEnds?: AgentStreamEvent["readWorkEnds"];
   readonly eventKind?: unknown;
   readonly delivered?: unknown;
 }
@@ -413,6 +422,7 @@ function detachedEvent(host: HostMessage): HostMessage {
     origin: host.origin,
     timestamp: host.timestamp,
     readBackgroundJobs: host.readBackgroundJobs,
+    readWorkEnds: host.readWorkEnds,
     content: kept,
     ...(host.eventKind !== undefined && { eventKind: host.eventKind }),
   };
@@ -860,7 +870,14 @@ function frameFor(
           noticeBytes = TEXT_PART_BYTES + 1 + textBytes;
         }
         const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
-        const jobs = preserveWhole ? readJobs() : undefined;
+        const readJobsAndEnds = () => {
+          const work = tools?.work;
+          if (work !== undefined) {
+            for (const end of message.host.readWorkEnds?.() ?? []) noteWorkEnd(work, end);
+          }
+          return readJobs();
+        };
+        const jobs = preserveWhole ? readJobsAndEnds() : undefined;
         if (jobs !== undefined) {
           const standaloneRoom = historyLimit - frameBytes - listedBytes;
           const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
@@ -880,7 +897,7 @@ function frameFor(
         }
         const reserved = room - stampBytes - sourceBytes - noticeBytes;
         if (byteLimit !== undefined && reserved < BACKGROUND_JOBS_BYTES) return null;
-        const facts = fitBackgroundJobs(jobs ?? readJobs(), reserved);
+        const facts = fitBackgroundJobs(jobs ?? readJobsAndEnds(), reserved);
         const factsBytes = jsonBytes(facts) - 1;
         if (byteLimit !== undefined && factsBytes > reserved) return null;
         if (
@@ -1034,6 +1051,7 @@ export class AgentStreamPublisher {
   readonly #childrenDue = new Set<string>();
   readonly #tools: AgentStreamToolFrames;
   readonly #startsDue = new Map<string, string>();
+  readonly #work: AgentStreamWork = { ends: new Map() };
 
   constructor(deps: AgentStreamPublisherDeps) {
     this.#deps = deps;
@@ -1045,6 +1063,7 @@ export class AgentStreamPublisher {
       ended: this.#toolEnds,
       results: new WeakMap(),
       started: this.#toolStarts,
+      work: this.#work,
     };
   }
 
@@ -1433,6 +1452,15 @@ export class AgentStreamPublisher {
 
   setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
     this.noteSubagents(subagents);
+    this.workEnded(
+      subject,
+      subagents.flatMap(({ endedAt, id, state }) => {
+        const status = readAgentStreamToolEnd(state);
+        return status === undefined || endedAt === undefined
+          ? []
+          : [{ at: endedAt, endedAt, id, status }];
+      })
+    );
     const listed = keptSubagents(subagents).map(workSubagent);
     const omitted = subagents.length - listed.length;
     const json = JSON.stringify([listed, omitted]);
@@ -1607,6 +1635,54 @@ export class AgentStreamPublisher {
     }
   }
 
+  workEnded(subject: string, ends: Iterable<AgentStreamWorkEnd>): void {
+    this.#rewait(subject, () => {
+      for (const end of ends) noteWorkEnd(this.#work, end);
+    });
+  }
+
+  jobsListed(subject: string, jobs: Iterable<AgentStreamHostJob>): void {
+    this.#rewait(subject, () => {
+      this.#work.listed = {
+        at: this.#deps.now(),
+        jobs: new Map([...jobs].map((job) => [job.id, job])),
+      };
+    });
+  }
+
+  jobsSettled(subject: string, read: () => readonly AgentStreamHostJob[]): void {
+    const waited = new Set(
+      [...this.#history.values()].flatMap(({ message }) =>
+        message.role === "toolResult" ? waitedWork(this.#tools, message.host) : []
+      )
+    );
+    if (waited.size === 0) return;
+    const at = this.#deps.now();
+    this.workEnded(
+      subject,
+      read().flatMap(({ endedAt = at, id, startedAt, status }) =>
+        status === "in_progress" || !waited.has(id) ? [] : [{ at, endedAt, id, startedAt, status }]
+      )
+    );
+  }
+
+  #rewait(subject: string, change: () => void): void {
+    const waiting = [...this.#history.values()].flatMap((entry) => {
+      const state =
+        entry.message.role === "toolResult"
+          ? waitingState(this.#tools, entry.message.host)
+          : undefined;
+      return state === undefined ? [] : [{ entry, state }];
+    });
+    change();
+    for (const { entry: previous, state } of waiting) {
+      if (waitingState(this.#tools, previous.message.host) === state) continue;
+      const entry = { ...previous, seq: ++this.#seq };
+      this.#history.set(previous.key, entry);
+      this.#show(subject, entry);
+    }
+  }
+
   #newestPlace(): number | undefined {
     let newest: number | undefined;
     for (const { at } of this.#history.values()) {
@@ -1681,14 +1757,20 @@ export class AgentStreamPublisher {
         ? this.#deps.now()
         : undefined;
     const history = this.#attachedHistory(subject);
-    const shown = frameFor(entry, this.#cleared, {
-      describeFailure: this.#deps.describeFailure,
-      ended: this.#callEnds(),
-      hasHistory: history !== undefined,
-      images: this.#images(history),
-      tools: this.#tools,
-      publishedAt,
-    });
+    let shown: ReturnType<typeof frameFor>;
+    const build = () => {
+      shown = frameFor(entry, this.#cleared, {
+        describeFailure: this.#deps.describeFailure,
+        ended: this.#callEnds(),
+        hasHistory: history !== undefined,
+        images: this.#images(history),
+        tools: this.#tools,
+        publishedAt,
+      });
+    };
+    if (entry.message.role === "toolResult" || entry.message.host.readWorkEnds !== undefined) {
+      this.#rewait(subject, build);
+    } else build();
     if (shown === undefined || shown === null) return;
     const { failure, frame: described } = splitAgentStreamFailure(shown);
     const fitted =

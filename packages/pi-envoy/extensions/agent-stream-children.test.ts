@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -8,6 +10,8 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts";
+import type { AsyncJob } from "@legion/pi-shared/pi-types";
+import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { until } from "@legion/test-fixtures/wait";
 import { replayAnswer } from "../test/agent-stream-harness";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -459,6 +463,692 @@ describe("envoy OMP extension", () => {
       expect(children()).toEqual([[["Scout", "running"]], [["Scout", "completed"]]]);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+});
+
+describe("a call whose work runs on in the background", () => {
+  type Entry = Readonly<Record<string, unknown>> & { readonly id: string };
+  type SubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>;
+  const TASK_CALL = "toolu_0139ELP6Uw79tYSxqVy41nYw";
+  const at = (time: string) => Date.parse(`2026-12-18T${time}Z`);
+  const recorded = (name: string, leaf = "session.jsonl") => {
+    const file = path.join(import.meta.dir, "../test/fixtures", name, leaf);
+    const entries = readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Entry);
+    const upTo = (id: string) =>
+      entries.slice(0, entries.findIndex((entry) => entry.id === id) + 1);
+    return { entries, file, folder: file.slice(0, -".jsonl".length), upTo };
+  };
+  const hostChild = (folder: string, id: string, status: string) => ({
+    createdAt: at("08:47:03.000"),
+    id,
+    kind: "sub" as const,
+    session: { sessionManager: { getSessionId: () => `ses_${id}` } },
+    sessionFile: `${folder}/${id}.jsonl`,
+    status,
+  });
+  const recordedContext = (
+    session: string,
+    file: string | undefined,
+    branch: () => readonly unknown[]
+  ): SessionContext => {
+    const context = storedContext(session, new Map());
+    Object.assign(context.sessionManager, {
+      getBranch: branch,
+      getSessionFile: () => file,
+      getStorage: () => ({ readText: (key: string) => readFile(key, "utf8") }),
+    });
+    return context;
+  };
+  const rows = (session: string, from = 0) =>
+    natsState.published
+      .slice(from)
+      .filter(({ subject }) => subject === agentStreamFramesSubject(session))
+      .map(({ data }) => JSON.parse(decoder.decode(data)) as AgentStreamFrame)
+      .findLast((frame): frame is SubagentsFrame => frame.kind === "subagents")?.subagents;
+  const states = (session: string, from = 0) =>
+    rows(session, from)?.map(({ id, state }) => `${id}:${state}`);
+  const watched = async (session: string) => {
+    const from = natsState.published.length;
+    const replay = await replayAnswer(session, `inbox-${session}-${from}`);
+    await until(`${session}'s subagents`, () => rows(session, from));
+    return { from, replay };
+  };
+  const BASH_CALL = "toolu_015qrVFXymijfbsA919oL6Ti";
+  const BASH_ANSWERED = 1797718847938;
+  const stored = (session: string) => `/stored-sessions/2026-12-19T22-19-40-000Z_${session}.jsonl`;
+  const running = (id: string, startTime: number, type = "bash"): AsyncJob => ({
+    id,
+    label: id,
+    startTime,
+    status: "running",
+    type,
+    ...(type === "task" && { agentId: id }),
+  });
+  const ended = (job: AsyncJob, status: AsyncJob["status"], endTime?: number): AsyncJob => ({
+    ...job,
+    status,
+    ...(endTime !== undefined && { endTime }),
+  });
+  const booted = async (
+    query: string,
+    session: string,
+    file: string,
+    branch: () => readonly unknown[],
+    jobs: readonly AsyncJob[]
+  ) => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    testAgentRoster().length = 0;
+    for (const { id, type } of jobs) {
+      if (type === "task")
+        testAgentRoster().push(hostChild(file.replace(/\.jsonl$/, ""), id, "running"));
+    }
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const host = { recent: [] as AsyncJob[], running: [...jobs] };
+    const context = Object.assign(recordedContext(session, file, branch), {
+      getAsyncJobSnapshot: () => ({
+        delivery: { delivering: false, pendingJobIds: [], queued: 0 },
+        ...host,
+      }),
+      isIdle: () => true,
+    });
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    return { context, fixture, host };
+  };
+  const result = (frames: readonly unknown[], id: string) => {
+    const frame = (frames as readonly AgentStreamFrame[]).findLast(
+      (each) => each.kind === "tool-result" && each.result.toolCallId === id
+    );
+    return frame?.kind === "tool-result" ? frame.result : undefined;
+  };
+  const status = (frames: readonly unknown[], id: string) => result(frames, id)?.status ?? "none";
+  const published = (session: string) =>
+    natsState.published
+      .filter(({ subject }) => subject === agentStreamFramesSubject(session))
+      .map(({ data }) => JSON.parse(decoder.decode(data)));
+  const live = (session: string, id: string) => status(published(session), id);
+  const sameEnd = (session: string, call: string) =>
+    until(`${call}'s end as the subagents list shows it`, () => {
+      const listed = (rows(session) ?? []).filter(({ toolCallId }) => toolCallId === call);
+      const end = Math.max(...listed.map(({ endedAt }) => endedAt ?? Number.NaN));
+      return listed.length > 0 && result(published(session), call)?.endedAt === end
+        ? end
+        : undefined;
+    });
+  const through = (entries: readonly Entry[], branch: Entry[], id: string) => {
+    branch.push(...entries.slice(branch.length, entries.findIndex((each) => each.id === id) + 1));
+    return branch.at(-1);
+  };
+
+  test("a task whose subagents run on reads running until the last one ends, whose ends an async result and a wait result bring, live and in a replay", async () => {
+    const { entries, file, upTo } = recorded("omp-subagents");
+    const branch = [...upTo("52f9fadb")];
+    const session = "ses_background_task";
+    const started = at("08:47:02.400");
+    const { context, fixture } = await booted("background-task", session, file, () => branch, [
+      running("ChronicPerch", started, "task"),
+      running("DefiniteSparrow", started, "task"),
+    ]);
+    try {
+      expect(status((await watched(session)).replay.frames, TASK_CALL)).toBe("in_progress");
+      const delivered = through(entries, branch, "c0f90880");
+      const message = {
+        ...delivered,
+        role: "custom",
+        timestamp: Date.parse(`${delivered?.timestamp}`),
+      };
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      expect(live(session, TASK_CALL)).not.toBe("completed");
+      expect(status((await watched(session)).replay.frames, TASK_CALL)).toBe("in_progress");
+
+      const waited = through(entries, branch, "c54a8429");
+      await fixture.handlers.get("message_end")?.({ message: waited?.message }, context);
+      await until("the task call ends live", () => live(session, TASK_CALL) === "completed");
+      const replayed = (await watched(session)).replay.frames;
+      expect(status(replayed, TASK_CALL)).toBe("completed");
+      expect(result(replayed, TASK_CALL)?.endedAt).toBe(Date.parse("2026-12-18T08:47:07.115Z"));
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a task call ends live with the host's end of its last subagent, as the subagents list does", async () => {
+    const { file, upTo } = recorded("omp-subagents");
+    const session = "ses_background_lifecycle";
+    const started = at("08:47:02.400");
+    const branch = upTo("52f9fadb");
+    const { context, fixture } = await booted("background-lifecycle", session, file, () => branch, [
+      running("ChronicPerch", started, "task"),
+      running("DefiniteSparrow", started, "task"),
+    ]);
+    try {
+      await watched(session);
+      for (const [id, status] of [
+        ["ChronicPerch", "started"],
+        ["DefiniteSparrow", "started"],
+        ["ChronicPerch", "completed"],
+        ["DefiniteSparrow", "aborted"],
+      ]) {
+        expect(live(session, TASK_CALL)).not.toBe("incomplete");
+        fixture.pi.events.emit("task:subagent:lifecycle", {
+          id,
+          parentToolCallId: TASK_CALL,
+          status,
+        });
+      }
+      await until("the task call ends live", () => live(session, TASK_CALL) === "incomplete");
+      expect(states(session)).toEqual(["ChronicPerch:completed", "DefiniteSparrow:incomplete"]);
+      await sameEnd(session, TASK_CALL);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a task call ends live when the async result of its one subagent reaches the view, with no wait after it", async () => {
+    const call = "toolu_012DTiLYzYSfeqm19gwjXm6g";
+    const { entries, file, upTo } = recorded("omp-nested");
+    const branch = [...upTo("008623bb")];
+    const session = "ses_background_result";
+    const { context, fixture } = await booted("background-result", session, file, () => branch, [
+      running("BadCaterpillar", 1797718767000, "task"),
+    ]);
+    try {
+      expect(status((await watched(session)).replay.frames, call)).toBe("in_progress");
+      const delivered = through(entries, branch, "20d0c758");
+      const message = {
+        ...delivered,
+        role: "custom",
+        timestamp: Date.parse(`${delivered?.timestamp}`),
+      };
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      await until("the task call ends live", () => live(session, call) === "completed");
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a command the host still runs reads running after a reload, though two waits found it running, and ends live by the wait that took its end", async () => {
+    const { entries, upTo } = recorded(
+      "omp-nested/session/BadCaterpillar",
+      "BadCaterpillar.UpsetTahr.jsonl"
+    );
+    const branch = [...upTo("a7ec86b4")];
+    const session = "ses_background_reloaded";
+    const file = stored(session);
+    const { context, fixture } = await booted("background-reloaded", session, file, () => branch, [
+      running("bg_3", BASH_ANSWERED - 5),
+    ]);
+    try {
+      const replay = await replayAnswer(session, "inbox-background-reloaded");
+      expect(status(replay.frames, BASH_CALL)).toBe("in_progress");
+      const waited = through(entries, branch, "ef65f397");
+      await fixture.handlers.get("message_end")?.({ message: waited?.message }, context);
+      await until("the command ends live", () => live(session, BASH_CALL) === "completed");
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("after a restart a command with no recorded end reads incomplete, also when a later job took its id, and one whose end the branch holds reads that end", async () => {
+    const { entries, upTo } = recorded(
+      "omp-nested/session/BadCaterpillar",
+      "BadCaterpillar.UpsetTahr.jsonl"
+    );
+    const read = [];
+    for (const [name, branch, jobs] of [
+      ["gone", upTo("a7ec86b4"), []],
+      ["reused", upTo("a7ec86b4"), [running("bg_3", BASH_ANSWERED + 60_000)]],
+      ["ended", entries, []],
+    ] as const) {
+      const session = `ses_background_${name}`;
+      const { context, fixture } = await booted(
+        `background-${name}`,
+        session,
+        stored(session),
+        () => branch,
+        jobs
+      );
+      try {
+        const replay = await replayAnswer(session, `inbox-background-${name}`);
+        read.push([name, status(replay.frames, BASH_CALL)]);
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
+    expect(read).toEqual([
+      ["gone", "incomplete"],
+      ["reused", "incomplete"],
+      ["ended", "completed"],
+    ]);
+  });
+
+  test("after a restart, a task call older than the replay reads the end its async result recorded when a page back reaches it", async () => {
+    const call = "toolu_012DTiLYzYSfeqm19gwjXm6g";
+    const { entries, file } = recorded("omp-nested");
+    const branch: Entry[] = [...entries];
+    for (let index = 0; index < 210; index += 1) {
+      const time = Date.parse("2026-12-19T22:30:00.000Z") + index * 1_000;
+      branch.push({
+        id: `later${index}`,
+        message: said("user", `note ${index}`, time),
+        parentId: branch.at(-1)?.id ?? null,
+        timestamp: new Date(time).toISOString(),
+        type: "message",
+      });
+    }
+    const session = "ses_background_paged";
+    const { context, fixture } = await booted("background-paged", session, file, () => branch, []);
+    try {
+      const replay = await replayAnswer(session, "inbox-background-paged");
+      expect(status(replay.frames, call)).toBe("none");
+      const read: string[] = [];
+      let cursor = replay.earlier;
+      while (typeof cursor === "string" && read.length < 3) {
+        const inbox = `inbox-background-paged-${read.length}`;
+        ask(session, cursor, inbox);
+        const answered = await until("the earlier page", () => answerOn(inbox));
+        const page = JSON.parse(decoder.decode(answered.data)) as AgentStreamHistoryPage;
+        read.push(status(page.frames, call));
+        cursor = page.earlier;
+      }
+      expect(read.filter((each) => each !== "none")).toEqual(["completed"]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  const bashRecord = () =>
+    recorded("omp-nested/session/BadCaterpillar", "BadCaterpillar.UpsetTahr.jsonl");
+  const toolEnd = (name: string) => ({
+    message: {
+      content: [{ text: "Done.", type: "text" }],
+      isError: false,
+      role: "toolResult",
+      timestamp: Date.now(),
+      toolCallId: `toolu_${name}`,
+      toolName: "write",
+    },
+  });
+  const endsLive = (session: string, call: string) =>
+    until(`${call} ends live`, () => {
+      const shown = result(published(session), call);
+      return shown === undefined || shown.status === "in_progress" ? undefined : shown;
+    });
+
+  test("a command killed through proc:// after more than five later jobs settled reads the end the kill recorded, live, in a replay and after a restart", async () => {
+    const { upTo } = bashRecord();
+    const killedAt = BASH_ANSWERED + 60_000;
+    const later = Array.from({ length: 6 }, (_, index) =>
+      ended(running(`bg_${index + 4}`, BASH_ANSWERED + index + 1), "completed", killedAt - 1)
+    );
+    const killRecord = (name: string, jobs: unknown[], cancelled: unknown[]): Entry[] => {
+      const call = `toolu_kill_${name}`;
+      const at = new Date(killedAt).toISOString();
+      const toolCall = { arguments: { content: "", path: "proc://bg_3/kill" }, id: call };
+      return [
+        {
+          id: `ask-${name}`,
+          message: {
+            content: [{ ...toolCall, name: "write", type: "toolCall" }],
+            role: "assistant",
+            timestamp: killedAt - 1,
+          },
+          parentId: "a7ec86b4",
+          timestamp: at,
+          type: "message",
+        },
+        {
+          id: `kill-${name}`,
+          message: {
+            content: [{ text: "Cancelled.", type: "text" }],
+            details: { proc: { cancelled, jobs, op: "cancel" } },
+            isError: false,
+            role: "toolResult",
+            timestamp: killedAt,
+            toolCallId: call,
+            toolName: "write",
+          },
+          parentId: `ask-${name}`,
+          timestamp: at,
+          type: "message",
+        },
+      ];
+    };
+    const shownAs = (shown: { endedAt?: number; status: string } | undefined) => [
+      shown?.status ?? "none",
+      shown?.endedAt,
+    ];
+    const read: unknown[] = [];
+    for (const [name, jobs, cancelled] of [
+      [
+        "killed",
+        [{ durationMs: 40_000, id: "bg_3", label: "sleep 90", status: "cancelled", type: "bash" }],
+        [{ id: "bg_3", status: "cancelled" }],
+      ],
+      [
+        "settled",
+        [
+          {
+            durationMs: 30_000,
+            id: "bg_3",
+            label: "sleep 90",
+            settledAtMs: BASH_ANSWERED + 30_000,
+            status: "completed",
+            type: "bash",
+          },
+        ],
+        [{ id: "bg_3", status: "already_completed" }],
+      ],
+      ["cancelled-only", [], [{ id: "bg_3", status: "cancelled" }]],
+      ["not-found", [], [{ id: "bg_3", status: "not_found" }]],
+    ] as const) {
+      const record = killRecord(name, [...jobs], [...cancelled]);
+      const branch: Entry[] = [...upTo("a7ec86b4")];
+      const session = `ses_background_kill_${name}`;
+      const { context, fixture, host } = await booted(
+        `background-kill-${name}`,
+        session,
+        stored(session),
+        () => branch,
+        [running("bg_3", BASH_ANSWERED - 5)]
+      );
+      const shown: unknown[] = [name];
+      try {
+        await replayAnswer(session, `inbox-kill-${name}`);
+        host.running = [];
+        host.recent = later;
+        branch.push(...record);
+        await fixture.handlers.get("message_end")?.({ message: record[1]?.message }, context);
+        if (name !== "not-found") await endsLive(session, BASH_CALL);
+        const replay = await replayAnswer(session, `inbox-kill-${name}-replay`);
+        shown.push(shownAs(result(published(session), BASH_CALL)));
+        shown.push(shownAs(result(replay.frames, BASH_CALL)));
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+      const restarted = `${session}_restarted`;
+      const again = await booted(
+        `background-kill-${name}-restarted`,
+        restarted,
+        stored(restarted),
+        () => branch,
+        []
+      );
+      try {
+        const replay = await replayAnswer(restarted, `inbox-kill-${name}-restarted`);
+        shown.push(shownAs(result(replay.frames, BASH_CALL)));
+      } finally {
+        await again.fixture.handlers.get("session_shutdown")?.({}, again.context);
+      }
+      read.push(shown);
+    }
+    const killed = ["incomplete", BASH_ANSWERED + 40_000];
+    const settled = ["completed", BASH_ANSWERED + 30_000];
+    expect(read).toEqual([
+      ["killed", killed, killed, killed],
+      ["settled", settled, settled, settled],
+      ["cancelled-only", ...Array(3).fill(["incomplete", killedAt])],
+      [
+        "not-found",
+        ["none", undefined],
+        ["in_progress", BASH_ANSWERED],
+        ["incomplete", BASH_ANSWERED],
+      ],
+    ]);
+  });
+
+  test("a command that ends with no async result reads how the host's list says it ended: killed through proc:// at that tool's end, killed while no turn runs at the next turn's start, silent at the turn's end", async () => {
+    const { upTo } = bashRecord();
+    const job = running("bg_3", BASH_ANSWERED - 5);
+    const endTime = BASH_ANSWERED + 30_000;
+    const read: unknown[] = [];
+    for (const [name, hook, event, settled] of [
+      ["killed", "message_end", toolEnd("kill"), ended(job, "cancelled")],
+      ["idle-killed", "turn_start", {}, ended(job, "cancelled", endTime)],
+      ["silent", "agent_end", { messages: [] }, ended(job, "completed", endTime)],
+    ] as const) {
+      const session = `ses_background_${name}`;
+      const { context, fixture, host } = await booted(
+        `background-${name}`,
+        session,
+        stored(session),
+        () => upTo("a7ec86b4"),
+        [job]
+      );
+      try {
+        const replay = await replayAnswer(session, `inbox-background-${name}`);
+        expect(status(replay.frames, BASH_CALL)).toBe("in_progress");
+        host.running = [];
+        host.recent = [settled];
+        const before = Date.now();
+        await fixture.handlers.get(hook)?.(event, context);
+        const { endedAt, status: shown } = await endsLive(session, BASH_CALL);
+        const when = endedAt === endTime ? "host's end" : (endedAt ?? 0) >= before && "read";
+        read.push([name, shown, when]);
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
+    expect(read).toEqual([
+      ["killed", "incomplete", "read"],
+      ["idle-killed", "incomplete", "host's end"],
+      ["silent", "completed", "host's end"],
+    ]);
+  });
+
+  test("a task call whose two subagents are killed reads incomplete, by their lifecycle events or by the host's list alone", async () => {
+    const { file, upTo } = recorded("omp-subagents");
+    const jobs = [
+      running("ChronicPerch", at("08:47:02.400"), "task"),
+      running("DefiniteSparrow", at("08:47:02.400"), "task"),
+    ];
+    const read: unknown[] = [];
+    for (const by of ["lifecycle", "list"] as const) {
+      const session = `ses_background_killed_${by}`;
+      const { context, fixture, host } = await booted(
+        `background-killed-${by}`,
+        session,
+        file,
+        () => upTo("52f9fadb"),
+        jobs
+      );
+      try {
+        await watched(session);
+        if (by === "list") {
+          host.running = [];
+          host.recent = jobs.map((job) => ended(job, "cancelled"));
+          await fixture.handlers.get("message_end")?.(toolEnd("kill_task"), context);
+        } else {
+          for (const status of ["started", "aborted"]) {
+            for (const { id } of jobs) {
+              fixture.pi.events.emit("task:subagent:lifecycle", {
+                id,
+                parentToolCallId: TASK_CALL,
+                status,
+              });
+            }
+          }
+        }
+        read.push([by, (await endsLive(session, TASK_CALL)).status]);
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
+    expect(read).toEqual([
+      ["lifecycle", "incomplete"],
+      ["list", "incomplete"],
+    ]);
+  });
+
+  test("a task call stays running while the host's list no longer holds its settled subagent, and ends by the async result that comes later", async () => {
+    const call = "toolu_012DTiLYzYSfeqm19gwjXm6g";
+    const { entries, file, upTo } = recorded("omp-nested");
+    const branch = [...upTo("008623bb")];
+    const session = "ses_background_unlisted";
+    const { context, fixture, host } = await booted(
+      "background-unlisted",
+      session,
+      file,
+      () => branch,
+      [running("BadCaterpillar", 1797718767000, "task")]
+    );
+    try {
+      expect(status((await watched(session)).replay.frames, call)).toBe("in_progress");
+      host.running = [];
+      await fixture.handlers.get("turn_start")?.({}, context);
+      await fixture.handlers.get("message_end")?.(toolEnd("other"), context);
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      const delivered = through(entries, branch, "20d0c758");
+      const message = {
+        ...delivered,
+        role: "custom",
+        timestamp: Date.parse(`${delivered?.timestamp}`),
+      };
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      await endsLive(session, call);
+      const shown = (published(session) as AgentStreamFrame[]).flatMap((frame) =>
+        frame.kind === "tool-result" && frame.result.toolCallId === call
+          ? [frame.result.status]
+          : []
+      );
+      expect(shown.at(-1)).toBe("completed");
+      expect(shown).not.toContain("incomplete");
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a command the host still runs stays running through many reads of its list, and no frame of its call goes out again", async () => {
+    const { upTo } = bashRecord();
+    const session = "ses_background_read_often";
+    const { context, fixture } = await booted(
+      "background-read-often",
+      session,
+      stored(session),
+      () => upTo("a7ec86b4"),
+      [running("bg_3", BASH_ANSWERED - 5)]
+    );
+    try {
+      await replayAnswer(session, "inbox-background-read-often");
+      const list = context.getAsyncJobSnapshot;
+      let reads = 0;
+      Object.assign(context, {
+        getAsyncJobSnapshot: () => {
+          reads += 1;
+          return list();
+        },
+      });
+      const sent = () =>
+        published(session).filter(
+          (frame) => frame.kind === "tool-result" && frame.result.toolCallId === BASH_CALL
+        ).length;
+      const before = sent();
+      for (let index = 0; index < 3; index += 1) {
+        await fixture.handlers.get("turn_start")?.({}, context);
+        await fixture.handlers.get("message_end")?.(toolEnd(`read${index}`), context);
+      }
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      expect(reads).toBeGreaterThanOrEqual(7);
+      expect(sent()).toBe(before);
+      expect(status((await replayAnswer(session, "inbox-read-often-2")).frames, BASH_CALL)).toBe(
+        "in_progress"
+      );
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("after a restart, a command's call keeps its end when a new job under its id ends live", async () => {
+    const { upTo } = bashRecord();
+    const read: unknown[] = [];
+    for (const [name, jobs] of [
+      ["gone-later", []],
+      ["reused-later", [running("bg_3", BASH_ANSWERED + 60_000)]],
+    ] as const) {
+      const session = `ses_background_${name}`;
+      const { context, fixture, host } = await booted(
+        `background-${name}`,
+        session,
+        stored(session),
+        () => upTo("a7ec86b4"),
+        jobs
+      );
+      try {
+        const replay = await replayAnswer(session, `inbox-background-${name}`);
+        host.running = [];
+        host.recent = [ended(running("bg_3", Date.now()), "completed", Date.now())];
+        await fixture.handlers.get("turn_start")?.({}, context);
+        await fixture.handlers.get("message_end")?.(toolEnd(name), context);
+        const again = await replayAnswer(session, `inbox-background-${name}-again`);
+        read.push([
+          name,
+          status(replay.frames, BASH_CALL),
+          status(published(session), BASH_CALL),
+          status(again.frames, BASH_CALL),
+        ]);
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
+    expect(read).toEqual([
+      ["gone-later", "incomplete", "none", "incomplete"],
+      ["reused-later", "incomplete", "none", "incomplete"],
+    ]);
+  });
+
+  test("a subagent's page reads its call whose work runs on as running while the host runs the subagent, and incomplete once it no longer does", async () => {
+    const nested = "toolu_01S1qn7kTzywbHTawEPnrXpV";
+    const { entries } = recorded("omp-nested");
+    const child = recorded("omp-nested/session", "BadCaterpillar.jsonl");
+    const folder = await mkdtemp(path.join(os.tmpdir(), "background-child-"));
+    const file = path.join(folder, "session.jsonl");
+    const lines = (rows: readonly Entry[]) =>
+      `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
+    await writeFile(file, lines(entries));
+    await Bun.write(
+      path.join(folder, "session", "BadCaterpillar.jsonl"),
+      lines(child.upTo("82ad495c"))
+    );
+    const session = "ses_background_child_page";
+    const { context, fixture } = await booted(
+      "background-child-page",
+      session,
+      file,
+      () => entries,
+      [running("BadCaterpillar", 1797718767000, "task")]
+    );
+    try {
+      await watched(session);
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "BadCaterpillar",
+        parentToolCallId: "toolu_012DTiLYzYSfeqm19gwjXm6g",
+        sessionFile: path.join(folder, "session", "BadCaterpillar.jsonl"),
+        status: "started",
+      });
+      const cursor = rows(session)?.find(({ id }) => id === "BadCaterpillar")?.transcriptCursor;
+      const read = async () => {
+        const inbox = `inbox-child-page-${natsState.published.length}`;
+        ask(session, cursor ?? "", inbox);
+        const answered = await until("the subagent's page", () => answerOn(inbox));
+        const page = JSON.parse(decoder.decode(answered.data)) as AgentStreamHistoryPage;
+        return status(page.frames, nested);
+      };
+      const shown = [await read()];
+      testAgentRoster().splice(
+        0,
+        1,
+        hostChild(file.replace(/\.jsonl$/, ""), "BadCaterpillar", "idle")
+      );
+      shown.push(await read());
+      expect(shown).toEqual(["in_progress", "incomplete"]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      await rm(folder, { force: true, recursive: true });
     }
   });
 });

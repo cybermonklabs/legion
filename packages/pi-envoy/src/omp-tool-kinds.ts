@@ -23,6 +23,7 @@ import { readOnce } from "@legion/pi-shared/read-once";
 import { logger } from "@oh-my-pi/pi-utils";
 import { structuredPatch } from "diff";
 import { latestPlan } from "./agent-stream-work";
+import { resultEnds, runningWork } from "./omp-job-ends";
 import { fields } from "./transcript-messages";
 
 type FormReader = (html: string) => AgentStreamToolCallView | undefined;
@@ -452,7 +453,13 @@ export function ompToolDescriber(deps: {
         return { status: "incomplete" };
       }
       const view = ompResultView(outcome, branch, now);
-      return view === undefined ? {} : { view };
+      const work = runningWork(details);
+      const ends = resultEnds(outcome.toolName, details, outcome.timestamp);
+      return {
+        ...(view !== undefined && { view }),
+        ...(work !== undefined && { work }),
+        ...(ends.length > 0 && { ends }),
+      };
     },
     started: (toolCallId) => {
       const entries = branch();

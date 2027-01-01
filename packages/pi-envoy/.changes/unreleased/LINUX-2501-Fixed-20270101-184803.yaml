@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  In an agent's live view, an Oh My Pi `bash`, `eval` or `task` call whose work runs on in the
+  background now reads in progress until its job ends, then shows how the job ended: completed,
+  failed, or incomplete for a cancelled or stopped job. Before, such a call read completed as soon as
+  Oh My Pi answered that the job had started. The end comes from the job's async result, a `wait`
+  result, a subagent's end, or Oh My Pi's job list for a job that was killed or sent no result.
+  After a reload or a restart, a job that Oh My Pi still runs stays in progress, and a job that it no
+  longer runs and that left no end reads incomplete.
+time: 2027-01-01T18:48:03Z
+custom:
+    Issue: LINUX-2501
