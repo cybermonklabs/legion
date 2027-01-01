@@ -78,7 +78,7 @@ The fake matches the pinned fork in three areas:
    with the actor states of `ateapi.proto` and the paging, placement and revert rules above.
 
 Outside these three areas the fake claims no parity: other Control RPCs return `Unimplemented`, and it checks no caller's identity.
-Inside them, five differences remain:
+Inside them, six differences remain:
 
 - Lifecycle, local-process, worker and injected-fault errors carry the fake's own messages, and no reply carries the fork's `x-server-elapsed-us` trailer.
 
@@ -86,7 +86,9 @@ Inside them, five differences remain:
 
 - Lists sort names by byte order, while the fork's SQL `ORDER BY name` uses its database's collation, which can put a name that contains `-` in another place.
 
-- A tagged `CreateActor` for a new name, from a template with no external volume, answers `Unimplemented`, where the fork creates the actor from the tag if the tag exists.
+- A tagged `CreateActor` for a new name, from a template with no external volume, answers `Unimplemented`, where the fork creates the actor from the tag if it can resolve and use the tag.
+
+- A tagged `CreateActor` for a name that holds an actor, from a template with no external volume, answers `AlreadyExists` without reading the tag. The fork resolves the tag first, and answers `FailedPrecondition` when the tag is missing, has no valid scope, is not published to the actor's atespace, is being deleted, has no complete snapshot, or comes from another template (`resolveTagSource`, `cmd/ateapi/internal/controlapi/actor.go`).
 
 - A template has at most one external volume, named `volume`, and the fake keeps no ExternalVolume resource for it: the actor's `ExternalVolume` reference names its own UID.
 
