@@ -1087,6 +1087,8 @@ One changed row of that copy has to be named, or the run fails.
 An answer that somebody gives during the migration has to be in the row and in the graph.
 While it runs, it holds the lease under which a server deletes the runs of the command bar that are older than a week.
 A column that the migration deletes is compared as it was with the graph, and a deleted column with values that nobody compares fails the run.
+Where a migration of somebody else deletes a table or a column, `-main-deletes <table>[.<column>]=<migration>` leaves it out, and the run names each such entry before its result.
+It refuses an entry for a table that it compares, and one for a migration that the run is to judge, which each `-our-migration` names.
 A saved row is a fingerprint of each field, so its output holds no value either.
 A copy can be migrated only once, so each run needs a fresh one; `PROGRAM=values-kept onesource/stored.sh` makes one from a stored dump of made-up rows.
 `onesource/on_clone.sh` runs it in a Job of its own on a masked copy on another server, and then prints no line of a log, since one can hold a text of a row.

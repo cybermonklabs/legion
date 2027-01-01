@@ -23,13 +23,16 @@ type Keep struct {
 	Alone, After time.Duration
 	Settled      time.Duration
 	Longest      time.Duration
+	MainDeletes  []Deletion
+	Ours         []string
 }
 
 const shortAnswersStay = time.Hour
 
 type verdict struct {
-	log   *Log
-	wrong []Word
+	log     *Log
+	wrong   []Word
+	leftOut []int
 }
 
 func (v *verdict) want(good bool, what Word) {
@@ -156,7 +159,8 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 	if k.ShortAnswers > 0 {
 		v.want(time.Since(shorts) < shortAnswersStay, "the short answers were older than the hour after which the server removes them")
 	}
-	k.Log.Say("the result", Yes("kept", len(v.wrong) == 0), Count("faults", len(v.wrong)), Millis("took", time.Since(began)))
+	k.leftOut(v)
+	k.Log.Say("the result", Yes("kept", len(v.wrong) == 0), Count("faults", len(v.wrong)), Count("left_out", len(k.MainDeletes)), Millis("took", time.Since(began)))
 	if len(v.wrong) > 0 {
 		return Refuse(wantRun)
 	}

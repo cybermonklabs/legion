@@ -181,6 +181,9 @@ func TablesOf(ctx context.Context, k *Keep, changed []string, change func()) ([]
 	change()
 	v := &verdict{log: k.Log}
 	err := k.tables(ctx, v, changed)
+	if err == nil {
+		k.leftOut(v)
+	}
 	return v.wrong, err
 }
 

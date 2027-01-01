@@ -105,6 +105,67 @@ func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.
 	}
 }
 
+func TestADeletionOfMainIsLeftOutOnlyWhereTheListOfTheRunNamesIt(t *testing.T) {
+	t.Parallel()
+	const (
+		unseen  = "the migration deletes values that nobody compares"
+		missing = "a migration that the list names did not run here"
+		others  = "29990101000001_drop_others"
+		ours    = "29990101000002_items"
+		ran     = `insert into schema_migrations (version, name) values (29990101000001, '29990101000001_drop_others.up.sql'), (29990101000002, '29990101000002_items.up.sql');`
+		back    = `drop table if exists of_others, and_more; delete from schema_migrations where version > 29990101000000`
+		both    = `drop table of_others, and_more;`
+		left    = `"what":"left out, since a migration of main deletes it","table":"`
+	)
+	whole, more := onesource.Deletion{Table: "of_others", Migration: others}, onesource.Deletion{Table: "and_more", Migration: others}
+	s := withRows(t)
+	s.Marks.Names = onesource.NamesOf()
+	for _, c := range []struct {
+		name, change string
+		list         []onesource.Deletion
+		want         []string
+		named        []string
+	}{
+		{"both are on the list", ran + both, []onesource.Deletion{whole, more}, nil, []string{left + `of_others","migration":"` + others + `","columns":2}`, left + `and_more","migration":"` + others + `","columns":1}`}},
+		{"one is not on the list", ran + both, []onesource.Deletion{whole}, []string{unseen}, []string{`"table":"and_more","column":"words","compared":"nothing"}`, `"table":"of_others","column":"words","compared":"nothing, since the list of this run`}},
+		{"no list", ran + both, nil, []string{unseen}, nil},
+		{"one column of a table that stays, and the list names the table", ran + `alter table of_others drop column words`, []onesource.Deletion{whole}, []string{unseen}, nil},
+		{"one column of a table that stays", ran + `alter table of_others drop column words`, []onesource.Deletion{{Table: "of_others", Column: "words", Migration: others}}, nil, []string{left + `of_others","migration":"` + others + `","column":"words","columns":1}`}},
+		{"another column too", ran + `alter table of_others drop column words, drop column more`, []onesource.Deletion{{Table: "of_others", Column: "words", Migration: others}}, []string{unseen}, nil},
+		{"nothing is deleted", ran, []onesource.Deletion{whole}, nil, []string{left + `of_others","migration":"` + others + `","columns":0}`}},
+		{"the migration did not run", ran + both, []onesource.Deletion{whole, {Table: "and_more", Migration: "29990101000003_another"}}, []string{missing}, []string{`"migration":"29990101000003_another"`}},
+		{"our migration did not run", both + ran + `delete from schema_migrations where version = 29990101000002`, []onesource.Deletion{whole, more}, []string{missing}, []string{`did not run here","migration":"` + ours + `"`}},
+		{"the migration ran before", `drop table of_others`, []onesource.Deletion{{Table: "of_others", Migration: "29990101000000_earlier"}}, []string{missing, missing}, nil},
+	} {
+		mustExec(t, s.conn, noRows+keptRows+shortRows+`create table of_others (words text, more text); create table and_more (words text); insert into of_others values ('a-planted-word', 'planted');
+			insert into schema_migrations (version, name) values (29990101000000, '29990101000000_earlier.up.sql') on conflict do nothing`)
+		var log bytes.Buffer
+		saver := *s.Saver
+		saver.Later = []string{"answer.act"}
+		k := &onesource.Keep{Station: &onesource.Station{Database: s.Database, Log: onesource.NewLog(&log, time.Now)}, Saver: saver, Builds: []onesource.Build{"older", "head"}, ShortAnswers: 3, MainDeletes: c.list, Ours: []string{ours}}
+		wrong, err := onesource.TablesOf(context.Background(), k, []string{openAsk}, func() { mustExec(t, s.conn, c.change) })
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		mustExec(t, s.conn, back)
+		var got []string
+		for _, one := range wrong {
+			got = append(got, string(one))
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q; want %q\n%s", c.name, got, c.want, log.String())
+		}
+		for _, word := range c.named {
+			if !strings.Contains(log.String(), word) {
+				t.Errorf("%s: the log does not name %s: %s", c.name, word, log.String())
+			}
+		}
+		if strings.Contains(log.String(), "planted") {
+			t.Errorf("%s: the log holds a text of a row: %s", c.name, log.String())
+		}
+	}
+}
+
 func TestARunThatAsksForNoShortAnswerStillComparesThoseOfTheCopy(t *testing.T) {
 	t.Parallel()
 	const (

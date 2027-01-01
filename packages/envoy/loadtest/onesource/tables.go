@@ -119,6 +119,7 @@ func (k *Keep) countColumns(ctx context.Context, db *pgx.Conn) error {
 func (k *Keep) copyTables(ctx context.Context) error {
 	statements := []string{
 		"drop schema if exists " + keptIn + " cascade", "create schema " + keptIn,
+		"create table " + keptIn + ".migrations as select version from public.schema_migrations",
 		"create table " + keptIn + ".columns as select c.relname::text as table_name, a.attname::text as column_name, null::bigint as filled " + thereNow,
 	}
 	for _, kind := range everyKind {
@@ -133,11 +134,13 @@ func (k *Keep) copyTables(ctx context.Context) error {
 type goneColumn struct {
 	table, column string
 	filled        *int64
+	tableToo      bool
 }
 
 const (
 	goneCompared Word = "its values from before the migration, with the graph"
 	goneUnseen   Word = "nothing"
+	goneByMain   Word = "nothing, since the list of this run says that a migration of main deletes it"
 )
 
 const (
@@ -145,6 +148,57 @@ const (
 	itsReaders  Word = "nothing, since a trigger makes it from the row's question, or from its short answer, and it says who may read the row"
 	rowSecurity      = "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties"
 )
+
+// Deletion is a table, or one column of it, that a migration of somebody else deletes with its values.
+type Deletion struct{ Table, Column, Migration string }
+
+func (d Deletion) covers(one goneColumn) bool {
+	return d.Table == one.table && (d.Column == one.column || d.Column == "" && one.tableToo)
+}
+
+func (d Deletion) fields() []Field {
+	fields := []Field{Name("table", Word(d.Table)), Name("migration", Word(d.Migration))}
+	if d.Column != "" {
+		fields = append(fields, Name("column", Word(d.Column)))
+	}
+	return fields
+}
+
+func comparesTable(table string) bool {
+	if table == "graph_nodes" || table == "graph_tuples" {
+		return true
+	}
+	for _, one := range copies() {
+		if one.table == table {
+			return true
+		}
+	}
+	return slices.Contains(slices.Collect(maps.Values(tableOf)), table)
+}
+
+func (k *Keep) leftOut(v *verdict) {
+	for at, one := range k.MainDeletes {
+		k.Log.Say("left out, since a migration of main deletes it", append(one.fields(), Count("columns", v.leftOut[at]))...)
+	}
+}
+
+func (k *Keep) ran(ctx context.Context, db *pgx.Conn, v *verdict, used []string) error {
+	rows, err := db.Query(ctx, `select name from public.schema_migrations where name is not null and version not in (select version from `+keptIn+`.migrations)`)
+	if err != nil {
+		return Fail("the migrations that ran", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return Fail("the migrations that ran", err)
+	}
+	for _, name := range used {
+		if !slices.Contains(names, name+".up.sql") {
+			k.Log.Say("a migration of the list did not run here", Name("migration", Word(name)))
+			v.want(false, "a migration that the list names did not run here")
+		}
+	}
+	return nil
+}
 
 func madeFrom(one goneColumn) Word {
 	switch {
@@ -174,22 +228,32 @@ func goneWith(one goneColumn) (Word, Word) {
 }
 
 func (k *Keep) gone(ctx context.Context, db *pgx.Conn, v *verdict, changed []string) error {
-	rows, err := db.Query(ctx, `select table_name, column_name, filled from `+keptIn+`.columns
+	rows, err := db.Query(ctx, `select table_name, column_name, filled, table_name not in (select c.relname::text `+thereNow+`) from `+keptIn+`.columns
 		where (table_name, column_name) not in (select c.relname::text, a.attname::text `+thereNow+`) order by 1, 2`)
 	if err != nil {
 		return Fail("the columns that the migration deletes", err)
 	}
 	all, err := pgx.CollectRows(rows, func(from pgx.CollectableRow) (one goneColumn, err error) {
-		return one, from.Scan(&one.table, &one.column, &one.filled)
+		return one, from.Scan(&one.table, &one.column, &one.filled, &one.tableToo)
 	})
 	if err != nil {
 		return Fail("the columns that the migration deletes", err)
 	}
 	facts, unseen := map[Word][]string{}, false
+	v.leftOut = make([]int, len(k.MainDeletes))
+	used := slices.Clone(k.Ours)
 	for _, one := range all {
 		with, kind := goneWith(one)
 		if kind != "" {
 			facts[kind] = append(facts[kind], factsIn[kind][one.column]...)
+		}
+		if with == goneUnseen {
+			if at := slices.IndexFunc(k.MainDeletes, func(d Deletion) bool { return d.covers(one) }); at >= 0 {
+				with = goneByMain
+				if v.leftOut[at]++; !slices.Contains(used, k.MainDeletes[at].Migration) {
+					used = append(used, k.MainDeletes[at].Migration)
+				}
+			}
 		}
 		fields := []Field{Name("table", Word(one.table)), Name("column", Word(one.column)), Name("compared", with)}
 		if one.filled != nil {
@@ -199,6 +263,9 @@ func (k *Keep) gone(ctx context.Context, db *pgx.Conn, v *verdict, changed []str
 		unseen = unseen || with == goneUnseen && (one.filled == nil || *one.filled > 0)
 	}
 	v.want(!unseen, "the migration deletes values that nobody compares")
+	if err := k.ran(ctx, db, v, used); err != nil {
+		return err
+	}
 	for _, kind := range everyKind {
 		if len(facts[kind]) == 0 {
 			continue

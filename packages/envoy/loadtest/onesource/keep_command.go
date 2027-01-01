@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ type keptInputs struct {
 	database, reader, domain string
 	workers, batch, short    int
 	later, stops             places
+	deletes, ours            places
 	server                   string
 	repairs, masked          bool
 	alone, after, longest    time.Duration
@@ -45,6 +47,8 @@ func (in *keptInputs) flags(fs *flag.FlagSet) {
 	fs.IntVar(&in.batch, "batch", 2000, "the rows whose facts are read from the graph at one time")
 	fs.IntVar(&in.short, "short-answers", 0, "ask for so many short answers, at least 3, and keep them too: such a run ends within one hour, after which the server removes them")
 	fs.Var(&in.later, "later-fact", "a fact that the graph lacks for older rows until a later migration brings it, once for each, such as answer.act; it is compared before and after the migration, and not with the graph")
+	fs.Var(&in.deletes, "main-deletes", "a table or a column that a migration of somebody else deletes with its values, as <table>[.<column>]=<migration>, where the migration is its file name without .up.sql, once for each; the run leaves it out and names it, and fails for every other deleted value that nobody compares")
+	fs.Var(&in.ours, "our-migration", "with -main-deletes, each migration that this run is to judge, by its file name without .up.sql; -main-deletes names none of them, and each has to run")
 	fs.StringVar(&in.server, "stops-on", "", "a file with the address of a database on a server of made-up rows, as postgres://...; then the program does nothing but show, each in a new database there, that the last build stops on each fault of -stop and names its row, and needs no -database-file")
 	fs.Var(&in.stops, "stop", "the name of a fault on which the head has to stop, once for each: "+stopNames())
 	fs.BoolVar(&in.repairs, "repairs-act", false, "the head repairs who acted for the person who answered: make one row of each fault by hand")
@@ -56,12 +60,46 @@ func (in *keptInputs) flags(fs *flag.FlagSet) {
 
 const longestWait = 2 * time.Second
 
+var (
+	migrationName = regexp.MustCompile(`\A[0-9]{14}_[a-z0-9_]+\z`)
+	deletedByMain = regexp.MustCompile(`\A([a-z_][a-z0-9_]*)(?:\.([a-z_][a-z0-9_]*))?=([0-9]{14}_[a-z0-9_]+)\z`)
+)
+
+func (in *keptInputs) byMain() ([]Deletion, error) {
+	if (len(in.deletes) > 0) != (len(in.ours) > 0) {
+		return nil, Refuse("-main-deletes and -our-migration are given together")
+	}
+	for _, name := range in.ours {
+		if !migrationName.MatchString(name) {
+			return nil, Refuse("-our-migration is the file name of a migration without .up.sql")
+		}
+	}
+	var all []Deletion
+	for _, entry := range in.deletes {
+		parts := deletedByMain.FindStringSubmatch(entry)
+		switch {
+		case parts == nil:
+			return nil, Refuse("-main-deletes is <table>[.<column>]=<migration>, without .up.sql")
+		case comparesTable(parts[1]):
+			return nil, Refuse("-main-deletes names a table that this run compares")
+		case slices.Contains(in.ours, parts[3]):
+			return nil, Refuse("-main-deletes names a migration that this run is to judge")
+		}
+		all = append(all, Deletion{parts[1], parts[2], parts[3]})
+	}
+	return all, nil
+}
+
 func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 	if in.dir == "" {
 		return nil, Refuse("-dir is required")
 	}
 	if in.workers < 1 || in.batch < 1 || in.short < 0 || in.short > 0 && in.short < 3 {
 		return nil, Refuse("-workers and -batch are at least 1, and -short-answers is 0 or at least 3")
+	}
+	deletes, err := in.byMain()
+	if err != nil {
+		return nil, err
 	}
 	station, builds, err := in.station(log)
 	if err != nil {
@@ -85,7 +123,8 @@ func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 	keep := &Keep{
 		Station: station, Builds: builds, Domain: in.domain, ShortAnswers: in.short, RepairsAct: in.repairs,
 		Alone: in.alone, After: in.after, Settled: in.settle, Longest: in.longest, Expected: Expected{Bare: true},
-		Saver: Saver{Marks: marks, Workers: in.workers, Batch: in.batch, Later: in.later},
+		Saver:       Saver{Marks: marks, Workers: in.workers, Batch: in.batch, Later: in.later},
+		MainDeletes: deletes, Ours: in.ours,
 	}
 	if in.masked {
 		if keep.Longest > longestWait {

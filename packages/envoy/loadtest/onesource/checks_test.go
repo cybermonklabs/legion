@@ -452,6 +452,7 @@ func TestTheCommandOfTheValuesRefusesInputsThatCannotRun(t *testing.T) {
 	copied := []string{"-database-file", file("copy", "postgres://a-planted-word@127.0.0.1:1/nowhere?sslmode=disable")}
 	perhaps := []string{"-database-file", file("perhaps", "postgres://a-planted-word@127.0.0.1:1/nowhere?sslmode=prefer")}
 	hidden := []string{"-database-file", file("hidden", "postgres://a-planted-word@127.0.0.1:1/nowhere?sslmode=require")}
+	ours := []string{"-our-migration", "20270101000100_items"}
 	servers := []string{"-server", "older=/a", "-server", "head=/b"}
 	common := []string{"-dir", dir, "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a-planted-word")}
 	for _, c := range []struct {
@@ -465,6 +466,20 @@ func TestTheCommandOfTheValuesRefusesInputsThatCannotRun(t *testing.T) {
 		{"no copy", slices.Concat(common, servers), "-database-file is required"},
 		{"no address in the file", slices.Concat(common, servers, []string{"-database-file", file("none", "a-planted-word")}), "holds no address"},
 		{"two short answers", slices.Concat(copied, common, servers, []string{"-short-answers", "2"}), "-short-answers is 0 or at least 3"},
+		{"a deletion of main without our migrations", slices.Concat(copied, common, servers, []string{"-main-deletes", "others=20270101010001_planted"}), "are given together"},
+		{"our migrations without a deletion of main", slices.Concat(copied, common, servers, []string{"-our-migration", "20270101010001_planted"}), "are given together"},
+		{"a migration of ours by its number alone", slices.Concat(copied, common, servers, []string{"-our-migration", "20270101010001", "-main-deletes", "others=20270101010001_planted"}), "-our-migration is the file name"},
+		{"a deletion of main by the number alone", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "others=20270101010001"}), "-main-deletes is <table>"},
+		{"a deletion of ours", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "others=20270101000100_items"}), "names a migration that this run is to judge"},
+		{"a deleted table of questions", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "asks=20270101010001_planted"}), "names a table that this run compares"},
+		{"a deleted column of comments", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "comments.body=20270101010001_planted"}), "names a table that this run compares"},
+		{"deleted followers", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "ask_followers=20270101010001_planted"}), "names a table that this run compares"},
+		{"deleted requests of the command bar", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "going_requests=20270101010001_planted"}), "names a table that this run compares"},
+		{"deleted events of the command bar", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "going_events=20270101010001_planted"}), "names a table that this run compares"},
+		{"deleted runs of the command bar", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "going_runs=20270101010001_planted"}), "names a table that this run compares"},
+		{"deleted nodes", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "graph_nodes=20270101010001_planted"}), "names a table that this run compares"},
+		{"deleted facts", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "graph_tuples=20270101010001_planted"}), "names a table that this run compares"},
+		{"a deletion of main that may be left out", slices.Concat(copied, common, servers, ours, []string{"-main-deletes", "others.words=20270101010001_planted"}), "connecting to the"},
 		{"a long wait on a masked copy", slices.Concat(hidden, common, servers, []string{"-masked", "-longest", "2001ms"}), "-longest is at most 2s"},
 		{"a masked copy that is read in the open", slices.Concat(copied, common, servers, []string{"-masked"}), "a masked copy is read over an encrypted connection alone"},
 		{"a masked copy that may be read in the open", slices.Concat(perhaps, common, servers, []string{"-masked"}), "a masked copy is read over an encrypted connection alone"},
