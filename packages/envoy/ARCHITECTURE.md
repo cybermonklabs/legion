@@ -146,7 +146,7 @@ The four share one module, which pins their dependency versions, and one image; 
   After the 60 seconds it leads to a new reading, since a stream that was restored from a backup keeps its identity and has a lower number.
   A restored stream that has come back to the same number shows by the time of its last message.
   A lost and restored connection has no list until it has read the whole one.
-  The list counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have.
+  The list counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have, and `synced` holds a time that the NATS server did not write (`bus.PrivateProjectsMarkerCounts`), by which the listeners and Dispatch's own passes go too.
   Every other key is a private project, whatever its value says, so no value can make the list unread.
   A list without that proof is unfinished and not unread, since an unread list still lets out the mail of a session's own projects.
 
