@@ -107,6 +107,11 @@ func fitTree(t *testing.T, root string, m manifest.Model) []fitFamily {
 		if deep.Faults != nil {
 			add(deep.Faults.Main, deep.Faults.Module)
 		}
+		for _, name := range deep.QuintTypecheckFiles(m.Quint) {
+			if _, exists := files[filepath.Join(m.Dir, name)]; !exists {
+				add(name, m.Quint.Module)
+			}
+		}
 		var runs []string
 		for _, f := range m.Faults {
 			for _, run := range f.Tests {
