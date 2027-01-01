@@ -72,7 +72,7 @@ function uploaded(pathname: string, artifact: Record<string, unknown>, number: n
   const where =
     owner === "projects" ? { project: key } : owner === "issues" ? { issue_key: key } : {};
   return routeAnswer(route, {
-    artifact: { id: `artifact-${artifact.slug}`, ...where, ...artifact },
+    artifact: { id: `artifact-${artifact["slug"]}`, ...where, ...artifact },
     version: { number },
   });
 }
@@ -228,7 +228,7 @@ describe("sending pictures", () => {
         size: JPEG.length,
       },
     ]);
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "Before and after.\n\n" +
         "![shot.png](dispatch://DSP-41/artifact/shot-png@v1)\n" +
         "![photo.png](dispatch://DSP-41/artifact/photo-png@v1)",
@@ -249,7 +249,7 @@ describe("sending pictures", () => {
       { issue: "DSP-41", body: "Two.", images: [shot] },
       server.fetchImpl
     );
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "One.\n\n![again.png](dispatch://DSP-41/artifact/again-png@v1)",
       "Two.\n\n![again.png](dispatch://DSP-41/artifact/again-png@v2)",
     ]);
@@ -272,7 +272,7 @@ describe("sending pictures", () => {
 
     expect(failure.message).toBe(over);
     expect(server.uploads.map((upload) => upload.name)).toEqual(["shot.png"]);
-    expect(server.posted.map((posted) => posted.body)).toEqual([`${body}\n\n${line}`]);
+    expect(server.posted.map((posted) => posted["body"])).toEqual([`${body}\n\n${line}`]);
   });
 
   test("sends the authored question and attachments beside the rendered question", async () => {
@@ -565,7 +565,7 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    expect(server.posted.map((posted) => posted.body)).toEqual([`${body}\n\n${line}`]);
+    expect(server.posted.map((posted) => posted["body"])).toEqual([`${body}\n\n${line}`]);
   });
 
   test("a picture of exactly 25 MiB, the most one Dispatch upload takes, is uploaded and posted", async () => {
@@ -579,7 +579,7 @@ describe("sending pictures", () => {
     );
 
     expect(server.uploads.map((upload) => upload.size)).toEqual([25 * MiB]);
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "Full size.\n\n![largest.png](dispatch://DSP-41/artifact/largest-png@v1)",
     ]);
   });
@@ -594,7 +594,7 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    expect(server.posted.flatMap((body) => pictureAddresses(String(body.body)))).toEqual([
+    expect(server.posted.flatMap((body) => pictureAddresses(String(body["body"])))).toEqual([
       "dispatch://DSP-41/artifact/shot-1-png@v1",
       "dispatch://DSP-41/artifact/half-png@v1",
       "dispatch://DSP-41/artifact/back-slash-png@v1",
@@ -610,7 +610,7 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    const posted = String(server.posted[0]?.body);
+    const posted = String(server.posted[0]?.["body"]);
     expect(posted).toBe(
       "Two.\n\n" +
         "![a\\`b.png](dispatch://DSP-41/artifact/a-b-png@v1)\n" +
@@ -724,7 +724,7 @@ describe("sending pictures", () => {
     expect(server.uploads.map((upload) => upload.path)).toEqual([
       "/api/v2/projects/CORE/artifacts",
     ]);
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "This step.\n\n![step.png](dispatch://CORE/artifact/step-png@v1)",
     ]);
   });
@@ -971,7 +971,7 @@ describe("sending pictures", () => {
     );
 
     expect(failure.message).toBe(over);
-    expect(server.posted.map((sent) => sent.body)).toEqual([`${body}\n\n${posted}`]);
+    expect(server.posted.map((sent) => sent["body"])).toEqual([`${body}\n\n${posted}`]);
   });
 });
 

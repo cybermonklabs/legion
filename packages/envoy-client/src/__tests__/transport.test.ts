@@ -257,23 +257,23 @@ describe("EnvoyClient", () => {
         plugin: PLUGIN,
         transcriptSources: { kind: "none" },
       });
-    const saved = process.env.ENVOY_MACHINE_LABEL;
+    const saved = process.env["ENVOY_MACHINE_LABEL"];
     try {
-      process.env.ENVOY_MACHINE_LABEL = "example-devpods";
+      process.env["ENVOY_MACHINE_LABEL"] = "example-devpods";
       await register();
-      delete process.env.ENVOY_MACHINE_LABEL;
+      delete process.env["ENVOY_MACHINE_LABEL"];
       await register();
     } finally {
-      if (saved === undefined) delete process.env.ENVOY_MACHINE_LABEL;
-      else process.env.ENVOY_MACHINE_LABEL = saved;
+      if (saved === undefined) delete process.env["ENVOY_MACHINE_LABEL"];
+      else process.env["ENVOY_MACHINE_LABEL"] = saved;
     }
 
     expect(recorded.requests).toHaveLength(2);
     const [labelled, unlabelled] = (await Promise.all(
       recorded.requests.map((request) => request.json())
     )) as Record<string, unknown>[];
-    expect(labelled?.machine_label).toBe("example-devpods");
-    expect(labelled?.host).toBe(machineID());
+    expect(labelled?.["machine_label"]).toBe("example-devpods");
+    expect(labelled?.["host"]).toBe(machineID());
     expect(Object.hasOwn(unlabelled ?? {}, "machine_label")).toBe(false);
   });
 
@@ -3705,9 +3705,9 @@ describe("EnvoyClient", () => {
   });
 
   test("sends no Authorization header without a token, whatever ENVOY_TOKEN says", async () => {
-    const previous = process.env.ENVOY_TOKEN;
+    const previous = process.env["ENVOY_TOKEN"];
     const environmentToken = fixtureSecret("envoy");
-    process.env.ENVOY_TOKEN = environmentToken;
+    process.env["ENVOY_TOKEN"] = environmentToken;
     try {
       const recorded = recordFetch([new Response(null, { status: 200 })]);
       const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
@@ -3716,8 +3716,8 @@ describe("EnvoyClient", () => {
 
       expect(recorded.requests[0]?.headers.has("Authorization")).toBe(false);
     } finally {
-      if (previous === undefined) delete process.env.ENVOY_TOKEN;
-      else process.env.ENVOY_TOKEN = previous;
+      if (previous === undefined) delete process.env["ENVOY_TOKEN"];
+      else process.env["ENVOY_TOKEN"] = previous;
     }
   });
 
@@ -5147,7 +5147,7 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
 
     expect(after.content).toBe(before.content);
     expect(before.content).toContain("unrecognised: issued_at");
-    expect((after.envelope as Record<string, unknown> | undefined)?.holder_epoch).toBe(EPOCH);
+    expect((after.envelope as Record<string, unknown> | undefined)?.["holder_epoch"]).toBe(EPOCH);
   });
 
   test("getRole (transport.ts, RoleWireSchema): a 200 that names the holder's epoch and its claim's claimed_at reads as the 200 without them", async () => {

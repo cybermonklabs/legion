@@ -227,18 +227,21 @@ function commandHost(
   env: Readonly<Record<string, string>>,
   nearest: (names: readonly string[]) => string | undefined
 ): string | undefined {
-  if (env.LEGION_CODEX_THREAD_FILE !== undefined || env.LEGION_CODEX_PANE_RECEIPT !== undefined) {
+  if (
+    env["LEGION_CODEX_THREAD_FILE"] !== undefined ||
+    env["LEGION_CODEX_PANE_RECEIPT"] !== undefined
+  ) {
     return "codex";
   }
   const inherited =
-    (env.DISPATCH_HOST !== undefined && env.DISPATCH_HOST !== "codex") ||
-    env.CLAUDE_CODE_CHILD_SESSION === "1";
-  if (env.CODEX_THREAD_ID !== undefined && env.DISPATCH_HOST !== "codex") {
+    (env["DISPATCH_HOST"] !== undefined && env["DISPATCH_HOST"] !== "codex") ||
+    env["CLAUDE_CODE_CHILD_SESSION"] === "1";
+  if (env["CODEX_THREAD_ID"] !== undefined && env["DISPATCH_HOST"] !== "codex") {
     if (!inherited) return "codex";
     if (nearest(["codex", "claude", "omp"]) === "codex") return "codex";
   }
-  if (env.DISPATCH_HOST !== undefined) return env.DISPATCH_HOST;
-  return env.CLAUDE_CODE_CHILD_SESSION === "1" ? "claude" : undefined;
+  if (env["DISPATCH_HOST"] !== undefined) return env["DISPATCH_HOST"];
+  return env["CLAUDE_CODE_CHILD_SESSION"] === "1" ? "claude" : undefined;
 }
 
 async function runProxyCommand(
@@ -268,7 +271,7 @@ async function runProxyCommand(
   const hosted = hostSessionDirectory(hostName(), env);
   if ("problem" in hosted) return cannotStart(hosted.problem);
   const { sessionId, file } = hosted;
-  if ((env.DISPATCH_TOKEN_BROKER ?? "").trim() !== "1") {
+  if ((env["DISPATCH_TOKEN_BROKER"] ?? "").trim() !== "1") {
     return cannotStart(
       "dispatch proxy: DISPATCH_TOKEN_BROKER is not 1, so this session holds no broker token for the proxy to serve with. The proxy runs only where the deployment trades this session's Dispatch credential at the secrets broker, and never with a bearer."
     );
@@ -376,7 +379,7 @@ export async function runDispatchCli(
   const ledgerRefusal = (text: string, tool?: string): void => {
     const sessionId =
       ledgerHost() === "codex"
-        ? (registeredCodexSession(env) ?? env.CODEX_THREAD_ID)
+        ? (registeredCodexSession(env) ?? env["CODEX_THREAD_ID"])
         : SESSION_VARIABLES.map((variable) => env[variable]).find((id) => id !== undefined);
     if (sessionId === undefined) return;
     try {
@@ -447,9 +450,9 @@ export async function runDispatchCli(
   }
   const askProblem =
     parsed.tool === "dispatch_ask"
-      ? askInputProblem(parsed.args.question, "question")
+      ? askInputProblem(parsed.args["question"], "question")
       : parsed.tool === "dispatch_request_approval"
-        ? askInputProblem(parsed.args.summary, "summary")
+        ? askInputProblem(parsed.args["summary"], "summary")
         : undefined;
   if (askProblem !== undefined) {
     return refuse(
@@ -468,7 +471,7 @@ export async function runDispatchCli(
     command?.documentPathField === undefined ? undefined : parsed.args[command.documentPathField];
   let pathBytes: Uint8Array<ArrayBuffer> | undefined;
   if (typeof uploadPath === "string") {
-    const uploadName = parsed.args.name;
+    const uploadName = parsed.args["name"];
     const read = await documentFileRead(
       uploadedFile(io.cwd, uploadPath, typeof uploadName === "string" ? uploadName : undefined)
     );
@@ -493,9 +496,9 @@ export async function runDispatchCli(
   const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
   const privateReservation =
     parsed.tool === "dispatch_api" &&
-    parsed.args.method === "POST" &&
-    typeof parsed.args.path === "string" &&
-    isSessionMoveAPIPath(parsed.args.path);
+    parsed.args["method"] === "POST" &&
+    typeof parsed.args["path"] === "string" &&
+    isSessionMoveAPIPath(parsed.args["path"]);
   const reservationDryRun = "Dispatch session move reservation not sent; request body omitted";
   if (hostless && parsed.tool === "dispatch_api") {
     const { problems, args } = await checkDispatchCall({
@@ -547,7 +550,7 @@ export async function runDispatchCli(
     );
   }
   const sessionTitle = () =>
-    env.DISPATCH_SESSION_TITLE ?? (dir === undefined ? undefined : readSessionTitle(dir));
+    env["DISPATCH_SESSION_TITLE"] ?? (dir === undefined ? undefined : readSessionTitle(dir));
 
   if (parsed.dryRun && !dryRunAsksDispatch(parsed.tool, parsed.args)) {
     const resolved = await dryRunDispatch(session, env, {
