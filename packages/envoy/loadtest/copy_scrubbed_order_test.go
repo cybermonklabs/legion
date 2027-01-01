@@ -80,7 +80,7 @@ func TestAPaidCopyAndItsCloneGoOnFromOneScrubbedDump(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
-		if err := runCopySearchFill(ctx, database, rec.CopyID, out); err != nil {
+		if err := runCopySearchFill(ctx, database, copyOptions{CopyID: rec.CopyID}, out); err != nil {
 			return "", err
 		}
 		return rec.CopyID, checkCopyComplete(ctx, database, rec.CopyID, nil)
@@ -207,7 +207,7 @@ func TestASecondRunTakesOnlyTheMigrationsThatAListNames(t *testing.T) {
 		return append(slices.Clone(ledgers), copyMigrationLedger{ServerCommit: "made-up", Migrations: append(slices.Clone(ledgers[0].Migrations), added)}), nil
 	}
 	rec := c.mustRun(2)
-	if err := runCopySearchFill(t.Context(), database, rec.CopyID, c.opts.OutDir); err != nil {
+	if err := runCopySearchFill(t.Context(), database, copyOptions{CopyID: rec.CopyID}, c.opts.OutDir); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkCopyComplete(t.Context(), database, rec.CopyID, nil); err != nil {
