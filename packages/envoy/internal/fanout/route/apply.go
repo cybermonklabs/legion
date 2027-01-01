@@ -59,7 +59,7 @@ func (s *State) route(m Message) (Verdict, error) {
 		case AnotherSession:
 			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropAnotherSession})
 		case Whole, Cut:
-			c, err := msg.copyFor(id, r.judge, answer == Cut, text)
+			c, err := msg.copyFor(id, r, answer == Cut, text)
 			if err != nil {
 				verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropUnreadable, Err: err})
 				continue

@@ -409,8 +409,8 @@ func (e entries) upTo(req request) entries {
 }
 
 func (e entries) pruned(req request) entries {
-	if len(e) == 0 {
-		return nil
+	if !req.isMessage() {
+		return e
 	}
 	settled := func(r *Result) bool {
 		return r.isMessage() && r.stay() == req.stay() && r.number() <= req.message.Seq

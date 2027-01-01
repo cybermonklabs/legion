@@ -29,5 +29,5 @@ Questions are answered one after the other, and `Memory` holds a slice's lock fo
 ## Tests
 
 `followers_live_test` asks two servers over a real NATS server with the real grant of the answering login.
-`followers_latency_test` holds 21,700 lists and asks 40 questions a second for 50 seconds; `-followers.sample=5s` shortens it.
+`followers_latency_test` holds 21,700 lists and asks 40 questions a second for 10 seconds, and each answer has to come within half a second. A run by hand with `-followers.sample=50s` asks 2,000 questions and allows each slice one late answer.
 Each patch in `faults/` breaks one invariant, and its control names the assertion that fails.

@@ -22,6 +22,7 @@ func TestFirstSubject(t *testing.T) {
 	}{
 		{"ordinary mail", agent, nil, agent, true},
 		{"ordinary mail with an id", agent, nats.Header{"Nats-Msg-Id": {"evt-1"}}, agent, true},
+		{"ordinary mail whose sender's own key holds the mark", agent, nats.Header{"Nats-Msg-Id": {"envoy.caller.agent.ses_c.job:handover:42:" + agent}}, agent, true},
 		{"a forward that names its first name", agent, nats.Header{"Envoy-Origin-Subject": {event}}, event, true},
 		{"handed over with its first name", agent, nats.Header{"Nats-Msg-Id": {handedOn}, "Envoy-Origin-Subject": {event}}, event, true},
 		{"handed over with the name of the agent before", agent, nats.Header{"Nats-Msg-Id": {handedOn}, "Envoy-Origin-Subject": {ownFormer}}, ownFormer, true},
