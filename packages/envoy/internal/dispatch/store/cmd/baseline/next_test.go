@@ -256,10 +256,10 @@ const addItsFile = "Add its file also to the list in the test TestEachDeclaredSt
 
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 
-func failsItsProof(t *testing.T, late string, says ...string) {
+func failsItsProof(t *testing.T, ran, late crafted, says ...string) {
 	t.Helper()
-	c := newCutCheckout(t, nil)
-	c.setMain(c.commit(c.set.with(crafted{"20261130000001_late.up.sql": late})))
+	c := newCutCheckout(t, ran)
+	c.setMain(c.commit(c.set.with(late)))
 	code, stdout, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
 	if code != exitFinding {
 		t.Errorf("the cut exited %d; want %d", code, exitFinding)
@@ -278,12 +278,22 @@ func failsItsProof(t *testing.T, late string, says ...string) {
 
 func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, "do $$ begin "+whereFresh+" create table only_when_fresh (id integer); end if; end $$;\n", "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in "+choicesPath+". "+addItsFile, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " create table only_when_fresh (id integer); end if; end $$;\n"}, "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in "+choicesPath+". "+addItsFile, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
 }
 
 func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, "do $$ begin "+whereFresh+" return; end if; raise exception 'only an empty database takes this'; end $$;\n", "the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " return; end if; raise exception 'only an empty database takes this'; end $$;\n"}, "the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+}
+
+func TestACutThatRepeatsARevokeOnAnObjectThatIsGoneNamesTheListForIt(t *testing.T) {
+	t.Parallel()
+	ran := crafted{
+		"20261202000001_parts.up.sql":    "create table next_parts (id integer) partition by range (id);\ncreate table next_part partition of next_parts for values from (0) to (9);\n",
+		"20261202000002_revoke.up.sql":   "revoke all on next_part from public;\n",
+		"20261202000003_no_parts.up.sql": "drop table next_parts;\n",
+	}
+	failsItsProof(t, ran, nil, `relation "next_part" does not exist`, `If the line says "does not exist"`, "Add the REVOKE to the list dumpedBlocks", "declaredForNothing")
 }
 
 func TestTheCountOfTheStoresShardsIsReadOnce(t *testing.T) {
@@ -649,6 +659,7 @@ Test your change with the same server:
 		"If it does, and the statement is a DO block, its kind is in the list already.",
 		"If pg_dump shows all that the block does, add the block to the list dumpedBlocks. " + addItsFile,
 		"If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks.",
+		"If the statement is a REVOKE on an object that is gone after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks.",
 		"If it does not, add the statement to the list guards. The baseline then repeats the statement. " + addItsFile,
 		testsTheChange,
 	}
@@ -657,8 +668,8 @@ Test your change with the same server:
 		nextTake + " takes a right on public.next_b, and a block of " + nextBlock + " can",
 		"If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:",
 		"If the object still has the same name after the block, add the REVOKE to the list guards.",
-		"If the block drops the object, add the REVOKE to the list dumpedBlocks.",
-		"If the block gives the object another name or another schema, no list can carry the REVOKE. A new migration on main must repeat it with the new name.",
+		"If the block drops the object in an empty database, and the REVOKE names no other object, add the REVOKE to the list dumpedBlocks.",
+		"If the block gives the object another name or another schema, or if it drops the object and the REVOKE names more objects, no list can carry the REVOKE. A new migration on main must repeat it for each object that is left, with the name that the object has then.",
 		addItsFile + " Add the file of the block to that list too.",
 		testsTheChange,
 	}

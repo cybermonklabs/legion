@@ -348,12 +348,13 @@ Ask one question for each statement: does pg_dump of a clean server show what th
   - If it does, add the kind of the statement to the list carried.
   - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
   - If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks. If one does, a new migration on main must make the same REVOKE outside of it. Make the cut after a deploy of that migration, and add the statement to the list dumpedBlocks. ` + alsoInTheTest + `
+  - If the statement is a REVOKE on an object that is gone after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. ` + alsoInTheTest + `
   - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
 
 If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:
   - If the object still has the same name after the block, add the REVOKE to the list guards.
-  - If the block drops the object, add the REVOKE to the list dumpedBlocks.
-  - If the block gives the object another name or another schema, no list can carry the REVOKE. A new migration on main must repeat it with the new name. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
+  - If the block drops the object in an empty database, and the REVOKE names no other object, add the REVOKE to the list dumpedBlocks.
+  - If the block gives the object another name or another schema, or if it drops the object and the REVOKE names more objects, no list can carry the REVOKE. A new migration on main must repeat it for each object that is left, with the name that the object has then. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
 ` + alsoInTheTest + ` Add the file of the block to that list too. Without it, the cut in the test does not need the REVOKE.
 
 If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.

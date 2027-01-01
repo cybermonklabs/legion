@@ -57,7 +57,7 @@ func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) 
 func figureInCI(r Record, factor float64) int64 {
 	blocks, took := float64(r.Set.Blocks), r.Set.Time.Seconds()*factor
 	cost := max(r.Replay.Time.Seconds()/float64(r.Replay.Blocks), r.Newest.Time.Seconds()/float64(r.Newest.Blocks)) * factor
-	return int64(math.Floor(min(blocks*Limit/took, blocks+(Limit-took)/cost)))
+	return int64(math.Floor(min(blocks*40/took, blocks+(40-took)/cost)))
 }
 
 func TestTheFigureOfEachMachineIsThatOfCI(t *testing.T) {

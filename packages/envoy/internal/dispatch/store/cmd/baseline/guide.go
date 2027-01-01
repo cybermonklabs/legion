@@ -306,6 +306,7 @@ func failedProof(baseline string) string {
 cut: the proof of the new baseline FAILED, and no file of the checkout changed.
 Each line above that holds "FAILED" names a difference:
   - In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in `+choicesPath+`. `+alsoInTheTest+`
+  - If the line says "does not exist", the baseline repeats a REVOKE on an object that went away with another one. Do not use the list guards, which repeats it too. Add the REVOKE to the list dumpedBlocks in the same file. `+alsoInTheTest+` Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.
   - In the upgrade, a migration after the cut gives a new database another result than a deployed one. Correct that migration on main first.
 `+runAgain+`
 The baseline that failed is %s
@@ -640,23 +641,25 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
    If a target itself ran out of time, its result is TIMEOUT, or its log says "test timed out" or "ran past its deadline". Then some of its tests did not run. So also run the target again by itself, with the lines for the failed targets, and write the result in the comment below. That result counts as its second run.
    Write the results on the pull request too. Put the failed tests, the kind of their messages and the results of the tests that ran alone in place of <result>. Give no address of a log:
      gh pr comment --body "The tests of the new baseline were compared with main at $(git rev-parse HEAD) in <run>: <result>"
-   Compare the names and the messages of the failed tests, not of the targets, because one target of store_test holds many tests. The first of these lines that fits a test decides:
+   Compare the names and the messages of the failed tests, not of the targets, because one target can hold many tests. The first of these lines that fits a test decides:
      - A test that ran out of time and passes here alone needs no correction. If its target failed for time in both runs here, name the target in the body of the pull request too: it has little time left, and it can fail again in the tests before the merge.
      - A test that runs out of time here alone too, and not on main: run both again. If the answer is the same, the baseline makes the test slower, and it is wrong.
      - A test that runs out of time alone on both counts as a test that fails on main too. A test that fails alone with another message counts as one that fails with that message. The lines below decide.
      - A test of store_test that passes here the second time needs no correction.
      - A test of store_test that fails on main too, with the same message, needs no correction.
-     - A test of store_test that fails here again and not on main: read what its failed check compares. In these cases, correct the test, and the baseline stays:
+     - The target baseline_prove_test is no test of the command: it proves the new baseline again. If it fails here again, do not edit the command. If its message says that the upgrade differs, and a migration of main after the cut is the cause, correct that migration on main first. In each other case, the baseline is wrong.
+     - A test about the pins, the calibration or the command that fails here again and not on main: correct that file.
+     - Each other test that fails here again and not on main: read what its failed check compares. In these cases, correct the test, and the baseline stays:
          - The check compares the list or the text of the migration files. The test must leave out the baselines. A baseline is a migration whose Baseline is not nil.
          - The test runs the text of a baseline itself.
-         - The loader refuses the test's own set, because the test left out or changed a file that the baseline covers.
+         - The loader refuses the test's own set, because the test changed a file that the baseline covers.
+         - The runner refuses to record a baseline, because the database records no row of a version that it covers. The test runs a part of the migrations that its own code chooses, and keeps a baseline that covers a file outside that part. The test must choose the part with storetest.VersionsWithout or storetest.OpenThrough.
          - The test needs a file outside the newest baseline, and the new one covers each such file.
          - The check compares the stored text of a definition, and both texts mean the same.
      - In each other case of such a test, the baseline is wrong, also if a helper of the test reads the migration files. Do not change that helper. Undo the cut, correct the cause, and make a new cut.
      - A target of store_test that fails and names no failed test must pass when it runs again.
      - Each other target must pass at this commit, in the first run or in the second. If it fails on main too, correct the cause on main first. This does not hold for coldmigration_test: it fails on main above the bound, and the cut must repair that.
-     - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins, the calibration or the command, correct that file. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
-     - The target baseline_prove_test is no test of the command: it proves the new baseline again. If it fails here again, do not edit the command. If its message says that the upgrade differs, and a migration of main after the cut is the cause, correct that migration on main first. In each other case, the baseline is wrong.
+     - A target that fails here again and not on main, and names no failed test: the cut is the cause, and the baseline is wrong. Undo the cut, correct the cause, and make a new cut.
    When the baseline is wrong, write that on the pull request before you undo the cut, so that a later session does not run the tests again. Put the cause in place of <cause>:
      gh pr comment --body "The tests of the new baseline found it wrong at $(git rev-parse HEAD): <cause>"
    After a correction, commit it and push the branch. Then run all tests of this step again.
@@ -685,6 +688,8 @@ var testsOfACut = []string{
 	"//packages/envoy/cmd/dispatch:dispatch_previous_schema_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
+	"//packages/envoy/internal/dispatch/readiness:readiness_test",
+	"//packages/envoy/internal/dispatch/embedqueue:embedqueue_test",
 	storeTest,
 }
 

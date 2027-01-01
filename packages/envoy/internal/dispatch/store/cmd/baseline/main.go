@@ -149,7 +149,7 @@
 // name of such an object, in capitals or not, and the words DROP, RENAME or SET SCHEMA, the cut
 // refuses and asks for a decision: guards if the object still has that name after the block, else
 // dumpedBlocks, with a new migration that repeats the REVOKE where the block only gave the object
-// another name or schema.
+// another name or schema, or where the REVOKE names an object that is left.
 //
 // It does not follow SET SCHEMA or DROP SCHEMA outside a block, or an object that goes with another
 // one through CASCADE: the first replay of the baseline then fails, or, where a later file makes an
@@ -160,6 +160,12 @@
 // not in guards, which would repeat it too, also if the command names guards. Then add its file to
 // the list in TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt, and to the names after roles
 // in that test's call of declaredForNothing, because the cut does not ask for this declaration.
+//
+// It reads names alone, so four more forms mislead it. It takes a temporary table for the table of
+// that name in public. It does not ask about a DO block whose object has a name with a hyphen or a
+// point in quotes. After a later file renames the type of an argument, it repeats the REVOKE on the
+// function with the old type, and does not know the function in a DROP that gives the new one. And
+// it does not read a block that dumpedBlocks or guards holds, so it misses a rename there.
 //
 // The proof finds a lost REVOKE on a table or a sequence from the rights in two databases, one built
 // by the source commit's set and one by the baseline, where new tables and sequences are open to

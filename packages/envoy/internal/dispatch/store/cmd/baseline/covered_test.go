@@ -118,7 +118,7 @@ func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T
 	repo.commit(full)
 	repo.commit(full.with(crafted{"notes.up.sql": "select 9;\n"}))
 	all := repo.commit(full.with(crafted{passing: "select 8;\n"}))
-	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed).with(crafted{"0008_another_name.up.sql": full[renamed]})
+	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed).with(crafted{"0008_another_name.up.sql": full[renamed], "0010_same_text.up.sql": full[lost]})
 	for _, row := range []struct {
 		name   string
 		commit string
