@@ -939,9 +939,6 @@ func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer
 			select 1 from workflow_task_imports i
 			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
 			where i.issue_key = a.issue_key and imported.attempt->>'id' = a.id::text
-		) or exists (
-			select 1 from workflow_task_import_continuations c
-			where c.issue_key = a.issue_key and c.run_id = a.id
 		))`, func(row pgx.Rows) error {
 		var id string
 		if err := row.Scan(&id); err != nil {

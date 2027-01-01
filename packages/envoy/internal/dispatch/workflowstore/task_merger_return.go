@@ -25,7 +25,7 @@ func GeneratedMerger(key string) bool {
 // role.
 func (w *TaskWorkflow) ConvertedMerger(a *TaskAttempt) bool {
 	for walked := 0; a != nil && walked <= len(w.Attempts); walked++ {
-		if a.Definition.Role != "merger" || a.Definition.PullRequest <= 0 {
+		if a.Definition.PullRequest <= 0 {
 			return false
 		}
 		if w.byAttempt[a.ID].imported {
