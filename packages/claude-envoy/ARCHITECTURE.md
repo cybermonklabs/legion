@@ -625,14 +625,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A `/resume`, a side thread, a fork and a compaction end nothing.
   In the shared app server nothing ends a session, so a thread that was on the native path is not deregistered at the listener after its end (`noteSharedCodexNative`).
 
-- A Codex session has the native path only where the program gives it to `runCodexEnvoyServer`, with a broker sign-in and without the thread file of a Legion worker.
-  The released program gives it none, so a Codex session names no path and takes its mail from the relay.
+- The released program gives `releasedNative` to the Codex server and to its standby, so a signed-in Codex session has the native path on the same terms as a Claude Code session.
+  Each thread asks for its own paths with its own trades, also where one server serves several threads (`startCodexThreadRuntime` in `src/codex/codex-server.ts`), so a token of one thread opens no connection of another.
+  A Codex session that Legion starts (`LEGION_CODEX_THREAD_FILE`) names no path and stays on the relay, since its broker settings come from the worker's receipt (`codexRoleBroker` in envoy-client's `src/codex-pane.ts`) and the sign-in of the native path reads those of the process.
   A session whose broker token comes from a file has it in no plugin, since such a session trades no token itself (`pathServers` in envoy-client's `src/envoy-settings.ts`).
   Its cards and messages go through the inbox and `codex queue` as on the relay, and each counts as shown once its row is in the rollout.
   The plugin can take back what waits in the inbox or in Codex's own queue, and says "not known" for what Codex may have begun or does not answer for within 4 s (`takeBack` in `src/codex/codex-takes.ts`).
   That limit is below the 5 s for which the next session waits for the old one's words, so a message that stays in the queue shows there as a possible repeat.
-  The token request names only the relay unless the program sets `takesBackQueued`.
-  Before a release sets it, a test against the pinned Codex has to show that a Stop takes a message out of Codex's own queue and names it to its person.
+  `tests/codex-native-relay-recovery.test.ts` shows on the pinned Codex that its queue gives back a message that no turn has taken, and only that one.
   A line of Envoy's own that starts no turn waits in the inbox for the next tool use, so an agent that uses no tool reads it in a later turn.
   The mail host reads another session's record through `src/codex/codex-left-records.ts`, which takes no lock, takes nothing over and writes nothing: a record that cannot be read there is "not known".
 

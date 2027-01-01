@@ -17,8 +17,9 @@ if (standby) installCodexStandbyLog()
 scrubProcessStreams()
 
 try {
-  if (standby) await runCodexEnvoyStandby(Number(args[1]), args[2] ?? "", args[3] === "--from-hook")
-  else await (codex ? runCodexEnvoyServer() : runEnvoyChannelServer(releasedNative))
+  if (standby) {
+    await runCodexEnvoyStandby(Number(args[1]), args[2] ?? "", args[3] === "--from-hook")
+  } else await (codex ? runCodexEnvoyServer() : runEnvoyChannelServer(releasedNative))
   await exitProcess(0)
 } catch (error) {
   const message = error instanceof Error ? error.message : "unknown channel server failure"
