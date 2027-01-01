@@ -978,8 +978,9 @@ function PaletteHost(): ReactNode {
   return <ShellSearch onClose={() => setOpen(false)} open={open} />;
 }
 
-function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPaletteHost(
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+): { queryClient: QueryClient; unmount: () => void } {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -1249,6 +1250,39 @@ test("once the search has failed, Down takes the first action found inside its l
     await waitFor(() => expect(ran).toEqual(["close"]));
   } finally {
     search.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("with the planning off, a signed-in person's bar still lists Close issue, and Enter runs it", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = registerClose(ran);
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: true, model: "stand-in" },
+    can_answer: false,
+    can_change: false,
+    model_configured: true,
+  });
+  const view = renderPaletteHost(signedInClient());
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("close issue");
+    await tick(150);
+    await waitFor(() => expect(capability).toHaveBeenCalled());
+    await waitFor(() => expect(optionIds()).toEqual([CLOSE_ROW]));
+    expect(input).toHaveAttribute("aria-activedescendant", CLOSE_ROW);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(ran).toEqual(["close"]));
+  } finally {
+    search.mockRestore();
+    capability.mockRestore();
     unregister();
     view.unmount();
     view.queryClient.clear();
