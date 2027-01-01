@@ -352,9 +352,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     A migration that writes a block type also runs without announcing it to the servers that still run (`quietTypeMigrations` in `store/quiet_types.go`): the release in production can be older than the previous one, and one announcement makes its servers read what every migration since has written.
     `TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType` is red for a new one that is not named there.
 
-  - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
-    Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
-
   - This build serves manifest version 26 and creates the link around a picture, an image's `link` and `linkTitle`, from that version.
     `schema_creatable`, the number that a page sends and a server registers, counts every other element that the build creates and leaves these two out (`UNCOUNTED_IMAGE_ATTRIBUTES` in `packages/contracts`), so it is 18.
     That is an exception for these two, because a page that does not know them drops the link and no text: never add an attribute whose loss costs text.

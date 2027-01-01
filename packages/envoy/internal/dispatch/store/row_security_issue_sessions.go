@@ -5,8 +5,6 @@ import (
 	"maps"
 )
 
-const issueSessionsParentHeader = "-- Deferred event maintenance cannot create a pair after its live issue has disappeared.\nset local lock_timeout = '3s';\n"
-
 const issueSessionsParentFunctionsSQL = `create or replace function public.recompute_issue_session(p_issue_key text, p_session_id text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -62,7 +60,7 @@ $$;
 revoke all on function public.events_issue_sessions_inserted() from public;
 `
 
-// RowSecurityIssueSessionsSQL renders parent-safe maintenance before enabling the required live-issue stamp.
+// RowSecurityIssueSessionsSQL renders the maintenance that makes no pair once its issue is gone, and the stamp that requires a live issue.
 func RowSecurityIssueSessionsSQL(classes RowSecurityList) (string, error) {
 	classes = maps.Clone(classes)
 	table, found := classes["issue_sessions"]
@@ -75,5 +73,5 @@ func RowSecurityIssueSessionsSQL(classes RowSecurityList) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return issueSessionsParentHeader + issueSessionsParentFunctionsSQL + stamp, nil
+	return issueSessionsParentFunctionsSQL + stamp, nil
 }

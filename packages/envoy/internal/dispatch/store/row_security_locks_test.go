@@ -45,20 +45,6 @@ func TestALockOnEveryTableOpensAFileOfTriggers(t *testing.T) {
 	}
 }
 
-func TestNewFunctionsGoIntoTheFileAhead(t *testing.T) {
-	const (
-		opening = "-- A header.\n"
-		added   = "create or replace function public.added() returns trigger language plpgsql as $$ begin return new; end $$;\nrevoke all on function public.added() from public;\n"
-		stood   = "create or replace function public.stood() returns trigger language plpgsql as $$ begin return new; end $$;\nrevoke all on function public.stood() from public;\n"
-		altered = "alter function public.reached() security definer;\nalter function public.reached() set search_path = pg_catalog, public, pg_temp;\n"
-		last    = "create function public.last(id uuid) returns void language sql as 'select';\ngrant execute on function public.last(uuid) to dispatch_app;\n"
-	)
-	ahead, rest := functionsAhead(opening+added+altered+stood+last, []string{"stood"})
-	if ahead != added+last || rest != opening+altered+stood {
-		t.Errorf("the file ahead holds\n%s\nand the next one\n%s", ahead, rest)
-	}
-}
-
 func TestATableStageGivesEachBusyTableAFile(t *testing.T) {
 	classes := RowSecurityList{
 		"comments": {}, "events": {}, "merge_bot_runs": {}, "quiet_one": {}, "quiet_two": {}, "unchanged": {},

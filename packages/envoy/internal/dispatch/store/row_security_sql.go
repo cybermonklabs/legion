@@ -321,13 +321,8 @@ type RowSecurityMigration struct {
 
 var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "issue_sessions", "search_coverage_issues")
 
-var contentStampsAlone = tableStage{
-	Step: "content_row_security", First: "20261229080212", Wait: "1500ms",
-	About: "The stored keys of %s are stamped from here on. One table alone can wait for its writers.",
-}
-
-// RowSecurityContentMigrations renders the functions and the triggers that fill the key columns, in that order.
-func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
+// RowSecurityContentSQL renders the functions and the triggers that fill the key columns.
+func RowSecurityContentSQL() (string, error) {
 	classes := contentSQLRegistry()
 	for _, name := range contentStampedLater {
 		table := classes[name]
@@ -336,50 +331,15 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 	}
 	statements, err := rowSecuritySQL(classes, contentSQLTables())
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	goingLocks, err := rowSecurityGoingLocks(classes, false)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	writerKeys, err := writerKeysSQL(classes)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	functions, triggers, alone := contentStamps(statements.Stamps + goingLocks)
-	stamps, err := classes.tableMigrations(contentStampsAlone, alone)
-	if err != nil {
-		return nil, err
-	}
-	return append([]RowSecurityMigration{
-		{Name: "20261229080205_content_writer_keys", Up: writerKeys},
-		{Name: "20261229080210_content_row_security_functions", Up: functions},
-		{Name: "20261229080211_content_row_security", Up: triggers},
-	}, stamps...), nil
-}
-
-const (
-	contentFunctionsHeader = "-- The functions of the next file's triggers. They lock no table, so a refused try of its locks makes none of them again.\n"
-	contentStampsHeader    = "-- Stored content keys are stamped and propagated only after all protection columns exist.\nset local lock_timeout = '500ms';\n"
-)
-
-var contentReplacedFunctions = []string{"comment_list_marks_guard", "comment_side_table_watermark", "comment_watermarks_guard", "comments_watermark"}
-
-var contentStampedAlone = []string{
-	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
-}
-
-func contentStamps(sql string) (functions, triggers string, alone map[string]string) {
-	var installed strings.Builder
-	alone = map[string]string{}
-	sql = installedTrigger.ReplaceAllStringFunc(sql, func(trigger string) string {
-		if table := installedTrigger.FindStringSubmatch(trigger)[1]; slices.Contains(contentStampedAlone, table) {
-			alone[table] += trigger
-		} else {
-			installed.WriteString(trigger)
-		}
-		return ""
-	})
-	added, rest := functionsAhead(sql, contentReplacedFunctions)
-	return contentFunctionsHeader + added, triggersAtOnce(contentStampsHeader + rest + installed.String()), alone
+	return writerKeys + statements.Stamps + goingLocks, nil
 }

@@ -963,7 +963,7 @@ filegroup(
     ]
 ]
 
-# The last release that holds the migrations the newest baseline covers.
+# A release that holds the migrations the newest baseline covers.
 dispatch_release_build(
     name = "dispatch_covered_migrations",
     recipe = dispatch_release_recipe("dispatch_covered_migrations_source"),

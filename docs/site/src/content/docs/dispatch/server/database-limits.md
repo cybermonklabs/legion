@@ -91,9 +91,8 @@ Most [lock waits](#lock-waits) of the server pass the default.
 The setting reaches only the sessions that start after it.
 A connection that a server opened before the migration ran keeps no default until it closes at the end of its [lifetime](#connection-lifetime).
 
-To remove the default, run the migration's `.down.sql` by hand, as the same role in the same database.
-It also deletes the migration's version row, so the next migration run sets the default again.
-Every release that the [rollback floor](/legion/dispatch/server/processes/) permits carries the migration, so no image that you can run leaves the default out.
+To remove the default, run `alter role <role> in database <database> reset statement_timeout` as that role.
+Leave the migration's row in `schema_migrations`: no later run sets the default again while it stands, and a release without the migration's file refuses a database without it.
 A session that is open when you run it keeps the 30 seconds until it ends.
 A rollback of the image alone keeps the default.
 

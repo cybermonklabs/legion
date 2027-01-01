@@ -5,11 +5,6 @@ import (
 	"strings"
 )
 
-const nodeChangedKeysHead = `-- 20261230165500_node_changed_event_keys.up.sql: an event about an issue's requirements and checks takes the keys of its issue.
--- node.changed names nodes of the event's own issue alone, so it joins the event types that events_row_security_stamp judges.
--- An event of a type outside that list is for readers of every project. This replaces the function's body and locks no table.
-`
-
 func eventsOfEveryProject(judged []string) string {
 	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or " + eventTypeOutside("t.type", judged)
 }
@@ -32,11 +27,6 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	}))
 	classes["events"] = events
 	return classes
-}
-
-// RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
-func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, beforeOnePlan(beforeRoleFailed(RowSecurityClasses)))
 }
 
 func eventsStampSQL(head string, classes RowSecurityList) (string, error) {

@@ -215,13 +215,6 @@ func beforePrimaryKeyRead(source RowSecurityList) RowSecurityList {
 	return classes
 }
 
-// beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
-func beforeOnePlan(source RowSecurityList) RowSecurityList {
-	classes := beforeUnseenReaders(beforePrimaryKeyRead(source))
-	markOnePlan(classes, false)
-	return classes
-}
-
 func RowSecurityOnePlanSQL() (string, error) {
 	return onePlanHead + onePlanStatements(func(string) string { return onePlanSettings }), nil
 }

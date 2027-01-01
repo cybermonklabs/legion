@@ -57,7 +57,8 @@ func coveredSet(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 // owes it, though the run holds every marked build back. On a database that recorded the build's
 // version with the build owed, the run records the baseline, and the build stays declared and owed
 // from the same owed_since. A set that no longer holds the build's file refuses that database
-// unchanged.
+// unchanged. Once the index is built, a run of that set deletes the declaration, so a later drop of
+// the index refuses no run.
 func TestABaselineKeepsTheOwedStateOfAMarkedBuildItCovers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -128,6 +129,14 @@ func TestABaselineKeepsTheOwedStateOfAMarkedBuildItCovers(t *testing.T) {
 		after, err := store.DeclaredIndexes(ctx)
 		if err != nil || len(after) != 1 || after[0].Name() != declared[0].Name() || !after[0].OwedSince.Equal(declared[0].OwedSince) {
 			t.Errorf("after the baseline the declared builds are %v, %v; want %v unchanged", after, err, declared)
+		}
+		for _, change := range []string{"create index a_index on a (login, replied_at desc)", "drop index a_index"} {
+			if _, err := store.Pool.Exec(ctx, change); err != nil {
+				t.Fatalf("%s: %v", change, err)
+			}
+			if err := held(openStoreAt(t, url)).migrate(ctx, gone); err != nil {
+				t.Fatalf("migrate a set without the build's file after %q: %v", change, err)
+			}
 		}
 	})
 }

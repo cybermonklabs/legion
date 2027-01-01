@@ -11,8 +11,6 @@ var retainedDocumentRevisionTables = []string{
 	"question_owner_revisions",
 }
 
-var documentRevisionMaintenanceFunctions = []string{"asks_question_revisions", "comments_question_revisions", "messages_question_revisions"}
-
 func documentRevisionRemovalSource() string {
 	return "exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id)"
 }
@@ -41,28 +39,7 @@ func documentRevisionSourceComplete(name string) string {
 	return document
 }
 
-const retainedDocumentRevisionsHeader = "-- Actual artifact deletion records the source of deployment-owned document revisions.\n"
-
-const retainedDocumentRevisionsReadSQL = "lock table \"public\".\"events\" in access share mode nowait;\n"
-
-const retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
-
-create table public.question_document_removals (
-  artifact_id uuid primary key,
-  removed_xid xid8 not null default pg_current_xact_id()
-);
-do $$
-begin
-  if exists (select from pg_roles where rolname = 'dispatch_reader') then
-    grant select (artifact_id, removed_xid) on public.question_document_removals to dispatch_reader;
-  end if;
-end $$;
-revoke all on public.question_document_removals from public, dispatch_app;
-alter table public.question_document_removals enable row level security;
-create policy dispatch_row_security on public.question_document_removals to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-
-create function public.question_document_removal_proof() returns trigger
+const documentRemovalProofSQL = `create function public.question_document_removal_proof() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_level = 'STATEMENT' then
@@ -76,21 +53,6 @@ begin
   end if;
   return null;
 end $$;
-revoke all on function public.question_document_removal_proof() from public;
-create trigger artifacts_question_document_removal_begin before delete on public.artifacts
-  for each statement execute function public.question_document_removal_proof();
-create constraint trigger artifacts_question_document_removal_proof after delete on public.artifacts
-  deferrable initially immediate for each row execute function public.question_document_removal_proof();
-create trigger artifacts_question_document_removal_finish after delete on public.artifacts
-  for each statement execute function public.question_document_removal_proof();
-`
-
-var retainedDocumentRevisionsBackfillSQL = `-- A document that was removed before this table existed has left its event alone.
-insert into public.question_document_removals (artifact_id)
-  select distinct removed.id
-    from (select ` + uuidOf("payload -> 'artifact' ->> 'id'") + ` as id from public.events where type = 'artifact.removed') removed
-   where removed.id is not null
-  on conflict (artifact_id) do nothing;
 `
 
 const retainedArtifactQuestionRevisionsSQL = `create or replace function public.artifacts_question_revisions() returns trigger
@@ -127,27 +89,13 @@ end $$;
 revoke all on function public.artifacts_question_revisions() from public;
 `
 
-func documentRevisionMaintenanceSQL() string {
-	const rights = "alter function %[1]s security definer;\nalter function %[1]s set search_path = pg_catalog, public, pg_temp;\nrevoke all on function %[1]s from public;\n"
-	var sql strings.Builder
-	for _, name := range documentRevisionMaintenanceFunctions {
-		function := "public." + name + "()"
-		altered := fmt.Sprintf(rights, function)
-		if name == "messages_question_revisions" {
-			altered = "do $legacy$\nbegin\n  if to_regprocedure('" + function + "') is not null then\n    execute $function$" + altered + "$function$;\n  end if;\nend $legacy$;\n"
-		}
-		sql.WriteString(altered)
-	}
-	return sql.String()
-}
-
-// RowSecurityDocumentRevisionsSQL renders actual-removal provenance and the three retained revision stampers.
+// RowSecurityDocumentRevisionsSQL renders the removal proof, the stamps of the three retained revision tables and the
+// function that keeps an artifact's question revisions.
 func RowSecurityDocumentRevisionsSQL() (string, error) {
 	classes := contentFinalRegistry()
 	documentRevisionSources(classes)
 	var sql strings.Builder
-	sql.WriteString(retainedDocumentRevisionsHeader)
-	sql.WriteString(retainedDocumentRevisionsProofSQL)
+	sql.WriteString(documentRemovalProofSQL)
 	for _, name := range retainedDocumentRevisionTables {
 		stamp, err := classes.stampSQL(name)
 		if err != nil {
@@ -156,10 +104,5 @@ func RowSecurityDocumentRevisionsSQL() (string, error) {
 		sql.WriteString(stamp)
 	}
 	sql.WriteString(retainedArtifactQuestionRevisionsSQL)
-	sql.WriteString(documentRevisionMaintenanceSQL())
-	locked, rest, found := strings.Cut(triggersAtOnce(sql.String()), " mode nowait;\n")
-	if !found {
-		return "", fmt.Errorf("retained document revisions: the migration does not lock its tables at once")
-	}
-	return locked + " mode nowait;\n" + retainedDocumentRevisionsReadSQL + rest + retainedDocumentRevisionsBackfillSQL, nil
+	return sql.String(), nil
 }

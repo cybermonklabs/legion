@@ -92,7 +92,8 @@ A row records what a build declared and no state of the build: the catalog decid
 Each read of the declarations (`Store.DeclaredIndexes`) answers each row of whose index the catalog reads no index on the row's own table as built, by the row's `unique_build`, except a row whose index the reading build retires.
 It writes nothing: `Store.SettleFirstTries` deletes the version-zero first-try rows of built indexes, and neither deletes a migration's declaration.
 Where the table does not stand, as on a database no migration run of this build has reached yet, which a step-on process reads while it waits for its release prerequisites, the read answers no row and creates nothing, so the process's own owed set still writes its lines.
-A migration declaration goes only when a release retires its index: the retirement (`Store.RetireIndexes`) deletes the rows of the indexes its build retires, by schema and name, before its drops.
+A migration declaration goes when a release retires its index: the retirement (`Store.RetireIndexes`) deletes the rows of the indexes its build retires, by schema and name, before its drops.
+It also goes when a run finds the index built and its set holds no file of the migration, which the newest baseline covers: from then on a migration can drop that index, its column or its table as it can on a database made from the baseline.
 So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
 A database migrated from empty starts from the set's newest baseline, which covers all four landed marked builds whose indexes later migrations drop, and those drops: none of the four builds runs there.
 The step writes no row for an index that the set retires (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
@@ -176,12 +177,12 @@ Do not stop a build because of the line `dispatch: meaning vector owner repair s
 A roll back to a release that has no background index build stops the job and the overdue check: no process builds the owed indexes, and none reports them.
 The next release that has both goes on with them, and an index's age still counts from the first record of its version (`owed_since`).
 
-**A later migration leaves a marked build's index alone.**
-A later migration names an index of a marked build only through `if exists`, and takes it away only by its retirement ([Retired indexes](README.md#retired-indexes)); no program reads a later migration's SQL.
+**A later migration leaves a marked build's index alone while the set holds the build's file.**
+A later migration names an index of such a build only through `if exists`, and takes it away only by its retirement ([Retired indexes](README.md#retired-indexes)); no program reads a later migration's SQL.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` (`owed_set_migrations_test.go`) migrates an empty database, which starts from the set's baseline, and holds back every marked build that the baseline does not cover.
 A later migration that relies on a held build fails to apply there, as it would in production (`TestALaterMigrationThatReliesOnAHeldBuildFails`): a foreign key, `using index` or `on conflict` on a held unique build's key, or an `alter index` of a held index.
 The test then builds the whole owed set, and every index of that set has to be valid, so a later migration that renames or drops a table or a column that a build names fails there.
-On a second database the step builds everything, and the owed set has to be empty, so a drop of a marked build's index without its retirement fails there.
+On a second database the step builds everything, and the owed set has to be empty, so a drop of the index of a build that the baseline does not cover, without its retirement, fails there.
 The test cannot see a function body, or a branch of a `do` body, that no migration runs on an empty database, so the rule of [Migration guardrails](README.md#migration-guardrails), "A unique index on a large table is built concurrently too", covers only those.
 In a deployment, a build whose table or column a later migration took away writes the failed line (above).
 
