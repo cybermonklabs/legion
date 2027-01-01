@@ -268,7 +268,9 @@ func (l *lease) wishTurn(turn leaseTurn) leaseTurn {
 	if t.answer.isDefinite() || t.isBlind() {
 		cause = t.answered.newest(l.word.served)
 	}
-	turn = l.claimsAfter(turn, t, cause)
+	if turn = l.claimsAfter(turn, t, cause); t.isBlind() && l.isGoneSince(t) {
+		turn.at = later(turn.at, l.paced())
+	}
 	switch {
 	case l.asksWho() && (t.answer.isDefinite() && !t.answer.isRefusal() || l.word.served.order != 0):
 		turn.at = later(turn.at, l.known.at.Add(l.times.LossWithin))
@@ -286,6 +288,9 @@ func (l *lease) isPendingFor(t *leaseTry) bool {
 func (l *lease) isFoundFree() bool {
 	f, u := l.found(), l.unsents[leaseVerb(native.RoleCallVerbClaim)]
 	if f.link != l.links || u.order > f.order || l.waitUntil(native.RoleCallVerbClaim).After(f.at) || l.placeUntil(f.order).After(f.at) {
+		return false
+	}
+	if t := l.claimOfWord(); t != nil && l.isGoneSince(t) && l.paced().After(f.at) {
 		return false
 	}
 	return !slices.ContainsFunc(l.tries, func(t leaseTry) bool { return t.order > f.order })

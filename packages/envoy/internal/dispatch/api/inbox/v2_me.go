@@ -351,14 +351,14 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listedMarks(r *http.Request, actor model.Actor, kind string, query markListV2Query, limit, offset int) ([]MarkV2, int, error) {
 	if len(query.IDs) == 0 {
-		return s.MarksPage(r.Context(), actor, kind, nil, query.Has, limit, offset)
+		return s.marksPage(r.Context(), actor, kind, nil, query.Has, limit, offset)
 	}
 	targets, err := s.markTargetsNamed(r, kind, query.IDs)
 	if err != nil {
 		return nil, 0, err
 	}
 	if query.Kind == nil {
-		return s.MarksPage(r.Context(), actor, kind, targets.ids, query.Has, limit, offset)
+		return s.marksPage(r.Context(), actor, kind, targets.ids, query.Has, limit, offset)
 	}
 	marks, err := s.marksOfTargets(r.Context(), actor, kind, targets, query.Has)
 	return cutMarks(marks, limit, offset), len(marks), err
@@ -1232,13 +1232,7 @@ func cutMarks(marks []MarkV2, limit, offset int) []MarkV2 {
 	return marks[start:min(start+limit, len(marks))]
 }
 
-// MarksPage answers the marks of kind that actor holds, in the order of their ids and the answers by the newest agreement: at
-// most limit of them from offset on, and how many the list holds in all. It holds every mark where ids is nil, else the marks
-// on ids, and where has names a state only the marks that hold one of its states, which the kind must be able to hold.
-// For a kind of pagedMarksOf the total and the offset pass over ids alone, and the row of a mark is read for the page
-// alone. The access rule is asked once for each mark: asked in the count and again for the page, it would double the
-// cost of a deep page.
-func (s *Server) MarksPage(ctx context.Context, actor model.Actor, kind string, ids, has []string, limit, offset int) ([]MarkV2, int, error) {
+func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, ids, has []string, limit, offset int) ([]MarkV2, int, error) {
 	if kind == "answer" {
 		return s.answerMarksPage(ctx, actor, ids, limit, offset)
 	}
@@ -1416,7 +1410,7 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 }
 
 func (s *Server) MarkOf(ctx context.Context, actor model.Actor, kind, id string) (MarkV2, error) {
-	marks, _, err := s.MarksPage(ctx, actor, kind, []string{id}, nil, 1, 0)
+	marks, _, err := s.marksPage(ctx, actor, kind, []string{id}, nil, 1, 0)
 	switch {
 	case err != nil:
 		return MarkV2{}, err

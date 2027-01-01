@@ -128,7 +128,7 @@ func (s *Server) markTargetsNamed(r *http.Request, kind string, named []string) 
 }
 
 func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind string, targets namedMarkTargets, has []string) ([]MarkV2, error) {
-	marks, _, err := s.MarksPage(ctx, actor, kind, targets.ids, has, len(targets.ids), 0)
+	marks, _, err := s.marksPage(ctx, actor, kind, targets.ids, has, len(targets.ids), 0)
 	if err != nil {
 		return nil, err
 	}
