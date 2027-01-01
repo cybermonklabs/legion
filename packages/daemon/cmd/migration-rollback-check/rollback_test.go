@@ -416,7 +416,7 @@ const runAsChecker = "LEGION_ROLLBACK_CHECK_RUN_MAIN"
 
 func checkerCopyRefusal() error {
 	if value, ok := os.LookupEnv(runAsChecker); ok {
-		return fmt.Errorf("this process has %s=%s, so a test started it as the checker, but it runs the tests: this build of the tests has no TestMain that runs the checker, and a copy started here would run the tests again", runAsChecker, value)
+		return fmt.Errorf("this process has %s=%s, the marker of a copy of this test binary that runs the checker, yet it runs the tests, so a copy started here could run the tests again", runAsChecker, value)
 	}
 	return nil
 }
@@ -448,10 +448,10 @@ func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 			"B-tree index claims_probe on public.claims requires PostgreSQL replay to prove column bounds in the previous release"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
 			if err := checkerCopyRefusal(); err != nil {
 				t.Fatal(err)
 			}
+			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
 			cmd := exec.Command(checker, append(slices.Clone(tc.args), "HEAD~1", "HEAD")...)
 			cmd.Env = append(os.Environ(), runAsChecker+"=1")
 			output, err := cmd.CombinedOutput()
@@ -471,8 +471,9 @@ func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 }
 
 // TestACopyOfTheCheckerStartsNoCopy runs checkerCopyRefusal, which a test asks before it starts a
-// copy of this test binary as the checker: it refuses in a process that carries the checker's marker,
-// with any value, and permits the start in a process without it.
+// copy of this test binary as the checker: in a process that carries the checker's marker, with any
+// value, it refuses, names the marker and its value and says that a copy started there could run the
+// tests again, and in a process without the marker it permits the start.
 func TestACopyOfTheCheckerStartsNoCopy(t *testing.T) {
 	t.Setenv(runAsChecker, "")
 	if err := os.Unsetenv(runAsChecker); err != nil {
@@ -484,8 +485,10 @@ func TestACopyOfTheCheckerStartsNoCopy(t *testing.T) {
 	for _, value := range []string{"1", "", "0"} {
 		t.Run(fmt.Sprintf("%s=%q", runAsChecker, value), func(t *testing.T) {
 			t.Setenv(runAsChecker, value)
-			if err := checkerCopyRefusal(); err == nil {
-				t.Errorf("checkerCopyRefusal with %s=%q = nil, want a refusal", runAsChecker, value)
+			if err := checkerCopyRefusal(); err == nil || !strings.Contains(err.Error(), runAsChecker+"="+value+",") ||
+				!strings.Contains(err.Error(), "a copy started here could run the tests again") || strings.Contains(err.Error(), "no TestMain") {
+				t.Errorf("checkerCopyRefusal with %s=%q = %v, want a refusal that names %s=%s and says a copy started here could run the tests again, and no claim about TestMain",
+					runAsChecker, value, err, runAsChecker, value)
 			}
 			if err := os.Unsetenv(runAsChecker); err != nil {
 				t.Fatal(err)
