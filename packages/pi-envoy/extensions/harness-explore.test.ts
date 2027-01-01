@@ -471,8 +471,9 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     ["p1:follow:base", "p1:unfollow:issue"],
     ["p1:follow:base", "p1:unfollow:twin"],
     ["p1:follow:base", "p1:dispatch-removal"],
+    ["p1:follow:base", "p1:unfollow:base", "p1:unfollow:issue"],
   ])(
-    "a removal beside or between follows is judged by what was asked for last: %s %s",
+    "a removal beside or between follows is judged by what was asked for last: %s %s %s",
     async (...steps) => {
       expect(
         await playSteps(

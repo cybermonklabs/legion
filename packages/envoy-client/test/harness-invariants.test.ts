@@ -6,6 +6,7 @@ import {
   explore,
   judge,
   type Observation,
+  playSteps,
   removable,
   type ScheduleEntry,
   type StepOutcome,
@@ -1057,6 +1058,104 @@ describe("after each restart the followed set matches the user's last action per
 
   test("a second process started while the first still runs is no restart", () => {
     expect(restarted([AGENT, BRAVO], [start("p2")])).toEqual([]);
+  });
+});
+
+describe("one step beside a follow that was left out", () => {
+  const leftOut = act("follow", "p1", 0, [T], { outcome: "left-out" });
+
+  test("a second follow does not excuse it", () => {
+    const again = act("follow", "p1", 1, [T], { outcome: "left-out" });
+    expect(found({ schedule: [start("p1"), leftOut, again] })).toEqual([
+      ["follow-counts", T],
+      ["follow-counts", T],
+    ]);
+  });
+
+  test("an unfollow asked for after its answer does not hide it, since the judge looks after each step", async () => {
+    const acts = { follow: leftOut, unfollow: act("unfollow", "p1", 1, [T]) };
+    const schedule = [start("p1")];
+    const run: ExploreRun = {
+      options: () => Object.keys(acts),
+      play: async (id) => {
+        schedule.push(id === "follow" ? acts.follow : acts.unfollow);
+      },
+      observe: async (drained) => observed({ schedule: [...schedule], drained }),
+      drain: async () => true,
+      close: async () => undefined,
+    };
+    const kept = await playSteps(run, ["follow", "unfollow"]);
+    expect(kept.map(({ invariant, sequence }) => [invariant, sequence])).toEqual([
+      ["follow-counts", ["follow"]],
+    ]);
+  });
+
+  test("a removal that was stored before the follow does not excuse it", () => {
+    const pending = act("follow", "p1", 0, [T], { at: 600_000, outcome: "pending" });
+    const stale: ScheduleEntry = {
+      kind: "removal",
+      process: "p1",
+      topics: removable([pending], [T], 0),
+      at: 600_000,
+      calls: 1,
+    };
+    expect(found({ schedule: [start("p1"), leftOut, stale] })).toEqual([["follow-counts", T]]);
+  });
+});
+
+describe("one step beside a topic that an answered removal took off before", () => {
+  const twice = [
+    start("p1"),
+    act("unfollow", "p1", 1, [T]),
+    act("unfollow", "p1", 2, [T], { outcome: "owed" }),
+  ];
+  const sent = [call(0, "p1", "subscribe", [T]), call(1, "p1", "unsubscribe", [T])];
+  const unanswered = (index: number) => call(index, "p1", "unsubscribe", [T], { status: 503 });
+  const judged = (schedule: readonly ScheduleEntry[], log: readonly Arrival[]) =>
+    found({ schedule, log, row: { topics: [AGENT, T] }, durable: { state: { topics: [] } } });
+
+  test("a subscribe that was sent before the second unfollow and applied after it is reported", () => {
+    const late = call(2, "p1", "subscribe", [T], { appliedAt: 90 });
+    const schedule = [...twice.slice(0, 2), act("unfollow", "p1", 3, [T], { outcome: "owed" })];
+    expect(judged(schedule, [...sent, late, unanswered(3)])).toContainEqual([
+      "settles-what-was-sent",
+      T,
+    ]);
+  });
+
+  test("a subscribe of the same process that was sent after the second unfollow is reported", () => {
+    const after = call(3, "p1", "subscribe", [T]);
+    expect(judged(twice, [...sent, unanswered(2), after])).not.toEqual([]);
+  });
+
+  test("a subscribe of a later process is reported", () => {
+    const after = call(3, "p2", "subscribe", [T]);
+    const schedule = [...twice, crash("p1", { topics: [] }), start("p2")];
+    expect(judged(schedule, [...sent, unanswered(2), after])).not.toEqual([]);
+  });
+});
+
+describe("one step beside the act of another session", () => {
+  test("an act that names no session counts for the judged one", () => {
+    expect(
+      found({
+        schedule: [start("p1"), act("follow", "p1", 0, [T])],
+        log: [call(0, "p1", "subscribe", [T], { status: 503 })],
+        row: { topics: [AGENT] },
+      })
+    ).toEqual([["followed-survives", T]]);
+  });
+
+  test("a move away and back does not excuse a loss of what was followed before it", () => {
+    const own = act("follow", "p1", 0, [T], { session: SESSION });
+    const other = act("unfollow", "p1", 1, [T], { session: "ses_else" });
+    expect(
+      found({
+        schedule: [start("p1"), own, other],
+        log: [call(0, "p1", "subscribe", [T]), call(1, "p1", "unsubscribe", [T])],
+        row: { topics: [AGENT] },
+      })
+    ).toEqual([["followed-survives", T]]);
   });
 });
 
