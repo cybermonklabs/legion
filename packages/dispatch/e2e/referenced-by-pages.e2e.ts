@@ -18,7 +18,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { referencedByRowKey } from "../web/src/features/refs/referenced-by-keys";
-import { createMessage } from "./api";
+import { createMessage, putProjectAccessPerson } from "./api";
 import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { issueRead, openDetails, viewportAt } from "./issue-page";
 import {
@@ -638,5 +638,30 @@ test("the new page's Show more under a count one row above every page held reads
       `${PROPERTY_LABELS.referenced_by} (${rows.length})`
     );
     expect(reads.slice(readsBefore), "the press read a page more than once").toEqual(pagesHeld);
+  });
+});
+
+// SLOW(>=2s): fifty links seeded, a list read again after a change of access.
+test("the row of the new page's Referenced by that holds the keyboard focus has it again, in view, once the list is read again after a change of access @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  await asAliceInDetails(browser, testInfo, async ({ drawn, page, seeded }) => {
+    await (await listControl(page, seeded, "details")).click();
+    await expect(drawn).toHaveCount(PAGE_ROWS);
+    const link = drawn
+      .nth(PAGE_ROWS - 5)
+      .locator("xpath=ancestor::*[@data-reference-card]")
+      .getByRole("link")
+      .first();
+    await link.focus();
+    await expect(link).toBeInViewport();
+
+    const gone = drawn.first().waitFor({ state: "detached" });
+    await putProjectAccessPerson("PRIV", "bob@example.com", { login: "alice" });
+    await gone;
+    await expect(drawn).toHaveCount(PAGE_ROWS);
+    await expect(link, "the focus did not come back to its row").toBeFocused();
+    await expect(link, "the row with the focus is off the screen").toBeInViewport();
   });
 });

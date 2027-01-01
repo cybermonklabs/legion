@@ -1,10 +1,14 @@
 import { type FocusEvent, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { MOVING_KEYS } from "../features/conversation/held-composer";
+import { placeInView, placingRoom } from "../features/doc/readers-place";
 import { ENTRY_CONTROLS } from "../features/shell/roving";
 import { focusLost } from "./focus-place";
 
-function focusInPlace(element: HTMLElement): void {
+function focusInView(element: HTMLElement): void {
   element.focus({ preventScroll: true });
+  const { bottom, top } = element.getBoundingClientRect();
+  const room = placingRoom(element);
+  if (top < room.top || bottom > room.bottom) placeInView(element, { block: "center" });
 }
 
 interface FocusPlace {
@@ -35,7 +39,9 @@ function untilTheReaderActs(holder: HTMLElement): AbortController {
   const { signal } = acted;
   const act = () => acted.abort();
   holder.addEventListener("blur", act, { signal });
-  document.addEventListener("pointerdown", act, { capture: true, signal });
+  for (const type of ["pointerdown", "touchmove", "wheel"]) {
+    document.addEventListener(type, act, { capture: true, passive: true, signal });
+  }
   document.addEventListener(
     "keydown",
     (event) => {
@@ -51,7 +57,7 @@ export function useReadAgainFocus({
   holder,
   rows = holder,
   attribute,
-  land = focusInPlace,
+  land = focusInView,
 }: ReadAgainPlaces): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const held = useRef<HeldPlace | undefined>(undefined);

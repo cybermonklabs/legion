@@ -131,6 +131,8 @@ Each concern goes through one module (paths under `web/src/`):
 - Reader queries: `api/query-client.ts` removes the previous reader's queries before the shell draws a changed signed-in login, including a login change from another tab that sends no sign-out response.
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+  A change of access, and a resume whose replay is not complete, drop the lists of references before those are read again, because what was read before belongs to the old access.
+  A lost connection alone keeps them: its replay brings each event that was missed, a change of access among them, so to drop them would only take the rows and the place from the reader.
 
 - What a request is for: each request carries one of the words `initial`, `interactive`, `background` and `write`, which `api/read-purpose.ts` gives it.
   A read is `background` when the page starts it by itself, as for an event, a poll or the window's focus.
