@@ -89,6 +89,33 @@ func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 	}
 }
 
+// CloudWatch Logs refuses a space-delimited or JSON filter pattern that holds more than two regular
+// expressions ("There is a limit of 2 regex for each filter pattern when creating a delimited or JSON
+// filter pattern for metric filters and subscription filters", Filter pattern syntax, Supported
+// regular expressions (regex) syntax), so the update that creates such a filter fails. A regular
+// expression stands between two percent signs, which no expression can hold.
+func TestDispatchLogFiltersHoldAtMostTwoRegularExpressions(t *testing.T) {
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+	read := map[string]bool{}
+	for name, c := range children {
+		if c.Type != metricFilterType {
+			continue
+		}
+		pattern := c.Inputs["pattern"].StringValue()
+		read[name] = true
+		signs := strings.Count(pattern, "%")
+		if signs%2 != 0 {
+			t.Errorf("%s holds an unpaired percent sign: %s", name, pattern)
+		} else if signs/2 > 2 {
+			t.Errorf("%s holds %d regular expressions, past CloudWatch's 2: %s", name, signs/2, pattern)
+		}
+	}
+	for _, name := range []string{"dispatch-merge-bot-standstill-filter", "dispatch-merge-bot-untested-tree-filter", "dispatch-nested-pool-acquire-filter"} {
+		require.True(t, read[name], "aws:Dispatch registers no %s: the filters read are %v", name, read)
+	}
+}
+
 // The merge bot's standstill and untested-tree alarms page for each repository on its own: plan
 // t-landing-wait (6) has the standstill of one member page "through the same per-repository alert".
 // Each filter of their lines counts the line under the dimension Repository, which it reads from the
