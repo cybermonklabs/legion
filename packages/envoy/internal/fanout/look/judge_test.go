@@ -409,7 +409,9 @@ func (fixedRights) Projects() []string { return nil }
 
 type wholeText struct{}
 
-func (wholeText) Judge(route.Judgement) (route.Answer, []byte, error) { return route.Whole, nil, nil }
+func (wholeText) Judge(route.Judgement) (route.Answer, route.Shown, error) {
+	return route.Whole, route.Shown{}, nil
+}
 
 func TestHearsStoodStill(t *testing.T) {
 	list := func(seq uint64) Entry { return Entry{Kind: route.EntryList, Seq: seq} }

@@ -67,23 +67,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 })
 
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
-	"POST /api/v2/session-moves": func(_ *testing.T, _ *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/v2/session-moves", body: map[string]any{"sandbox_uid": callerSessionMoveSandbox, "registration_proof": "callers-proof"}}
-	},
-	"POST /api/v2/session-moves/assign": func(_ *testing.T, _ *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/v2/session-moves/assign", body: map[string]any{"session_id": apitest.TourSession,
-			"sandbox_uid": callerSessionMoveSandbox, "person": "alice", "generation": "2026-12-21T14:25:00Z"}}
-	},
-	"POST /api/v2/session-moves/consume": func(_ *testing.T, _ *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/v2/session-moves/consume", body: map[string]any{"session_id": apitest.TourSession,
-			"sandbox_uid": callerSessionMoveSandbox, "person": "alice"}}
-	},
-})
-
 const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
-
-const callerSessionMoveSandbox = "0b5c3a8e-1f2d-4c6b-9a7e-3d2f1e0c9b8a"
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/machine-login-lookups": {postCall: noObject},

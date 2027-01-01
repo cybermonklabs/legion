@@ -17,20 +17,21 @@ import (
 )
 
 type item struct {
-	id     string
-	jobs   []journal.Held
-	blocks []acp.ContentBlock
-	untold func() []acp.ContentBlock
-	quiet  bool
-	told   bool
-	asked  string
-	sought bool
-	soon   bool
-	absent int
-	tried  *turn
-	idle   int
-	passed *turn
-	held   bool
+	id        string
+	jobs      []journal.Held
+	blocks    []acp.ContentBlock
+	untold    func() []acp.ContentBlock
+	quiet     bool
+	cancelled bool
+	told      bool
+	asked     string
+	sought    bool
+	soon      bool
+	absent    int
+	tried     *turn
+	idle      int
+	passed    *turn
+	held      bool
 	// read is set when a turn that the model completed came after the text of the item went into the
 	// conversation.
 	read bool
@@ -130,7 +131,7 @@ func (r *runner) hold(jobs ...journal.Held) {
 }
 
 func (r *runner) add(job Job) {
-	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.personStopped() ||
+	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.stoppedFromOutside(job.ID) ||
 		slices.ContainsFunc(r.items, func(it *item) bool { return it.names(job.ID) }) {
 		return
 	}
@@ -199,12 +200,35 @@ func (r *runner) lose(items []*item) {
 	r.items = append(r.items, lostItem(lost, false)...)
 }
 
-func (r *runner) personStopped() bool {
+func (r *runner) stoppedFromOutside(job string) bool {
+	if slices.ContainsFunc(r.cancelled, func(held journal.Held) bool { return held.ID == job }) {
+		return true
+	}
 	if r.turn != nil {
-		return r.turn.stopped
+		return r.turn.stopped || r.turn.overdue != nil
 	}
 	last, _ := r.journal.LastEnd()
 	return last.Reason == launcherwire.EndReasonStopped
+}
+
+func (r *runner) addCancelled() {
+	for _, waiting := range r.journal.Cancelled() {
+		if !slices.ContainsFunc(r.items, func(it *item) bool { return it.id == waiting.Message }) {
+			r.items = append(r.items, &item{id: waiting.Message, blocks: cancelledMessage(waiting), cancelled: true})
+		}
+	}
+}
+
+func (r *runner) unsaid(it *item) bool {
+	t := r.unshown[it.id]
+	return it.cancelled && !it.sought && r.journal.Message(it.id).State != journal.MessageStarted && (t == nil || len(t.took) == 0)
+}
+
+func (r *runner) cancelledWaits() bool {
+	_, failing := r.journal.Retry()
+	return !r.journal.Halted() && slices.ContainsFunc(r.items, func(it *item) bool {
+		return r.unsaid(it) && (!failing || len(r.journal.Message(it.id).Sent) == 0)
+	})
 }
 
 func (r *runner) unheard() []*item {
@@ -279,7 +303,7 @@ func (r *runner) nextItem() func() {
 				it.asked = last.Turn
 				return func() { r.startFor(it) }
 			}
-		case it.sought, t != nil && t.message == it.id:
+		case it.sought, t != nil && t.message == it.id, t == nil && it.cancelled:
 		case len(message.Sent) > 0 && it.absent != r.steps:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
@@ -287,7 +311,7 @@ func (r *runner) nextItem() func() {
 		case r.starts():
 			return func() { r.startFor(it) }
 		case r.asksLater(it): // The verdict on the turn that runs takes the place of this question.
-		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
+		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped && t.overdue == nil:
 			session := r.session
 			return func() { r.steer(it, t, session) }
 		}
