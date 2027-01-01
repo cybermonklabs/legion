@@ -60,7 +60,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayDefinition),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
+			definitionInputRefusal, definedAskRefusal, core.DocumentMissingRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
 		},
 	}
 })

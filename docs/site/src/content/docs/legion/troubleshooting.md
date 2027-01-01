@@ -53,7 +53,7 @@ legion config check --config legion.yaml
 | `advertise_host must be an IP address or a DNS name, …` or `advertise_host is not used when runtime is tmux: …` | `advertise_host` is the host alone (no scheme, port, path or brackets), and only `runtime: kubernetes` reads it. |
 | `<key> must be an IP address or an ASCII DNS name; it holds a character that is not ASCII` (for `advertise_host`, `bind` or an NFS volume's `server`; and for `daemon_url host`, `envoy_url host`, `dispatch_url host`, `nats_urls host`, `native_nats_urls host` or `runtime.kubernetes.agent_secrets.url host`) | The value has a character outside ASCII; it is not printed, since a value written here whole can be a credential pasted in its place, a URL's host can be a password's tail (a password holding an unencoded `@` leaves its tail where the host goes), and a token written beside such a character would print with it. Write the name in ASCII letters, digits, hyphens and dots (an internationalized name in its `xn--` form), and percent-encode a password's `@` (`%40`). |
 | `<key> is required when runtime is kubernetes: …` | Add the key; the message says why a pod needs it. |
-| `worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: …` (or `when runtime is actors: …`) | Raise it to 9 or more. A role's stop gives its agent 5 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod, or the actor's launcher, kill the shim with the lease held, and the role's relaunch would skip its own build for a minute. |
+| `worker_stop_timeout_seconds must be at least 16 when runtime is kubernetes: …` (or `when runtime is actors: …`) | Raise it to 16 or more. A role's stop gives its agent 12 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod, or the actor's launcher, kill the shim with the lease held, and the role's relaunch would skip its own build for a minute. |
 | `projects must configure <PROJECT>, the daemon's own project` (or `projects must configure the project the key project names, the daemon's own`) | `project` must also be a key of `projects`. If the project key contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, this message names it `project` instead. Other messages use `projects[<n>]`, its position in `projects` counted from 0, where this table writes `projects.<KEY>`. |
 | `postgres_dsn is required (or set LEGION_POSTGRES_DSN)` | Give the daemon its database. |
 | `<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …` or `<LEGION_LEAK_CHECK_MANIFEST_SHA256 or leak_check.manifest_sha256> is set and the repository is not: …` | The deployment's shared leak check is two values, set together or not at all: the repository it is published from and the check's manifest digest, one sha256 over every file it runs from ([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/worker-image.md#worker-image)). Set the half the message names, in the daemon's environment or in `legion.yaml`; or unset the half that is set, and the daemon runs no shared leak check. |
@@ -110,7 +110,7 @@ legion config check --config legion.yaml
 | `control path <path> is not a socket` | The path intended for the daemon's control socket holds another kind of file. Inspect it before moving or removing it. |
 | `control socket path <path> exceeds <n> bytes` | Shorten `state_dir` so the control socket fits the operating system's Unix socket path limit. |
 | `write daemon identity at <path>: …`, `sync daemon identity at <path>: …` or `replace daemon identity at <path>: …` | Check the state directory's permissions and available space. Start cannot publish its process identity until the write succeeds. |
-| `project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` or `the hold keys of projects <PROJECT> and <OTHER> collide on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` (from `legion start` itself, once its store opened and its tries of the project's hold spanned at least 90 seconds) | Another daemon holds this project on this database, where `<boot>` is the `daemon_boot row <id> (started <time>)` that the holder's session names, `daemon_boot row <id>` alone where its row cannot be read, or `a holder whose session names no boot`, which a daemon that recorded its boot also shows where naming it on its hold failed: if this daemon is to drive the project, stop that one first, with the pid the refusal names, on the pod or host whose name starts with the refusal's host, since the server can cut the host short; a pod and its replacement can share that start and that pid, and the `daemon_boot` row and the server session the refusal names tell the holder apart; where no running daemon is the holder, its server session outlived it, and [Clearing a hold a vanished daemon left](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/one-daemon-of-a-project-on-a-database.md#clearing-a-hold-a-vanished-daemon-left) reads the holder and ends that session; the second text means the holder's session names another project whose key equals this one's on this database, so give one of the two projects a database of its own ([One daemon of a project on a database](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)). |
+| `project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` or `the hold keys of projects <PROJECT> and <OTHER> collide on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` (from `legion start` itself, once its store opened and its tries of the project's hold spanned at least 90 seconds) | Another daemon holds this project on this database, where `<boot>` is the `daemon_boot row <id> (started <time>)` that the holder's session names, `daemon_boot row <id>` alone where its row cannot be read, or `a holder whose session names no boot`, which a daemon that recorded its boot also shows where naming it on its hold failed: if this daemon is to drive the project, stop that one first, with the pid the refusal names, on the pod or host whose name starts with the refusal's host, since the server can cut the host short; a pod and its replacement can share that start and that pid, and the `daemon_boot` row and the server session the refusal names tell the holder apart; where no running daemon is the holder, its server session outlived it: stop and ask the Legion owner; the second text means the holder's session names another project whose key equals this one's on this database, so give one of the two projects a database of its own. |
 | `capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"` (after the `Config OK` line, exit 0) | A report, not a refusal: the deployment leaves a worker capability open. The check names the rows the file alone decides — `resource-limits` while a role lacks CPU and memory in both requests and limits, `secrets` while no broker is configured — and the daemon logs the same line at boot for every open row, `model-fallback` included when the probe read `retry.modelFallback` false under your overlay or could not read it at all (the probe's OK line marks that `model-fallback=unread`, the probe pod's log says why), `pool-capacity` when the image probe pod was Unschedulable before it scheduled (the detail counts the attempts that waited and quotes the scheduler's reason), and `repository-cache-room` when a repository cache's last health read carries a failure for lack of space, logged also at the first controller tick after the row opens (the detail names each such cache with its claim, its room and the step that failed, and says that room comes from growing the cache's claim in place and raising `runtime.kubernetes.repository_cache.volume`). Close the gap, or add the `capabilities.decided.<name>: "<reason>"` line it prints to record your decision. `legion state --json` lists every row under `capabilities`, each deployment row carrying `source` (`configuration` or `boot`, and `caches` on `repository-cache-room`). In the daemon's log alone (the check prints no such row), a line without the `; to record a decision` tail — `capability <name> is open: pod <sandbox>/<container> (<role>, <issue>): <fact>`, or `pane <window>:<pane>` under tmux — is a live row (`subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) that a running session's own check at its start failed: the daemon logs the fact alone, with the claim, role, issue and locator as the line's attributes, as the session reports ready, then this pod-naming form at boot and at the first controller tick after the set of open rows changed, and `legion state` shows the row `open` with that detail, naming each failing session. The fact is what the session measured inside its Oh My Pi (`web_search is not a registered tool`, `not connected: <server> (<error>)`, `agents the prompts dispatch that the task tool does not resolve: <names>`, `not discovered: <paths>`, `Envoy tools missing: <names>`, `dispatch read failed: <stderr>`, `gh viewer login failed: <stderr>`, or `did not finish within 8 s`, which the `github` row follows with the step `legion gh` was in: `did not finish within 8 s; at <step>, <ms> ms after legion gh started`, or `did not finish within 8 s; legion gh wrote no step`). No `capabilities.decided` line applies: fix what the fact names in the session's environment, and the row heals when that process is relaunched with the gap closed or reports anew at its next boot — a session that booted during a Dispatch, GitHub or search-provider outage reads open until then. The session's own report is under `issues.<KEY>.architect.capabilities` or `issues.<KEY>.workers.<role>.claim.capabilities` in `legion state --json`. |
 
 **At boot, after the check passes**, the daemon checks its GitHub Apps, the cluster and the image.
@@ -809,7 +809,7 @@ whether the provider marked the error retryable, and the send that follows it lo
 provider error can clear; the task goes to the same session again after a wait`, with the attempt
 and the wait. The re-sent prompt tells the agent the turn stopped, names the HTTP status the
 provider answered when it answered one, and carries none of the provider's own words.
-A content filter is sent again because Oh My Pi's router has already cooled the model that refused, so while that model is still cooling, the next prompt goes to the next model of its fallback chain that is not cooling ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged)).
+A content filter is sent again because Oh My Pi's router has already cooled the model that refused, so while that model is still cooling, the next prompt goes to the next model of its fallback chain that is not cooling.
 OpenAI's refusal coded `cyber_policy` is the exception: nothing cools the model for it, so the router chooses the model of the next prompt as it does for any run (below).
 A 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like any other and the `provider-errors` notice at six (below) is what tells a person.
 A session that
@@ -1171,7 +1171,16 @@ It also refuses a claim whose launch is in flight, a claim whose agent has regis
 ready yet, which `--fresh-session` reaches, a claim left working under a relaunch the wake pacing
 parked, and a claim whose role runs on Claude Code behind Legion's shim, which has no Oh My Pi session.
 An agent whose program the pod's launcher runs itself (a role in `acp_roles`) is compacted by that
-program, as [Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged) says.
+program: the daemon asks the launcher (`launcher_compact`), and the launcher gives the program its
+`/compact` command with the daemon's instructions, in a turn of its own.
+A compaction in a turn is refused `CLAIM_IN_A_TURN`, and the refusal names that turn.
+The controller can cancel it (`POST /legion/v1/claims/cancel-turn` with the `turn`), which ends the
+turn as a person's stop does: the launcher starts no new try, and the agent stays with its
+conversation.
+`ORDER_OUTCOME_NOT_KNOWN` means that the launcher's answer did not come, so the agent can have
+followed the order.
+The compaction of such an agent changes the conversation alone, and `dispatch start-task` asks the
+daemon which task the agent may work.
 For a claim the daemon records as working it reads that claim's process at the runtime, at the
 moment of the request, rather than the daemon's memory of an older report, which a daemon restart
 forgets, and that read records what it finds as the sweep's report of the process would: where
@@ -1216,8 +1225,7 @@ is gone. A forget or a start the daemon refuses after this command stopped the c
 200 instead, with that refusal and the claim's state printed under the claim's line: the same
 command run again starts the claim, unless the refusal left it in a state that starts by itself,
 such as `launching` with its launch tried again at the probe interval.
-What a refusal does on its own, before any of this, is in the paragraphs above and in
-[Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged).
+What a refusal does on its own, before any of this, is in the paragraphs above.
 When the workflow refused that phase's restart — a lingering tree, whose members stay where they
 stood, is the usual cause — the command prints a second line under the claim's own, saying the
 claim is back in a new session owing no task and why nothing restarted its phase, and the
@@ -1524,7 +1532,7 @@ So for a worker that stays quiet, check two things:
 - The worker's session: each reminder shows in it, with the task the daemon answered.
 - The claim's plugin contract, `pluginContract` on `legion claims list` and in `legion state --json`.
   A plugin built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask.
-  The daemon relaunches such a session onto its own plugin with the work the session owes: a task the workflow's start builder queues for a phase worker's step, and the boot's owner step for an architect, names that entry as its floor, so its send relaunches a session registered below the floor with that task (a task queued elsewhere, at a wait's due time or by a wake, carries no floor), and at each boot a live claim registered below the floor that holds an open step and runs no turn is given its recorded task the same way ([Contract discipline](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/contract-discipline.md#contract-discipline)).
+  The daemon relaunches such a session onto its own plugin with the work the session owes: a task the workflow's start builder queues for a phase worker's step, and the boot's owner step for an architect, names that entry as its floor, so its send relaunches a session registered below the floor with that task (a task queued elsewhere, at a wait's due time or by a wake, carries no floor), and at each boot a live claim registered below the floor that holds an open step and runs no turn is given its recorded task the same way.
   The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor.
   The stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
 
@@ -1707,7 +1715,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   provisions a fresh clone and workspace from its pushed branch on a disk of its own, except on a
   kept volume (below). Run no `jj`, `git` or `omp` in a running issue pod either: any role can
   plant configuration in its clone or workspace that starts a program with every role's
-  credentials in reach (`docs/kubernetes/a-shell-on-an-issues-disk.md` in the repository, "A shell on an issue's disk").
+  credentials in reach.
+  Before you open a shell on a running issue's disk, stop and ask the Legion owner.
 
   On a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`), a failure of an init
   container can come from the volume itself. So the issue's next launch that can reset the
@@ -1724,8 +1733,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   instead of resetting the volume, and a later launch can reset it; the reset deletes that session
   home with the rest of the volume. An issue admitted under `codex_issues` is never reset this way:
   it keeps its volume after any failed init container.
-  The full rule is in `docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository ("A kept volume on a microVM pod",
-  "The reset").
+  Before you reset a kept volume by hand, stop and ask the Legion owner.
 - **An issue's work is gone after its pod was replaced.** That is the shape of the runtime, not a
   failure: an issue's disk is its pod's own and is deleted with the pod, so a stop, a close, a
   node loss or a launch that replaces the pod takes the workspace with it. What survives is what
@@ -1737,7 +1745,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   volume stays through a node loss and a replacement of the pod, and the next pod finds the
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, or when a
   launch replaces its Sandbox after its disk's shape changes or resets it after a failed init
-  container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  container.
   An issue admitted under `codex_issues` keeps its volume whether or not `keep_volume` is enabled.
   No launch deletes that volume. A changed storage class or size stops the launch.
 - **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
@@ -2733,7 +2741,7 @@ of two things:
 An issue history read returns `404 ISSUE_NOT_FOUND` if the daemon cannot read the issue's project.
 The history route also gives this answer for a missing issue when it checks project visibility.
 With no private project, an unrestricted caller bypasses that check and gets an empty event log for a missing issue.
-If project access was lost after the [boot's credential check](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker), check the project's grant for the person in `BROKER_EXCHANGE_ACCOUNTS`.
+If project access was lost after the boot's credential check, check the project's grant for the person in `BROKER_EXCHANGE_ACCOUNTS`.
 
 A `500` can be about one issue: an ask event in its log whose stored payload Dispatch cannot read makes that log read fail.
 The boot waits on that issue and logs `prepare who set the label of <KEY> for admission`.
@@ -2838,9 +2846,26 @@ A person can end the repeated line with an edit or move that writes the issue's 
   `reads` counts the reads of the project's live records the pass's fact or listing made, never a read outside the applied operation such as the state route's, `paused` is true where the project's pause stopped the pass before its promotion (such a pass reads the project only to judge the admission block, where it pays the owe of a fact that wrote records), and `admitted` and `released` count the issues it admitted and the slots it released.
   A pass whose transaction rolled back writes no line.
 - **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
-  The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
-  The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
-  While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
+  The daemon could not apply its owed admission pass: `error` says why. The daemon writes this line once, at the first failure in a row.
+  A try that fails after another pass has paid the count it was for starts no new run of failures and writes no new warning or cap line: nothing stays owed. It can still write the line that ends an earlier run, where that pass paid the count the run failed on.
+  The pass stays owed. Each try comes the rest after the failure, doubled for each failure in a row before it, and never more than five minutes after the failure, even where the rest is longer. The daemon sets that wait when the try fails, from the rest at that moment, so a pass of another fact that pays nothing it failed on moves no try, even where it makes the rest longer. Once the wait reaches five minutes, each later try of that run of failures comes five minutes after the failure before it, even where the rest falls; the time a try takes to fail is not part of that wait. The rest counts the time the failed apply took as it counts a committed pass's `duration`, except where the daemon cannot tell whether the apply committed; a pass owed with no failure before it waits the whole rest.
+  While the owed pass fails no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
+- **`admission: the owed pass keeps failing; it tries again at its longest wait until a try applies`** (an error with `error`, `failures` and `every`).
+  The wait between tries of the owed pass reached its longest: `every` (integer nanoseconds in the JSON log) is five minutes.
+  The daemon writes this line once in a run of failures, and keeps trying at that wait while the pass stays owed.
+- **`admission: the owed admission work applied after the owed pass failed`** (an info line with `failures` and `by`).
+  The owed pass's failures in a row ended. `by` names the pass that first paid the count the owed pass failed on: `the owed pass` where its own try paid it, or `another pass` where the pass of another fact paid it, also while a try of a newer count ran, whether that try failed or applied. A pass that pays a later count after that does not change `by`.
+  The next owed pass waits the plain rest again.
+- **`admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass`** (a warning with `issue`, `seq`, `failures`, `limit` and `error`).
+  The owed pass applies each listing that admission held for it on its own, and this one failed: `error` says why.
+  Its changes rolled back, the other listings and the pass applied, and the next owed pass tries the listing again. `failures` counts its failures in a row, up to `limit`.
+- **`admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again`** (an error with `issue`, `seq`, `failures` and `error`).
+  The listing failed in 6 owed passes in a row, and the owed pass stopped trying it. Dispatch's change at `seq` is not applied to the issue's record; the pass's other work commits.
+  Five minutes after the first drop of a wait, the daemon asks the issue reconcile to read each issue dropped since (the next line); a later drop joins that wait, so its issue is asked for sooner. That reconcile reads the issue from Dispatch and queues the listing again where the record still differs; a boot or another listing of the issue does too.
+  Where the same `error` comes back each time, fix its cause.
+- **`admission: the issues of dropped retained listings are listed again`** (an info line with `issues` and `after`).
+  `after` (five minutes) after the first drop of a wait, the daemon writes this line and then asks the issue reconcile to read each issue in `issues` again; drops within that wait join it. Where the daemon is already stopping when the wait ends, it writes no line and asks for no read; a stop that begins just after can still leave the line and the queued reads.
+  The line announces the batch: the reads are queued after it, not done. The issue reconcile reads each issue next; where a read fails, admission owes the issue another read, which the issue reconcile makes at its retry interval.
 - **The Envoy listener published no settlement event for a head.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
   Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then

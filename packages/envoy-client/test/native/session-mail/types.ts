@@ -17,7 +17,7 @@ export interface Clock {
   setTimer(ms: number, run: () => void): () => void;
 }
 
-export type Verb = "list" | "mail" | "receipt" | "refuse" | "heartbeat";
+export type Verb = "list" | "mail" | "receipt" | "refuse" | "read" | "heartbeat";
 export interface Frame {
   readonly subject: string;
   readonly headers: NativeHeaders;
@@ -66,6 +66,8 @@ export interface Settings {
   isFanoutHeld: boolean;
   pageSize: number;
   seesUpTo?: bigint;
+  /** @internal The store of the CI events gives no answer. */
+  isCiStoreSilent?: boolean;
   /** @internal Numbers at which the log gives no answer. */
   unreadableLog?: readonly bigint[];
   /** @internal Numbers at which the log says that it has nothing, though it has lower and higher ones. */
@@ -119,6 +121,8 @@ export interface Message {
   readonly isDamaged: boolean;
   /** @internal The daemon's instruction to this session alone. */
   readonly isInstruction?: true;
+  /** @internal The text of the CI event of which the body is the reference, as long as its store has it. */
+  readonly event?: string;
   readonly origin_subject: string;
   readonly publisher: string;
 }
@@ -336,6 +340,8 @@ export interface ServiceState extends Moment {
   /** @internal For a number in the log, when a look for a `base` first found nothing there. */
   emptyLooks: Map<string, number>;
   holds: Record<string, number>;
+  /** @internal Until when the read of one message runs that each session has asked for last. */
+  reading: Map<string, number>;
   serial: number;
   connectionSerial: number;
   noticeSerial: number;

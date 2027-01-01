@@ -166,7 +166,7 @@ Where the change adds none, the store lacks the base's two newest files, so that
 A migration that merges with an older version than the newest stored one runs over stored rows too, after the newer ones, as a running store applies it.
 After its merge a migration runs over stored rows once more, in the run of the push to `main`, whose base is the last `main` commit that passed; after that only while it is one of the two newest and the change adds none.
 The test stores its rows at the base's schema, so a change's migration does not meet rows that an older release stored, for example from before a column existed.
-An edit of an older file is neither tested over them nor sent a second time: a store that has recorded the version skips the file (`migrate` in `telemetry/migrate.go`), so the edit reaches only a store that has yet to apply it.
+An edit of an older file is neither tested over them nor sent a second time: a store that has recorded the version skips the file (`MigrateWith` in `telemetry/migrate.go`), so the edit reaches only a store that has yet to apply it.
 Such a store can hold rows, as production does between the file's merge and its deploy, so write an edit of a file that is not deployed yet as a new migration if it changes what happens to rows.
 The log of both tests names the files that the run applied.
 A plain local run names no base, so it applies the two newest files; to test the files of a change alone there, stage the base as the header of `bazel/change_base.bzl` shows.

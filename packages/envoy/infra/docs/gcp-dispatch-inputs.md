@@ -117,6 +117,11 @@ Name a repository only after one asynchronous squash merge of a stack's top laye
 An empty list is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
 
+`mergeBotProfiles` is an optional map of a repository's `owner/name` to the prefix of its merge bot's secrets broker profiles, rendered in `DISPATCH_MERGE_BOT_PROFILES` as `owner/name=<prefix>` entries, in the order of the names, separated by commas.
+The bot of a named repository takes `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` in place of the `GITHUB_MERGE_BOT_*` profiles; a repository the map does not name keeps them, and every repository keeps `GITHUB_DISPATCH_CHECKS` and `GITHUB_MERGE_WINDOW_LABEL`.
+An empty map is the default: the component omits the variable.
+Each name must be one of `mergeWindowRepos`, named once without regard to case, and each prefix capital letters and digits in words joined by single underscores, from a letter, as the secrets broker's names are; the component refuses any other entry without echoing its prefix, and the map with `clusterOnly`.
+
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.
@@ -595,11 +600,10 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (141), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 9 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 3.
-The event stream relay opens no listener: its row counts the one that a pod of the previous release can hold during a rolling update.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
 Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.
@@ -1672,9 +1676,6 @@ one as unset. Its rules are a copy of Dispatch's own (`meaningGraphBuildBudget`,
 Size the three build inputs by the database, not by the pod: the builds run in PostgreSQL. The
 settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
 `settings_meaning_prewarm.go` give the sizing rules.
-
-The component has no input for `DISPATCH_SEARCH_HEDGE_AFTER` and never renders it. Dispatch refuses
-to boot with that setting beside `DISPATCH_MEANING_VECTOR_ARMS=on`.
 
 Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of them, since that mode
 runs no Dispatch.

@@ -3,14 +3,14 @@
 `advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
 Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
 This file publishes the order in which a transaction takes those locks, and says how a take in a batch is timed.
-The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
+The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder_testhooks.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
 
 ## The lock order
 
-The lock order is learned from what runs, by the method of the Linux kernel's lock validator, lockdep (`order.go`).
-With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry records each take of a traced connection with the classes that connection holds (`recorder.go`).
-No production configuration sets the variable.
-A test binary hands its value to the registry before its tests (`RecordTo`).
+The lock order is learned from what runs, by the method of the Linux kernel's lock validator, lockdep (`order_testhooks.go`).
+With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry of a test binary records each take of a traced connection with the classes that connection holds (`recorder_testhooks.go`).
+Only a build with the `testhooks` tag holds the recorder and the graph, so the production server has neither.
+A test binary that imports `store/storetest` hands the variable's value to the registry before its tests (`RecordTo`, in `storetest/lockorder.go`).
 
 The order tests (`order_test.go`) read the records of that directory, build the graph of "taken after" between classes, and fail on each of these:
 
@@ -172,8 +172,6 @@ Delivery's locks of a head write and of the pass over stored pull requests go th
 The registry times no take that goes through `store`.
 
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
-  A move of the waiting changes tries the key inside the statement that moves them (`TryDeliveryChangeLog`, through `delivery.ChangeMover`); where it is refused, one mover for each process waits for the key, in a pipeline that queues the take's statement and the statements around its wait itself (`delivery.DrainPending`).
-  The registry times neither.
 
 - `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
 

@@ -154,9 +154,12 @@
 20261231001709_document_blocks_left_to_fill.up.sql
 20261231044551_controller_feeds.up.sql
 20261231050000_file_text_search_owed_closed.up.sql
+20261231060500_delivery_intents_holder_at_send.up.sql
 20261231073900_agent_token_revoked_by.up.sql
 20261231190000_worker_tables_closed.up.sql
 20261231204200_request_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
+20270101082500_drop_search_queue_notifications.up.sql
+20270101082501_drop_event_notifications.up.sql
 20270101114856_check_ins.up.sql
 20270101125500_insert_pass.up.sql

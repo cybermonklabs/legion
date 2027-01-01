@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
+func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 	const routesOwn = -1
 	var met, judged []int
 	table := api.RouteLayerTableForTest()
@@ -47,10 +47,6 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 	if len(routes) == 0 {
 		t.Fatal("the table holds no route")
 	}
-	judge := func(*core.Server, context.Context, core.QueryerForTest, core.RuleCallerForTest, core.RuleStepForTest) (*core.RuleAtCallForTest, error) {
-		judged = append(judged, routesOwn)
-		return nil, nil
-	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		var want []int
@@ -59,18 +55,17 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 				want = append(want, row)
 			}
 		}
-		want = append(want, routesOwn)
 
 		met, judged = nil, nil
 		route.Handler = func(http.ResponseWriter, *http.Request) { met = append(met, routesOwn) }
 		api.ServerThroughLayersForTest(served, recording, route)(httptest.NewRecorder(), httptest.NewRequest(route.Method, "/", nil))
-		if !slices.Equal(met, want) {
-			t.Errorf("%s: a request meets the rows %v (%d is the route's handler), want %v", name, met, routesOwn, want)
+		if !slices.Equal(met, append(slices.Clone(want), routesOwn)) {
+			t.Errorf("%s: a request meets the rows %v (%d is the route's handler), want that after %v", name, met, routesOwn, want)
 		}
-		verdict, err := api.ServerJudgeRulesForTest(served, context.Background(), nil, nil, core.RuleCallerForTest{}, core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{}}), judge, recording)
-		if err != nil || verdict != requestkit.AllowedStepForTest() || !slices.Equal(judged, want) {
-			t.Errorf("%s: judgeRules answers %+v and %v after the judges of the rows %v (%d is the route's judge), want allowed after %v",
-				name, verdict, err, judged, routesOwn, want)
+		admitted, err := api.ServerLayersAdmitForTest(served, context.Background(), nil, nil, core.RuleCallerForTest{},
+			core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{}, SentPath: "/"}), nil, recording)
+		if err != nil || !admitted || !slices.Equal(judged, want) {
+			t.Errorf("%s: layersAdmit answers %t and %v after the judges of the rows %v, want it admitted after %v", name, admitted, err, judged, want)
 		}
 	}
 }
@@ -99,8 +94,8 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 		want              testserver.LayerVerdict
 	}{
 		{"the Dispatch judge's read-only credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", dispatchJudge, true, unauthorized},
-		{"the Dispatch judge's credential that is not read-only on caller introspection", apitest.IntrospectionCheck, apitest.CapabilityChecksPath, writingJudge, true, unauthorized},
-		{"the Dispatch judge's credential that names a project on caller introspection", apitest.IntrospectionCheck, apitest.CapabilityChecksPath, projectJudge, true, unauthorized},
+		{"the Dispatch judge's credential that is not read-only on caller introspection", apitest.IntrospectionInvocation, "/api/v2/me/invocations/one", writingJudge, true, unauthorized},
+		{"the Dispatch judge's credential that names a project on caller introspection", apitest.IntrospectionInvocation, "/api/v2/me/invocations/one", projectJudge, true, unauthorized},
 		{"the Legion publisher's writing credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", writingPublisher, true, publisherRefused},
 		{"the Legion publisher's read-only credential on a read other than its staging records", "GET /api/v2/issues/{key}", "/api/v2/issues/D-1", readingPublisher, true, publisherRefused},
 		{"a service-account token whose subject is the Legion publisher's name, which the gate does not resolve", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1",
@@ -148,10 +143,14 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		{name: "the shared token naming the path's session", actor: model.Actor{Credential: core.ScopelessCredentialForTest}, viewer: member, names: &model.Actor{Kind: "session", ID: "s-path"}},
 		{name: "the shared token naming another session", actor: model.Actor{Credential: core.ScopelessCredentialForTest}, viewer: member, names: &model.Actor{Kind: "session", ID: "s-other"}},
 	}
+	writers := []core.CallerKindForTest{
+		core.CallerSignedInForTest, core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest,
+		core.CallerIssueCloserForTest,
+	}
 	refused := map[core.CallerKindForTest]bool{}
 	for _, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern
-		if _, judged := core.JudgedRoutesForTest[name]; !judged {
+		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || !slices.Contains(writers, route.Caller.Kind) {
 			continue
 		}
 		values := core.StepPathForTest{"key": project, "session_id": "s-path"}

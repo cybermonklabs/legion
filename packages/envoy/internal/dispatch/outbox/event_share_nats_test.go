@@ -199,7 +199,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 		t.Errorf("answer settled with destinations %v and %d attempts, want %v and no failed attempts", got, attempts, want)
 	}
 	var refusals map[string]string
-	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&refusals); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from event_delivery where id = $1`, event.ID).Scan(&refusals); err != nil {
 		t.Fatal(err)
 	}
 	if len(refusals) != 7 {

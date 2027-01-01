@@ -149,14 +149,6 @@ func meTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/me/capability-checks", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Body: map[string]any{
-					"command": "dispatch_issue_update", "targets": map[string]string{"issue": tour.Issue(t).Key}, "policy": map[string]any{"title": "Renamed by the tour"},
-				}, As: alice}
-			},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/me/marks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.pinIssue(t)

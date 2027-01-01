@@ -125,7 +125,7 @@ Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server
 Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
 Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
 While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
-A comment, a direct message or an event that is too large for one message arrives without its text at either value, and the agent reads the item in Dispatch.
+A comment, a direct message or an event that is too large for one message arrives without its long parts, such as the replacement text of a suggestion, at either value, and the agent reads the item in Dispatch.
 An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
@@ -140,7 +140,6 @@ It logs an error, `dispatch outbox: role sends are not taken`, when somebody has
 Dispatch writes each of these lines once a minute at most.
 `count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
 To go back, set `listener`: the waiting messages then go out that way.
-After that, the comment on an undelivered event that Dispatch first sent at `service` can say that the event did not arrive when it did: at `listener` Dispatch does not count a `service` try whose answer it lost.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -920,7 +919,8 @@ grant, `refused` one NATS refuses however often it is retried,
 `unanswered` a forward NATS took whose stored copy the stream did not acknowledge (which is the
 whole of a forward's answer, for every holder alike), `role_service` a copy that the role service
 did not take, which waits and logs at INFO (`dispatch outbox: event waits for the role service`),
-and `failed` any other failure. A denied publish also logs at ERROR, naming the subject:
+`send_window` a post whose send limit passed before its request started, which logs at INFO (`dispatch outbox: event waits for its post's send window`), and `failed` any other failure.
+A denied publish also logs at ERROR, naming the subject:
 `dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
@@ -963,8 +963,9 @@ send the mention within 24 hours of that commit, the limit is the end of those 2
 unless the 72 hours end sooner (`model.DeliveryIntent.RetryDeadline`).
 The cause of a long wait is what keeps the earlier
 event unpublished: a failed publish, which logs `dispatch outbox: publish event` at ERROR at each
-attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a wait for its role's
-holder, which logs at INFO (above), a mention of the earlier comment that is still being sent,
+attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a post's send limit that passed
+before its request started, which logs at INFO and counts under `send_window` (above), a wait for its
+role's holder, which logs at INFO (above), a mention of the earlier comment that is still being sent,
 which no log line shows, or a NATS server that refuses the outbox's inbox, while which the outbox
 sends nothing and `/healthz` names the refusal in `outbox_inbox_refused`.
 
@@ -982,8 +983,6 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
 `envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 400 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
-
-`envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
 Three more counters count events worth watching.
 `envoy_dispatch_file_replacements_unguarded_total` counts the uploads that replaced a file or a
@@ -1500,7 +1499,6 @@ which it renews at the [registry heartbeat interval](/legion/dispatch/reference/
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
 The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for publishing notifications,
 and one that the server shares for everything else, including the waking of background work when its rows change and awareness during a room bus outage.
-Their limit counts one more, which only a server of the previous release opens, for the live socket's event-feed relay.
 While its NATS connection for open documents is down, or while it answers another server's marked outage, a server sends cursors and presence through Postgres, one message at a time through its shared pool.
 Each server, whatever its roles, also holds a NATS connection for open documents, beside its main one.
 A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
@@ -1690,14 +1688,10 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
 | Background index builds | `worker` | 6 | — | — | `dispatch-background-builds`; each index build's session sets `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
-| Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
-No process of this release opens the event relay listener.
-Its row stays in the count for a process of the previous release, which can hold one during a rolling update.
-
 The shared pool starts with the `application_name` that `DATABASE_URL` gives.
-Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
+Each other pool, and the outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The shared listener hub always uses `dispatch-listener <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
 
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
@@ -1722,10 +1716,10 @@ A statement still at work at the last look can keep its locks until it ends, and
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 77 | 0 |
+| `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
 | `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 142 | 51 |
+| `api,worker` or `all` | 141 | 51 |
 
 All 51 lease callers run in `worker`.
 They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
@@ -2468,6 +2462,12 @@ Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the roll
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A server of a release before `legion-envoy-v66.1.0` stores words joined by a `/` in a name as one word, so a search by one of them can miss the item until the item next changes under this version.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
+From this version on, an insert of an event or of a row of the search queue no longer notifies the PostgreSQL channel `dispatch_events`: the migrations `20270101082500` and `20270101082501` drop the triggers that did.
+A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for that notification, so on the migrated database it can leave an open page without new events.
+Deploy this version only where every serving Dispatch process holds that change, and do not roll back to a build without it while the triggers are gone.
+Where you must, stop every process of this version first.
+Then run `20270101082501_drop_event_notifications.down.sql` and after it `20270101082500_drop_search_queue_notifications.down.sql`, both in `packages/envoy/internal/dispatch/store/migrations`, each with the command in its header and only where its migration applied.
+Start the earlier build once they have succeeded.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.

@@ -148,6 +148,9 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 		if err == nil {
 			result, err = unlessEnded(ctx, func() (Result, error) { return form.carryOut(ctx, caller, request) }, nil)
 		}
+		if errors.Is(err, errAnswered) {
+			return outcomeHandedOn
+		}
 		if err != nil {
 			answer.Refusal, outcome = refusalOf(err)
 		} else {

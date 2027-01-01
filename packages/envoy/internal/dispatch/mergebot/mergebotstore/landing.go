@@ -228,7 +228,10 @@ func confirmMergeTx(ctx context.Context, tx pgx.Tx, id int64, layers []mergebot.
 			where id=$1 returning confirmed_at`, id, action, written).Scan(&at); err != nil {
 			return err
 		}
-		return appendConfirmedMainIntent(ctx, tx, id, at)
+		if err := appendConfirmedMainIntent(ctx, tx, id, at); err != nil {
+			return err
+		}
+		return appendDiscardedMainIntent(ctx, tx, settledMergeStaging, `settled.id=$1`, id)
 	})
 }
 
@@ -329,8 +332,10 @@ func (s *Store) PostedFailure(ctx context.Context, id int64, layers []mergebot.M
 			if plan := a.FailurePlan; plan.Reason != "" && plan.Posted != len(plan.Heads) {
 				return fmt.Errorf("merge %d has %d failure posts still unacknowledged", id, len(plan.Heads)-plan.Posted)
 			}
-			_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, written)
-			return err
+			if _, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, written); err != nil {
+				return err
+			}
+			return appendDiscardedMainIntent(ctx, tx, settledMergeStaging, `settled.id=$1`, id)
 		})
 	})
 }
@@ -532,13 +537,24 @@ func (s *Store) LandingFailure(ctx context.Context, repo string, staging uuid.UU
 	return failure, err
 }
 
-func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string) error {
+// FailLanding stops the landing of staging for reason and records lefts, the departures that end
+// it, in the same transaction: a stop before the commit leaves neither, so the next pass reads the
+// members again and lands the group where each is ready. Where each member merged or left, and one
+// left, it also writes the main build intent of the last merge, as FinishLanding does: the full
+// run on main tests the merges that a landing which failed after them leaves on main.
+func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string, lefts ...mergebot.StagingLeft) error {
 	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
 		stopped, err := stopLandingTx(ctx, tx, repo, staging, reason)
 		if err == nil && !stopped {
 			err = errors.New("landing is no longer in flight")
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if err := insertLandingDeparturesTx(ctx, tx, lefts); err != nil {
+			return err
+		}
+		return appendFailedMainIntent(ctx, tx, repo, staging)
 	})
 }
 
@@ -563,24 +579,37 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 	return true, revokeStagingTx(ctx, tx, repo, staging, reason)
 }
 
-// RecordLandingDepartures records, in one transaction, that members left their landing: a member
-// and the stack layers above it leave together or not at all.
-func (s *Store) RecordLandingDepartures(ctx context.Context, left []mergebot.StagingLeft) error {
-	if len(left) == 0 {
+// RecordLandingDeparture records, in one transaction, that members left their landing: a member and
+// the stack layers above it leave together or not at all. Every entry names the same landing;
+// departures of two landings are refused whole.
+func (s *Store) RecordLandingDeparture(ctx context.Context, lefts ...mergebot.StagingLeft) error {
+	if len(lefts) == 0 {
 		return nil
 	}
-	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
-		for _, l := range left {
-			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests)
-			select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
-			on conflict do nothing`, stagingLeftRow(l.Repo, l.Staging, l)...); err != nil {
-				return err
-			}
+	for _, l := range lefts[1:] {
+		if l.Repo != lefts[0].Repo || l.Staging != lefts[0].Staging {
+			return fmt.Errorf("departures of %s staging %s and %s staging %s are of two landings", lefts[0].Repo, lefts[0].Staging, l.Repo, l.Staging)
 		}
-		return nil
+	}
+	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		return insertLandingDeparturesTx(ctx, tx, lefts)
 	})
 }
 
+func insertLandingDeparturesTx(ctx context.Context, tx pgx.Tx, lefts []mergebot.StagingLeft) error {
+	for _, left := range lefts {
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests)
+			select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
+			on conflict do nothing`, stagingLeftRow(left.Repo, left.Staging, left)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LandingDepartures answers, by number, the head of each member of staging that left it, at its
+// staging's end or from its landing. A departure stands after the landing fails, as the members that
+// merged stand on main.
 func (s *Store) LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error) {
 	rows, err := s.pool.Query(ctx, `select number,head from merge_bot_staging_left where repo=$1 and staging=$2`, repo, staging)
 	if err != nil {
@@ -604,12 +633,14 @@ const everyStagingMemberMerged = `not exists (select 1 from jsonb_array_elements
 		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
 		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
 
+const stagingMemberLeft = `exists (select 1 from merge_bot_staging_left d
+		where (d.repo,d.staging)=(s.repo,s.id) and d.number=(m->>'number')::integer and d.head=m->>'head')`
+
 const everyStagingMemberSettled = `not exists (select 1 from jsonb_array_elements(s.members) m
 	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
 		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head')
-	and not exists (select 1 from merge_bot_staging_left d
-		where (d.repo,d.staging)=(s.repo,s.id) and d.number=(m->>'number')::integer and d.head=m->>'head'))`
+	and not ` + stagingMemberLeft + `)`
 
 const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
 	and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled

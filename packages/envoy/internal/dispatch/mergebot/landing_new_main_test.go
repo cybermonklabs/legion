@@ -112,13 +112,13 @@ type departureWrites struct {
 	sets *[][]int
 }
 
-func (s departureWrites) RecordLandingDepartures(ctx context.Context, left []mergebot.StagingLeft) error {
+func (s departureWrites) RecordLandingDeparture(ctx context.Context, left ...mergebot.StagingLeft) error {
 	numbers := make([]int, len(left))
 	for i, l := range left {
 		numbers[i] = l.Number
 	}
 	*s.sets = append(*s.sets, numbers)
-	return s.landingStore.RecordLandingDepartures(ctx, left)
+	return s.landingStore.RecordLandingDeparture(ctx, left...)
 }
 
 type callEndThenStop struct {

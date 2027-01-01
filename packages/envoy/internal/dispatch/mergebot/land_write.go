@@ -233,12 +233,17 @@ type LandStore interface {
 	Drained(ctx context.Context, repo, drainID string) (bool, error)
 	JournalDrained(ctx context.Context, repo, drainID string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
-	FailLanding(context.Context, string, uuid.UUID, string) error
+	// FailLanding stops a landing and records the departures that end it in one durable write.
+	FailLanding(context.Context, string, uuid.UUID, string, ...StagingLeft) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
 	PauseLanding(context.Context, string, uuid.UUID, string) error
-	RecordLandingDepartures(context.Context, []StagingLeft) error
+	// RecordLandingDeparture records each departure from a landing in one transaction, so a
+	// member and the stack layers above it leave together or not at all.
+	RecordLandingDeparture(context.Context, ...StagingLeft) error
+	// LandingDepartures is, by number, the head of each member that left staging's landing, also
+	// after the landing fails.
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

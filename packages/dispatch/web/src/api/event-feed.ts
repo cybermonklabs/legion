@@ -1,3 +1,4 @@
+import type { AuthenticatedUser, DispatchEvent } from "@legion/contracts";
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
@@ -26,7 +27,6 @@ import {
   trackQueryFetches,
 } from "./query-refresh";
 import { backgroundRead, readingAs } from "./read-purpose";
-import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
   pageParams: unknown[];

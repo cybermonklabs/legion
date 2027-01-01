@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -81,7 +82,7 @@ func (s *Server) GetMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 	if batches == nil {
 		batches = []mergebot.BuildTargetReportBatch{}
 	}
-	core.WriteJSON(w, http.StatusOK, MergeBotTargetReportsPage{Items: batches, Total: len(batches)})
+	routing.WriteJSON(w, http.StatusOK, MergeBotTargetReportsPage{Items: batches, Total: len(batches)})
 }
 
 // blankMergeBotTargetReports keeps, of a batch that holds a pull request the viewer does not see,

@@ -14,7 +14,7 @@ type askRewriteStreamQuery struct {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "GET /api/v2/asks/{id}/rewrite accepting text/event-stream takes the place of this route. " +
@@ -41,7 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, rewriteAskIDRefusal,
-			{Condition: apicode.RewriteStreamAskMissing, Code: apicode.NotFound},
+			{Condition: apicode.AskMissing, Code: apicode.NotFound},
 		},
 	}
 })

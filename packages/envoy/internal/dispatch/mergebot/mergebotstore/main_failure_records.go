@@ -28,21 +28,26 @@ func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging
 
 const outsideFailureAction = `a.confirmed_at is null and a.action='failure_posted' and a.refused_kind='merged_outside_landing'`
 
+const noLaterMemberStayed = `not exists (select 1 from jsonb_array_elements(s.members) with ordinality later(m,o)
+	where later.o > (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
+		where e.m->>'number'=last_layer->>'number' and e.m->>'head'=last_layer->>'head')
+	and not ` + stagingMemberLeft + `)`
+
 const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements(s.members) m
-	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+	where not ` + stagingMemberLeft + ` and not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where (a.repo,a.staging)=(s.repo,s.id) and l->>'commit'<>''
 		and l->>'number'=m->>'number' and l->>'head'=m->>'head'
 		and (a.confirmed_at is not null or (` + outsideFailureAction + ` and l->>'parent'<>'' and l->>'tree'<>''))))`
 
 // landedStagingMerge is the last layer that a staging's landing merged: the landing of a group
-// that merged whole, or the auto-merge outside the landing that took its last member.
+// that merged whole, or the auto-merge outside the landing that took the last member that stayed.
 const landedStagingMerge = `cross join lateral (
 		select last_layer->>'commit' as commit, last_layer->>'tree' as tree
 		from merge_bot_merges a cross join lateral (select a.layers->(-1) as last_layer) tail
 		where (a.repo,a.staging)=(s.repo,s.id)
 			and ((a.confirmed_at is not null and s.discarded_at is null and s.landing_failure=''
 				and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled + `)
-				or (last_layer->>'number'=s.members->(-1)->>'number' and last_layer->>'head'=s.members->(-1)->>'head'
+				or (` + noLaterMemberStayed + `
 				and s.landing_failure<>'' and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
 				and ` + outsideFailureAction + ` and ` + allFailureLayersObserved + `))
 		` + laterMemberFirst + ` limit 1

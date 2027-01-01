@@ -46,7 +46,7 @@ func TestExcludedHeadsKeepAStagingsConflictOutButNotALandingsConflict(t *testing
 	}
 	landing, _, passed := passedStaging(t)
 	left.Staging = passed.ID
-	if err := landing.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{left}); err != nil {
+	if err := landing.RecordLandingDeparture(t.Context(), []mergebot.StagingLeft{left}...); err != nil {
 		t.Fatal(err)
 	}
 	if excluded, err := landing.ExcludedHeads(t.Context(), passed.Repo, candidate); err != nil || len(excluded) != 0 {

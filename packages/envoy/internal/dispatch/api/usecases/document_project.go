@@ -12,19 +12,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
+func documentRowOf(route core.ApiRoute) routing.ProjectPath {
 	if route.IDs != nil && route.IDs.Kind == "artifact" || apiaccess.HoldsSegments(route.RowAddress().Pattern, "/artifacts/{id}") {
-		return core.ProjectPathArtifactForAPI
+		return routing.ProjectPathArtifact
 	}
-	return core.ProjectPathNoneForAPI
+	return routing.ProjectPathNone
 }
 
 // WithinSeenDocument holds a route the sight gate admits every full member to while no statement
 func (s *Server) WithinSeenDocument(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentRowOf(route)
-	if route.Sight != core.SightUntilPrivateForAPI && route.Sight != core.SightOpenOnlyForAPI || of == core.ProjectPathNoneForAPI {
+	if route.Sight != routing.SightUntilPrivate && route.Sight != routing.SightOpenOnly || of == routing.ProjectPathNone {
 		return handler
 	}
 	resolve, _ := s.ResolverOf(of)
@@ -37,7 +38,7 @@ func (s *Server) WithinSeenDocument(route core.ApiRoute, handler http.HandlerFun
 }
 
 // HiddenDocumentAnswer is what route answers a request WithinSeenDocument finds naming a document
-func (s *Server) HiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathForAPI, handler http.HandlerFunc) http.HandlerFunc {
+func (s *Server) HiddenDocumentAnswer(route core.ApiRoute, of routing.ProjectPath, handler http.HandlerFunc) http.HandlerFunc {
 	missing := requestkit.Of(s.Server).MissingDocumentAnswer(route)
 	if !requestkit.ReadsDocumentByID(route, of) {
 		return missing

@@ -33,7 +33,7 @@ func TestADepartureKeepsThePullRequestsThatItsTestNames(t *testing.T) {
 			for number, named := range want {
 				left = append(left, mergebot.StagingLeft{Repo: g.Repo, Staging: g.ID, Number: number, Head: "head", Reason: mergebot.LeftNotReady, Named: named})
 			}
-			if err := s.RecordLandingDepartures(t.Context(), left); err != nil {
+			if err := s.RecordLandingDeparture(t.Context(), left...); err != nil {
 				t.Fatal(err)
 			}
 		}},

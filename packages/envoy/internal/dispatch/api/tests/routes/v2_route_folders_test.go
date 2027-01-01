@@ -50,6 +50,7 @@ const (
 	ownFolder      = "packages/envoy/internal/dispatch/api/tests/routes"
 	v2GoingAllowed = "../../../routes/v2/going-allowed.txt"
 	commandDir     = "../../../../../cmd/dispatch"
+	v2FinalAgreed  = 96
 )
 
 const aNewRoute = "A route that the design does not have needs its file in routes/v2/final: say in the pull request which routes of the design come nearest and why none of them fits, and name the route that goes for it. The reviewer decides"
@@ -65,6 +66,27 @@ func TestTheServedV2RoutesAreTheListedOnes(t *testing.T) {
 	t.Parallel()
 	for _, fault := range routeListFaults(servedRoutes(t, "/api/v2"), listedRoutes(t, v2Final), goingRoutes(t), listedRoutes(t, v2Ended), goingAllowed(t), noEndedFile) {
 		t.Error(fault)
+	}
+}
+
+// TestTheNumberOfFinalRoutesIsAgreed holds how many files routes/v2/final/ has to v2FinalAgreed, so a
+// route more stands in the diff as a higher number. It gives the list one route more and one fewer.
+func TestTheNumberOfFinalRoutesIsAgreed(t *testing.T) {
+	t.Parallel()
+	final := listedRoutes(t, v2Final)
+	if fault := finalCountFault(final, v2FinalAgreed); fault != "" {
+		t.Fatal(fault)
+	}
+	for _, row := range []struct {
+		fault, want string
+		final       []string
+	}{
+		{fault: "one more", want: fmt.Sprintf("routes/v2/final holds %d routes, and %d are agreed. ", v2FinalAgreed+1, v2FinalAgreed), final: append(slices.Clone(final), "GET /api/v2/widgets")},
+		{fault: "one fewer", want: fmt.Sprintf("A route has gone from routes/v2/final: lower v2FinalAgreed in "+ownFolder+"/v2_route_folders_test.go to %d", v2FinalAgreed-1), final: final[1:]},
+	} {
+		if fault := finalCountFault(row.final, v2FinalAgreed); !strings.HasPrefix(fault, row.want) {
+			t.Errorf("%s: the fault is %q, want one that starts with %q", row.fault, fault, row.want)
+		}
 	}
 }
 
@@ -292,6 +314,17 @@ func routeListFaults(served, final []string, going map[string]string, ended, all
 		}
 	}
 	return faults
+}
+
+func finalCountFault(final []string, agreed int) string {
+	const number = "v2FinalAgreed in " + ownFolder + "/v2_route_folders_test.go"
+	switch held := len(final); {
+	case held > agreed:
+		return fmt.Sprintf("routes/v2/final holds %d routes, and %d are agreed. Try first a filter, a field or a part of a route that is there. %s. If no route goes for it yet, raise %s to %[1]d, the number of files that are there", held, agreed, aNewRoute, number)
+	case held < agreed:
+		return fmt.Sprintf("A route has gone from routes/v2/final: lower %s to %d, the number of files that are there", number, held)
+	}
+	return ""
 }
 
 func movedFaults(from, to routeList, served, left, ended, allowed []string, without map[string]string) []string {

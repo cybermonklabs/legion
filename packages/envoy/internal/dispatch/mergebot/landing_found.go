@@ -328,7 +328,7 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	members, err := l.remainingMembers(ctx)
+	members, err := l.landingMembers(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -336,8 +336,10 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	if len(units) == 0 {
 		return false, nil
 	}
+	landed := ""
 	for i, unit := range units {
-		if _, confirmed := confirmedIn(merges, unit); confirmed {
+		if action, confirmed := confirmedIn(merges, unit); confirmed {
+			landed = action.top().Tree
 			continue
 		}
 		if i != len(units)-1 {
@@ -369,6 +371,12 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		if err := l.store.ConfirmMerge(ctx, action.ID, layers, action.directReply() == ""); err != nil {
 			return false, err
 		}
+		landed = layers[len(layers)-1].Tree
 	}
-	return l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
+	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
+	if err == nil && finished && landed != l.s.Tree {
+		l.b.log().Info("dispatch: merge bot: main's tree after the group's last merge is not the tested tree",
+			"repo", l.s.Repo, "staging", l.s.ID, "tree", landed, "tested_tree", l.s.Tree)
+	}
+	return finished, err
 }

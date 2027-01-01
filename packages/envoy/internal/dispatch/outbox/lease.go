@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -249,13 +248,12 @@ func (o *Outbox) OneAtATime() bool {
 // again holdRetry later. The events the holder writes and publishes never wake a standby, so a
 // standby sends no statement per event. A holder scans on each of its own wakes (wake) until the
 // hold is lost, NATS is lost (natsLost) or ctx ends: every commit of an event (Deps.Events, or
-// without it the notification of events.EventsChannel and, for this process's own commits, the
-// events broker), each new LISTEN connection, the NATS connection changing (the prompt resend of
-// the events a lost connection released), and the holder's one retry timer, armed to the earliest back-off due
-// (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
-// a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
-// passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
-// of the attempts an older build left (adoptEvery).
+// without it this process's own alone, through the events broker), each new LISTEN connection, the
+// NATS connection changing (the prompt resend of the events a lost connection released), and the
+// holder's one retry timer, armed to the earliest back-off due (nextRetry), which the intent pass
+// beside it is no part of (nextIntentPass). Nothing scans on a period. Two other reads run on one:
+// the expiry notices' (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and
+// no insert wakes, and the intent pass's of the attempts an older build left (adoptEvery).
 //
 // A process keeps each session's copy that arrived and that its own record of the pass does not hold
 // (lateCopies), and names the session once the copy's event is published. It tries before each wait
@@ -335,19 +333,14 @@ func (o *Outbox) signalStandby() {
 }
 
 // listen holds the outbox's LISTEN connection until ctx ends: an insert of delivery intents by any
-// process wakes the holder's intent pass, and the release of the publisher hold the standby. An
-// insert of events wakes the holder only without Deps.Events, since a commit would otherwise wake it
-// twice. Every new connection wakes all three, since a notification sent while it had none is not
-// reported.
+// process wakes the holder's intent pass, and the release of the publisher hold the standby. Every
+// new connection wakes both, the holder's scan and the rank orders, since a notification sent while
+// it had none is not reported.
 func (o *Outbox) listen(ctx context.Context) {
-	channels := []string{intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel}
-	if o.deps.Events == nil {
-		channels = append(channels, events.EventsChannel)
-	}
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: channels,
+		Channels: []string{intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
 			o.signalRankOrders()
@@ -357,8 +350,6 @@ func (o *Outbox) listen(ctx context.Context) {
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
-			case channel == events.EventsChannel:
-				o.signal()
 			case channel == "dispatch_rank_orders":
 				o.signalRankOrders()
 			case channel == intentsChannel:

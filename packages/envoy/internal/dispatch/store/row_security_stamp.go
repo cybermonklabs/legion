@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package store
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -257,17 +258,6 @@ create or replace trigger agent_sessions_first_use before insert on public.agent
 	return body.String(), nil
 }
 
-func (l RowSecurityList) unfilledRow(name, row string) string {
-	unfilled := l.unfilledKeys(name, row)
-	switch table := l[name]; {
-	case table.SourceRuleFor != "":
-		unfilled = "(" + unfilled + ") or " + l.lacksSourceRule(name, func(column string) string { return row + "." + column })
-	case table.SourceRule:
-		unfilled = "(" + unfilled + ") or " + row + ".source_rule_required is null or " + row + ".words_unread is null"
-	}
-	return unfilled
-}
-
 func (l RowSecurityList) storedKeysSQL(name string) (string, error) {
 	table := l[name]
 	if len(table.Upserted) == 0 {
@@ -289,21 +279,6 @@ func (l RowSecurityList) storedKeysSQL(name string) (string, error) {
 		" for key share;\n  if found then\n    select " + strings.Join(from, ", ") + " into " + strings.Join(into, ", ") + " from " + row +
 		" and not (" + l.unfilledRow(name, "held") + ")\n      and array_position(held." + table.TargetColumn() +
 		", null) is null and array_position(held.copied_project_keys, null) is null;\n    if found then return new; end if;\n  end if;\nend if;\n", nil
-}
-
-func (l RowSecurityList) unfilledKeys(name, row string) string {
-	table := l[name]
-	if table.TargetOnly {
-		return row + "." + table.TargetColumn() + " is null"
-	}
-	unfilled := row + "." + table.KeyColumn() + " is null"
-	if l.HoldsOwner(name) {
-		unfilled += " and " + row + "." + table.OwnerColumn() + " is null"
-	}
-	if table.HasTargets() {
-		unfilled = "(" + unfilled + ") or " + row + "." + table.TargetColumn() + " is null"
-	}
-	return unfilled
 }
 
 type stampSource struct {
@@ -343,24 +318,6 @@ func (l RowSecurityList) stampSources(name string) []stampSource {
 func recopiesEveryStamp(name string) bool {
 	return name == "broadcasts" || name == "going_requests"
 }
-
-var namedParentID = regexp.MustCompile(`\bp\.id = (\(t\.[a-z_]+ ->> '(?:[^']|'')+'\)|t\.[a-z_]+)(?:$|[[:space:]]+and\b|[[:space:]]+or\b)`)
-
-func namedSession(edge RowSecurityParent) (named, session string, err error) {
-	match := namedParentID.FindStringSubmatchIndex(edge.On)
-	if match == nil {
-		return "", "", fmt.Errorf("row security: the edge to %s on %q does not say which session it names", edge.Table, edge.On)
-	}
-	session = edge.On[match[2]:match[3]]
-	named = edge.On[:match[0]] + session + " is not null" + edge.On[match[3]:]
-	named = strings.ReplaceAll(named, "p.kind = ", "'session' = ")
-	if left, err := columnsRead(named, "p"); err != nil || len(left) != 0 {
-		return "", "", fmt.Errorf("row security: the edge to %s on %q names a session through %v (%v)", edge.Table, edge.On, left, err)
-	}
-	return named, session, nil
-}
-
-var markerVariables = map[string]string{NobodyTarget: "marked_nobody", EveryProjectTarget: "marked_every_project"}
 
 func (l RowSecurityList) markerSteps(name string) string {
 	table := l[name]

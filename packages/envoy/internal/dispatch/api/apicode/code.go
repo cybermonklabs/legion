@@ -215,6 +215,10 @@ func renamed(v1Name string, status int, name, meaning string) Code {
 	return declare(Code{name: name, status: status, v1Name: v1Name, v1Status: status, meaning: meaning})
 }
 
+func restatused(name string, v1Status, status int, meaning string) Code {
+	return declare(Code{name: name, status: status, v1Name: name, v1Status: v1Status, meaning: meaning})
+}
+
 func v2Only(name string, status int, meaning string) Code {
 	return declare(Code{name: name, status: status, meaning: meaning})
 }

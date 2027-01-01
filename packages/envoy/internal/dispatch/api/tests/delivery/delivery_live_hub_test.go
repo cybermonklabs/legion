@@ -21,14 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -49,81 +46,19 @@ func landsOnBoard(t *testing.T, rig *testserver.HubRig, held json.RawMessage, de
 	return testserver.RequireLandsOnRead(t, rig.Handler, core.LegionBoardViewForTest, held, delta)
 }
 
-func truncateChanges(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `truncate delivery_changes restart identity`); err != nil {
-		t.Fatalf("truncate delivery_changes: %v", err)
-	}
-}
-
-func latestChange(t *testing.T, database *store.Store) int64 {
-	t.Helper()
-	if _, err := delivery.DrainPending(context.Background(), database.Pool); err != nil {
-		t.Fatalf("drain the change log's outbox: %v", err)
-	}
-	head, err := delivery.ChangesHead(context.Background(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the newest change: %v", err)
-	}
-	return head.Seq
-}
-
 func patchHubIssue(t *testing.T, handler http.Handler, key string, patch map[string]any) {
 	t.Helper()
 	apitest.ChangeIssue(t, handler, key, patch, "alice")
 }
 
-func TestAResetChangeLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewStillHubRig(t, nil)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB", "OTHER")
-	for n := 1; n <= 40; n++ {
-		apitest.LogRetitle(t, rig.Database, "Title "+strconv.Itoa(n), "HUB-4")
-	}
-	if seq := latestChange(t, rig.Database); seq < 40 {
-		t.Fatalf("changes before the reset reach seq %d, want at least 40", seq)
-	}
-	conn := testserver.NewFakeLiveConn()
-	other := testserver.LegionView("OTHER")
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("HUB")))
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("o", other))
-	board := conn.FirstSnapshots(t, "b", "o")["b"].Body
-	rig.SettlePastQuiet(t)
-
-	truncateChanges(t, rig.Database)
-	start := rig.Mark()
-	apitest.LogRetitle(t, rig.Database, "After the reset", "HUB-4")
-	testwait.Until(t, "the hub's change cursor to come down to 1, the reset log's one change (where it stands)", func() (int64, bool) {
-		seq := rig.ChangeCursor()
-		return seq, seq == 1
-	})
-	rig.PassQuiet(t)
-	delta := conn.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the delta after the reset", delta.Set["columns"], map[string]string{"HUB-4": "After the reset"})
-	board = landsOnBoard(t, rig, board, delta)
-	rig.WaitFor(t, start, "the other board's recompute", recomputeOfView(t, other, "HUB"))
-	if seq := rig.ChangeCursor(); seq != 1 {
-		t.Fatalf("the hub's change cursor after the reset = %d, want 1", seq)
-	}
-
-	apitest.LogRetitle(t, rig.Database, "In the new log", "HUB-4")
-	rig.PassQuiet(t)
-	board = landsOnBoard(t, rig, board, conn.Delta(t, "b"))
-	if seq := rig.ChangeCursor(); seq != 2 {
-		t.Fatalf("the hub's change cursor = %d, want 2", seq)
-	}
-	truncateChanges(t, rig.Database)
-	start = rig.Mark()
-	apitest.LogRetitle(t, rig.Database, "Three in one commit", "HUB-4", "HUB-5", "HUB-6")
-	rig.PassQuiet(t)
-	delta = conn.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the delta after the second reset", delta.Set["columns"],
-		map[string]string{"HUB-4": "Three in one commit", "HUB-5": "Three in one commit", "HUB-6": "Three in one commit"})
-	landsOnBoard(t, rig, board, delta)
-	rig.WaitFor(t, start, "the other board's recompute after the second reset", recomputeOfView(t, other, "HUB"))
-	if seq := rig.ChangeCursor(); seq != 3 {
-		t.Fatalf("the hub's change cursor after the second reset = %d, want 3", seq)
-	}
+// passAnnouncedQuiet announces new Legion state of project, as the Legion intake does, and moves the
+// clock a quiet past the mark that the announcement leaves on the project's board.
+func passAnnouncedQuiet(t *testing.T, rig *testserver.HubRig, project string) {
+	t.Helper()
+	due := rig.Clock.Now().Add(core.ViewQuietForTest)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, project)
+	rig.Clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", due)
+	rig.Clock.Advance(core.ViewQuietForTest)
 }
 
 func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
@@ -134,7 +69,7 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 	first := testserver.HubOn(t, handler, database, deps, clock, nil)
 	_, snapshot := openBoard(t, first)
 	first.Stop()
-	apitest.LogRetitle(t, database, "A title the page has not seen", "HUB-4")
+	patchHubIssue(t, handler, "HUB-4", map[string]any{"title": "A title the page has not seen"})
 
 	second := testserver.HubOn(t, handler, database, deps, clock, nil)
 	resumed := testserver.NewFakeLiveConn()
@@ -148,123 +83,26 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 	landsOnBoard(t, second, snapshot.Body, delta)
 }
 
-// The hub's cursor decides where the first subscribe's snapshot stands, and nothing of the hub
-// runs until that subscribe starts its generation (deliveryHub.Subscribe), so the cursor is read
-// after the prune below and stands on a kept change, with no catch-up racing it. A
-// catch-up that found its own cursor row gone would read the log as reset (catchUpChanges); a
-// recompute that read across a reset keeps no change position (recompute); and the snapshot would
-// then stand at 0, before the oldest kept change, so the second resume below would be answered
-// with a snapshot of its own rather than with the nothing this test is about. The listener here
-// never dials, so every catch-up is this test's own, and one of them runs inside the first
-// recompute's read.
-func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
-	t.Parallel()
-	var drove sync.Once
-	rig := testserver.NewDeafHubRig(t, testserver.NewStillHubClock(), func(hub *core.DeliveryHubForTest) {
-		observe := (*core.DeliveryHubObserveForTest(hub))
-		(*core.DeliveryHubObserveForTest(hub)) = func(note core.DeliveryHubNoteForTest) {
-			observe(note)
-			if core.DeliveryHubNoteWhatForTest(&note) == "recompute position" {
-				drove.Do(core.DeliveryHubCatchUpNowFuncForTest(hub))
-			}
-		}
-	})
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
-	for n := 1; n <= 3; n++ {
-		apitest.LogRetitle(t, rig.Database, "Title "+strconv.Itoa(n), "HUB-4")
-	}
-	if _, err := rig.Database.Pool.Exec(t.Context(), `update delivery_changes set at = now() - interval '2 days' where seq <= 2`); err != nil {
-		t.Fatalf("age the first changes: %v", err)
-	}
-	if _, err := delivery.PruneChanges(t.Context(), rig.Database.Pool); err != nil {
-		t.Fatalf("prune the change log: %v", err)
-	}
-	conn := testserver.NewFakeLiveConn()
-	frame := testserver.SubscribeFrame("b", testserver.LegionView("HUB"))
-	frame.Resume = &core.DeliveryLiveResume{Seq: "1", Revs: core.DeliveryLiveRevs{Fields: map[string]string{}}}
-	rig.Hub.Subscribe(conn, frame)
-	snapshot := conn.Snapshot(t, "b")
-	apitest.RequireSameBody(t, "a resume from before the kept day", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body))
-
-	oldest, err := delivery.OldestChangeSeq(t.Context(), rig.Database.Pool)
-	if err != nil {
-		t.Fatalf("read the oldest kept change: %v", err)
-	}
-	if seq, err := strconv.ParseInt(snapshot.Seq, 10, 64); err != nil || seq < oldest {
-		t.Fatalf("the snapshot stands at change %q, want one the log still keeps (from %d)", snapshot.Seq, oldest)
-	}
-	rig.SettlePastQuiet(t)
-
-	kept := testserver.NewFakeLiveConn()
-	frame.Sub, frame.Resume = "u", &core.DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
-	rig.Hub.Subscribe(kept, frame)
-	rig.RequireNothingSentPastQuiet(t, kept, "a resume from the change the view's body reflects")
-}
-
-// TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook: a hub that has read nothing of the
-// change log for longer than its retention (a catch-up failing for a day; here no listener wakes
-// it) finds the change its cursor rests on pruned, and with it a change of its board that it never
-// read. It reads the log as lost and recomputes every view, so the change reaches the board. Read
-// as a change pruned in its time, the cursor would read only the change the prune kept after it,
-// which touches no board, and the board would never learn of the other.
-func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewDeafHubRig(t, testserver.NewNoonHubClock(), nil)
-	now := rig.Clock.Now()
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, now, "HUB")
-	apitest.LogRetitle(t, rig.Database, "The title the hub read", "HUB-4")
-	conn, _ := openBoard(t, rig)
-	if rig.ChangeCursor() == 0 {
-		t.Fatal("the hub's cursor rests on no change")
-	}
-	apitest.LogRetitle(t, rig.Database, "The title the prune took", "HUB-4")
-	if _, err := rig.Database.Pool.Exec(t.Context(), `update delivery_changes set at = now() - interval '2 days'`); err != nil {
-		t.Fatalf("age the change log by two days: %v", err)
-	}
-	if _, err := delivery.PruneChanges(t.Context(), rig.Database.Pool); err != nil {
-		t.Fatalf("prune the change log: %v", err)
-	}
-	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into delivery_changes (kind, repo, ref) values ('issue_filings', 'NONE', 'NONE-1')`); err != nil {
-		t.Fatalf("log a change after the prune: %v", err)
-	}
-	var recordedAt time.Time
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select now() - interval '25 hours'`).Scan(&recordedAt); err != nil {
-		t.Fatalf("read the database's clock: %v", err)
-	}
-	core.DeliveryHubMuForTest(rig.Hub).Lock()
-	lastRead := now.Add(-25 * time.Hour)
-	core.HubGenerationChangeForTest(core.DeliveryHubGenerationForTest(rig.Hub)).At, core.HubGenerationChangeForTest(core.DeliveryHubGenerationForTest(rig.Hub)).ReadAt = &recordedAt, lastRead
-	epoch := core.HubGenerationEpochForTest(core.DeliveryHubGenerationForTest(rig.Hub))
-	core.DeliveryHubMuForTest(rig.Hub).Unlock()
-	core.DeliveryHubCatchUpNowForTest(rig.Hub)
-	core.DeliveryHubMuForTest(rig.Hub).Lock()
-	resets := core.HubGenerationEpochForTest(core.DeliveryHubGenerationForTest(rig.Hub)) - epoch
-	core.DeliveryHubMuForTest(rig.Hub).Unlock()
-	if resets != 1 {
-		t.Fatalf("the catch-up after a day with no read counted %d resets of the log, want 1: it read past the change the prune took as one pruned in its time", resets)
-	}
-	testserver.RequireBoardTitles(t, "the delta after a day with no read", conn.Delta(t, "b").Set["columns"], map[string]string{"HUB-4": "The title the prune took"})
-}
-
 func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
 	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
 	conn, snapshot := openBoard(t, rig)
+	rig.Notices.StopWaker()
 	rig.SettlePastQuiet(t)
 
 	reconnect := rig.Notices.Drop(t)
-	apitest.LogRetitle(t, rig.Database, "What the listener missed", "HUB-4")
-	missed := latestChange(t, rig.Database)
-	if cursor, owes := rig.ChangeCursor(), rig.IntakeOwes(); cursor >= missed || owes != "" {
-		t.Fatalf("while the listener has no connection: the hub's change cursor at %d with the change at %d, the intake owes %q; want the cursor below the change and nothing owed", cursor, missed, owes)
+	patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "What the listener missed"})
+	missed := apitest.EventHead(t, rig.Database)
+	if taken, owes := rig.EventsThrough(), rig.IntakeOwes(); taken >= missed || owes != "" {
+		t.Fatalf("while the listener has no connection: the hub's events through %d with the change at %d, the intake owes %q; want them below the change and nothing owed", taken, missed, owes)
 	}
 	conn.Empty(t, "a change the listener could not hear")
 	reconnecting := rig.Mark()
 	reconnect()
 	rig.WaitFor(t, reconnecting, "the listener's reconnection", testserver.ListenerConnected)
-	if seq := rig.ChangeCursor(); seq < missed {
-		t.Fatalf("the hub's change cursor once the listener reconnected = %d, want the change's %d, which the reconnection's catch-up reads", seq, missed)
+	if taken := rig.EventsThrough(); taken < missed {
+		t.Fatalf("the hub's events once the listener reconnected go through %d, want the change's %d, which the reconnection's catch-up reads", taken, missed)
 	}
 	rig.Clock.Advance(core.ViewQuietForTest)
 	delta := conn.Delta(t, "b")
@@ -417,9 +255,9 @@ func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 
 // An event write of Dispatch's database that stays open keeps every safe horizon of the event log
 // from being proven past it, and a migration or a stalled request can hold one open for as long as
-// it likes. A fresh hub serves its pages meanwhile: the delivery change log has nothing to do with
-// that horizon, and the hub's start in the event log does not wait for it. So the hub is ready at
-// once, answers a page its snapshot, and carries a delivery change to it while the write is open.
+// it likes. A fresh hub serves its pages meanwhile, since its start in the event log does not wait
+// for that horizon. So the hub is ready at once, answers a page its snapshot, and carries a change
+// to it while the write is open.
 func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -435,56 +273,20 @@ func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *
 	testwait.Receive(t, "the hub's ready, while a transaction holds the event horizon", ready)
 	held := conn.Snapshot(t, "b").Body
 
-	apitest.LogRetitle(t, rig.Database, "Changed while a write is open", "HUB-4")
-	rig.WaitChangeCursor(t, latestChange(t, rig.Database))
-	rig.Clock.Advance(core.ViewQuietForTest)
+	patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "Changed while a write is open"})
+	rig.PassQuiet(t)
 	delta := conn.Delta(t, "b")
 	testserver.RequireBoardTitles(t, "the change's delta", delta.Set["columns"], map[string]string{"HUB-4": "Changed while a write is open"})
 	landsOnBoard(t, rig, held, delta)
 }
 
-// TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock: a generation's read of where the delivery
-// change log stands, the first of the two that its ready waits for (intake), is read again after the
-// listener's redial backoff when it fails (pglisten.RedialBackoff), and that wait runs on the
-// server's poll clock (Deps.PollClock). The hub reads through a pool of its own that refuses every
-// connection from before the page's subscribe until the retry is armed (refusedAcquires), so the
+// TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock: a generation's read of where the event log
+// stands, which its ready waits for (intake), is read again after the listener's redial backoff when
+// it fails (pglisten.RedialBackoff), and that wait runs on the server's poll clock (Deps.PollClock).
+// The events table has another name from before the page's subscribe until the retry is armed, so the
 // generation's first read fails: the intake arms its retry on the fake, ready stays open while the
 // fake stands still, and closes once the test moves the fake to the retry and the second read
 // answers.
-func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	refused := apitest.NewRefusedAcquires(t, database)
-	apitest.SeedLegionProjects(t, handler, "HUB")
-	polls := clocktest.New(time.Now())
-	rig := testserver.HubOnStore(t, handler, database, deps, refused.Store, testserver.NewStillHubClock(), func(hub *core.DeliveryHubForTest) {
-		api.ServerDepsForTest(api.DeliveryHubServerForTest(hub)).PollClock = polls
-	})
-	refused.Refusing.Store(true)
-	rig.Hub.Subscribe(testserver.NewFakeLiveConn(), testserver.SubscribeFrame("b", testserver.LegionView("HUB")))
-	core.DeliveryHubMuForTest(rig.Hub).Lock()
-	ready := core.HubGenerationReadyForTest(core.DeliveryHubGenerationForTest(rig.Hub))
-	core.DeliveryHubMuForTest(rig.Hub).Unlock()
-
-	start := polls.Now()
-	armed := polls.AwaitArmed(t, "the intake's retry of the change cursor read its pool refused", 1)
-	refused.Refusing.Store(false)
-	if retry := armed[0].Sub(start); len(armed) != 1 || retry < time.Second || retry > 1500*time.Millisecond {
-		t.Fatalf("the fake has %v armed from %v, want the one retry of the listener's first redial backoff, 1 s to 1.5 s on", armed, start)
-	}
-	select {
-	case <-ready:
-		t.Fatal("the generation was ready while its cursor read's retry was armed and the fake stood still, want ready only once the second read answers")
-	default:
-	}
-	polls.Set(armed[0])
-	testwait.Receive(t, "the generation's ready, once the fake reached the cursor read's retry", ready)
-}
-
-// TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock: the second read that a generation's ready
-// waits for, of where the event log stands, is retried the same way. The events table has another
-// name from before the page's subscribe until the retry is armed, so that read fails while the read
-// of the change log, which comes first, answers.
 func TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -501,6 +303,9 @@ func TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	}
 	rename("events", "events_away")
 	rig.Hub.Subscribe(testserver.NewFakeLiveConn(), testserver.SubscribeFrame("b", testserver.LegionView("HUB")))
+	core.DeliveryHubMuForTest(rig.Hub).Lock()
+	ready := core.HubGenerationReadyForTest(core.DeliveryHubGenerationForTest(rig.Hub))
+	core.DeliveryHubMuForTest(rig.Hub).Unlock()
 
 	start := polls.Now()
 	armed := polls.AwaitArmed(t, "the intake's retry of the event log read that found no table", 1)
@@ -508,18 +313,19 @@ func TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	if retry := armed[0].Sub(start); len(armed) != 1 || retry < time.Second || retry > 1500*time.Millisecond {
 		t.Fatalf("the fake has %v armed from %v, want the one retry of the listener's first redial backoff, 1 s to 1.5 s on", armed, start)
 	}
-	if notes := rig.Count(0, testserver.NoteIs("events seeded")); notes != 0 {
-		t.Fatalf("the hub started in the event log %d times while its read's retry was armed and the fake stood still, want none", notes)
+	select {
+	case <-ready:
+		t.Fatal("the generation was ready while its read's retry was armed and the fake stood still, want ready only once the second read answers")
+	default:
 	}
 	polls.Set(armed[0])
-	rig.WaitFor(t, 0, "the hub's start in the event log, once the fake reached the read's retry", testserver.NoteIs("events seeded"))
+	testwait.Receive(t, "the generation's ready, once the fake reached the read's retry", ready)
 }
 
 // TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay: the hub runs only while a page holds a view.
-// Before the first subscribe and after the last view's drop, commits to the event log and the change
-// log cost the hub no read, although its listener hears them. A view that is open starts no
-// generation of the event stream relay. The subscribe after the drop starts a generation that
-// follows both logs again.
+// Before the first subscribe and after the last view's drop, commits to the event log cost the hub
+// no read, although each wakes it. A view that is open starts no generation of the event stream
+// relay. The subscribe after the drop starts a generation that follows the log again.
 //
 // That a commit costs an idle hub nothing is proven from the state it leaves the hub in, read before
 // and after the commits: it runs no generation, and every goroutine of it has returned. Every
@@ -547,7 +353,6 @@ func TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay(t *testing.T) {
 		requireIdle(when + ", before the commits")
 		before := apitest.Acquires(deps.Store)
 		patchHubIssue(t, handler, "HUB-4", map[string]any{"title": "Retitled " + when})
-		apitest.LogRetitle(t, database, "Logged "+when, "HUB-5")
 		requireIdle(when + ", after the commits")
 		if got := apitest.Acquires(deps.Store); got != before {
 			t.Fatalf("the hub took %d connections %s, want none", got-before, when)
@@ -565,16 +370,11 @@ func TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay(t *testing.T) {
 	idle("after the last view's drop")
 
 	second, snapshot := openBoard(t, rig)
-	apitest.LogRetitle(t, database, "Logged in the new generation", "HUB-5")
-	rig.PassQuiet(t)
-	delta := second.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the new generation's delta for the logged change", delta.Set["columns"], map[string]string{"HUB-5": "Logged in the new generation"})
-	held := landsOnBoard(t, rig, snapshot.Body, delta)
 	patchHubIssue(t, handler, "HUB-4", map[string]any{"title": "Retitled in the new generation"})
 	rig.PassQuiet(t)
-	delta = second.EventDelta(t, database, "b")
+	delta := second.EventDelta(t, database, "b")
 	testserver.RequireBoardTitles(t, "the new generation's delta for the event", delta.Set["columns"], map[string]string{"HUB-4": "Retitled in the new generation"})
-	landsOnBoard(t, rig, held, delta)
+	landsOnBoard(t, rig, snapshot.Body, delta)
 }
 
 func subscribeOnItsOwn(t *testing.T, hub *core.DeliveryHubForTest, conn core.DeliveryLiveConnForTest, frame core.DeliverySubscriptionForTest) (uint64, bool) {
@@ -639,41 +439,6 @@ func TestTheHubsCloseWaitsForARunningViewRead(t *testing.T) {
 	testwait.Receive(t, "the server's join to return once the view's read ended", waited)
 }
 
-// The server's join holds for the change mover's own move, and its stop refuses the mover another
-// one: a move uses the pool, which closes once the join has returned (server.waitBackground). The
-// test holds the change log's lock, so the mover's move waits for it, first when the join begins and
-// then again once it has returned.
-// If this test fails because it is brittle, delete it.
-func TestTheServersJoinHoldsForTheChangeMoversMoveAndItsStopRefusesTheNext(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewStillHubRig(t, nil)
-	mover := rig.Hub.Server.DeliveryChanges
-	requireRefused := func() {
-		t.Helper()
-		if _, err := rig.Database.Pool.Exec(t.Context(), `insert into delivery_changes_pending (kind, repo, ref) values ('issue_facts', 'HUB', 'HUB-1')`); err != nil {
-			t.Fatalf("leave a change waiting for its move: %v", err)
-		}
-		if moved, refused, err := mover.Move(t.Context()); err != nil || !refused || moved != 0 {
-			t.Fatalf("a move with the change log's lock held: moved %d, refused %t, %v; want it refused", moved, refused, err)
-		}
-	}
-
-	lock := deliverytest.HoldChangeLog(t, rig.Database)
-	requireRefused()
-	deliverytest.AwaitChangeLogTurn(t, rig.Database)
-	waited := apitest.WaitParkedIn(t, "the server's join", rig.Join, "api.(*server).waitBackground", "the mover's move still waited for the change log's lock")
-	if err := lock.Commit(t.Context()); err != nil {
-		t.Fatalf("give the change log's lock back: %v", err)
-	}
-	testwait.Receive(t, "the server's join to return once the mover's move ended", waited)
-
-	deliverytest.HoldChangeLog(t, rig.Database)
-	requireRefused()
-	if running := mover.Work().Running(); running != 0 {
-		t.Fatalf("a move refused once the server had stopped started %d moves of the mover's own, want none", running)
-	}
-}
-
 func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -732,7 +497,7 @@ func TestIdenticalViewsShareOneRecompute(t *testing.T) {
 	}
 
 	changed := rig.Mark()
-	apitest.LogRetitle(t, rig.Database, "Shown to both", "HUB-4")
+	patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "Shown to both"})
 	rig.PassQuiet(t)
 	first.Delta(t, "b")
 	second.Delta(t, "b")
@@ -753,9 +518,8 @@ func TestABurstCoalescesIntoOneRecompute(t *testing.T) {
 	rig.SettlePastQuiet(t)
 	start := rig.Mark()
 	for n := 1; n <= 50; n++ {
-		apitest.LogRetitle(t, rig.Database, "Title "+strconv.Itoa(n), "HUB-4")
+		patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "Title " + strconv.Itoa(n)})
 	}
-	core.DeliveryHubCatchUpNowForTest(rig.Hub)
 	rig.RequireNothingSent(t, conn, "a burst the clock has not moved past")
 	if n := rig.Count(start, testserver.RecomputeBegin(core.DeliveryCauseChangeForTest)); n != 0 {
 		t.Fatalf("recomputes before the burst's quiet passed = %d, want 0", n)
@@ -810,7 +574,9 @@ func TestAtMostThreeViewsAreReadAtOnce(t *testing.T) {
 	rig.SettlePastQuiet(t)
 
 	holding.Store(true)
-	apitest.LogRetitle(t, rig.Database, "On every board", issues...)
+	for _, issue := range issues {
+		patchHubIssue(t, rig.Handler, issue, map[string]any{"title": "On every board"})
+	}
 	rig.PassQuiet(t)
 	for range 3 {
 		testwait.Receive(t, "three of the change's recomputes, held open", begun)
@@ -864,17 +630,29 @@ func TestAReaderWhoWaitsForAReadIsToldNothingOfTheReadBefore(t *testing.T) {
 // TestALegionBoardsSnapshotAndDeltasLandOnItsGET: the board holds the hub's own rule, that the
 // snapshot plus every delta a page applies is the GET route's body, through a record of the daemon
 // the Legion intake announces (legion.StateChannel) and through a write of one of the board's
-// issues, the two things that move it. A page that resumes is sent a delta.
+// issues, the two things that move it. A page that resumes is sent a delta by the revisions that it
+// holds, whatever seq it names and when it names none. Every frame's seq is "0" and its changed_at
+// null, whatever the log of changes holds.
 func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
 	apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
 	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
 	apitest.SeedLegionBoard(t, rig.Database, "INFRA", rig.Clock.Now())
+	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into delivery_changes (kind, repo, ref, at) select 'issue_facts', 'INFRA', 'INFRA-4', now() from generate_series(1, 3)`); err != nil {
+		t.Fatalf("log three changes: %v", err)
+	}
+	requireNoPosition := func(what, seq string, changedAt *time.Time) {
+		t.Helper()
+		if seq != "0" || changedAt != nil {
+			t.Errorf("%s: seq %q and changed_at %v, want \"0\" and null", what, seq, changedAt)
+		}
+	}
 
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("INFRA")))
 	snapshot := conn.Snapshot(t, "b")
+	requireNoPosition("the snapshot", snapshot.Seq, snapshot.ChangedAt)
 	apitest.RequireSameBody(t, "the board's first snapshot", snapshot.Body,
 		testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body))
 	rig.SettlePastQuiet(t)
@@ -884,9 +662,7 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	apitest.SeedLegionObservation(t, rig.Database, "INFRA", "INFRA-4", legion.FieldPhase, `"reviewing"`, now)
 	apitest.SeedLegionObservation(t, rig.Database, "INFRA", "INFRA-4", legion.ClaimFieldPrefix+"implementer", `"idle"`, now)
 	apitest.SeedLegionRead(t, rig.Database, "INFRA", now, "")
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "INFRA")
-	rig.Clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(core.ViewQuietForTest))
-	rig.Clock.Advance(core.ViewQuietForTest)
+	passAnnouncedQuiet(t, rig, "INFRA")
 	held = testserver.RequireLandsOnRead(t, rig.Handler, core.LegionBoardViewForTest, held, conn.Delta(t, "b"))
 
 	apitest.ChangeIssue(t, rig.Handler, "INFRA-4", map[string]any{"title": "The reviewer's child"}, "alice")
@@ -896,10 +672,14 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 		t.Fatalf("the board a page holds after the deltas does not carry the new title: %s", held)
 	}
 
-	resumed, frame := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("b", testserver.LegionView("INFRA"))
-	frame.Resume = &core.DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
-	rig.Hub.Subscribe(resumed, frame)
-	testserver.RequireLandsOnRead(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body, resumed.Delta(t, "b"))
+	for _, seq := range []string{"", "0", "1", "9000", "-1"} {
+		resumed, frame := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("b", testserver.LegionView("INFRA"))
+		frame.Resume = &core.DeliveryLiveResume{Seq: seq, Revs: snapshot.Revs}
+		rig.Hub.Subscribe(resumed, frame)
+		delta := resumed.Delta(t, "b")
+		requireNoPosition("the delta of a resume with the seq "+strconv.Quote(seq), delta.Seq, delta.ChangedAt)
+		testserver.RequireLandsOnRead(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body, delta)
+	}
 }
 
 // TestAnOpenLegionBoardFollowsAParentWithNoCard: an issue above a card and two roots left the
@@ -1011,14 +791,12 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnceUntilOneIsNamed(t *testi
 
 	start := rig.Mark()
 	apitest.SeedLegionBoard(t, rig.Database, "HUB", rig.Clock.Now())
-	apitest.LogRetitle(t, rig.Database, "Changed before a daemon was named", "HUB-4")
-	rig.PassQuiet(t)
+	passAnnouncedQuiet(t, rig, "HUB")
 	rig.WaitFor(t, start, "a recompute of the change", testserver.RecomputeBegin(core.DeliveryCauseChangeForTest))
 	rig.RequireNothingSentPastQuiet(t, conn, "a second recompute while the project names no daemon")
 
 	apitest.NameLegionDaemon(t, rig.Handler, "HUB", "http://legion-hub.invalid:13370")
-	apitest.LogRetitle(t, rig.Database, "Changed once a daemon was named", "HUB-4")
-	rig.PassQuiet(t)
+	passAnnouncedQuiet(t, rig, "HUB")
 	snapshot := conn.Snapshot(t, "b")
 	apitest.RequireSameBody(t, "the first snapshot once configured", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body))
 }

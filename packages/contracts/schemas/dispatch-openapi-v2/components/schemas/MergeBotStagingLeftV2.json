@@ -19,6 +19,7 @@
         "not_ready",
         "failed_alone",
         "layer_below_left",
+        "check_not_proven",
         "refused"
       ],
       "type": "string"

@@ -61,6 +61,8 @@ type lossFacts struct {
 	// Read has what toRead has named, and nil for a read without an answer. toRead is asked again until it names no new
 	// number, since an entry that was read can lead to another one.
 	Read map[uint64]*standing
+	// Nowhere has the numbers of which one question has shown that no server has a copy to read. None of them waits.
+	Nowhere []uint64
 }
 
 type lossVerdict struct {
@@ -86,6 +88,16 @@ func toRead(f lossFacts) []uint64 {
 }
 
 func lossesOf(f lossFacts) lossVerdict { return judgeLosses(f).verdict }
+
+func lostWithoutAge(f lossFacts) []uint64 {
+	if f.Run.Gone == 0 {
+		return nil
+	}
+	if _, known := hasEnded(f.Now, f.Run.Gone, f.Index, f.Row, f.Store); known && f.Run.Gone < f.Run.First {
+		return nil
+	}
+	return (&lossJudge{lossFacts: f}).lostNumbers()
+}
 
 type lossJudge struct {
 	lossFacts
@@ -119,9 +131,11 @@ func (j *lossJudge) gone() {
 		return
 	}
 	numbers := j.lostNumbers()
+	unproven := slices.DeleteFunc(slices.Clone(numbers), func(number uint64) bool { return slices.Contains(j.Nowhere, number) })
+	goesOn := len(unproven) == 0 || j.waitedEnough(unproven[len(unproven)-1])
 	if last >= j.Run.First {
-		j.verdict.MustAsk = numbers
-		if !j.waitedEnough(last) {
+		j.verdict.MustAsk = unproven
+		if !goesOn {
 			j.verdict.EndsBefore = last
 			j.found(ServerNotAsked)
 			return
@@ -133,8 +147,8 @@ func (j *lossJudge) gone() {
 	}
 	ended, known := hasEnded(j.Now, last, j.Index, j.Row, j.Store)
 	if !known {
-		j.verdict.MustAsk = numbers
-		ended = j.waitedEnough(last)
+		j.verdict.MustAsk = unproven
+		ended = goesOn
 	}
 	if !ended {
 		j.verdict.EndsBefore = last
@@ -143,6 +157,8 @@ func (j *lossJudge) gone() {
 	}
 	if known {
 		j.settles(last)
+	} else if len(unproven) == 0 {
+		j.found(CopyTooYoung)
 	}
 	j.verdict.Expired = numbers
 	since, open := mailrules.LostGapStart(j.Now, nil)

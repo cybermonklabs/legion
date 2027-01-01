@@ -81,7 +81,7 @@ load(
     _library_go_library = "go_library",
 )
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
-load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
+load("//bazel/go:test_pipeline.bzl", "first_part", "part_of", "public_tests", _go_case_cap = "go_case_cap")
 load("//bazel/go:vet.bzl", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data")
@@ -180,12 +180,16 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     test). race_memory_limit_kb, a memory cap in kB, wraps it too (the module docstring).
 
     shards, a count of 2 or more, splits the inner's tests into that many public tests of one inner,
-    compiled and linked once: `name` runs shard 1 and `<name>_shard_<n>` shard n, each through
+    compiled and linked once: `<name>_shard_<n>` runs shard n, from 1, each through
     wrapper.sh --shard, which hands rules_go's test main its shard (TEST_SHARD_INDEX and
     TEST_TOTAL_SHARDS), so the binary runs the tests whose place in its list falls to that shard.
     Each shard is a test target of its own with every attribute of the test, so CI places each in a
     leg as it places any test, where Bazel's shard_count would run every shard of one target in one
-    leg. A test added, renamed or removed lands in a shard with no edit here.
+    leg. A test added, renamed or removed lands in a shard with no edit here. `name`
+    is the suite of everything made from the test: its shards, and each go_test_part and
+    go_tagged_test of it, which hold the tests that its own args skip. The tag `part-of:<name>` puts
+    a target there (part_of, bazel/go/test_pipeline.bzl). The `of` of go_test_part and
+    go_tagged_test names the test `name`, with or without shards.
 
     control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
     test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
@@ -331,8 +335,9 @@ _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"
 _BUILD_INHERITS = ["env", "x_defs", "gc_goopts"]
 
 def _of(name, of):
-    """Return of's public test and its Go build rule, which differ only for a wrapper."""
-    base = native.existing_rule(of)
+    """Return of's public test, the first of them where of has shards, and its Go build rule, which
+    differ only for a wrapper."""
+    base = first_part(of)
     if not base:
         fail("%s: no go_test %s is written before it in this package" % (name, of))
     inner = native.existing_rule(of + "_inner")
@@ -356,7 +361,8 @@ def _image_inheritance(public):
     return [tag[len(IMAGE_TAG):] for tag in public.get("tags") or [] if tag.startswith(IMAGE_TAG)]
 
 def _inherit(attrs, public, build, cacheable):
-    """Take only missing attributes. Opting out of external is each target's own."""
+    """Take only missing attributes, and public's part_of tags beside the part's own tags. Opting out
+    of external is each target's own."""
     for attr in _PART_INHERITS:
         service = _service_of(public)
         source = build if attr in _BUILD_INHERITS else (service if attr == "env_inherit" and service else public)
@@ -365,6 +371,8 @@ def _inherit(attrs, public, build, cacheable):
             if attr == "tags":
                 value = [tag for tag in value if not tag.startswith(IMAGE_TAG) and not (service and tag == "block-network") and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
+    tags = list(attrs.get("tags") or [])
+    attrs["tags"] = tags + [tag for tag in part_of(public["name"]) if tag not in tags]
 
 def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, case_caps = None, shards = None, **kwargs):
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
@@ -414,7 +422,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         **kwargs
     )
     part_data = build["data"] if data == None else data
-    part_tags = common.pop("tags", [])
+    part_tags = common.pop("tags")
     given_images = _image_inheritance(public) if images == None else images
     if not given_images:
         part_tags = without_docker(part_tags)
@@ -481,7 +489,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     env = dict(attrs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     given_images = _image_inheritance(public) if images == None else images
     env_inherit = attrs.pop("env_inherit", None) or []
-    tags = attrs.pop("tags", [])
+    tags = attrs.pop("tags")
     if not given_images:
         tags = without_docker(tags)
     docker_images_check("go_test_part " + _label(name), tags, given_images, env = env)
@@ -548,7 +556,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     if local_tag and tag not in attrs.get("gotags", []):
         attrs["local_test_tags"] = [tag]
     data = attrs.pop("data", build["data"])
-    tags = attrs.pop("tags", [])
+    tags = attrs.pop("tags")
     attrs["args"] = _PANIC_ON_EXIT0 + attrs.get("args", [])
     given_services = part_services(services, tags, of_services)
     given_images = _image_inheritance(public) if images == None else images
@@ -559,7 +567,8 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
 def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False):
     """Compile `of`'s test sources and dependencies with the selected build tag.
 
-    A Bazel test wrapper holds the executable in its data and owns the run.
+    A Bazel test wrapper holds the executable in its data and owns the run. One in `of`'s package
+    takes the tags part_of(of), so that the suite `of` holds it.
     A standalone fixture instead runs through its caller, such as the skill-scenario rig.
 
     Args:

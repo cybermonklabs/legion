@@ -141,6 +141,7 @@ func JudgeReplacement(f ReplacementFacts) ReplacementDecision {
 // BehindKnown distinguishes an absent mark from an unread one; no mark position is needed.
 // Place is the higher of the mailbox's two places.
 // GapsOpen, LateOpen and ReplayOpen name the mailbox's unconfirmed obligations, and UnseenOpen that UnseenLosses names one.
+// MoveOpen says that no page has judged yet what a move of the session lost on the old side.
 type MailboxFinishFacts struct {
 	LeadsHere    bool
 	FanoutPassed uint64
@@ -155,6 +156,7 @@ type MailboxFinishFacts struct {
 	LateOpen     bool
 	ReplayOpen   bool
 	UnseenOpen   bool
+	MoveOpen     bool
 	Now          int64
 	MustAsk      []CopyQuestion
 }
@@ -164,6 +166,9 @@ type MailboxFinishFacts struct {
 func MailboxFinished(f MailboxFinishFacts) bool {
 	if !f.LeadsHere {
 		return true
+	}
+	if f.MoveOpen {
+		return false
 	}
 	if !f.BehindKnown || (f.BehindChange != nil && *f.BehindChange == f.Change) {
 		return false

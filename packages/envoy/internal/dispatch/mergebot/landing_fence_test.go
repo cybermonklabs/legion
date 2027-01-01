@@ -36,14 +36,29 @@ type failingThen struct {
 	then func()
 }
 
-func (s failingThen) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string) error {
+func (s failingThen) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string, lefts ...mergebot.StagingLeft) error {
 	s.then()
-	return s.landingStore.FailLanding(ctx, repo, staging, reason)
+	return s.landingStore.FailLanding(ctx, repo, staging, reason, lefts...)
 }
 
-func (s failingThen) RecordLandingDepartures(ctx context.Context, left []mergebot.StagingLeft) error {
+func (s failingThen) RecordLandingDeparture(ctx context.Context, left ...mergebot.StagingLeft) error {
 	s.then()
-	return s.landingStore.RecordLandingDepartures(ctx, left)
+	return s.landingStore.RecordLandingDeparture(ctx, left...)
+}
+
+// stopsAtTheFirstDeparture stops the process at the landing's first departure, before the
+// departure is written.
+type stopsAtTheFirstDeparture struct {
+	landingStore
+	stopped *bool
+}
+
+func (s stopsAtTheFirstDeparture) RecordLandingDeparture(ctx context.Context, left ...mergebot.StagingLeft) error {
+	if !*s.stopped {
+		*s.stopped = true
+		return errors.New("the process stopped before the departure")
+	}
+	return s.landingStore.RecordLandingDeparture(ctx, left...)
 }
 
 type planningThen struct {
@@ -221,6 +236,27 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			}
 		})
 	}
+	t.Run("a stop before a member's not-ready departure is written leaves no departure", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t)
+		stopped := false
+		r.b.Stagings = stopsAtTheFirstDeparture{landingStore: r.s, stopped: &stopped}
+		g.pulls[1].head = "head-1-new"
+		r.step(t)
+		if !stopped {
+			t.Fatalf("the landing did not try to record #1's departure on its new head; logs=%s", r.logs.String())
+		}
+		g.pulls[1].head = "head-1"
+		r.landSteps(t, g, 4)
+		var departures int
+		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1`, stagingRepo).Scan(&departures); err != nil {
+			t.Fatal(err)
+		}
+		if departures != 0 || !landed(t, r) {
+			t.Fatalf("after the stop, %d departures are recorded and landed is %t; want no not-ready departure, and the group, ready again, landed",
+				departures, landed(t, r))
+		}
+	})
 	t.Run("the lease moves during the start sweep", func(t *testing.T) {
 		t.Parallel()
 		r, g := newLandingRig(t)

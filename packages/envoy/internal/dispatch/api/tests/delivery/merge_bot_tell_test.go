@@ -135,11 +135,13 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"not_ready_after_retried_build_ref", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Not ready:\n```\ndesign_gate_not_open\n```", 0},
 		{"failed alone", mergebot.ModeLand, mergebot.LeftFailedAlone, "//pkg:x_test, //z:z_test", "Reason: its staging held only it, or only its stack's layers, and its failure names no other cause.", "Run: https://github.com/acme/widgets/actions/runs/404\nThe merge bot holds these heads until a head of this unit changes.\nFailed tests:\n```\n//pkg:x_test\n//z:z_test\n```", 404},
 		{"layer below left", mergebot.ModeLand, mergebot.LeftLayerBelow, "#2", "Reason: the layer it stands on left this staging, and a layer cannot stay in a group without it.", "Run: https://github.com/acme/widgets/actions/runs/405\nLayer below:\n```\n#2\n```", 405},
+		{"check not proven", mergebot.ModeLand, "check_not_proven", "c-exact", "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.", "Run: https://github.com/acme/widgets/actions/runs/406\nThe merge bot holds this head until it changes.\nCheck:\n```\nc-exact\n```", 406},
+		{"check_not_proven_build", mergebot.ModeLand, "check_not_proven", "c-exact", "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.", "Run: build:<staging>/2\nThe merge bot holds this head until it changes.\nCheck:\n```\nc-exact\n```", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buildPushes, createdOnPush int
 			switch tc.name {
-			case "build_service_failure", "conflict_at_landing", "refused":
+			case "build_service_failure", "check_not_proven_build", "conflict_at_landing", "refused":
 				buildPushes, createdOnPush = 2, 2
 			case "not_ready_after_build_ref":
 				buildPushes = 1

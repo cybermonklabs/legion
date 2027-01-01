@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamFrame, IssueDetails, LiveServerFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { discardPendingEdits, readKeptRows } from "@legion/proof-editor/pending-store";
@@ -61,7 +61,6 @@ import { APP_QUERY_DEFAULTS, askSignInAgain, DispatchQueryClient } from "./query
 import { refreshQueries } from "./query-refresh";
 import { backgroundRead, readingAs } from "./read-purpose";
 import { issueReferencesPageQuery } from "./reference-reads";
-import type { IssueDetails, LiveServerFrame } from "./types";
 
 interface Sent {
   readonly path: string;

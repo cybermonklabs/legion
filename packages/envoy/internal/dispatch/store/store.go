@@ -123,9 +123,6 @@ type openOptions struct {
 	sizes               PoolSizes
 	leaseCallers        *LeaseCallers
 	idleSessionEnded    func(EndedSession)
-	applicationName     string
-	hasApplicationName  bool
-	noStatementTimeout  bool
 	locking             pgmigrate.Locking
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
@@ -159,26 +156,6 @@ func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 	return func(options *openOptions) { options.idleSessionEnded = ended }
 }
 
-// WithApplicationName selects the root connection identity after DSN, environment and service
-// expansion, which each separate pool puts before its own name (separateConfig). An empty value
-// clears that identity, and each separate pool then goes by its own name alone.
-func WithApplicationName(application string) OpenOption {
-	return func(options *openOptions) {
-		options.applicationName = application
-		options.hasApplicationName = true
-	}
-}
-
-// WithNoStatementTimeout sets statement_timeout to 0 in the root connection's startup parameters
-// after DSN, environment and service expansion, in place of the role's default and of any spelling
-// of the setting the supplied configuration carries. A separate pool that sends a statement_timeout
-// of its own keeps it.
-func WithNoStatementTimeout() OpenOption {
-	return func(options *openOptions) {
-		options.noStatementTimeout = true
-	}
-}
-
 // WithDecorator opens the pool under decorators, as NewPool does.
 func WithDecorator(decorators ...Decorator) OpenOption {
 	return func(o *openOptions) { o.decorators = decorators }
@@ -192,32 +169,20 @@ func WithIdentity(identity uuid.UUID) OpenOption {
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
-	options := openOptions{roles: roles.All}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&options)
-		}
-	}
-	if err := options.sizes.Check(options.roles); err != nil {
-		return nil, err
-	}
-	if err := options.hooks.check(poolTable[sharedPool].checkRoles(options.roles)); err != nil {
-		return nil, err
-	}
-	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
-		return nil, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
-	}
-	s, err := open(ctx, databaseURL, options, options.hooks.sizes(options.sizes.effective(options.roles)))
+	config, err := ReadConfig(databaseURL, opts...)
 	if err != nil {
 		return nil, err
 	}
-	s.locking = options.locking
-	s.budget = options.indexBuildBudget
-	s.storeHooks = options.hooks.forStore()
-	return s, nil
+	return OpenConfig(ctx, config, opts...)
 }
 
-func open(ctx context.Context, databaseURL string, options openOptions, sizes effectivePoolSizes) (*Store, error) {
+// ReadConfig is the configuration from which Open opens a store on databaseURL under opts. It refuses each URL that Open
+// refuses, and connects to nothing.
+func ReadConfig(databaseURL string, opts ...OpenOption) (*pgxpool.Config, error) {
+	options, sizes, err := readOptions(opts)
+	if err != nil {
+		return nil, err
+	}
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -241,18 +206,40 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 			config.MaxConnLifetimeJitter = connLifetimeJitter
 		}
 	}
+	return config, nil
+}
+
+func readOptions(opts []OpenOption) (openOptions, effectivePoolSizes, error) {
+	options := openOptions{roles: roles.All}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+	if err := options.sizes.Check(options.roles); err != nil {
+		return openOptions{}, effectivePoolSizes{}, err
+	}
+	if err := options.hooks.check(poolTable[sharedPool].checkRoles(options.roles)); err != nil {
+		return openOptions{}, effectivePoolSizes{}, err
+	}
+	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
+		return openOptions{}, effectivePoolSizes{}, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
+	}
+	return options, options.hooks.sizes(options.sizes.effective(options.roles)), nil
+}
+
+// OpenConfig opens a store from config, which ReadConfig gave for the same opts.
+func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption) (*Store, error) {
+	options, sizes, err := readOptions(opts)
+	if err != nil {
+		return nil, err
+	}
 	options.hooks.configure(config)
 	cancels := &poolCancels{}
 	cancels.countAs(poolTable[sharedPool].Name, config)
 	onPgError := config.ConnConfig.OnPgError
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
-	}
-	if options.hasApplicationName {
-		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", options.applicationName)
-	}
-	if options.noStatementTimeout {
-		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "statement_timeout", "0")
 	}
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
@@ -263,11 +250,11 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, pgdsn.ConnectError(DSNSetting, config.ConnString(), err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, pgdsn.ConnectError(DSNSetting, config.ConnString(), err)
 	}
 	wrapped := NewPool(pool, options.decorators...)
 	wrapped.roles, wrapped.poolSizes = options.roles, sizes
@@ -279,7 +266,11 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 			return nil, err
 		}
 	}
-	return &Store{Pool: wrapped}, nil
+	s := &Store{Pool: wrapped}
+	s.locking = options.locking
+	s.budget = options.indexBuildBudget
+	s.storeHooks = options.hooks.forStore()
+	return s, nil
 }
 
 var sessionSettings = map[string]string{

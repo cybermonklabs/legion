@@ -104,20 +104,18 @@ func (l *landing) step(ctx context.Context) error {
 	}
 	for range len(l.s.Members) + 1 {
 		err := l.mergeUnits(ctx, mode, seen)
-		if !errors.Is(err, errMemberLeft) {
+		if !errors.Is(err, errMembersLeft) {
 			return err
 		}
 	}
 	return nil
 }
 
-var errMemberLeft = errors.New("a member left the landing")
-
 func memberLeft(err error) error {
 	if err != nil {
 		return err
 	}
-	return errMemberLeft
+	return errMembersLeft
 }
 
 func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) error {
@@ -125,7 +123,7 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 	if err != nil {
 		return err
 	}
-	members, err := l.remainingMembers(ctx)
+	members, err := l.landingMembers(ctx)
 	if err != nil {
 		return err
 	}
@@ -195,12 +193,18 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 	return l.finish(ctx, lastMerge)
 }
 
-func (l *landing) remainingMembers(ctx context.Context) ([]Member, error) {
-	departed, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
+// landingMembers is the staging's members less each one that left its landing alone at the head
+// that the staging holds: the others merge from the same staging commit, and no group tests
+// again (spec d-main-moves).
+func (l *landing) landingMembers(ctx context.Context) ([]Member, error) {
+	left, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(l.s.Members), func(m Member) bool { return departed[m.Number] == m.Head }), nil
+	return slices.DeleteFunc(slices.Clone(l.s.Members), func(m Member) bool {
+		head, gone := left[m.Number]
+		return gone && head == m.Head
+	}), nil
 }
 
 const (
@@ -447,7 +451,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 	}
 	if len(notReady) > 0 {
-		return false, "", errMemberLeft
+		return false, "", errMembersLeft
 	}
 	if l.s.Tester == TesterBuild {
 		ok, err := l.bindGroupTargets(ctx, targets, first)
@@ -780,7 +784,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if state == unitPartial {
 		return false, "", l.fail(ctx, fmt.Sprintf("the stack of #%d merged only in part, up to %s; its other layers go back for another test", unit[len(unit)-1].Number, commit))
 	}
-	return false, "", errMemberLeft
+	return false, "", errMembersLeft
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {
@@ -864,8 +868,10 @@ func (l *landing) end(ctx context.Context, reason string) error {
 	return err
 }
 
-func (l *landing) fail(ctx context.Context, reason string) error {
-	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
+// fail stops the landing for reason and records lefts, the departures that end it, in one durable
+// write (LandStore.FailLanding), then settles what the landing posted.
+func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft) error {
+	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, lefts...); err != nil {
 		return err
 	}
 	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", "repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
@@ -880,7 +886,7 @@ func (l *landing) leave(ctx context.Context, member Member, head, reason, test s
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, reason, run, test, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	return l.store.RecordLandingDepartures(ctx, l.withLayersAbove([]StagingLeft{left}, run))
+	return l.store.RecordLandingDeparture(ctx, l.withLayersAbove([]StagingLeft{left}, run)...)
 }
 
 func (l *landing) withLayersAbove(left []StagingLeft, run int64) []StagingLeft {
@@ -915,7 +921,12 @@ func (l *landing) rollback(ctx context.Context, waiting bool, reason string) err
 			attempted[layer.Number] = true
 		}
 	}
-	for _, m := range l.s.Members {
+	// A member that left the landing got no success, and its departure comment tells why.
+	members, err := l.landingMembers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range members {
 		if attempted[m.Number] {
 			continue
 		}

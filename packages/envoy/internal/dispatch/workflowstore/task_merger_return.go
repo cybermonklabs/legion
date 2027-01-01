@@ -261,12 +261,11 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 	return nil
 }
 
-// SettleHeldCI settles the CI, as SettleProducerCI does, of each task's result (TaskResultAttempt):
-// the attempt its team holds, or the result a released task keeps. A required check that failed
-// while a merger held that work (mergerHolds), or at the head of a released task's kept result,
-// then starts its one fix (R7a). A write that can release held work calls it: the retirement of a
-// merger's launch, the open of a closed task, a plan write, and a merger's report. It returns the
-// slug of each task whose fix started.
+// SettleHeldCI rechecks the CI of each task's result (TaskResultAttempt), including results
+// kept by released tasks. The report or launch retirement of a merger or retrospective,
+// reopening a closed task, and writing a plan can release a hold. A required check that
+// still fails on eligible work starts its one fix (R7a). The result names each task whose
+// fix started.
 func (w *TaskWorkflow) SettleHeldCI(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	var ids []string
 	for i := range w.Tasks {

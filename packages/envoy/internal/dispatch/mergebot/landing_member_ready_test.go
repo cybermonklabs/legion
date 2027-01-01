@@ -112,7 +112,7 @@ func TestALandingThatMergedNothingDoesNotEndAsLandedInStageMode(t *testing.T) {
 	t.Parallel()
 	r, _ := newLandingRigWithSize(t, 1)
 	first := r.first(t)
-	if err := r.s.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{{Repo: stagingRepo, Staging: first.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady}}); err != nil {
+	if err := r.s.RecordLandingDeparture(t.Context(), []mergebot.StagingLeft{{Repo: stagingRepo, Staging: first.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady}}...); err != nil {
 		t.Fatal(err)
 	}
 	holdNewStagings(r)
