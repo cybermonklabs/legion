@@ -21,6 +21,7 @@ const (
 	slowestLook = 2 * time.Second
 	cancelAgain = time.Second
 	missedLooks = 5
+	latestRow   = 1500 * time.Millisecond
 )
 
 var errClosing = errors.New("the agent is being ended")

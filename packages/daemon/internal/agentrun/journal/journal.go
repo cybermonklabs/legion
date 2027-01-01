@@ -587,7 +587,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Noted: m.Noted, Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 		}
 		return nil
 	})
@@ -610,7 +610,7 @@ func (j *Journal) Steer(message, actor string, blocks int) (string, error) {
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Noted: m.Noted, Client: true, Dropped: m.Dropped, Inside: true, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 		return nil
 	})
 	return sent, err
@@ -626,32 +626,6 @@ func (j *Journal) Blocks(sent string) int {
 		}
 	}
 	return 0
-}
-
-// Note saves that a block of the launcher's own goes in before the message of the turn that runs, in one prompt.
-func (j *Journal) Note() error {
-	return j.change(func(s *state, _ time.Time) error {
-		if s.Open == nil {
-			return ErrNotOpen
-		}
-		if m, known := s.Messages[s.Open.Message]; known {
-			m.Noted = append(m.Noted, s.Open.ID)
-			s.Messages[s.Open.Message] = m
-		}
-		return nil
-	})
-}
-
-// Noted says whether Note was called for the message that went in under this ID.
-func (j *Journal) Noted(sent string) bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	for _, m := range j.state.Messages {
-		if slices.Contains(m.Noted, sent) {
-			return true
-		}
-	}
-	return false
 }
 
 // Into saves that the end of a job of this actor, with this number of blocks, goes into the turn that runs, before the

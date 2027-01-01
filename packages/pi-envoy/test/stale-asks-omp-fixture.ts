@@ -24,7 +24,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
 
 const omp = process.env.LEGION_TEST_OMP;
-export const onActions = process.env.GITHUB_ACTIONS === "true";
+const onActions = process.env.GITHUB_ACTIONS === "true";
 export const skipped = omp === undefined && !onActions;
 export const binary = (): string => {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
@@ -35,15 +35,21 @@ export const DISPATCH_TOKEN = fixtureSecret("dsp");
 
 const SETTLE_TURN_READ = `import { existsSync } from "node:fs";
 const shared = Symbol.for("legion.pi-envoy.stale-asks-stop.v1");
+async function settle(context) {
+  const turnRead = globalThis[shared]?.turnReads?.get(context.sessionManager);
+  while (turnRead !== undefined && turnRead.outcome === undefined) {
+    const turned = Promise.withResolvers();
+    setImmediate(turned.resolve);
+    await turned.promise;
+  }
+}
 export default function settleTurnRead(pi) {
+  pi.on("before_agent_start", async (_event, context) => {
+    await settle(context);
+  });
   pi.on("session_stop", async (_event, context) => {
     if (existsSync(process.env.STALE_ASKS_UNSETTLED)) return;
-    const turnRead = globalThis[shared]?.turnReads?.get(context.sessionManager);
-    while (turnRead !== undefined && turnRead.outcome === undefined) {
-      const turned = Promise.withResolvers();
-      setImmediate(turned.resolve);
-      await turned.promise;
-    }
+    await settle(context);
   });
 }
 `;

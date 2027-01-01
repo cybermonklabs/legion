@@ -13,7 +13,9 @@ async function opened() {
   const mail = bench.session();
   await bench.run(100);
   const orders: { order: string; reply?: (answer: Uint8Array) => boolean }[] = [];
-  mail.onOrder((order, reply) => orders.push({ order: text(order), ...(reply && { reply }) }));
+  mail.onOrder((order, reply) => {
+    orders.push({ order: text(order), ...(reply && { reply }) });
+  });
   const ask = async (order: string, reply?: string) => {
     bench.server.publish(CONTROL, order, reply === undefined ? {} : { reply });
     await bench.run(10);

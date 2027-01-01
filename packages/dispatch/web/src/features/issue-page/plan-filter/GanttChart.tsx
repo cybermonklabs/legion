@@ -76,7 +76,7 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * `Date.prototype.toISOString` writes it.
  *
  * The chart measures its head row's axis column, and tells its caller how many ticks that column
- * allows (`onAxisTicks`, `axisTicksFor`): one for each 48 px of it and never more than 12, and
+ * allows (`onAxisTicks`, `axisTicksFor`): one for each 3 rem of it and never more than 12, and
  * none to tell where no column is drawn, at 760 px and below.
  *
  * It is a tree, named as the outline is, and its rows are its items: the outline's own keys work
@@ -104,10 +104,10 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * must. Due words have their own band in the track so neither bar can cover them.
  */
 
-/** The most ticks the axis allows on a column `width` px wide: one for each 48 px of it, and
- *  never more than 12 (R4). */
-export function axisTicksFor(width: number): number {
-  return Math.min(12, Math.floor(width / 48));
+/** The most ticks the axis allows on a column `width` px wide in a font of `rem` px: one for each
+ *  3 rem of it, as the ticks' words grow with the font, and never more than 12 (R4). */
+export function axisTicksFor(width: number, rem: number): number {
+  return Math.min(12, Math.floor(width / (3 * rem)));
 }
 
 export type GanttPart =
@@ -304,7 +304,8 @@ export function GanttChart({
     if (element === null) return;
     const measure = () => {
       const width = axisColumn.current?.getBoundingClientRect().width ?? 0;
-      const allowed = width > 0 ? axisTicksFor(width) : undefined;
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const allowed = width > 0 ? axisTicksFor(width, rem) : undefined;
       if (allowed !== told.current) {
         told.current = allowed;
         tellTicks.current(allowed);

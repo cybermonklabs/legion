@@ -196,10 +196,6 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	if len(items) == 0 {
 		return nil
 	}
-	if err := r.failure(r.journal.Note()); err != nil {
-		r.log.Error("the journal does not say that a note goes before this prompt, so the next one takes it", "turn", t.id, "error", err)
-		return nil
-	}
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 	for _, it := range items {
 		r.given(it, t, t.id, true)
@@ -345,12 +341,15 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	it.soon = inside
-	went, note := time.Now(), sent == t.id
+	went, note, ended := time.Now(), sent == t.id, time.Time{}
 	r.seek(it, func() bool {
 		over := !t.runs()
+		if over && ended.IsZero() {
+			ended = time.Now()
+		}
 		shown, there, read := r.shows(it.id, t.conversation, []string{sent})
 		if !there && !(over && note && t.answered()) {
-			return over && read && inside && r.notIn(it)
+			return over && read && inside && time.Since(ended) >= latestRow && r.notIn(it)
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()

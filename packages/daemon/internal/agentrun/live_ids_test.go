@@ -107,6 +107,7 @@ func (r *liveRun) keepsIDs(t *testing.T, saved string) {
 	steers("while a tool runs", "Say also the word HERON.")
 	steers("the same words while a tool runs", "Say also the word HERON.")
 	over()
+	r.quiet(t)
 
 	chunks := v.saw("agent_message_chunk")
 	over = says(acp.AgentMethodSessionPrompt, "a turn with a long answer", acp.TextBlock("Call no tool. Write all the numbers from 1 to 300, each spelled "+
@@ -122,6 +123,7 @@ func (r *liveRun) keepsIDs(t *testing.T, saved string) {
 
 	read := true
 	for try := 1; read && try <= 10; try++ {
+		r.quiet(t)
 		calls, message := v.saw("tool_call"), fmt.Sprint("before a death ", try)
 		says(acp.AgentMethodSessionPrompt, fmt.Sprint("a turn that dies ", try), acp.TextBlock(works))
 		eventually(t, time.Minute, "the model did not call a tool", func() bool { return v.saw("tool_call") > calls })
@@ -184,6 +186,22 @@ func (r *liveRun) sent(t *testing.T, message string) []string {
 		t.Fatalf("the journal has no ID for the message %s: %v", message, err)
 	}
 	return kept.Messages[message].Sent
+}
+
+func (r *liveRun) quiet(t *testing.T) {
+	t.Helper()
+	var since time.Time
+	eventually(t, 3*time.Minute, "a turn still runs", func() bool {
+		var kept struct{ Open *struct{} }
+		text, err := os.ReadFile(filepath.Join(r.settings.Journal, "state.json"))
+		switch {
+		case errors.Join(err, json.Unmarshal(text, &kept)) != nil, kept.Open != nil:
+			since = time.Time{}
+		case since.IsZero():
+			since = time.Now()
+		}
+		return !since.IsZero() && time.Since(since) >= 3*time.Second
+	})
 }
 
 func (r *liveRun) rowsWith(t *testing.T, saved string, ids []string) (rows []string) {

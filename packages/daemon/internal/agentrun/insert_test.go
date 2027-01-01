@@ -1,15 +1,12 @@
 package agentrun_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -327,83 +324,6 @@ func TestAQuietJobIsForgottenWhenNoPersonStoppedTheTurn(t *testing.T) {
 		pass(time.Minute)
 		if got, want := r.prompts(), []string{"End it.", "Go on."}; !slices.Equal(got, want) {
 			t.Fatalf("the prompts are %q, want %q", got, want)
-		}
-		wantHeld(t, r)
-	})
-}
-
-// The note goes out in the prompt of a later message, and the model reads both with a message that waited.
-func TestANoteAfterAMessageInOneRowIsNotOfItsWriter(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		const one = "The stop ended your background subagent One" + stopped
-		r := withJobs(t)
-		r.agent.Steering, r.agent.Unshown = true, true
-		r.launch()
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if turn.Text() != "Do it." {
-				turn.ShowAfter("Yes.")
-				turn.Say("Done.")
-				return agentruntest.Outcome{}
-			}
-			turn.Show()
-			outcome := turn.Hold()
-			r.stopEnds("One")
-			return outcome
-		}
-		a := r.viewAs(ana, "write")
-		began := time.Now().UnixMilli()
-		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-		pass(time.Second)
-		steered := time.Now().UnixMilli()
-		a.steer("m-2", "Yes.", legionacp.OutcomeInjected)
-		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
-		pass(100 * time.Millisecond)
-		went := time.Now().UnixMilli()
-		r.turn("m-3", "Go on.").next()
-		pass(time.Minute)
-		r.dies()
-		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began), message("m-2", "Yes.\n", ana, steered),
-			message("job:One", one, legionacp.ActorLegion, went), message("m-3", "Go on.", "", went))
-	})
-}
-
-// A note that the journal does not know would get the name of a message before it in the row.
-func TestANoteThatTheJournalCannotSaveWaitsForTheNextPrompt(t *testing.T) {
-	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("root can write into each directory, so the save of the note cannot fail here")
-	}
-	synctest.Test(t, func(t *testing.T) {
-		r := withJobs(t)
-		t.Cleanup(func() { _ = os.Chmod(r.settings.Journal, 0o700) })
-		var mu sync.Mutex
-		var refuses, went bool
-		r.watch = func() {
-			mu.Lock()
-			defer mu.Unlock()
-			kept, _ := os.ReadFile(filepath.Join(r.settings.Journal, "state.json"))
-			if !refuses && bytes.Contains(kept, []byte(`"m-2"`)) {
-				refuses = os.Chmod(r.settings.Journal, 0o500) == nil
-			}
-		}
-		r.launch()
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			mu.Lock()
-			went = went || refuses
-			_ = os.Chmod(r.settings.Journal, 0o700)
-			mu.Unlock()
-			return turn.Reply("Done.")
-		}
-		r.stoppedTurn()
-		pass(time.Second)
-		for i, text := range []string{"Go on.", "Once more."} {
-			r.turn("m-"+strconv.Itoa(i+2), text).next()
-			pass(time.Minute)
-		}
-		want := []string{"Do it.", "Go on.", "The stop ended your background subagent One" + stopped + "\nOnce more."}
-		if got := r.prompts(); !slices.Equal(got, want) || !went {
-			t.Fatalf("the prompts are %q, want %q, and the disk refused a write: %t", got, want, went)
 		}
 		wantHeld(t, r)
 	})
@@ -1236,6 +1156,37 @@ func TestASteeredResultThatATurnReadDuringTheLookGetsNoTurn(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Claude Code can run a message that waited in a turn of its own after a stopped or failed turn, and then writes it
+// after the answer to the prompt: 0.1 to 0.2 seconds after a stop.
+func TestASteeredResultThatTheProgramWritesAfterTheFailedEndGoesInOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() != "Do it." {
+				return turn.Reply("Done.")
+			}
+			turn.Show()
+			<-turn.Steers()
+			failed := agentruntest.Overloaded()
+			failed.Then = func(own *agentruntest.Turn) agentruntest.Outcome {
+				time.Sleep(time.Second)
+				own.Write(result)
+				return own.Reply("Done.")
+			}
+			return failed
+		}
+		r.turn("m-1", "Do it.").next()
+		r.jobEnds("job:call_1", result)
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", newTry)
+		wantShown(t, r, result, 1)
+		wantHeld(t, r)
+	})
 }
 
 // A program can start a turn of its own for a steered message, also when it was asked not to. The end of the

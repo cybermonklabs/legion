@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -116,50 +114,33 @@ type population struct {
 	asks []askTurn
 }
 
-// txBeginner lets a pool or connection open a read-only repeatable-read transaction
-// so every read in readPopulation sees one snapshot. A caller that already passes a
-// pgx.Tx does not implement BeginTx and runs every read inside its own transaction.
-type txBeginner interface {
-	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
-}
-
-// readPopulation reads the scope's issues and everything the rules below measure them with, as of
-// window.To, in one repeatable-read snapshot when db can begin a transaction.
-func readPopulation(ctx context.Context, db store.Queryer, scope Scope, window Window) (*population, error) {
-	q := db
-	var tx pgx.Tx
-	if beginner, ok := db.(txBeginner); ok {
-		var err error
-		tx, err = beginner.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-		if err != nil {
-			return nil, fmt.Errorf("begin repeatable-read snapshot of %s: %w", scope.Project, err)
-		}
-		defer tx.Rollback(ctx)
-		q = tx
+func readPopulation(ctx context.Context, db store.Snapshots, scope Scope, window Window) (*population, error) {
+	tx, err := db.Snapshot(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin repeatable-read snapshot of %s: %w", scope.Project, err)
 	}
+	defer tx.Rollback(ctx)
 	held := &population{scope: scope, window: window, issues: map[string]*issue{}}
-	if err := held.readIssues(ctx, q); err != nil {
+	if err := held.readIssues(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := held.readEvents(ctx, q); err != nil {
+	if err := held.readEvents(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := held.readHandoffs(ctx, q); err != nil {
+	if err := held.readHandoffs(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := held.readPlans(ctx, q); err != nil {
+	if err := held.readPlans(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := held.readRuns(ctx, q); err != nil {
+	if err := held.readRuns(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := held.readObservations(ctx, q); err != nil {
+	if err := held.readObservations(ctx, tx); err != nil {
 		return nil, err
 	}
-	if tx != nil {
-		if err := tx.Commit(ctx); err != nil {
-			return nil, fmt.Errorf("commit repeatable-read snapshot of %s: %w", scope.Project, err)
-		}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit repeatable-read snapshot of %s: %w", scope.Project, err)
 	}
 	return held, nil
 }
@@ -614,7 +595,7 @@ type sessionTitle struct {
 
 // isIssueRole is whether role is a role a session can work an issue as: one of Legion's own, or
 // a role an issue's plan defines, whose name is "a word of `a-z`, `0-9` and `-` that starts with a
-// letter, at most 32 characters" (the deployment guide's "Roles beyond Legion's own"). Legion's
+// letter, at most 32 characters". Legion's
 // own names are words of that shape too, the owner's `acceptance` among them, so the shape alone
 // is the rule, but for `controller`: a controller's title names a project and no issue, so that
 // word is no role of an issue. It is written out here, byte by byte, rather than taken from the

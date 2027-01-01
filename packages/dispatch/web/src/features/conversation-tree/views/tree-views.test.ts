@@ -3,7 +3,14 @@ import { expect, test } from "bun:test";
 import { assembleTree, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
-import { decisionEntries, furtherSources, specGroups, verificationEntries } from "./tree-views";
+import {
+  decisionEntries,
+  furtherSources,
+  type PlanStep,
+  planEntries,
+  specGroups,
+  verificationEntries,
+} from "./tree-views";
 import { VIEW_IDS, VIEW_ROWS, viewNodes } from "./view-fixtures";
 import { storyNodes } from "./view-story-fixture";
 
@@ -132,4 +139,72 @@ test("Decisions lists forty thousand requirements of one answer in one pass", ()
   expect(performance.now() - started).toBeLessThan(DECISIONS_BUDGET_MS);
   expect(entries[0]?.requirements).toHaveLength(count);
   expect(entries[0]?.requirements.at(-1)).toBe(rowIdOf("requirement", `r-${count - 1}`));
+});
+
+const requirement = (id: string): string => `dispatch://requirement/${id}`;
+
+function planOf(
+  steps: readonly PlanStep[],
+  nodes: ConversationNode[] = viewNodes()
+): readonly { requirement: string; steps: readonly string[] }[] {
+  return planEntries(assembleTree(nodes), steps).map((entry) => ({
+    requirement: entry.requirement,
+    steps: entry.steps.map((step) => step.id),
+  }));
+}
+
+test("the plan lists every standing requirement in the tree's order, each with its steps in the plan's order, and one that no step serves with none", () => {
+  expect(
+    planOf([
+      { id: "t1", serves: [requirement(VIEW_IDS.r4)] },
+      { id: "t2", serves: [requirement(VIEW_IDS.r1)] },
+      { id: "t3", serves: [requirement(VIEW_IDS.r4)] },
+    ])
+  ).toEqual([
+    { requirement: VIEW_ROWS.r1, steps: ["t2"] },
+    { requirement: VIEW_ROWS.r2, steps: [] },
+    { requirement: VIEW_ROWS.r3, steps: [] },
+    { requirement: VIEW_ROWS.r4, steps: ["t1", "t3"] },
+  ]);
+});
+
+test("a step that serves two requirements is under both, once under each", () => {
+  const entries = planOf([
+    {
+      id: "t1",
+      serves: [requirement(VIEW_IDS.r3), requirement(VIEW_IDS.r1), requirement(VIEW_IDS.r3)],
+    },
+  ]);
+  expect(entries.filter((entry) => entry.steps.length > 0)).toEqual([
+    { requirement: VIEW_ROWS.r1, steps: ["t1"] },
+    { requirement: VIEW_ROWS.r3, steps: ["t1"] },
+  ]);
+});
+
+test("a rejected and a deleted requirement are left out of the plan, and a step that serves only such a one draws no plan", () => {
+  const nodes = viewNodes().map((node) =>
+    node.id === VIEW_IDS.r2 ? { ...node, state: "deleted" as const } : node
+  );
+  const dead = [requirement(VIEW_IDS.rGone), requirement(VIEW_IDS.r2)];
+  expect(planOf([{ id: "t1", serves: [...dead, requirement(VIEW_IDS.r1)] }], nodes)).toEqual([
+    { requirement: VIEW_ROWS.r1, steps: ["t1"] },
+    { requirement: VIEW_ROWS.r3, steps: [] },
+    { requirement: VIEW_ROWS.r4, steps: [] },
+  ]);
+  expect(planOf([{ id: "t1", serves: dead }], nodes)).toEqual([]);
+});
+
+test("a step that serves only a block of the spec, a requirement of another tree or a row of another kind is in no part of the plan", () => {
+  const elsewhere = [
+    { id: "t1", serves: [`dispatch://${KEY}/spec#b-r1`] },
+    { id: "t2", serves: [requirement("00000000-0000-4000-8000-000000000001")] },
+    { id: "t3", serves: [`dispatch://check/${VIEW_IDS.c1}`] },
+    { id: "t4", serves: [] },
+  ];
+  expect(planOf(elsewhere)).toEqual([]);
+  expect(
+    planOf([...elsewhere, { id: "t5", serves: [requirement(VIEW_IDS.r1)] }]).flatMap(
+      (entry) => entry.steps
+    )
+  ).toEqual(["t5"]);
 });

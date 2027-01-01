@@ -334,6 +334,60 @@ class RequiredTest(RequiredFixture):
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
 
+    def test_head_queries_give_build_and_tests_heap_at_the_build_service(self):
+        # Where Build and test signs in to the build service, it gives the tested checkout's Bazel server an 8 GiB heap.
+        # A query there with other startup options starts a server that Bazel restarts for the tests.
+        self.write('pkg/a.txt', 'changed')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\nsh_test rule //pkg:a_test\n'
+        workspace = self.comparison(rows)
+        url, token = 'https://token.invalid', 'token'
+        for tested, plan, oidc_url, oidc_token, startup in (
+                ('true', 'true', url, token, ['--host_jvm_args=-Xmx8g']),
+                ('true', 'false', url, token, ['--host_jvm_args=-Xmx8g']),
+                ('true', 'true', '', token, []), ('true', 'true', url, '', []),
+                ('false', 'true', url, token, [])):
+            with self.subTest(tested=tested, plan=plan, url=oidc_url, token=oidc_token):
+                self.env.update(LEGION_TESTED_BUILD_SERVICE=tested, LEGION_BUILD_SERVICE=plan,
+                                ACTIONS_ID_TOKEN_REQUEST_URL=oidc_url, ACTIONS_ID_TOKEN_REQUEST_TOKEN=oidc_token)
+                self.select(head, rows)
+                self.assertEqual(startup + ['query'], (self.root / 'query').read_text().splitlines()[:len(startup) + 1])
+                self.assertEqual('query', (workspace / 'query').read_text().splitlines()[0])
+
+    def test_a_change_of_the_agent_session_step_selects_its_lean_comparison_and_rejects_its_demotion(self):
+        step = 'packages/daemon/internal/core/agentsession'
+        lean = step + '/lean'
+        for package in (step, lean):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(step + '/step.go')
+        head = self.commit()
+        compared = [f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test']
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (step, lean))
+        rows += ''.join(f'sh_test rule {label}\n' for label in (*compared, f'//{lean}:entry_test_test'))
+        self.comparison(rows)
+        self.assertEqual(sorted(['//:gazelle_test', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e', *compared]),
+                         self.select(head, rows).stdout.splitlines())
+        self.results(''.join(row + '\n' for row in rows.splitlines() if f'//{lean}:' in row), path='present')
+        for label in compared:
+            with self.subTest(label=label):
+                result = self.select(head, rows, tags={label: ['manual']}, fails=True)
+                self.assertIn('no longer small and nonmanual: ' + label, result.stderr)
+
+    def test_the_lean_comparison_follows_each_package_of_the_agent_session_step(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        step = 'packages/daemon/internal/core/agentsession'
+        lean = step + '/lean'
+        compared = {f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test'}
+        for package, expected in (
+            (step, compared), (lean, compared), (lean + '/leancores', compared), (step + '/leancopy', compared),
+            (step + '/leancopy/leancodec', compared), (step + '/leancopy/leanlink', compared),
+            (step + '-old', set()), ('packages/daemon/internal/core', set()),
+            ('packages/daemon/internal/agentsession/driver', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {lean: '100644'}, set()))
+
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'
         dead_code = 'packages/envoy/checks/dead-code'
@@ -380,8 +434,122 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set()))
 
+    def test_a_route_that_an_api_document_gains_or_loses_selects_the_tests_that_hold_the_documents(self):
+        contracts = 'packages/contracts'
+        readers = {
+            'packages/envoy/cmd/dispatch': ['openapi_check', 'openapi_hooks_check'],
+            'packages/envoy/cmd/merge-bot-check': ['merge-bot-check_test'],
+            'packages/pi-legion': ['bun_test_controller_p0_api_fields'],
+            'scripts/search-measure': ['unittest_measure_test'],
+        }
+        routes = contracts + '/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2F'
+        for package in (contracts, *readers):
+            self.write(package + '/BUILD.bazel')
+        self.write(routes + 'old.json')
+        self.base = self.commit()
+        self.write(routes + 'new.json')
+        gained = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        (self.root / (routes + 'old.json')).unlink()
+        lost = self.commit()
+        tests = [f'//{package}:{name}' for package, names in readers.items() for name in names]
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (contracts, *readers))
+        rows += ''.join(f'sh_test rule {label}\n' for label in (*tests, '//packages/pi-legion:other_test'))
+        self.comparison(rows)
+        for change, head in (('gained', gained), ('lost', lost)):
+            with self.subTest(change=change):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual(tests, self.select(head, rows).stdout.splitlines())
+
+    def test_a_change_of_an_api_handler_alone_selects_no_test_that_holds_the_documents(self):
+        handlers = 'packages/envoy/internal/dispatch/api/checks'
+        for package in (handlers, 'packages/envoy/cmd/dispatch', 'packages/envoy/cmd/merge-bot-check',
+                        'packages/pi-legion', 'scripts/search-measure'):
+            self.write(package + '/BUILD.bazel')
+        self.write(handlers + '/route.go')
+        self.base = self.commit()
+        self.write(handlers + '/route.go', 'changed')
+        head = self.commit()
+        rows = f'source file //{handlers}:BUILD.bazel\n'
+        self.comparison(rows)
+        self.assertEqual(['//:gazelle_test', '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                         self.select(head, rows).stdout.splitlines())
+
+    def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        api = 'packages/envoy/internal/dispatch/api'
+        routes = api + '/tests/routes'
+        for package, expected in (
+            (api, True), (api + '/core', True), (api + '/issues', True), (api + '/legion', True), (routes, True),
+            ('packages/envoy/internal/dispatch/routes', True), (api + 'refusal', False),
+            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', False),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),
+                                 related({package}, {routes: '100644'}, set()))
+
 
 class SelectionGuardTest(RequiredFixture):
+    def test_medium_selects_every_admit_shard(self):
+        package = 'packages/daemon/internal/admit'
+        self.write(f'{package}/BUILD.bazel')
+        self.base = self.commit()
+        self.write(f'{package}/admit.go')
+        self.write('docs/testing.md')
+        labels = [f'//{package}:admit_test', *(
+            f'//{package}:admit_test_shard_{number}' for number in range(2, 9)
+        )]
+        rows = '\n'.join([f'source file //{package}:BUILD.bazel', *(
+            f'go_test rule {label}' for label in reversed(labels)
+        )])
+        result = self.select(self.commit(), rows, mode=('medium',))
+        self.assertEqual(result.stdout.splitlines(), labels)
+        query = (self.root / 'query').read_text()
+        self.assertIn('attr(size, "^medium$"', query)
+        self.assertIn(f'set(//{package}:*)', query)
+
+    def test_medium_reports_each_target_the_train_pod_cannot_run(self):
+        self.write('pkg/changed.go')
+        head = self.commit()
+        rows = '''source file //pkg:BUILD.bazel
+go_test rule //pkg:userns_test_shard_2
+go_test rule //pkg:docker_test
+go_test rule //pkg:native_test
+go_test rule //pkg:userns_test
+'''
+        tags = {
+            '//pkg:docker_test': ['requires-docker'],
+            '//pkg:userns_test': ['requires-userns'],
+            '//pkg:userns_test_shard_2': ['requires-userns'],
+        }
+        result = self.select(head, rows, tags=tags, mode=('medium',))
+        self.assertEqual(result.stdout.splitlines(), ['//pkg:native_test'])
+        self.assertIn('Not run in train pod: //pkg:docker_test (requires-docker)', result.stderr)
+        self.assertIn('Not run in train pod: //pkg:userns_test (requires-userns)', result.stderr)
+        self.assertIn('Not run in train pod: //pkg:userns_test_shard_2 (requires-userns)', result.stderr)
+        self.assertIn('Medium: 1 targets', result.stderr)
+
+        larger = self.select(head, rows, tags=tags, mode=('larger',))
+        self.assertEqual(larger.stdout.splitlines(), [
+            '//pkg:docker_test', '//pkg:native_test', '//pkg:userns_test', '//pkg:userns_test_shard_2',
+        ])
+        self.assertNotIn('Not run in train pod', larger.stderr)
+
+    def test_medium_skips_a_docs_only_change_even_when_root_has_medium_tests(self):
+        self.write('docs/testing.md')
+        rows = 'source file //:BUILD.bazel\ntool_harness_test rule //:release_push_test\n'
+        result = self.select(self.commit(), rows, mode=('medium',))
+        self.assertEqual(result.stdout, '')
+        self.assertIn('Medium: 0 targets', result.stderr)
+        self.assertNotIn('UNKNOWN', result.stderr)
+        self.assertFalse((self.root / 'query').exists())
+
+    def test_medium_empty_query_cannot_pass_without_package_evidence(self):
+        self.write('pkg/changed.go')
+        result = self.select(self.commit(), mode=('medium',), fails=True)
+        self.assertIn('UNKNOWN:', result.stderr)
+        self.assertIn("Bazel did not enumerate packages: ['pkg']", result.stderr)
+
     def test_known_failures_cannot_hide_a_deleted_migration_check(self):
         squawk = '//packages/envoy:squawk_migrations'
         self.write('.github/scripts/ci-required.py', selector_text(squawk, always_required=True))

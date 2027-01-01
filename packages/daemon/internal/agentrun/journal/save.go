@@ -54,7 +54,6 @@ type entry struct {
 	Conversation string             `json:"conversation,omitempty"`
 	Actor        string             `json:"actor,omitempty"`
 	Blocks       int                `json:"blocks,omitempty"`
-	Noted        []string           `json:"noted,omitempty"`
 	Client       bool               `json:"client,omitempty"`
 	Proof        launcherwire.Proof `json:"proof,omitempty"`
 	ProofTurn    string             `json:"proof_turn,omitempty"`
@@ -86,7 +85,7 @@ func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife && !
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
-		s.Messages[message] = entry{Turn: m.Turn, Sent: m.Sent, Conversation: m.Conversation, Blocks: m.Blocks, Noted: m.Noted, Client: m.Client, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
+		s.Messages[message] = entry{Turn: m.Turn, Sent: m.Sent, Conversation: m.Conversation, Blocks: m.Blocks, Client: m.Client, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
 	}
 }
 
