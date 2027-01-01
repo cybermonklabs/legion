@@ -668,3 +668,102 @@ func TestALandingsFailedBatchIsNotReadAgainAtOnceBesideAnotherBatchOfIt(t *testi
 		t.Fatalf("a run with a failed batch of a landing asks again in %v, want later than %v", got, windowWakeGap)
 	}
 }
+
+// GitHub can answer MERGEABLE with a test merge of the head on an older commit of the default
+// branch: where the branch moves faster than GitHub computes test merges, the merge it shows lags
+// the branch for hours (#21295 and #21012 on 2027-01-01). GitHub's conflict result decides no
+// admission, since the git worker answers the conflict with the tip, so the read keeps no GitHub
+// conflict result there and asks GitHub nothing more about that commit: it keeps its facts at the
+// tip that it saw, and the sweep is complete. #7 is ready on the git worker's clean answer at that
+// tip, also as a member of a staging that passed, and out on the git worker's conflict there. A
+// landing's member counts only a read at the tip it lands on, so where Dispatch's record of the tip
+// is still the older commit, the member is unread and the repair reads it again.
+//
+// Fails where an older test merge decides anything: where the read keeps GitHub's answer at that
+// commit, a landing's member is held until GitHub catches up with the tip.
+func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsNoGitHubConflictResult(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ baseRefOID, head string }{
+		// #21295 on 2027-01-01: baseRefOid and the test merge name the same older commit.
+		"base_of_the_pull_request": {baseRefOID: "older-base", head: "head-7"},
+		// #21012 on 2027-01-01: the test merge is newer than baseRefOid and older than the tip.
+		"between_base_and_tip": {baseRefOID: "oldest-base", head: "head-7"},
+		"another_head":         {baseRefOID: "oldest-base", head: "previous-head"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			pull := readinessTestPull("MERGEABLE", "older-base")
+			pull["baseRefOid"] = c.baseRefOID
+			pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+			pull["potentialMergeCommit"].(map[string]any)["parents"].(map[string]any)["nodes"].([]any)[1] =
+				map[string]any{"oid": c.head}
+			fake.pulls = []map[string]any{pull}
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatalf("a test merge of an older base left the sweep incomplete: %v", err)
+			}
+			clean := map[string]conflicts.Verdict{"base": conflicts.VerdictClean, "older-base": conflicts.VerdictClean}
+			p, got := readinessSnapshotOfSevenGit(t, ctx, r, clean)
+			if o := p.GitHubReadiness; o == nil || o.Conflict != "UNKNOWN" || o.Base != "base" || o.HeadChecks == nil ||
+				o.Rules == nil || o.Review != "APPROVED" {
+				t.Fatalf("the read did not keep #7's facts at the tip it saw, without GitHub's conflict result: %+v", o)
+			}
+			if !got.Ready {
+				t.Fatalf("#7 = %+v with the git worker's clean answer at the tip; want it ready", got)
+			}
+			fake.mu.Lock()
+			compared := slices.Contains(fake.comparisons, "base...older-base")
+			fake.mu.Unlock()
+			if compared {
+				t.Fatal("the read asked GitHub whether the test merge's base is in the default branch, for a result that decides nothing")
+			}
+			var tip string
+			if err := r.pool.QueryRow(ctx, `select sha from workflow_task_readiness_base_tips
+				where repo = 'acme/widgets' and base_ref = 'main'`).Scan(&tip); err != nil || tip != "base" {
+				t.Fatalf("the read recorded %q as the tip of main (%v), want the tip it read: base", tip, err)
+			}
+			if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+				values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]', 'passed')`); err != nil {
+				t.Fatal(err)
+			}
+			if p, got := readinessSnapshotOfSevenGit(t, ctx, r, clean); p.ReadinessBeforePush || !got.Ready {
+				t.Fatalf("a landing's member with its read at the tip = %+v (counted as before a push: %t); want it ready", got, p.ReadinessBeforePush)
+			}
+			conflict := map[string]conflicts.Verdict{"base": conflicts.VerdictConflict}
+			if _, got := readinessSnapshotOfSevenGit(t, ctx, r, conflict); got.Ready || got.Unread != "" {
+				t.Fatalf("a landing's member that git answers conflicts with the tip = %+v; want it out", got)
+			}
+			// Dispatch's record of the tip can lag the tip that the read saw: the landing's member
+			// still counts only a read at the tip it lands on.
+			if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_sha = 'older-base' where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
+			if p, got := readinessSnapshotOfSevenGit(t, ctx, r, clean); got.Ready || got.Fact != mergewindow.UnreadState || p.ReadinessBeforePush {
+				t.Fatalf("a landing's member counts a read at another commit than Dispatch takes for the tip: %+v", got)
+			}
+			reads := readinessReadsOfSeven(fake)
+			if _, err := r.refreshGitHubReadiness(ctx); err != nil || readinessReadsOfSeven(fake) == reads {
+				t.Fatalf("the repair did not read the landing's member again: %d reads, %v", readinessReadsOfSeven(fake)-reads, err)
+			}
+		})
+	}
+}
+
+// On another base branch than the default one, a test merge of an older commit gives no conflict
+// result either, and the read keeps its facts at the tip that it saw.
+func TestATestMergeOfAnOlderCommitOfAnotherBaseBranchKeepsNoConflictResult(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("MERGEABLE", "older-base")
+	pull["baseRefName"], pull["baseRefOid"] = "release", "older-base"
+	fake.pulls = []map[string]any{pull}
+	primeReadiness(t, r)
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "UNKNOWN" || got["base"] != "base" || got["base_ref"] != "release" {
+		t.Fatalf("a test merge of an older commit of release counted as a conflict result: %v", got)
+	}
+}
