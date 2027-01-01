@@ -260,7 +260,11 @@ func TestADropThatIsSaidAfterTheNextTurn(t *testing.T) {
 				if row.kept {
 					calls = append(calls, offeredAndHeld)
 				}
-				h.awaitAsked(len(calls))
+				testwait.Eventually(t, "the program to offer the message", func() bool {
+					h.mu.Lock()
+					defer h.mu.Unlock()
+					return len(h.calls["m1"]) >= len(calls)
+				})
 				testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
 				h.wantCalls("m1", calls...)
 				h.begin()
