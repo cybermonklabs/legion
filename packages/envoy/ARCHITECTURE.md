@@ -3601,6 +3601,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A look that fails, or that does not end within 30 seconds, counts as an unread message too.
   After a list that failed, or a look that ran out of time, the pass looks no more and writes a record for each later role, so a bus that does not answer cannot hold the pass for 30 seconds at each role.
 
+  A session that moved to the native path can still hold a role that a listener serves.
+  No listener knows what that path brings the session, so each message of the role after the last place of the session's old consumer counts as unread.
+  The next holder can then get a message that the session has read, as it also can after a claim that takes the role from that session.
+
   Three kinds of message get no copy.
   The first is one of a role that an edge listener frees, since an edge listener writes no takeover record.
   The second is one whose keep time is over.
