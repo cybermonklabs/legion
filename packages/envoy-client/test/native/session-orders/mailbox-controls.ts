@@ -173,8 +173,8 @@ export const MAILBOX_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "seq <= state.number.seq && !isPassed(state, id)",
-        "seq < 0n && !isPassed(state, id)",
+        "seq <= state.number.seq &&\n      (!isPassed(state, id)",
+        "seq < 0n &&\n      (!isPassed(state, id)",
       ],
     ],
     expects: /^calls: no read goes over a message that only a dropped copy/,

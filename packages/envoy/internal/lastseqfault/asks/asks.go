@@ -57,9 +57,9 @@ const patchAsk = "dispatch://INFRA-6722/ask/05d70186-8237-4721-aa49-87d434640ece
 
 // Asks are the records a declared harm rests on, by link: an answered ask by its Dispatch link
 // (dispatch://INFRA-6722/ask/<id>), and a minimum record by its release's page (ReleasePage). The
-// pull request that first declares a harm against a record copies it from Dispatch, whichever issue
-// owns the harm, since the fault cases cannot read Dispatch. A row whose harm is of a kind a record
-// names declares that harm against its link.
+// pull request that first declares a harm against a record copies it from Dispatch, since the fault
+// cases cannot read Dispatch. A row whose harm is of a kind a record names declares that harm
+// against its link.
 var Asks = map[string]Ask{
 	patchAsk: {Answer: AnswerPatch, Kinds: []string{"two_holders", "skipped", "lost"}},
 }
@@ -108,8 +108,8 @@ func Invalid(records map[string]Ask) error {
 	return nil
 }
 
-// A Declaration is harm of Envoy's code that a fault case declares: the case's row, owner and the
-// writer of the row (WriterListener, WriterCatchUp, WriterFanOut or WriterRoleService), its shape,
+// A Declaration is harm of Envoy's code that a fault case declares: the case's row, its issue and
+// the writer of the row (WriterListener, WriterCatchUp, WriterFanOut or WriterRoleService), its shape,
 // the trial's fault and placement (empty for the transient fault), the harms, and the link of the
 // record of Asks it rests on.
 //
@@ -120,7 +120,7 @@ func Invalid(records map[string]Ask) error {
 // at one head, one with harm of a kind Varies names and one with none; a test of this package
 // fails a declaration whose file does not.
 type Declaration struct {
-	Row, Owner, Writer, Shape, Fault, Placement string
+	Row, Issue, Writer, Shape, Fault, Placement string
 	Harms                                       []string
 	Varies                                      []string
 	SeenIn                                      string
@@ -139,7 +139,7 @@ const (
 // Declared is every harm of Envoy's code that a fault case declares. A trial of Envoy's code that
 // shows harm passes only as one of these, against an answered record that names each harm's kind.
 var Declared = []Declaration{
-	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
-	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
-	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "transient", Placement: "", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
+	{Row: "A4", Issue: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
+	{Row: "A4", Issue: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
+	{Row: "A4", Issue: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "transient", Placement: "", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
 }
