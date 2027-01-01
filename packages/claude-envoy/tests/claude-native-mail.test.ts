@@ -1384,3 +1384,115 @@ test("a killed process ends though a call of its store waits for the lock of the
   const next = await startNative({ machine })
   expect(await next.envoy.library.give("m-1", agentMail("card-1"))).toBe("handled")
 })
+
+const ZZ_TEAM = "notifications.team.zzfirst"
+const ZZ_OTHER = "notifications.team.zzsecond"
+const ZZ_THIRD = "notifications.team.zzthird"
+
+function zzHeld() {
+  const envoy = new StandInEnvoy()
+  const gate = Promise.withResolvers<void>()
+  const { broker } = envoy.nativePath
+  Object.assign(envoy.nativePath, {
+    broker: (...asked: Parameters<typeof broker>) => {
+      const own = broker(...asked)
+      return {
+        ...own,
+        trade: async (...given: Parameters<typeof own.trade>) => {
+          await gate.promise
+          return await own.trade(...given)
+        },
+      }
+    },
+  })
+  const open = async (): Promise<void> => {
+    gate.resolve()
+    await until("the path of the second process", () => envoy.libraries.length > 0)
+    await Bun.sleep(300)
+  }
+  return { envoy, open }
+}
+
+const zzAsked = ({ envoy }: NativeRun): readonly string[] =>
+  envoy.library.changes.map(({ kind, topic }) => `${kind} ${topic}`)
+const zzLists = async (run: NativeRun, topic: string): Promise<boolean> =>
+  JSON.stringify(await tool(run, "envoy_list", {})).includes(topic)
+
+test.each([{ isHeld: false }, { isHeld: true }])(
+  "ZZ1 a topic and a name that one process is asked for while the other one signs in (%p)",
+  async ({ isHeld }) => {
+    const wide = `${ZZ_TEAM}.>`
+    const first = await startNative()
+    const { envoy, open } = zzHeld()
+    const second = await startSession({ envoy, machine: first.machine })
+    if (!isHeld) await open()
+    await tool(first, "envoy_subscribe", { topics: [wide, ZZ_TEAM] })
+    if (isHeld) await open()
+    await tool(second, "envoy_subscribe", { topics: [ZZ_OTHER] })
+    await tool(second, "envoy_subscribe", { topics: [ZZ_THIRD] })
+    const isListed = await zzLists(second, ZZ_TEAM)
+    await first.process.kill()
+    await second.process.kill()
+    const third = await startNative({ machine: first.machine })
+    const answer = await tool(third, "envoy_unsubscribe", { topics: [wide] })
+    expect({ isListed, answer }).toEqual({ isListed: true, answer: { removed: [wide], kept: [] } })
+  },
+)
+
+test("ZZ2 a follow from before the path opened does not undo the other process's later end", async () => {
+  const first = await startNative()
+  const { envoy, open } = zzHeld()
+  const second = await startSession({ envoy, machine: first.machine })
+  await tool(second, "envoy_subscribe", { topics: [ZZ_TEAM] }).catch(() => undefined)
+  await tool(first, "envoy_subscribe", { topics: [ZZ_OTHER] })
+  expect(await zzLists(first, ZZ_TEAM)).toBe(true)
+  await tool(first, "envoy_unsubscribe", { topics: [ZZ_TEAM] })
+  await open()
+  await tool(second, "envoy_subscribe", { topics: [ZZ_THIRD] })
+  await tool(first, "envoy_subscribe", { topics: [ZZ_THIRD] })
+  expect({ asked: zzAsked(second), isBack: await zzLists(first, ZZ_TEAM) }).toEqual({
+    asked: [`follow ${ZZ_THIRD}`],
+    isBack: false,
+  })
+})
+
+test("ZZ3 an end from before the path opened does not undo the other process's later follow", async () => {
+  const first = await startNative()
+  await tool(first, "envoy_subscribe", { topics: [ZZ_TEAM] })
+  const { envoy, open } = zzHeld()
+  const second = await startSession({ envoy, machine: first.machine })
+  await tool(second, "envoy_unsubscribe", { topics: [ZZ_TEAM] }).catch(() => undefined)
+  await tool(first, "envoy_subscribe", { topics: [ZZ_OTHER] })
+  expect(await zzLists(first, ZZ_TEAM)).toBe(false)
+  await tool(first, "envoy_subscribe", { topics: [ZZ_TEAM] })
+  await open()
+  await tool(second, "envoy_subscribe", { topics: [ZZ_THIRD] })
+  await tool(first, "envoy_subscribe", { topics: [ZZ_THIRD] })
+  expect({ asked: zzAsked(second), isFollowed: await zzLists(first, ZZ_TEAM) }).toEqual({
+    asked: [`follow ${ZZ_THIRD}`],
+    isFollowed: true,
+  })
+})
+
+test("ZZ4 the session's own address is not asked for at Envoy", async () => {
+  const { envoy, open } = zzHeld()
+  const run = await startSession({ envoy })
+  await tool(run, "envoy_subscribe", { topics: [legacyAgentSubject(SESSION)] }).catch(() => undefined)
+  await open()
+  await tool(run, "envoy_subscribe", { topics: [ZZ_THIRD] })
+  expect(zzAsked(run)).toEqual([`follow ${ZZ_THIRD}`])
+})
+
+test("ZZ5 the first list of Envoy leaves what another process follows on the relay", async () => {
+  const first = await startNative()
+  const relay = new StandInEnvoy("legacy")
+  const second = await startSession({ envoy: relay, machine: first.machine })
+  await until("the relay of the second process", () => relay.relays.length > 0)
+  await tool(second, "envoy_subscribe", { topics: [ZZ_OTHER] })
+  const { library } = first.envoy
+  await library.save({
+    list: { topics: [ZZ_TEAM], leavesOut: [], at: { logId: "log-a", listSeq: 1n, write: "a" } },
+  })
+  await tool(second, "envoy_subscribe", { topics: [ZZ_THIRD] })
+  expect(await zzLists(second, ZZ_OTHER)).toBe(true)
+})
