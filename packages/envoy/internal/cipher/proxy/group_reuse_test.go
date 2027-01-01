@@ -764,3 +764,58 @@ func TestTheRefusalCheckCatchesACallThatReachedTheService(t *testing.T) {
 		})
 	}
 }
+
+// TestTheWatchsCheckOfAGroupGrantPassesUnderTheVersionItsValuesWereReadUnder: with group members,
+// the version a release's checks read is the policy's and the set's (requests.Machine
+// PolicyVersion), and AirlockCheck answers the same version AirlockValues answers. The proxy
+// holds REUSE_TOKEN from one values read; past storedRecheck, with the set still fresh, the watch
+// of carried calls checks the grant (AirlockCheck) and serves the values held, with no second
+// values read. A check that answered the policy's version alone would never match the version the
+// values were read under, so each watch read would read the grant's values again.
+func TestTheWatchsCheckOfAGroupGrantPassesUnderTheVersionItsValuesWereReadUnder(t *testing.T) {
+	t.Parallel()
+	r := newReuseRig(t, reuseOptions{})
+	grantID, password, _ := r.grantFor(t, r.enrollmentID, r.key)
+
+	_, valuesVersion, err := r.m.AirlockValues(t.Context(), grantID)
+	if err != nil {
+		t.Fatalf("AirlockValues(%s): %v", grantID, err)
+	}
+	checkVersion, err := r.m.AirlockCheck(t.Context(), grantID)
+	if err != nil {
+		t.Fatalf("AirlockCheck(%s): %v", grantID, err)
+	}
+	live := r.m.PolicyVersion()
+	if !strings.Contains(live, "+") {
+		t.Fatalf("PolicyVersion() = %q; want the policy's version and the group members' version", live)
+	}
+	if valuesVersion != live || checkVersion != live {
+		t.Errorf("AirlockValues answered version %q and AirlockCheck %q; want both the live %q", valuesVersion, checkVersion, live)
+	}
+
+	connection, err := r.m.AirlockConnection(t.Context(), password)
+	if err != nil {
+		t.Fatalf("the grant's connection: %v", err)
+	}
+	if _, err := r.proxy.valuesFor(t.Context(), connection); err != nil {
+		t.Fatalf("the grant's values: %v", err)
+	}
+	if got := r.grants.releases.Load(); got != 1 {
+		t.Fatalf("the proxy's read ran AirlockValues %d times; want once", got)
+	}
+
+	r.clock.Set(r.start.Add(storedRecheck + time.Second))
+	if listed, fresh := r.groups.Membership(reuseGroup, reuseMember); !listed || !fresh {
+		t.Fatalf("at the watch's read, Membership(%s, %s) = listed %t, fresh %t; want both", reuseGroup, reuseMember, listed, fresh)
+	}
+	values, err := r.proxy.carriedValues(t.Context(), connection)
+	if err != nil {
+		t.Fatalf("the watch's read of the grant: %v", err)
+	}
+	if got := values[reuseName].Slots[requests.SlotValue]; got != reuseValue {
+		t.Fatalf("the watch's read answered %s = %q; want the stored value", reuseName, got)
+	}
+	if got := r.grants.releases.Load(); got != 1 {
+		t.Errorf("the watch's read ran AirlockValues %d times in all; want once, the first read: its check ran under the version the values were read under, so it serves them", got)
+	}
+}
