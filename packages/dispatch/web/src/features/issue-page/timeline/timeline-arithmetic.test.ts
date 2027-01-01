@@ -1070,6 +1070,44 @@ test("the finish runs the same forecast with the quartile ratios, with the same 
   expect(finishOf([], new Map(), undefined, NOW, ratio)).toBeUndefined();
 });
 
+test("the finish of a part of the tasks takes its ends from the forecast of all of them: a task that waits for another ends where that forecast ends it", () => {
+  const ratio = { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 };
+  const a = timelineTask("a", { estimate_minutes: 10 * 60 });
+  const b = timelineTask("b", { estimate_minutes: 10 * 60, needs: ["a"] });
+  const c = timelineTask("c", { estimate_minutes: null });
+  const d = timelineTask("d", { estimate_minutes: 60, needs: ["d"] });
+  const tasks = [a, b, c, d];
+  const planned = forecasts(tasks, NOW, ratio);
+  const part = (of: readonly TimelineTask[], due?: number) =>
+    finishOf(tasks, planned, due, NOW, ratio, of);
+  expect(part([b])).toEqual({
+    at: at(20),
+    early: at(10),
+    last: at(40),
+    lateness: undefined,
+    undated: 0,
+    unestimated: 0,
+  });
+  expect(part([a])).toEqual({
+    at: at(10),
+    early: at(5),
+    last: at(20),
+    lateness: undefined,
+    undated: 0,
+    unestimated: 0,
+  });
+  expect(part([b, c, d], at(30))).toEqual({
+    at: at(20),
+    early: at(10),
+    last: at(40),
+    lateness: "may_be_late",
+    undated: 1,
+    unestimated: 1,
+  });
+  expect(part([c])).toBeUndefined();
+  expect(part([])).toBeUndefined();
+});
+
 test("an issue is late once the early end reaches the due date's end, may be late when that end falls inside the range, and in time when the late end comes before it", () => {
   expect(latenessOf(at(10), at(40), undefined)).toBeUndefined();
   expect(latenessOf(at(10), at(40), at(10) + 1)).toBe("may_be_late");

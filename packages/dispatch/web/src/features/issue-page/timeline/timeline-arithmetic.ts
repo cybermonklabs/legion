@@ -384,11 +384,11 @@ export function slotHolders(tasks: readonly TimelineTask[], now: number): readon
 
 export function unplannedCount(
   tasks: readonly TimelineTask[],
-  planned: ReadonlyMap<string, Span>
+  planned: ReadonlyMap<string, Span>,
+  of: readonly TimelineTask[] = tasks
 ): number {
   const dated = datedTasks(tasks);
-  return tasks.filter((task) => !isDone(task) && dated.has(task.key) && !planned.has(task.key))
-    .length;
+  return of.filter((task) => !isDone(task) && dated.has(task.key) && !planned.has(task.key)).length;
 }
 
 export function forecasts(
@@ -622,21 +622,22 @@ export function finishOf(
   planned: ReadonlyMap<string, Span>,
   due: number | undefined,
   now: number,
-  ratio?: TimelineEstimateRatio | null
+  ratio?: TimelineEstimateRatio | null,
+  of: readonly TimelineTask[] = tasks
 ): Finish | undefined {
-  const at = lastEnd(tasks, planned);
-  if (at === undefined || unplannedCount(tasks, planned) > 0) return undefined;
+  const at = lastEnd(of, planned);
+  if (at === undefined || unplannedCount(tasks, planned, of) > 0) return undefined;
   const endWith = (times: number) =>
     ratio === null || ratio === undefined
       ? at
-      : (lastEnd(tasks, forecasts(tasks, now, { ...ratio, median: times })) ?? at);
+      : (lastEnd(of, forecasts(tasks, now, { ...ratio, median: times })) ?? at);
   const early = Math.min(at, endWith(ratio?.q25 ?? 1));
   const last = Math.max(at, endWith(ratio?.q75 ?? 1));
-  const unestimated = tasks.filter(
+  const unestimated = of.filter(
     (task) => !isChild(task) && task.in_plan && !isDone(task) && task.estimate_minutes === null
   ).length;
   const estimated = new Set(
-    tasks.flatMap((task) => (task.estimate_minutes === null ? [] : [task.key]))
+    of.flatMap((task) => (task.estimate_minutes === null ? [] : [task.key]))
   );
   const undated = [...undatedTasks(tasks).keys()].filter((key) => estimated.has(key)).length;
   return { at, early, last, lateness: latenessOf(early, last, due), undated, unestimated };
