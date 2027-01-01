@@ -449,8 +449,8 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 		t.Fatalf("the process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
 	const causeBegins = "text_trees is not partitioned (relkind "
-	if cause, _ := refused[0].Field("error"); !strings.HasPrefix(cause, causeBegins) || !strings.Contains(cause, "Run release ") {
-		t.Errorf("the refusal's error is\n%s\nwant it to name the release to run first", cause)
+	if cause, _ := refused[0].Field("error"); !strings.HasPrefix(cause, causeBegins) || !strings.HasSuffix(cause, ", run: "+store.TextTreesRecoveryCommand) {
+		t.Errorf("the refusal's error is\n%s\nwant it to end with the command as written:\n%s", cause, store.TextTreesRecoveryCommand)
 	}
 	if written := strings.Count(process.Output.String(), causeBegins); written != 1 {
 		t.Errorf("the process wrote the refusal's cause %d times, want it in the log line alone:\n%s", written, process.Output.String())

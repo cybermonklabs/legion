@@ -406,9 +406,11 @@ func (b SearchItemsBatch) counted() int {
 // queue is almost empty most of the time, and with a plan from then PostgreSQL can read a joined list
 // of ids again for each row of a backlog.
 //
-// fileText says whether the batch reads file_text, which it does not for a store with FileSearchOff.
-// Without it a row that names a file counts as one of an item that is gone: the batch takes the row
-// and deletes the item that the file has.
+// fileText says whether the batch reads file_text. It is false for a store with FileSearchOff, and on
+// a schema without that table (migration 20261224024523), which a tool on an older schema
+// (dispatch-seed) reads from the catalogue: form came before it, so form cannot say. Without it a
+// row that names a file counts as one of an item that is gone: the batch takes the row and deletes
+// the item that the file has.
 func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, fileText bool, ask SearchItemsAsk) (batch SearchItemsBatch, err error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return batch, err

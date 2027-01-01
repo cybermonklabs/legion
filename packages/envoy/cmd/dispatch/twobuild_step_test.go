@@ -28,19 +28,10 @@ func openRollbackFloorBuild(t *testing.T) previousBuild {
 	return openPinnedBuild(t, rollbackFloorBuildVariable, rollbackFloorRelease, "rollback floor", "rollbackFloorRelease")
 }
 
-func forEachEarlierBuild(t *testing.T, check func(*testing.T, *twoBuilds)) {
+func forEachEarlierBuild(t *testing.T, check func(*testing.T, previousBuild)) {
 	t.Helper()
-	t.Run("previous-release", func(t *testing.T) { check(t, unmigratedPair(t, openPreviousBuild(t))) })
-	t.Run("rollback-floor", func(t *testing.T) { check(t, rollbackFloorPair(t)) })
-}
-
-// rollbackFloorPair is the rollback floor beside this tree's build, on a database that this tree
-// migrated first: one that the floor made lacks versions that this tree's baseline covers.
-func rollbackFloorPair(t *testing.T) *twoBuilds {
-	t.Helper()
-	b := unmigratedPair(t, openRollbackFloorBuild(t))
-	b.migrateLane(t, b.executable)
-	return b
+	t.Run("previous-release", func(t *testing.T) { check(t, openPreviousBuild(t)) })
+	t.Run("rollback-floor", func(t *testing.T) { check(t, openRollbackFloorBuild(t)) })
 }
 
 func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
@@ -55,7 +46,8 @@ const laneReadProjects = "/api/v1/projects"
 
 //nolint:paralleltest // it starts this tree's process while the earlier build's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.T) {
-	forEachEarlierBuild(t, func(t *testing.T, b *twoBuilds) {
+	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
+		b := unmigratedPair(t, earlier)
 		old := b.startPrevious(t, nil)
 		before := laneRegistry(t, b.database)
 		if len(before) != 1 {
@@ -94,7 +86,8 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 
 //nolint:paralleltest // it restarts the earlier build's process while this tree's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testing.T) {
-	forEachEarlierBuild(t, func(t *testing.T, b *twoBuilds) {
+	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
+		b := unmigratedPair(t, earlier)
 		old := b.startPrevious(t, nil)
 		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
 		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))

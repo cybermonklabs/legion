@@ -36,6 +36,10 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
+const receiverMigration = "20261211035406"
+
+// The `backfill` patch also sets the pin of migration `20261211035406` in each baseline that covers it to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
+//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
@@ -232,10 +236,13 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	baseBroker := startBroker(t, "base")
 	old := start(t, dispatchOptions{Binary: base, EarlierBuild: true}, "unset", "base")
+	if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied {
+		t.Fatal("pre-migration: the earlier binary must not carry the issue-create migration")
+	}
 	receiverClient(t, &config, "seed")
 	before := receiverTokenScopes(t, conn)
 	if len(before) != 5 {
-		t.Fatal("previous release: the real token API must populate all five scope sets without issue-create")
+		t.Fatal("pre-migration: the real token API must populate all five old scope sets")
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
@@ -248,6 +255,9 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 			if setting == "unset" {
 				after := receiverTokenScopes(t, conn)
 				receiverEvidence(t, evidence, "token-scopes-after.json", after)
+				if applied, err := issueCreateMigrationApplied(t, conn); err != nil || !applied {
+					t.Fatal("migration: the receiver did not apply the issue-create migration")
+				}
 				if !reflect.DeepEqual(before, after) {
 					t.Error("ASSERT migration-preserves-every-token-scope: before and after differ")
 				} else {
@@ -378,6 +388,13 @@ type receiverScopeRow struct {
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Scopes []string `json:"scopes"`
+}
+
+func issueCreateMigrationApplied(t *testing.T, conn *pgx.Conn) (bool, error) {
+	t.Helper()
+	var applied bool
+	err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied)
+	return applied, err
 }
 
 func receiverTokenScopes(t *testing.T, conn *pgx.Conn) []receiverScopeRow {

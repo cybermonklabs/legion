@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	graphIndexVersion = 29991231000009
-	graphIndexFile    = "29991231000009_graph_tuples_kind.up.sql"
+	graphIndexVersion = 20261109013401
+	graphIndexFile    = "20261109013401_graph_tuples_kind.up.sql"
 )
 
 const (
@@ -86,7 +86,11 @@ func graphTuplesIndexState(t *testing.T, store *Store) (oid uint32, valid bool) 
 func TestRunnerBuildsAndRepeatsAConcurrentGraphIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openTestStore(t)
+	store := openMigratedTestStore(t, graphStoreVersion)
+	if got := schemaVersion(t, store); got != graphStoreVersion {
+		t.Fatalf("schema version is %d, want the graph store's own %d", got, graphStoreVersion)
+	}
+
 	for _, table := range []string{"graph_nodes", "graph_tuples"} {
 		var relkind string
 		var partition bool
@@ -98,13 +102,13 @@ func TestRunnerBuildsAndRepeatsAConcurrentGraphIndex(t *testing.T) {
 		}
 		switch {
 		case relkind == "":
-			t.Fatalf("%s does not exist", table)
+			t.Fatalf("%s does not exist at version %d", table, graphStoreVersion)
 		case relkind != "r":
 			t.Fatalf("%s has pg_class.relkind %q, not a plain table (r)", table, relkind)
 		case partition:
 			t.Fatalf("%s is a partition of another table", table)
 		}
-		t.Logf("%s exists with pg_class.relkind %q and relispartition %v: a plain table", table, relkind, partition)
+		t.Logf("%s exists at version %d with pg_class.relkind %q and relispartition %v: a plain table", table, graphStoreVersion, relkind, partition)
 	}
 
 	if _, err := store.Pool.Exec(ctx, `
@@ -115,7 +119,7 @@ func TestRunnerBuildsAndRepeatsAConcurrentGraphIndex(t *testing.T) {
 		t.Fatalf("fill graph_tuples: %v", err)
 	}
 
-	set := migrationsThrough(t, latestVersion)
+	set := migrationsThrough(t, graphStoreVersion)
 	set[graphIndexMigrationID] = &fstest.MapFile{Data: []byte(graphMarkedIndexSQL)}
 	if before, _ := graphTuplesIndexState(t, store); before != 0 {
 		t.Fatalf("%s exists before the runner applied the migration that builds it: oid %d", graphTuplesIndex, before)

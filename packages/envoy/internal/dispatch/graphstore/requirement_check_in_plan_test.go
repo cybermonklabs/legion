@@ -195,7 +195,7 @@ func seedAnIssueOfManyTuples(t *testing.T, ctx context.Context, pool *store.Pool
 
 func requirementCheckArmIntoOneNode(t *testing.T, toKind string) string {
 	t.Helper()
-	at := slices.IndexFunc(laterGraphTuplesIndexes, func(index requiredGraphIndex) bool {
+	at := slices.IndexFunc(laterGraphTuplesIndexes, func(index laterGraphTuplesIndex) bool {
 		return index.name == requirementCheckInIndex
 	})
 	if at < 0 {

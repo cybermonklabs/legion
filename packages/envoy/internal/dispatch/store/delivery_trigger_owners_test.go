@@ -129,9 +129,8 @@ func TestTheDeliveryTriggerOwnersMigrationTakesTheThreeLooks(t *testing.T) {
 		}
 		return named.ReplaceAllString(block, "")
 	}
-	const searchUpkeepOwnersUp = "20261230112931_search_upkeep_function_owners.up.sql"
-	if looks(deliveryTriggerOwnersUp) != looks(searchUpkeepOwnersUp) {
-		t.Errorf("%s takes other looks than %s", deliveryTriggerOwnersUp, searchUpkeepOwnersUp)
+	if looks(deliveryTriggerOwnersUp) != looks(checkScopeOwnersUp) {
+		t.Errorf("%s takes other looks than %s, whose looks the tests of that file hold", deliveryTriggerOwnersUp, checkScopeOwnersUp)
 	}
 
 	text := readMigrationText(t, deliveryTriggerOwnersUp)

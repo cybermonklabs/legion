@@ -154,9 +154,8 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 		}, nil, ""},
 		{"a covered version missing, whose file the set lacks", strings.Replace(recorded, lines[1], "", 1), exitFinding, []string{
 			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
-			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",
 			"inventory crafted: NOT ELIGIBLE\n",
-		}, []string{"the next run applies", "the next run records", "the next run runs"}, withoutCovered},
+		}, nil, withoutCovered},
 		{"a checksum the file does not accept", strings.Replace(recorded, b.Checksum, strings.Repeat("0", 64), 1), exitFinding, []string{
 			"inventory crafted: REFUSED version 2 is recorded as 0002_b.up.sql sha256:" + strings.Repeat("0", 64),
 			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",

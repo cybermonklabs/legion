@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -216,6 +217,9 @@ var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 		body, err := os.ReadFile(file)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", file, err)
+		}
+		if pgmigrate.IsBaselineText(string(body)) {
+			continue
 		}
 		bodies = append(bodies, comment.ReplaceAll(body, nil))
 	}

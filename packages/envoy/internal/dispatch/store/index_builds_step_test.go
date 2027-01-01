@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -140,20 +141,103 @@ func TestAJobsBuildGivesWayToTheStepThatAltersItsTable(t *testing.T) {
 	}
 }
 
+// A migration's lock taken with NOWAIT outside the statements the lock watch reads gives way to
+// the background job too: S, a session that holds OwedIndexLockKey, builds an index of
+// document_blocks behind H's snapshot, holding SHARE UPDATE EXCLUSIVE on it, while the pending
+// document block position migration, which locks document_blocks with NOWAIT before its statements
+// (pgmigrate.Locking.LockTableGivingWay), adds a column to it. Where S carries the job's
+// application_name, the run cancels S at the refused lock (pgmigrate.Locking.GiveWayOn) and
+// applies the migration on its next attempt, within 5 s, and S's build fails with 57014. The
+// control is the same build, holding the key too, in a session of another application_name, which
+// the run does not cancel: each attempt's lock is refused until the test's bound ends the run, and
+// S still builds.
+//
+//nolint:paralleltest // it holds Migrate to 5 s of wall time.
+func TestAJobsBuildGivesWayToAMigrationsNowaitLock(t *testing.T) {
+	for _, row := range giveWayRows {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, _ := openStepTestStore(t)
+			tables := fstest.MapFS{"migrations/0001_document_blocks.up.sql": {Data: []byte("create table document_blocks (id integer)")}}
+			if err := store.migrate(ctx, tables); err != nil {
+				t.Fatalf("migrate through 0001: %v", err)
+			}
+			built := startBuildBehindSnapshot(t, store, row.application, "document_blocks_job", "document_blocks (id)")
+			set := fstest.MapFS{
+				"migrations/0001_document_blocks.up.sql":       tables["migrations/0001_document_blocks.up.sql"],
+				"migrations/" + documentBlockPositionMigration: {Data: []byte("alter table document_blocks add column p int")},
+			}
+			bounded, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			started := time.Now()
+			err := store.migrate(bounded, set)
+			took := time.Since(started)
+			checkGaveWay(t, row, "migrate of the position migration", err, took, built)
+			if row.givesWay && took >= 5*time.Second {
+				t.Errorf("migrate of the position migration beside S returned after %v, want within 5s", took)
+			}
+		})
+	}
+}
+
 func TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the embedded set from empty: %v", err)
-	}
-	for _, row := range declarations(t, store) {
-		if IndexRetired(row.Schema + "." + row.Index) {
-			t.Errorf("index_build_declarations holds %+v, whose index RetiredIndexes retires", row)
+	held := func(t *testing.T, store *Store) map[string]declaration {
+		t.Helper()
+		rows := map[string]declaration{}
+		for _, row := range declarations(t, store) {
+			rows[row.Index] = row
+			if IndexRetired(row.Schema + "." + row.Index) {
+				t.Errorf("index_build_declarations holds %+v, whose index RetiredIndexes retires", row)
+			}
 		}
-		if row.Index == "graph_tuples_current_in" {
+		return rows
+	}
+	t.Run("through the baseline", func(t *testing.T) {
+		t.Parallel()
+		store := openEmptyTestStore(t)
+		if err := store.Migrate(context.Background()); err != nil {
+			t.Fatalf("migrate the embedded set from empty: %v", err)
+		}
+		if row, ok := held(t, store)["graph_tuples_current_in"]; ok {
 			t.Errorf("index_build_declarations holds %+v, whose build the baseline covers", row)
 		}
-	}
+	})
+	t.Run("file by file", func(t *testing.T) {
+		t.Parallel()
+		const declared = 20261220000107
+		set, err := embeddedMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		through, droppedBy := declared, map[string]string{}
+		for _, index := range retiredIndexes {
+			if index.droppedBy == "" {
+				continue
+			}
+			at := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Name == index.droppedBy+".up.sql" })
+			if at < 0 {
+				t.Fatalf("%s is retired as dropped by %s, which the embedded set does not hold", index.name, index.droppedBy)
+			}
+			through, droppedBy[index.qualified(index.name)] = max(through, set[at].Version), index.droppedBy
+		}
+		store := openEmptyTestStore(t)
+		if err := store.migrateThrough(context.Background(), pgmigrate.WithoutBaselines(migrationFiles, "migrations"), through); err != nil {
+			t.Fatalf("migrate the embedded set's files from empty through %d, file by file: %v", through, err)
+		}
+		for index, migration := range droppedBy {
+			var stands bool
+			if err := store.Pool.QueryRow(context.Background(), "select to_regclass($1) is not null", index).Scan(&stands); err != nil {
+				t.Fatalf("look for %s: %v", index, err)
+			}
+			if stands {
+				t.Errorf("%s stands after the files through %d, want it dropped by %s", index, through, migration)
+			}
+		}
+		if row, ok := held(t, store)["graph_tuples_current_in"]; !ok || row.Version != declared || row.Schema != "public" || row.Table != "graph_tuples" || !row.OwedSinceApplied {
+			t.Errorf("index_build_declarations holds %+v for graph_tuples_current_in (%t), want its version, schema, table, owed since its version's applied_at", row, ok)
+		}
+	})
 }
 
 // The step names a marked build's table as its statement does, through the session's search_path:

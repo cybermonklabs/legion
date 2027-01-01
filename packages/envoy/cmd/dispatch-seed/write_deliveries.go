@@ -204,9 +204,17 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 		lastSeqs[deliveries[index].owner]++
 		deliveries[index].seq = lastSeqs[deliveries[index].owner]
 	}
+	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
+	if err != nil {
+		return err
+	}
 	// The agents' answers read lists a session's items from event_recipients, so each delivery's
 	// event gets the rows the catch-up pass writes for an event an older build published
-	// (store.CatchUpRecipients).
+	// (store.CatchUpRecipients); a schema from before event_recipients holds none.
+	hasRecipients, err := schemaCarriesTable(ctx, r.database, "event_recipients")
+	if err != nil {
+		return err
+	}
 	if err := r.inBatches(ctx, "deliveries", len(deliveries), batchItems,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var owners []store.Owner
@@ -225,7 +233,7 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 			subjects := make([][]string, 0, to-from)
 			var recipients [][]any
 			for _, planned := range deliveries[from:to] {
-				payload, err := r.deliveryPayload(ctx, tx, planned)
+				payload, err := r.deliveryPayload(ctx, tx, planned, hasAnswers)
 				if err != nil {
 					return err
 				}
@@ -233,10 +241,12 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				destinations = append(destinations, r.ownerTopic(planned.owner, planned.eventType))
 				for place, session := range planned.sessions {
 					destinations = append(destinations, contracts.LegacyAgentSubject(session))
-					recipients = append(recipients, []any{
-						planned.id, model.RecipientKindSession, session, model.RecipientReasonPublished, place + 1,
-						true, false, planned.at,
-					})
+					if hasRecipients {
+						recipients = append(recipients, []any{
+							planned.id, model.RecipientKindSession, session, model.RecipientReasonPublished, place + 1,
+							true, false, planned.at,
+						})
+					}
 				}
 				owner := r.ownerColumns(planned.owner)
 				rows = append(rows, []any{
@@ -326,10 +336,10 @@ func (d *delivery) payloadResult(encoded []byte, err error) (eventPayload, error
 	return eventPayload(encoded), nil
 }
 
-func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery) (eventPayload, error) {
+func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (eventPayload, error) {
 	switch planned.eventType {
 	case "comment.created":
-		payload, err := commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID)
+		payload, err := commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
 		if err != nil {
 			return nil, err
 		}
@@ -345,12 +355,16 @@ func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delive
 	}
 }
 
-func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string) (model.CommentEventPayload, error) {
+func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers bool) (model.CommentEventPayload, error) {
+	answers := "null::text"
+	if hasAnswers {
+		answers = "answers::text"
+	}
 	var comment model.Comment
 	var author, anchor []byte
 	if err := tx.QueryRow(ctx, `
 		select id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text,
-		       turn, created_at, answers::text
+		       turn, created_at, `+answers+`
 		from comments where id = $1
 	`, id).Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor,
 		&comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.CreatedAt, &comment.Answers); err != nil {

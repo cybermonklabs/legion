@@ -447,6 +447,15 @@ func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 	if !reflect.DeepEqual(recorded, wantVersions) {
 		t.Errorf("RecordBaseline answered %v, want the versions it recorded, %v", recorded, wantVersions)
 	}
+	if missing, err := UnrecordedCovers(ctx, conn, table, newest); err != nil || len(missing) != 0 {
+		t.Errorf("UnrecordedCovers = %v, %v; want none", missing, err)
+	}
+	if _, err := conn.Exec(ctx, "delete from "+table+" where version = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if missing, err := UnrecordedCovers(ctx, conn, table, newest); err != nil || !slices.Equal(missing, []int{2}) {
+		t.Errorf("UnrecordedCovers after the delete = %v, %v; want [2]", missing, err)
+	}
 }
 
 // A ledger insert that a trigger turns into no row is refused, so no runner reports a version it

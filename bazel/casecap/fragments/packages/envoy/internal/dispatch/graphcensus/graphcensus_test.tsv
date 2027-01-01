@@ -89,3 +89,4 @@
 ["TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot"]	300
 ["TestTheStoreCensusRefusesAKindThatCheckedNoRow"]	300
 ["TestTheStoreCensusReportsARowWhoseNodeIsGone"]	300
+["TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy"]	300

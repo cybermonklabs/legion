@@ -614,8 +614,6 @@ answer from the previous version. While a step-on server starts, `/readyz` answe
 order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
-- `migration <version>` for each migration that the newest baseline names, of which the image holds no file, where the database records other migrations but not this one.
-  No run of this version applies it: `envoy-dispatch migrate` refuses such a database and names the release to run first ([Migrations](#migrations)).
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
@@ -982,6 +980,12 @@ more, so each such start logs the ERROR again until this statement gives those c
 ```sql
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
+
+Two counters count writes that met another write in Postgres, labelled `route`, the method and the pattern.
+`envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
+`envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
+A route whose second counter rises has writes that keep each other from finishing.
+`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
@@ -1840,21 +1844,15 @@ The fold reads only the 14,210 oldest of those rows, through `embeddings_write_c
 So the last two hours keep a row for each write statement and class, and once the sweep has caught up, each older hour holds one row for each class.
 Only the sweep reads the table among the server's code; the hourly read above is an operator's.
 It is a new-table migration: the release before it neither reads nor writes the table, and the triggers are the table's, so from the coverage start the release before's writes are counted too while it serves beside this one.
+`20261224022140_embeddings_write_counts.down.sql` removes the counts altogether, by hand: it drops the triggers, the function and the table, and deletes the migration's row of `schema_migrations`, so the next boot of a build that holds the migration applies it again and its sweep installs the triggers.
+Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets a `lock_timeout` of 500 ms and gives up with "canceling statement due to lock timeout" behind any lock, a vacuum to prevent wraparound among them, and the operator runs it again once that ends.
 
 ## Migrations
 
-**Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
-A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-The last of them, step 5, runs `legion-envoy-v80.1.0`.
-Any other database that `legion-envoy-v80.1.0` or a later release has not migrated yet, or that still owes an index build, takes only that step 5.
-An empty database needs no older release.
-
+**Before this version first runs on a database that a release before `legion-envoy-v79.6.0` created, take the steps below that start at "To upgrade an existing database", in their order.**
+It first runs there in `envoy-dispatch migrate` (step 2), or, with the step off, in the first start of a server of this version.
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
 Its own migrations drop the tables of the older one-time fills, which only an earlier release can finish, so those fills come first.
-This version holds no file of the migrations that its newest baseline names.
-`envoy-dispatch migrate`, and a start with the migrate step off, refuse a database that records some migrations but lacks one of those, or that still owes the index build of one.
-They refuse it before they change anything, and the message names the version or the index.
-This version first runs on a database in `envoy-dispatch migrate` (step 2 below), or, with the step off, in the first start of a server of this version.
 
 To run migrations separately from serving, use the new image and the same database, dashboard
 files and configuration that its servers will use:
@@ -1878,7 +1876,7 @@ files and configuration that its servers will use:
    So with no broker settings, a merge bot in stage, land or drain mode, or a CI gate beside the GitHub App key, also stops the migrate Job of a split deployment (`roles` on `envoy-infra`'s `gcp:Dispatch`), which runs with the settings of the entry that has `api`.
    Then it applies pending migrations.
    It refuses a `text_trees` that a rollback left a plain
-   table under its recorded partitioning migrations, naming the release that gives the recovery, and makes this build's
+   table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the copy of what messages say about their writers,
    the workflow step order fill, the workflow task attempt keys fill,
@@ -1913,6 +1911,7 @@ On a database that already holds rows, the [key fill](/legion/dispatch/server/ba
 With the step off or unset, a server runs migrations and release passes before it listens.
 A migration baseline takes the place of the files it covers on an empty database only.
 A database that records no version runs the newest baseline and then each file the baseline does not cover; a database that records any version applies each file it lacks and never runs a baseline.
+The files a baseline covers stay in the release.
 Concurrent migration runners take turns so a migration applies once.
 Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), or up to the bound that the migration sets for itself.
 A concurrent index build or drop of a migration run waits up to five minutes for each lock.
@@ -1922,7 +1921,7 @@ If a lock holder outlasts the attempts of any other migration, the run fails and
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
 **To upgrade an existing database** that a release before `legion-envoy-v79.6.0` created, take these steps in order.
-A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 1 to 4.
+A database that `legion-envoy-v79.6.0` or a later release created needs none of them.
 This version does none of the work that they finish, and reads what that work wrote as complete.
 
 1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 5.
@@ -2016,18 +2015,7 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v80.1.0`, or a later release before this one, until the database owes no index build, which is once this query answers no row:
-
-   ```sql
-   select d.version, d.schema, d.index_name from index_build_declarations d
-    where d.version > 0 and not exists (
-      select from pg_index i join pg_class c on c.oid = i.indexrelid
-       where i.indrelid = to_regclass(format('%I.%I', d.schema, d.table_name)) and c.relname = d.index_name
-         and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
-   ```
-
-   A server of that release whose roles include `worker` builds the indexes.
-   Then upgrade to this version, or start the auto-deployer's service again, which does it for you.
+5. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
@@ -2251,6 +2239,7 @@ What most of the release passes leave, and how some of them fail:
   publisher migration's commit log sequence number before migrating that subscriber. PostgreSQL
   cannot apply table changes to a view. Restore a data-only backup that contains the old tables
   at the schema version it was taken from, then migrate the restored database.
+  See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
 - The workflow task attempt keys fill prepares the metadata that issue lists use for steps.
   The triggers update the metadata as earlier server versions continue serving.
   The pass locks up to 256 source rows at a time and commits each batch with its cursor.
@@ -2413,7 +2402,17 @@ A migrate run or a start runs no marked index build, a migration marked `-- pgmi
 whose statement is `CREATE INDEX CONCURRENTLY`, on a table larger than 64 MiB: it records the build as
 owed and goes on, and the `owed index build` job of the processes whose roles include `worker` builds the index, with no statement
 timeout and without holding a release (`packages/envoy/internal/dispatch/store/background-index-builds.md`).
-A run builds an index on a smaller table within one 30-second budget that the run's builds share, and
+The two builds whose indexes migrations `20261124011837` and `20261124011838` drop are the exception:
+while either drop is still pending in the run, the run builds them whatever their table's size, and with no budget.
+The build of `20261229000827_pull_request_heads_one_row` is a third exception, always and with no budget:
+the writes of its own release name the index as their conflict target, so the release waits for the build.
+That build fails with SQLSTATE `23505`, and names the key, where two rows of `pull_request_heads` have the
+same number and repository names that differ only in letter case. The release then stops.
+So count such keys right before that release, and remove one row of each first:
+`select lower(repo), number from pull_request_heads group by 1, 2 having count(*) > 1`.
+The header of the migration's file holds the statements that remove a row with its former heads.
+After a failed build, remove the row and run `migrate` again: it drops the INVALID index and builds a new one.
+A run builds any other index on a smaller table within one 30-second budget that the run's builds share, and
 records a build that the budget ends, and each later one, as owed too.
 Every server reads the owed index builds at its start and then each hour, and logs
 `dispatch: an index build is overdue` for each index owed for more than 6 hours.
@@ -2422,8 +2421,7 @@ With the step off, it comes once the server's migrations have run.
 The search task also records each missing index at its first try, before checking advisory keys or other builds, and the meaning-vector task records each missing graph at its first turn to be built.
 The overdue check counts six hours from that first try, across later tries and process restarts.
 An overdue line for `public.meaning_vectors_*_hnsw` names no single index: graphs of the meaning vectors have waited that long and none has had a turn, for example because no `worker` process runs.
-A first-try row goes once its index is valid.
-A migration's declaration stays until the index retires, or until a release without the migration's file migrates a database that has the index.
+A first-try row goes once its index is valid, while a migration's declaration stays until retirement.
 A release that writes no first tries deletes none of them.
 After a rollback to one, delete them all with the statement in `packages/envoy/internal/dispatch/store/background-index-builds.md`: a graph's row holds its project's key, which `dispatch_reader` could otherwise still read after the project turns private there, and the overdue line can go on for others.
 A search build other than `bm25`, a meaning-vector build and an index retirement give way to a migration that needs their table and retry at a later pass.
@@ -2432,12 +2430,12 @@ Start the release again after the named builds finish, or immediately if the run
 While that run tries, no next `bm25` build starts.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
-To undo it, run `alter role <role> in database <database> reset statement_timeout` as that role.
+To undo it, run its `.down.sql` by hand, as the same role in the same database.
+The next migration run sets the timeout again.
 
 Migration `20261230125920_one_process_maintenance` gives Dispatch's database the default `max_parallel_maintenance_workers = 0` for every login, so an index build, a REINDEX, a CLUSTER or a VACUUM FULL there runs in one process unless its session sets another value.
-To undo it, run `alter database <database> reset max_parallel_maintenance_workers` as the same role.
-
-Leave the row of either migration in `schema_migrations`: no later run sets the default again while it stands, and this version refuses a database without it.
+To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
+A release that carries it sets the default again.
 
 Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
 The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
@@ -2609,8 +2607,8 @@ declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `
 `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
-and `DELETE` take no `Idempotency-Key`.
+lists no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they
+do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built

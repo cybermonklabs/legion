@@ -108,7 +108,10 @@ const coverageVisibleShare = `select case when relpages > 0 then relallvisible::
 
 const laggingVisibleShare = 0.3
 
-var coverageWindowIndexes = []string{"embeddings_window_embedded_since", "embeddings_window_unembedded_since"}
+var coverageWindowIndexes = []struct{ index, migration string }{
+	{"embeddings_window_embedded_since", "20261124011836_embeddings_window_embedded_since"},
+	{"embeddings_window_unembedded_since", "20261124011835_embeddings_window_unembedded_since"},
+}
 
 type windowIndexBuild struct {
 	index    string
@@ -370,22 +373,22 @@ func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []w
 	ctx := context.Background()
 	mustMaintain(t, database.Pool, `vacuum embeddings`)
 	builds := make([]windowIndexBuild, 0, len(coverageWindowIndexes))
-	for _, index := range coverageWindowIndexes {
-		var definition string
-		if err := database.Pool.QueryRow(ctx, `select pg_get_indexdef($1::regclass)`, index).Scan(&definition); err != nil {
-			t.Fatalf("%s: read the definition of %s: %v", stage, index, err)
+	for _, window := range coverageWindowIndexes {
+		migration, err := os.ReadFile(filepath.Join("..", "store", "migrations", window.migration+".up.sql"))
+		if err != nil {
+			t.Fatalf("%s: read the migration that builds %s: %v", stage, window.index, err)
 		}
-		mustExec(t, database.Pool, "drop index "+index)
+		mustExec(t, database.Pool, "drop index "+window.index)
 		started := time.Now()
-		if _, err := database.Pool.Exec(ctx, definition, pgx.QueryExecModeExec); err != nil {
-			t.Fatalf("%s: build %s: %v", stage, index, err)
+		if _, err := database.Pool.Exec(ctx, string(migration), pgx.QueryExecModeExec); err != nil {
+			t.Fatalf("%s: build %s by %s: %v", stage, window.index, window.migration, err)
 		}
-		build := windowIndexBuild{index: index, took: time.Since(started)}
+		build := windowIndexBuild{index: window.index, took: time.Since(started)}
 		if err := database.Pool.QueryRow(ctx, `select pg_relation_size($1::regclass), pg_size_pretty(pg_relation_size($1::regclass))`,
-			index).Scan(&build.size, &build.sizeText); err != nil {
-			t.Fatalf("%s: read the size of %s: %v", stage, index, err)
+			window.index).Scan(&build.size, &build.sizeText); err != nil {
+			t.Fatalf("%s: read the size of %s: %v", stage, window.index, err)
 		}
-		t.Logf("%s: %s built in %s, %s (%d bytes)", stage, index, inMilliseconds(build.took), build.sizeText, build.size)
+		t.Logf("%s: %s built by %s in %s, %s (%d bytes)", stage, window.index, window.migration, inMilliseconds(build.took), build.sizeText, build.size)
 		builds = append(builds, build)
 	}
 	return builds
@@ -643,12 +646,12 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 	}
 
 	builds := make([]string, 0, len(coverageWindowIndexes))
-	for i, index := range coverageWindowIndexes {
+	for i, window := range coverageWindowIndexes {
 		atScales := make([]string, len(points))
 		for j, point := range points {
 			atScales[j] = fmt.Sprintf("%s at scale %s (%s)", inMilliseconds(point.builds[i].took), point.scale.text, point.builds[i].sizeText)
 		}
-		builds = append(builds, index+" built in "+strings.Join(atScales, ", "))
+		builds = append(builds, window.index+" built in "+strings.Join(atScales, ", "))
 	}
 	var states, unfitStates []string
 	slowest, slowestMultiple := "", math.Inf(1)

@@ -15,7 +15,7 @@ The deployment supplies the Job's image, resources and result storage; this scri
   It also runs the reset row `a reset ends the backend of a reset its row gave up on, then empties the database`, keeping its inventory assertion.
 
 - For `task-form`, nine named task-progress tests in `internal/dispatch/docs` cover recounts, late counts, cancellation, changed versions, bounded transactions and retries after a lock clears.
-  It also runs `TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays` in `internal/dispatch/api/tests/issues`.
+  It also runs `TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays` in `internal/dispatch/api/tests/issues` and `TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable` in `cmd/dispatch-seed`.
   `dispatch_task_form_go_rows NAME PACKAGE TEST...` builds one anchored `-run "^(A|B)$"` pattern from the test names and runs `go test -tags testhooks` from `packages/envoy` with `-count=1 -v` and the flags of `scripts/nats-server-stamp.sh`.
   It records `NAME`, requires each named top-level test's own pass line through `lib/go-tests-passed.sh` as `NAME-passed`, and refuses any skip line as `NAME-no-skips`.
 

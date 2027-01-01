@@ -125,7 +125,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	testcleanup.Add(t, listener.Close)
 	documentClock := clocktest.New(time.Now())
 	database := storetest.TracedStore(t, storetest.Open(t), connectionWatch{})
-	catalogue := seededProjectionCatalogue(t, database)
+	catalogue := expectedProjectionCatalogue(t, database)
 	if faults, err := projectionKindFaults(context.Background(), database.Pool, catalogue); err != nil || len(faults) != 0 {
 		t.Fatalf("the catalogue before the workload: %v; %v", faults, err)
 	}
@@ -330,14 +330,36 @@ func readProjectionCatalogue(ctx context.Context, query store.Queryer) (projecti
 	return catalogue, err
 }
 
-func seededProjectionCatalogue(t *testing.T, database *store.Store) projectionCatalogue {
+func expectedProjectionCatalogue(t *testing.T, database *store.Store) projectionCatalogue {
 	t.Helper()
-	catalogue, err := readProjectionCatalogue(context.Background(), database.Pool)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("read the seeded catalogue: %v", err)
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		create temporary table graph_nodes on commit drop as select * from public.graph_nodes with no data;
+		create temporary table graph_tuples on commit drop as select * from public.graph_tuples with no data;
+		set local search_path = pg_temp, public
+	`); err != nil {
+		t.Fatalf("make isolated catalogue tables: %v", err)
+	}
+	for _, version := range []int{20261123174710, 20261123174720} {
+		text, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, text); err != nil {
+			t.Fatalf("read catalogue migration %d into isolated tables: %v", version, err)
+		}
+	}
+	catalogue, err := readProjectionCatalogue(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the fixed catalogue: %v", err)
 	}
 	if len(catalogue.nodes) != 44 || len(catalogue.tuples) != 176 {
-		t.Fatalf("the migrations seed %d catalogue nodes and %d tuples, want 44 and 176", len(catalogue.nodes), len(catalogue.tuples))
+		t.Fatalf("the two fixed migrations wrote %d catalogue nodes and %d tuples, want 44 and 176", len(catalogue.nodes), len(catalogue.tuples))
 	}
 	return catalogue
 }

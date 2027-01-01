@@ -18,7 +18,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 - `natsversion`, `natsversion/cmd/natsfloor`.
 
 Those whose tests open a database (architecture, duty, events, files, github, mergebotstore, processes, redeliver, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
-each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.Run` or `storetest.RunEager`, and `storetest.DefaultParallel` says why it is 4.
+each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.MainEagerBuilt`, `storetest.Run`, `storetest.RunEager` or `storetest.RunEagerBuilt`, and `storetest.DefaultParallel` says why it is 4.
 Each test has a database of its own (`storetest.Open`), a NATS server of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions, the startup and idle tests run beside the others.
 They use `synctest` to advance time while the server has not started or the fill has no work.

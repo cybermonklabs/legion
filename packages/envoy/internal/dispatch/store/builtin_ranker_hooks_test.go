@@ -6,8 +6,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func TestEachBaselineChosenAloneRunsWithoutPgTextsearch(t *testing.T) {
@@ -16,7 +14,6 @@ func TestEachBaselineChosenAloneRunsWithoutPgTextsearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone := pgmigrate.CoveredWithoutFile(migrations)
 	var baselines []int
 	for _, migration := range migrations {
 		if migration.Baseline == nil || !createsTextsearch(migration) {
@@ -25,9 +22,7 @@ func TestEachBaselineChosenAloneRunsWithoutPgTextsearch(t *testing.T) {
 		baselines = append(baselines, migration.Version)
 		chosen := slices.Clone(baselines)
 		for _, covered := range migration.Baseline.Covers {
-			if !slices.Contains(gone, covered.Version) {
-				chosen = append(chosen, covered.Version)
-			}
+			chosen = append(chosen, covered.Version)
 		}
 		t.Run(migration.Name, func(t *testing.T) {
 			t.Parallel()

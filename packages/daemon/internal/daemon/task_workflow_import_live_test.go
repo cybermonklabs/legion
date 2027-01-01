@@ -12,7 +12,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,7 +22,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -71,7 +69,7 @@ func taskWorkflowImportInput(t *testing.T, release string) *twoTreeInputs {
 	}
 	fixtureenv.Live(t)
 	requireHandoffReportInputs(t, setup, "LEGION_E2E_TWO_TREE_INPUT", liveOmpPathEnv, liveNATSURLEnv, "LEGION_TEST_PG_DSN",
-		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH", coveredMigrationsDispatchEnv)
+		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH")
 	input := loadTwoTreeInputs(t)
 	if input.Server.Ref != release {
 		t.Fatalf("this import needs the %s writer, and the driver run supplies %s", release, input.Server.Ref)
@@ -100,24 +98,6 @@ func readRateLaneLive(t *testing.T, js jetstream.JetStream) {
 		Durable: githubrateevents.ClickHouseDurable, FilterSubjects: []string{rateLane}, AckPolicy: jetstream.AckExplicitPolicy,
 	}); err != nil {
 		t.Fatalf("declare ClickHouse's durable on %s: %v", githubrateevents.Stream, err)
-	}
-}
-
-const coveredMigrationsDispatchEnv = "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH"
-
-// migrateCoveredVersions runs `migrate` of the last Dispatch release that holds the migrations the
-// newest baseline covers. The candidate refuses a database that lacks one of them.
-func migrateCoveredVersions(t *testing.T, d *scratchDispatch) {
-	t.Helper()
-	command := exec.CommandContext(t.Context(), os.Getenv(coveredMigrationsDispatchEnv), "migrate")
-	command.Dir = d.dir
-	command.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + d.home, "DATABASE_URL=" + d.database,
-		"DISPATCH_AGENT_TOKEN=" + d.token, "DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_NATS_DISABLED=1", "DISPATCH_WEB_DIST=" + d.webDist,
-	}
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("migrate with the last release that holds the covered migrations: %v\n%s", err, output)
 	}
 }
 
@@ -311,7 +291,6 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
-	migrateCoveredVersions(t, r.dispatch.scratchDispatch)
 	r.dispatch.binary = candidateDispatch
 	r.dispatch.env = append(r.dispatch.env,
 		"DISPATCH_GITHUB_API_BASE="+github,

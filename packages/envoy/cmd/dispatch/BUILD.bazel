@@ -458,6 +458,26 @@ _GROUP_CI_PARTS = {
 }
 
 # keep
+# Each case of TestMergeBotStagingRuntime starts its own Dispatch server, and the cases run at once.
+# These subtests run in small targets of their own, so that each target runs fewer servers at once.
+# The land subtest stays in dispatch_merge_bot_runtime_test: its skip-merge control waits a whole
+# minute for a landing, and a small target's 60 s deadline stops each wait at about 45 s.
+# Only push-ci checks a staging with //packages/envoy/cmd/merge-bot-check.
+_MERGE_BOT_RUNTIME_PARTS = {
+    "push-ci": dict(
+        name = "dispatch_merge_bot_runtime_push_ci_test",
+        data = _MERGE_BOT_SMALL_RUNTIME["data"] + [
+            "//packages/envoy/cmd/merge-bot-check",
+            "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+        ],
+        env = _MERGE_BOT_SMALL_RUNTIME["env"] | {
+            "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+        },
+    ),
+    "red": dict(name = "dispatch_merge_bot_runtime_red_test"),
+}
+
+# keep
 _LIVE_TESTS = {
     "deploys_test": ["TestDeploysByGeneration"],
     "github_counts_test": [
@@ -798,17 +818,14 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        args = [
+            "-test.skip",
+            anchored(["TestMergeBotStagingRuntime"]) + "/" + anchored(_MERGE_BOT_RUNTIME_PARTS.keys()),
+        ],
         cases = ["TestMergeBotStagingRuntime"],
         rule = _MERGE_BOT_RUNTIME | dict(
             name = "dispatch_merge_bot_runtime_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
-            data = _MERGE_BOT_RUNTIME["data"] + [
-                "//packages/envoy/cmd/merge-bot-check",
-                "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
-            ],
-            env = _MERGE_BOT_RUNTIME["env"] | {
-                "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
-            },
         ),
     ),
     dict(
@@ -854,6 +871,13 @@ _DISPATCH_TEST_PARTS = [
         subtests = [subtest],
     )
     for name, subtest in _GROUP_CI_PARTS.items()
+] + [
+    dict(
+        cases = ["TestMergeBotStagingRuntime"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | rule,
+        subtests = [subtest],
+    )
+    for subtest, rule in _MERGE_BOT_RUNTIME_PARTS.items()
 ] + [
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
@@ -1263,6 +1287,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/checkkit",
         "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/api/documents",
@@ -1283,12 +1308,14 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
+        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
@@ -1496,7 +1523,7 @@ _ISSUE_CREATE_DATA = [
     ":issue_create_inner",
     "//:bazel_pins",
     "//packages/envoy/cmd/cipherd",
-    "//packages/envoy/scripts:dispatch_previous_release",
+    "//packages/envoy/scripts:issue_create_producer",
     "//plugins/pi-dispatch:dispatch_cli_bundle",
     "//scripts/e2e/lib:go-tests-passed.sh",
     "//scripts/e2e/lib:print-log.sh",
@@ -1504,7 +1531,7 @@ _ISSUE_CREATE_DATA = [
 
 # keep
 _ISSUE_CREATE_ENV = {
-    "ISSUE_CREATE_BASE_BIN": "$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)/envoy-dispatch",
+    "ISSUE_CREATE_BASE_BIN": "$(rlocationpath //packages/envoy/scripts:issue_create_producer)/envoy-dispatch",
     "ISSUE_CREATE_BROKER_BIN": "$(rlocationpath //packages/envoy/cmd/cipherd)",
     "ISSUE_CREATE_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
     "ISSUE_CREATE_DISPATCH_BIN": "$(rlocationpath :dispatch_test_plain)",
@@ -2220,8 +2247,8 @@ dispatch_next_release_edits(
     name = "dispatch_next_release_edits",
     migrations = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     sets = [
-        "20261222230001_meaning_vectors_readable_copies.up.sql",
-        "20261222230001_meaning_vectors_readable_copies.up.sql,20261224082125_session_move_legacy_receipt.up.sql",
+        "0001_init.up.sql",
+        "0001_init.up.sql,20261105070440_pull_request_heads_attribution_rule.up.sql,20261202072449_search_text_versions_spec.up.sql,20261203165018_question_map_revisions.up.sql,20261205112557_reference_excerpt_owed.up.sql",
     ],
 )
 
@@ -2356,6 +2383,53 @@ go_binary(
     gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_basebuild_test",
+    size = "small",
+    base = "//packages/envoy/scripts:dispatch_base_release",
+    data = [":dispatch_test_basebuild_head"],
+    deadline = 60,
+    env = _BASEBUILD_ENV,
+    inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "resources:memory:2700",
+        "x86_64",
+    ],
+    test = "TestNoReadReachesTheDecisionsDocument",
+    tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_attribute_removal_test",
+    size = "small",
+    base = "//packages/envoy/scripts:dispatch_base_release",
+    data = [
+        ":dispatch_test_basebuild_head",
+        "//packages/dispatch-client:dispatch_cli_bundle",
+    ],
+    deadline = 60,
+    env = dict(
+        _BASEBUILD_ENV,
+        DISPATCH_TEST_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
+    ),
+    inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "resources:memory:2700",
+        "x86_64",
+    ],
+    test = "TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes",
+    tools = [
+        "bun",
+        "jq",
+    ],
 )
 
 # keep
@@ -2580,6 +2654,7 @@ _UPKEEP_RESERVATIONS = [
     )
     for name, test in [
         ("switch_activated_rollback", "TestTheUpkeepSwitchKeepsAnActivatedEarlierBuildRunningWithoutADowngrade"),
+        ("switch_final_issue", "TestTheEarlierBuildKeepsTheFinalIssueTextBeforeTheSwitch"),
         ("switch_refused_text", "TestAnActivatedEarlierBuildKeepsTheRefusalOfTheBuildAfterIt"),
         ("switch_returned_issue", "TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedIssueText"),
         ("switch_returned_window", "TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers"),

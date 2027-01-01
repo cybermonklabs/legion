@@ -49,7 +49,7 @@ func requireVectorTarget(t *testing.T, s *Store) {
 		t.Fatalf("read the server's pgvector versions: %v", err)
 	}
 	if !offered {
-		t.Fatalf("the test server offers no pgvector %s (its default version is %s), so the update cannot be shown on it; the store's test servers offer %s", vectorUpdateTarget, latest, vectorUpdateTarget)
+		t.Fatalf("the test server offers no pgvector %s (its default version is %s), so the update of %d cannot be shown on it; the store's test servers offer %s", vectorUpdateTarget, latest, vectorUpdateVersion, vectorUpdateTarget)
 	}
 }
 
@@ -81,6 +81,24 @@ func recordVectorAt(t *testing.T, s *Store, version string) {
 	}
 }
 
+func runVectorMigration(t *testing.T, s *Store) {
+	t.Helper()
+	if applied, err := withTestDeadline(t, s).MigrateVersions(context.Background(), nil, []int{vectorUpdateVersion}); err != nil || len(applied) != 1 {
+		t.Fatalf("run %d as a boot runs it: applied %v, %v", vectorUpdateVersion, applied, err)
+	}
+}
+
+func requireVectorRecorded(t *testing.T, s *Store) {
+	t.Helper()
+	var recorded bool
+	if err := s.Pool.QueryRow(context.Background(), `select exists (select from schema_migrations where version = $1)`, vectorUpdateVersion).Scan(&recorded); err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	if !recorded {
+		t.Fatalf("the migrations ran and schema_migrations records no %d", vectorUpdateVersion)
+	}
+}
+
 func requireRefused(t *testing.T, err error, code, want, what string) {
 	t.Helper()
 	refusal := ReadSQLState(err)
@@ -88,11 +106,6 @@ func requireRefused(t *testing.T, err error, code, want, what string) {
 		t.Fatalf("%s answered %v; want SQLSTATE %s, %q", what, err, code, want)
 	}
 	t.Logf("%s: %s (SQLSTATE %s)", what, refusal.PgError().Message, refusal.PgError().Code)
-}
-
-func runVectorUpdate(t *testing.T, s *Store) {
-	t.Helper()
-	execScript(t, context.Background(), s, "run the update that the baseline ends with", vectorUpdate)
 }
 
 const unguardedVectorUpdate = `alter extension vector update to '` + vectorUpdateTarget + `'`
@@ -109,8 +122,9 @@ func runUnguardedVectorUpdate(t *testing.T, s *Store) error {
 	return err
 }
 
-func TestTheVectorUpdateOnAVectorItsMigratingLoginOwns(t *testing.T) {
+func TestTheVectorMigrationOnAVectorItsMigratingLoginOwns(t *testing.T) {
 	t.Parallel()
+	before := migrationBefore(t, vectorUpdateVersion)
 	for _, row := range []struct {
 		name    string
 		version string
@@ -125,7 +139,7 @@ func TestTheVectorUpdateOnAVectorItsMigratingLoginOwns(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			s := openTestStore(t)
+			s := openMigratedTestStore(t, before)
 			requireSuperuser(t, s)
 			requireVectorTarget(t, s)
 			created := readVectorState(t, s)
@@ -134,7 +148,7 @@ func TestTheVectorUpdateOnAVectorItsMigratingLoginOwns(t *testing.T) {
 				t.Fatal(err)
 			}
 			if created.Version != vectorUpdateTarget || created.Owner != login || created.Commented == 0 {
-				t.Fatalf("the migrations left vector %+v; want %s, owned by the test login %s, its objects commented", created, vectorUpdateTarget, login)
+				t.Fatalf("the migrations through %d left vector %+v; want %s, owned by the test login %s, its objects commented", before, created, vectorUpdateTarget, login)
 			}
 			if row.version == "" {
 				if _, err := s.Pool.Exec(context.Background(), `drop extension vector cascade`); err != nil {
@@ -144,28 +158,30 @@ func TestTheVectorUpdateOnAVectorItsMigratingLoginOwns(t *testing.T) {
 				recordVectorAt(t, s, row.version)
 			}
 			staged := readVectorState(t, s)
-			runVectorUpdate(t, s)
+			runVectorMigration(t, s)
+			requireVectorRecorded(t, s)
 			after := readVectorState(t, s)
 			want := staged
 			if row.updated {
 				want = created
 			}
 			if after != want {
-				t.Fatalf("vector was %+v before the update, and is %+v after it; want %+v", staged, after, want)
+				t.Fatalf("vector was %+v before %d, and is %+v after it; want %+v", staged, vectorUpdateVersion, after, want)
 			}
-			t.Logf("vector was %+v before the update and is %+v after it", staged, after)
+			t.Logf("vector was %+v before %d and is %+v after it", staged, vectorUpdateVersion, after)
 		})
 	}
 }
 
-func TestTheVectorUpdateLeavesAVectorAnotherRoleOwns(t *testing.T) {
+func TestTheVectorMigrationLeavesAVectorAnotherRoleOwns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := openTestStore(t)
+	before := migrationBefore(t, vectorUpdateVersion)
+	s := openMigratedTestStore(t, before)
 	requireVectorTarget(t, s)
 	created := readVectorState(t, s)
 	if created.Version != vectorUpdateTarget {
-		t.Fatalf("the migrations left vector %+v; want %s", created, vectorUpdateTarget)
+		t.Fatalf("the migrations through %d left vector %+v; want %s", before, created, vectorUpdateTarget)
 	}
 	login := "vector_update_" + randomDatabaseSuffix(t)
 	password := randomDatabaseSuffix(t)
@@ -176,6 +192,11 @@ func TestTheVectorUpdateLeavesAVectorAnotherRoleOwns(t *testing.T) {
 		t.Fatalf("create the migrating login: %v", err)
 	}
 	t.Cleanup(func() { dropRoleAfterTestDatabase(t, s, login) })
+	if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`
+		grant usage, create on schema public to %[1]s;
+		grant select, insert, update on schema_migrations to %[1]s`, login)); err != nil {
+		t.Fatalf("grant the migrating login schema_migrations: %v", err)
+	}
 	if created.Owner == login {
 		t.Fatalf("vector is owned by %s, the login this test migrates as; want another role", login)
 	}
@@ -193,17 +214,19 @@ func TestTheVectorUpdateLeavesAVectorAnotherRoleOwns(t *testing.T) {
 	}
 	requireRefused(t, runUnguardedVectorUpdate(t, migrating), pgerrcode.InsufficientPrivilege, "must be owner of extension vector",
 		fmt.Sprintf("the unguarded update, run as %s on a vector %s owns", login, created.Owner))
-	runVectorUpdate(t, migrating)
+	runVectorMigration(t, migrating)
+	requireVectorRecorded(t, s)
 	if after := readVectorState(t, s); after != created {
-		t.Fatalf("vector was %+v before the update ran as %s, and is %+v after it; want it unchanged", created, login, after)
+		t.Fatalf("vector was %+v before %d ran as %s, and is %+v after it; want it unchanged", created, vectorUpdateVersion, login, after)
 	}
-	t.Logf("the update ran as %s and left vector %+v", login, created)
+	t.Logf("%d ran as %s and left vector %+v", vectorUpdateVersion, login, created)
 }
 
-func TestTheVectorUpdateLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
+func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := openTestStore(t)
+	before := migrationBefore(t, vectorUpdateVersion)
+	s := openMigratedTestStore(t, before)
 	requireSuperuser(t, s)
 	recordVectorAt(t, s, "0.8.5")
 	staged := readVectorState(t, s)
@@ -251,11 +274,12 @@ func TestTheVectorUpdateLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 	}
 	requireRefused(t, runUnguardedVectorUpdate(t, older), pgerrcode.InvalidParameterValue, `no update path from version "0.8.5" to version "0.8.7"`,
 		"the unguarded update, on a server that offers vector up to 0.8.6")
-	runVectorUpdate(t, older)
+	runVectorMigration(t, older)
+	requireVectorRecorded(t, s)
 	if after := readVectorState(t, s); after != staged {
-		t.Fatalf("vector was %+v before the update, and is %+v after it; want it unchanged", staged, after)
+		t.Fatalf("vector was %+v before %d, and is %+v after it; want it unchanged", staged, vectorUpdateVersion, after)
 	}
-	t.Logf("on a server whose pgvector stops at 0.8.6, the update left vector %+v", staged)
+	t.Logf("on a server whose pgvector stops at 0.8.6, %d left vector %+v", vectorUpdateVersion, staged)
 }
 
 func TestDroppingATestDatabaseRemovesItsRoleDespiteDependentObjects(t *testing.T) {

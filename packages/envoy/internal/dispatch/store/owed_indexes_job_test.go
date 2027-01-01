@@ -93,7 +93,7 @@ func TestARetryableFailureLetsLaterOwedIndexesBuild(t *testing.T) {
 	}
 }
 
-func TestAnIndexThatFailedBeforeIsBuiltAfterTheOthers(t *testing.T) {
+func TestTheIndexesThatWaitingWritesNeedAreBuiltBeforeTheOthers(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{
 		"0001_tables.up.sql":            "create table t (k integer); insert into t select generate_series(1, 10)",
@@ -101,13 +101,27 @@ func TestAnIndexThatFailedBeforeIsBuiltAfterTheOthers(t *testing.T) {
 		"20991231000000_late.up.sql":    markedSQL("late", "t (k)"),
 		"20991231000001_failing.up.sql": markedSQL("failing", "t (k)"),
 	}
+	shipped, first := shippedMigrations(t), []string{"check_states_artifact", "events_pull_request_finalized"}
+	if len(buildFirst) != len(first) {
+		t.Fatalf("the job builds %v before the others, want the migrations of %q", buildFirst, first)
+	}
+	for i, version := range buildFirst {
+		at := slices.IndexFunc(shipped, func(m pgmigrate.Migration) bool { return m.Version == version })
+		if at < 0 {
+			t.Fatalf("the shipped set holds no migration %d", version)
+		}
+		if index, owable := indexBuildOf(shipped[at]); !owable || index.Name() != (IndexName{"public", first[i]}) {
+			t.Fatalf("migration %d builds %v, owable %t; want public.%s, which the job can build", version, index.Name(), owable, first[i])
+		}
+		files[shipped[at].Name+".up.sql"] = markedSQL(first[i], "t (k)")
+	}
 	for _, row := range []struct {
 		name string
 		last []IndexName
 		want []IndexName
 	}{
-		{"no index failed before", nil, publicIndexes("early", "late", "failing")},
-		{"the first one failed before", publicIndexes("early"), publicIndexes("late", "failing", "early")},
+		{"no index failed before", nil, publicIndexes("check_states_artifact", "events_pull_request_finalized", "early", "late", "failing")},
+		{"one of the two failed before", publicIndexes("check_states_artifact", "early"), publicIndexes("events_pull_request_finalized", "late", "failing", "check_states_artifact", "early")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

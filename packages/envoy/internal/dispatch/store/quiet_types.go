@@ -8,11 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// quietTypeMigrations are the migrations after the newest baseline that write block types. A running server reads the types again when a change of one is
+// quietTypeMigrations are the migrations that write block types, from the first that
+// legion-envoy-v59.3.0 has not run. A running server reads the types again when a change of one is
 // announced, and closes every open document where what it serves has changed: whoever types there
 // loses the cursor, and the next keys act on the page. Any one announcement makes it read what all
 // of them wrote. A server of this build reads the types when it starts, so it needs none.
-var quietTypeMigrations = []int{20261231181133}
+var quietTypeMigrations = []int{20261225031719, 20261225031906, 20261225092945, 20261228103847, 20261228105606, 20261229064000, 20261231181133}
 
 // quietly runs a migration's text so that its changes of the block types are not announced. The
 // silent function and the return of the announcing one stand in the migration's own transaction:

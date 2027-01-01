@@ -65,16 +65,14 @@ func (client *mixedBuildInvocationClient) headers(step string) http.Header {
 
 func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 	t.Parallel()
-	var builds *twoBuilds
-	if _, fixed := os.LookupEnv(rollbackFloorBuildVariable); fixed {
-		builds = rollbackFloorPair(t)
-	} else {
-		build := openPreviousBuild(t)
-		if _, commit := twoBuildCurrentSource(t); build.commit != commit {
-			t.Fatalf("a mixed-build comparison requires %s; only the same-build comparison can omit it", rollbackFloorBuildVariable)
-		}
-		builds = newTwoBuildsOf(t, build)
+	build := openPreviousBuild(t)
+	_, fixed := os.LookupEnv(rollbackFloorBuildVariable)
+	if fixed {
+		build = openRollbackFloorBuild(t)
+	} else if _, commit := twoBuildCurrentSource(t); build.commit != commit {
+		t.Fatalf("a mixed-build comparison requires %s; only the same-build comparison can omit it", rollbackFloorBuildVariable)
 	}
+	builds := newTwoBuildsOf(t, build)
 	dispatchSlots.reserve(t, 2)
 	older := builds.startPrevious(t, nil)
 	on := builds.startCurrent(t, map[string]string{"DISPATCH_INVOCATIONS": "on"})

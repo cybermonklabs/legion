@@ -629,10 +629,6 @@ func callerCheckCompletion(t *testing.T, rig *callerControlRig, spec callerContr
 		for _, migration := range rig.set {
 			want = append(want, int64(migration.Version))
 		}
-		for _, version := range pgmigrate.CoveredWithoutFile(rig.set) {
-			want = append(want, int64(version))
-		}
-		slices.Sort(want)
 		var versions []int64
 		if err := rig.observer.QueryRow(t.Context(), "select array_agg(version order by version) from schema_migrations").Scan(&versions); err != nil || !slices.Equal(versions, want) {
 			t.Fatalf("committed versions are %v, want %v with no later records: %v", versions, want, err)

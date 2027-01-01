@@ -1,20 +1,13 @@
 package advisorystore_test
 
 import (
-	"os"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) {
-	advisorystore.OpenMigrated = func(t *testing.T) string {
-		return storetest.Open(t).Pool.Config().ConnString()
-	}
-	os.Exit(storetest.Main(m))
-}
+func init() { advisorystore.Migrations = store.Migrations() }
 
 func TestTheStoresIndexBuildKeysHaveTheirRows(t *testing.T) {
 	t.Parallel()

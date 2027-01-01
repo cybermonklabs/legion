@@ -546,9 +546,6 @@ case_seed_reuse() (
   [[ -z $(build_migration_versions "$ROOT/migrations") ]] || fail 'migration reader accepted a directory or an unmatched glob'
   : >"$ROOT/migrations/0114_old.up.sql"
   [[ $(build_migration_versions "$ROOT/migrations") == 114 ]] || fail 'migration reader did not read the real migration file'
-  printf -- '-- pgmigrate:covers 0113_older.up.sql sha256:00 applied sha256:00\n' >"$ROOT/migrations/20261225000000_baseline.up.sql"
-  [[ $(build_migration_versions "$ROOT/migrations") == $'113\n114\n20261225000000' ]] || fail 'migration reader left out the version that a baseline covers'
-  rm -- "$ROOT/migrations/20261225000000_baseline.up.sql"
   local record=$fixtures/build-record-migrate-step.json versions creator answer command
   versions='[114,20261101182501,20261109120100,20261117100016,20261124011834,20261201082431,20261203101734,20261204124952,20261205103102,20261206010102,20261206095644,20261225111033]'
   jq --argjson versions "$versions" '.migrations = $versions | .newest_migration = 20261225111033' "$record" >"$BIN/envoy-dispatch.json"
