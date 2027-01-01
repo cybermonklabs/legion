@@ -1,14 +1,10 @@
+import { ButtonLink } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
-import {
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../../theme/shell-classes";
+import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
 import { focusIsLoose } from "../../shell/roving";
@@ -235,12 +231,11 @@ function NotFoundLine({
         {heading}
       </h2>
       <p className={textSecondaryOnCanvas}>{`${line.before}${issueKey}${line.after}`}</p>
-      <Link
-        className={`mt-4 inline-block rounded-lg px-3 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        to={presetPath(issueKey, "conversation")}
-      >
-        {`${ADDRESS_FALLBACK_WORDS.back.before}${issueKey}${ADDRESS_FALLBACK_WORDS.back.after}`}
-      </Link>
+      <div className="mt-4 flex">
+        <ButtonLink render={<Link to={presetPath(issueKey, "conversation")} />} variant="primary">
+          {`${ADDRESS_FALLBACK_WORDS.back.before}${issueKey}${ADDRESS_FALLBACK_WORDS.back.after}`}
+        </ButtonLink>
+      </div>
     </section>
   );
 }
