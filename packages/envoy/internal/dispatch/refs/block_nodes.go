@@ -399,6 +399,10 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 	}
 	var cited map[Target]citedRef
 	var heldTargets map[Target]bool
+	textSince := make(map[string]time.Time, len(b.ids))
+	for position, id := range b.ids {
+		textSince[id] = b.sinceAt[position]
+	}
 	if (b.firstIndexing || b.publicationSeq != nil) && stillHeld < len(written) {
 		var err error
 		if cited, err = documentRefs(ctx, q, b.artifactID); err != nil {
@@ -457,7 +461,11 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 		_, address := pair.from(b.refKey)
 		fits := graphstore.AddressFits(address) && graphstore.AddressFits(pair.target.ID)
 		link = indexedLink{blockPair: pair, createdAt: b.versionAt, named: fits}
-		if ref, found := cited[pair.target]; found && !heldTargets[pair.target] {
+		// A text newer than the document's reference cites the target at an event after that one. At the older
+		// event, a reader of later mentions who was given the reference would never be given this link.
+		ref, found := cited[pair.target]
+		cites := found && b.publicationSeq != nil && textSince[pair.blockID].After(ref.createdAt)
+		if found && !cites && !heldTargets[pair.target] {
 			if b.firstIndexing {
 				link.createdAt = ref.createdAt
 			}

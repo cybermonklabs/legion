@@ -1319,10 +1319,9 @@ const EmbeddedTextVersion = 1
 // and the context of each is the document's own title and the heading above the window
 // (itemblocks.DocumentWindows).
 //
-// It is the one writer of a document's windows. A version write records the blocks and marks
-// the document owed the windows that stand for them, which the block-index tick's window arm
-// writes (BlockIndexing.Queue, docs.windowDocument), windowing the stored latest version's
-// markdown - the text the version write indexed - a tick behind that write.
+// A version write records the blocks and marks the document owed the windows that stand for them.
+// The block-index tick's window arm writes those a tick behind it, in transactions of a bounded
+// size (DocumentWindows, docs.windowDocument).
 //
 // The title the windows embed is read before the first write, so the transaction takes its
 // transaction id at that write and holds it only to the commit.
@@ -1331,15 +1330,60 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	if err != nil {
 		return err
 	}
-	// The state is read from document_block_versions inside the statement, which also clears the
-	// marker that listed the document, so the clear and the windows it stands for cannot come
-	// apart (DocumentsOwedWindows).
-	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		documentWindows(title, markdown, blocks), blockState{
+	return PlanDocumentWindows(artifactID, title, markdown, blocks).WriteLast(ctx, tx)
+}
+
+// documentWindowBatch is the most windows that one transaction writes ahead of a document's last ones. The
+// transaction holds the document's owner, and the first write of a window takes about 0.2 ms.
+const documentWindowBatch = 2000
+
+// DocumentWindows writes the windows of one read of a document in transactions of a bounded size, so that the
+// number of its blocks does not decide how long its owner is held. WriteLast alone deletes the windows that the
+// document no longer has, stamps the version and clears the marker. So a document whose windows were begun and
+// not ended stays owed them, and a later pass writes none of the begun ones again.
+type DocumentWindows struct {
+	artifactID string
+	left       ownerWindows
+}
+
+// PlanDocumentWindows cuts the blocks of document artifactID, whose name is title, into windows, and writes none.
+func PlanDocumentWindows(artifactID, title, markdown string, blocks []pmdoc.BlockOffset) *DocumentWindows {
+	return &DocumentWindows{artifactID: artifactID, left: windowsOf(artifactID, documentWindows(title, markdown, blocks))}
+}
+
+// WritesAhead says whether WriteAhead is due before WriteLast.
+func (w *DocumentWindows) WritesAhead() bool { return len(w.left.rows) > documentWindowBatch }
+
+func (w *DocumentWindows) WriteAhead(ctx context.Context, tx pgx.Tx) error {
+	batch, err := json.Marshal(w.left.rows[:documentWindowBatch])
+	if err != nil {
+		return fmt.Errorf("encode a batch of the windows of document %s: %w", w.artifactID, err)
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueWindowLocks(b, DocumentWindowKind, w.artifactID)
+		restore := b.QueueStatementTimeout(windowsStatementTimeout)
+		b.Queue(fmt.Sprintf("write a batch of the windows of document %s", w.artifactID),
+			`select embedding_windows_enqueue($1, $2, $3::jsonb)`, DocumentWindowKind, w.artifactID, batch)
+		restore()
+		return nil
+	}); err != nil {
+		return err
+	}
+	w.left.rows = w.left.rows[documentWindowBatch:]
+	return nil
+}
+
+func (w *DocumentWindows) WriteLast(ctx context.Context, tx pgx.Tx) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		// The state is read from document_block_versions inside the statement, which also clears the
+		// marker that listed the document, so the clear and the windows it stands for cannot come
+		// apart (DocumentsOwedWindows).
+		return queueOwnerWindows(b, DocumentWindowKind, w.artifactID, w.left, blockState{
 			query: `update document_block_versions v set windows_owed_at = null
 			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
-			args: []any{artifactID},
-		})
+			args: []any{w.artifactID},
+		}, windowsStatementTimeout)
+	})
 }
 
 // SettleUnindexedDocumentWindows settles the window marker (windows_owed_at) of document
@@ -1453,7 +1497,7 @@ type blockState struct {
 // rows through that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return queueWindowsBounded(b, kind, ownerKey, windows, state, windowsStatementTimeout)
+		return queueOwnerWindows(b, kind, ownerKey, windowsOf(ownerKey, windows), state, windowsStatementTimeout)
 	})
 }
 
@@ -1471,24 +1515,28 @@ const lockWindows = `
 // that decides the windows before it writes anything and sends its writes as one batch: the delete
 // of a post, whose item is left with no block and so with no window (TombstoneItem).
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	return queueWindowsBounded(b, kind, ownerKey, windows, state, 0)
+	return queueOwnerWindows(b, kind, ownerKey, windowsOf(ownerKey, windows), state, 0)
 }
 
-func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState, bound time.Duration) error {
-	statement, args, ids, err := windowsStatement(kind, ownerKey, windows, state)
-	if err != nil {
-		return err
-	}
+func queueWindowLocks(b *store.WriteBatch, kind, ownerKey string) {
 	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
 	b.QueueLockWait(fmt.Sprintf("take the search upkeep slot of %s %s", kind, ownerKey), takeWindowSlot, kind, ownerKey)
 	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
+}
+
+func queueOwnerWindows(b *store.WriteBatch, kind, ownerKey string, windows ownerWindows, state blockState, bound time.Duration) error {
+	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
+	if err != nil {
+		return err
+	}
+	queueWindowLocks(b, kind, ownerKey)
 	restore := func() {}
 	if bound > 0 {
 		restore = b.QueueStatementTimeout(bound)
 	}
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	restore()
-	queueDroppedQueuedWindows(b, kind, ownerKey, ids)
+	queueDroppedQueuedWindows(b, kind, ownerKey, windows.ids)
 	return nil
 }
 
@@ -1513,29 +1561,39 @@ func droppedWindows(wanted string) string {
 		`
 }
 
-func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, []string, error) {
-	type row struct {
-		Suffix string   `json:"suffix"`
-		Text   string   `json:"text"`
-		Covers []string `json:"covers"`
-	}
-	rows := make([]row, 0, len(windows))
-	ids := make([]string, 0, len(windows))
+type windowRow struct {
+	Suffix string   `json:"suffix"`
+	Text   string   `json:"text"`
+	Covers []string `json:"covers"`
+}
+
+// ownerWindows are the windows to write for an owner, and the ids of all that it keeps.
+type ownerWindows struct {
+	rows []windowRow
+	ids  []string
+}
+
+func windowsOf(ownerKey string, windows []itemblocks.Window) ownerWindows {
+	kept := ownerWindows{rows: make([]windowRow, 0, len(windows)), ids: make([]string, 0, len(windows))}
 	places := make(map[string]int, len(windows))
 	for _, window := range windows {
-		written := row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
+		written := windowRow{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
 		// A block can carry the very id that names a piece of a longer one (itemblocks.Windows), and
 		// one insert cannot write a row twice.
 		if place, named := places[window.IDSuffix]; named {
-			rows[place] = written
+			kept.rows[place] = written
 			continue
 		}
-		places[window.IDSuffix] = len(rows)
-		rows, ids = append(rows, written), append(ids, ownerKey+"#"+window.IDSuffix)
+		places[window.IDSuffix] = len(kept.rows)
+		kept.rows, kept.ids = append(kept.rows, written), append(kept.ids, ownerKey+"#"+window.IDSuffix)
 	}
-	payload, err := json.Marshal(rows)
+	return kept
+}
+
+func windowsStatement(kind, ownerKey string, windows ownerWindows, state blockState) (string, []any, error) {
+	payload, err := json.Marshal(windows.rows)
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
+		return "", nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return `
 		with state as (
@@ -1552,7 +1610,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			delete from embeddings e using gone where e.kind = $1 and e.id = gone.id
 		)
 		select embedding_windows_enqueue($1, $2, $3::jsonb)
-	`, append([]any{kind, ownerKey, payload, ids}, state.args...), ids, nil
+	`, append([]any{kind, ownerKey, payload, windows.ids}, state.args...), nil
 }
 
 const documentBlockState = `coalesce(v.version::text, '')`
