@@ -195,6 +195,14 @@ func fanoutBodyCodec(kind string) func([]byte) ([]byte, error) {
 	)
 }
 
+func TestTheRefusalOfARepeatedMemberNamesIt(t *testing.T) {
+	for _, raw := range []string{`{"reason":"stood_still","since":1,"since":2}`, `{"reason":"stood_still","since":1,"sinc\u0065":2}`} {
+		if _, err := native.DecodeFanoutGap([]byte(raw)); err == nil || !strings.Contains(err.Error(), "repeated member since") {
+			t.Errorf("%s: %v does not name the member since", raw, err)
+		}
+	}
+}
+
 func TestFanoutCopyBodyVectors(t *testing.T) {
 	vectors := readFanoutVectors(t)
 	for _, v := range vectors.Bodies.Valid {
