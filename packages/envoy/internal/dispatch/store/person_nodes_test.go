@@ -628,14 +628,24 @@ func TestThePersonNodesFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
 		select person_nodes_bring(array_agg('alice'::text), array_agg('comment'::text), array_agg(id::text), array_agg(null::text))
 		from (select id from comments where body like 'Stored %' order by created_at limit $1) c`, PersonNodesFillBatch)
 
-	beside, _ := beginTies(t, s, "a delivery beside the fill", []any{"comment", nodeOnDocument, "delivered_to", "ses_1", true})
+	beside, besidePID := beginTies(t, s, "a delivery beside the fill", []any{"comment", nodeOnDocument, "delivered_to", "ses_1", true})
 	if _, err := beside.Exec(ctx, `set constraints all immediate`); err != nil {
 		t.Fatalf("run the save's work of the commit: %v", err)
 	}
 	var wrote int64
-	filled := startBlockedFill(t, s, "a person that a save holds", func(ctx context.Context) (err error) {
+	filled := make(chan error, 1)
+	go func() {
+		var err error
 		wrote, err = FillPersonNodes(ctx, s.Pool)
-		return err
+		filled <- err
+	}()
+	testwait.Eventually(t, "the fill to wait for the person that the save holds", func() bool {
+		var waits bool
+		if err := s.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))`, besidePID).Scan(&waits); err != nil {
+			t.Fatalf("read who waits for the save beside the fill: %v", err)
+		}
+		return waits
 	})
 	if err := beside.Commit(ctx); err != nil {
 		t.Fatalf("commit the delivery beside the fill: %v", err)
