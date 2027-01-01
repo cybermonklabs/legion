@@ -1,4 +1,5 @@
 DECISION_BLOCK_IN_BODY decision block in a body
+INVALID_MARKDOWN document's block pointer breaks a rule
 INVALID_MARKDOWN the selected plan version is no valid document
 INVALID_MESSAGE message input invalid
 INVALID_STATUS issue status invalid

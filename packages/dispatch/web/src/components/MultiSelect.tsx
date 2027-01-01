@@ -1,4 +1,5 @@
 import {
+  Icon,
   type IconName,
   type ListboxSearchProps,
   PaletteEnd,
@@ -28,7 +29,6 @@ import { appKeymap } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { pageHairBorder } from "../theme/classes";
 import type { ControlName, ControlSize } from "./control-names";
-import { ChevronIcon } from "./DisclosureToggle";
 import {
   ChoiceRows,
   FieldChoice,
@@ -652,7 +652,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                     {triggerText}
                   </span>
                 )}
-                <ChevronIcon expanded={open} />
+                <span className={open ? "rotate-180" : undefined}><Icon name="chevron-down" /></span>
               </span>
             ) : single ? (
               <span

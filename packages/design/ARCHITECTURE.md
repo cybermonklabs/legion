@@ -95,8 +95,10 @@ This package has no `AGENTS.md`.
   A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it.
   When the modal opens, Base UI hides each other part of the page from a screen reader, except an `aria-live` element.
   So a part that has to stay readable, such as Dispatch's update notice, stands in an `aria-live` element that is there before the modal opens.
-  `EarlyDialogPopup`, which is drawn without Base UI, does the same with `holdPageModal` (`src/ui/page-modal.ts`).
-  Neither of them changes anything inside an editor, since an editor draws its content again when an attribute there changes.
+  A modal drawn without Base UI does the same with `holdPageModal` (`src/ui/page-modal.ts`): `EarlyDialogPopup`, and a modal that is an element of the page and not a popup.
+  It marks each part that it hides with `data-behind-modal`.
+  Such a part is still drawn and a program can still press it, so a page that asks whether a control is there passes over an `aria-hidden` with this mark.
+  Neither Base UI nor `holdPageModal` changes anything inside an editor, since an editor draws its content again when an attribute there changes.
   They hide the editor as a whole, with the `aria-live` elements in it.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
