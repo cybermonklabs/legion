@@ -24,6 +24,7 @@ import {
   PRESET_ORDER,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
@@ -103,6 +104,7 @@ import {
   specBlockRef,
 } from "./issue-layout-seed-text";
 import {
+  closeDetails,
   detailsClose,
   filterRow,
   gotoIssue,
@@ -133,7 +135,7 @@ import {
   unfoldEveryBranch,
   unfoldInPage,
 } from "./issue-page-g";
-import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
+import { detailsRow, footReferences, liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   branchMoreIndents,
   branchMoreRows,
@@ -171,7 +173,6 @@ import {
   treeActiveDescendant,
   treeText,
 } from "./issue-page-i";
-import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
@@ -4709,6 +4710,7 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
   const { context, page, seeded } = await openTree(browser);
   try {
     await expectTreeDrawn(page);
+    await closeDetails(page);
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
     const statementBlock = requirementBlockId(2);
     const statement = blockNodeId(specSlug, statementBlock);
@@ -4880,6 +4882,12 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
   }
 });
 
+function footReferencesControl(page: Page): Locator {
+  return footReferences(page).getByRole("button", {
+    name: new RegExp(`^${PROPERTY_LABELS.referenced_by}( \\(\\d+\\))?$`),
+  });
+}
+
 // SLOW(>=2s): the whole issue seeded and loaded, then the row's editor opened twice, each waited
 test("Control+M and Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
   browser,
@@ -4937,7 +4945,7 @@ test("Control+M and Tab from a row's editor passes over the controls of an ask a
     ).toBe(false);
     expect(afterTab.inAsk, `Tab stopped on the ask's ${afterTab.name}`).toBe(false);
     await expect(
-      composerField(page),
+      footReferencesControl(page),
       `Tab from the row's editor went to ${afterTab.name}, not the first tab stop after its box`
     ).toBeFocused();
     await expect(editable, "Tab from the row's editor did not end the editing").toHaveCount(0);
@@ -5027,7 +5035,7 @@ test("Control+M and Tab from a row's editor stops at the references button of th
       );
       await page.keyboard.press("Tab");
       await expect(
-        composerField(page),
+        footReferencesControl(page),
         "Tab from the statement's references button did not go past every other block's to the first tab stop after the editor's box"
       ).toBeFocused();
       await expect(editable, "Tab out of the editor's box did not end the editing").toHaveCount(0);
@@ -5536,4 +5544,84 @@ test("a held Conversation chord yields after the reader moves to a parent link t
       }
     }
   );
+});
+
+test("PROBE docked Details takes the tree's Escape and stores shut", async ({ browser }) => {
+  const { context, page } = await openTree(browser);
+  try {
+    await expectTreeDrawn(page);
+    const order = await visibleIds(page);
+    await focusRow(page, order[0] ?? "");
+    const shell = page.getByTestId("desktop-margin-shell");
+    const before = { details: await shell.isVisible(), row: await focusedRow(page) };
+    await page.keyboard.press("Escape");
+    await nextFrames(page);
+    const after = {
+      details: await shell.isVisible(),
+      row: await focusedRow(page),
+      stored: await page.evaluate(() => window.localStorage.getItem("dispatch.issue.drawer:alice")),
+    };
+    expect({ after, before }).toEqual({
+      after: { details: false, row: order[0], stored: "shut" },
+      before: { details: true, row: order[0] },
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test("PROBE control: with Details shut on load, Escape on a row leaves the tree", async ({
+  browser,
+}) => {
+  const { context, page } = await openTree(browser, (opened) =>
+    opened.context().addInitScript(() => {
+      window.localStorage.setItem("dispatch.issue.drawer:alice", "shut");
+    })
+  );
+  try {
+    await expectTreeDrawn(page);
+    const order = await visibleIds(page);
+    await focusRow(page, order[0] ?? "");
+    await page.keyboard.press("Escape");
+    await nextFrames(page);
+    expect(await focusedRow(page), "with Details shut, Escape did not leave the tree").toBeNull();
+  } finally {
+    await context.close();
+  }
+});
+
+test("PROBE widths beside docked Details", async ({ browser }) => {
+  const { context, page, seeded } = await openTree(browser);
+  try {
+    const out: Record<string, unknown> = {};
+    for (const width of [1440, 1280]) {
+      for (const shut of [false, true]) {
+        await page.setViewportSize({ height: 900, width });
+        if (shut) {
+          const close = page.getByTestId("details-close");
+          if (await close.isVisible()) await close.click();
+        } else {
+          await page.evaluate(() => window.localStorage.removeItem("dispatch.issue.drawer:alice"));
+        }
+        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+        await expectOpeningLanded(page);
+        await nextFrames(page);
+        out[`${width}${shut ? " shut" : " open"}`] = await page.evaluate(() => {
+          const w = (selector: string) =>
+            Math.round(document.querySelector(selector)?.getBoundingClientRect().width ?? -1);
+          const shell = document.querySelector('[data-testid="desktop-margin-shell"]');
+          return {
+            body: w("[data-issue-body]"),
+            column: w('[data-testid="issue-column"]'),
+            contents: w('[data-testid="issue-contents"]'),
+            details: shell instanceof HTMLElement && !shell.hidden ? w('[data-testid="desktop-margin-shell"]') : 0,
+            tree: w('[role="tree"]'),
+          };
+        });
+      }
+    }
+    expect(out).toEqual({});
+  } finally {
+    await context.close();
+  }
 });
