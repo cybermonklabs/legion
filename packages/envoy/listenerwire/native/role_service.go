@@ -234,12 +234,8 @@ func ValidRoleServiceReply(reply string, caller RoleServiceCaller) bool {
 	if err != nil || len(reply) > SubjectMaxBytes || !strings.HasPrefix(reply, prefix+".") {
 		return false
 	}
-	for token := range strings.SplitSeq(reply, ".") {
-		if !ValidSubjectToken(token) {
-			return false
-		}
-	}
-	return true
+	_, refused := RefusedSubjectPart(reply)
+	return !refused
 }
 
 func readRoleWord(r *recordReader, key string, words []string) string {

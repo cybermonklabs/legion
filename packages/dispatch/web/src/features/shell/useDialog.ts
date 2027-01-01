@@ -26,12 +26,12 @@ import {
   registerDialogOpener,
   returnFromPlaceOf,
 } from "../../components/focus-place";
+import { PanelShown } from "../../components/KeptPanel";
 import {
   dialogOwnsFocus,
   EnclosingPanel,
   tellPanelsDialogOpens,
 } from "../../components/panel-nesting";
-import { PanelShown } from "./KeptPanel";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
