@@ -7,7 +7,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,7 +35,10 @@ func committedType(eventType string) string {
 	return otherEventType
 }
 
-const feedLookupTimeout = 5 * time.Second
+const (
+	feedLookupTimeout      = 5 * time.Second
+	feedLookupStarvedAfter = 5 * time.Second
+)
 
 var feedLookupRetry = retry.Backoff{Base: 50 * time.Millisecond, Cap: 5 * time.Second}
 
@@ -43,6 +48,10 @@ const feedsOfCauses = `select count(*) from events
 type committedCount struct {
 	counter *metrics.Counter
 	pool    *store.Pool
+	clock   clock.Clock
+
+	lifetime context.Context
+	running  duty.Work
 
 	mu      sync.Mutex
 	causes  []int64
@@ -55,10 +64,17 @@ type committedCount struct {
 // No writer can hand over a controller feed, since the trigger events_controller_feed stores it as
 // the write commits, after every other event of the write. So for each committed event that can cause
 // one, the process that committed it reads the feeds from pool in the background, and reads again
-// until a read succeeds or pool is closed.
-func (b *Broker) Count(registry *metrics.Registry, pool *store.Pool) {
-	b.committed.Store(&committedCount{pool: pool, counter: registry.NewCounter(CommittedMetric,
-		"Events this process committed to the event log, by type; other for a type Dispatch does not write")})
+// until a read succeeds. The caller calls stop before it closes pool: stop cancels that lookup and
+// waits for it. Feeds that no lookup had counted by then stay uncounted.
+func (b *Broker) Count(registry *metrics.Registry, pool *store.Pool) (stop func()) {
+	lifetime, end := context.WithCancel(context.Background())
+	count := &committedCount{pool: pool, clock: clock.Real(), lifetime: lifetime, counter: registry.NewCounter(CommittedMetric,
+		"Events this process committed to the event log, by type; other for a type Dispatch does not write")}
+	b.committed.Store(count)
+	return func() {
+		end()
+		count.running.Close()
+	}
 }
 
 // Committed counts the events of one committed write without publishing them locally.
@@ -84,8 +100,7 @@ func (c *committedCount) add(committed []model.Event) {
 	defer c.mu.Unlock()
 	c.causes = append(c.causes, causes...)
 	if !c.looking {
-		c.looking = true
-		go c.countFeeds()
+		c.looking = c.running.Go(c.countFeeds)
 	}
 }
 
@@ -93,25 +108,40 @@ func (c *committedCount) countFeeds() {
 	var wait time.Duration
 	for {
 		causes := c.waitingCauses()
-		if len(causes) == 0 {
+		if len(causes) == 0 || !c.awaitSpareConnection(len(causes)) {
 			return
 		}
-		if leavesAConnection(c.pool) {
-			feeds, err := c.readFeeds(causes)
-			if err == nil {
-				c.countedFeeds(feeds, len(causes))
-				wait = 0
-				continue
-			}
-			if c.pool.Closed() {
-				c.stopLooking()
-				return
-			}
-			slog.Warn("dispatch: could not count the controller feeds of committed events; retrying", "events", len(causes), "error", err)
+		feeds, err := c.readFeeds(causes)
+		if err == nil {
+			c.countedFeeds(feeds, len(causes))
+			wait = 0
+			continue
+		}
+		if c.lifetime.Err() != nil {
+			return
+		}
+		slog.Warn("dispatch: could not count the controller feeds of committed events; retrying", "events", len(causes), "error", err)
+		wait = feedLookupRetry.Next(wait)
+		if c.clock.Sleep(c.lifetime, wait) != nil {
+			return
+		}
+	}
+}
+
+func (c *committedCount) awaitSpareConnection(events int) bool {
+	began, warned := c.clock.Now(), false
+	var wait time.Duration
+	for !leavesAConnection(c.pool) {
+		if waited := c.clock.Now().Sub(began); waited >= feedLookupStarvedAfter && !warned {
+			slog.Warn("dispatch: the count of controller feeds waits for a spare database connection", "events", events, "waited", waited)
+			warned = true
 		}
 		wait = feedLookupRetry.Next(wait)
-		time.Sleep(wait)
+		if c.clock.Sleep(c.lifetime, wait) != nil {
+			return false
+		}
 	}
+	return true
 }
 
 func (c *committedCount) waitingCauses() []int64 {
@@ -119,12 +149,6 @@ func (c *committedCount) waitingCauses() []int64 {
 	defer c.mu.Unlock()
 	c.looking = len(c.causes) > 0
 	return c.causes
-}
-
-func (c *committedCount) stopLooking() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.looking = false
 }
 
 func (c *committedCount) countedFeeds(feeds int64, causes int) {
@@ -137,7 +161,7 @@ func (c *committedCount) countedFeeds(feeds int64, causes int) {
 }
 
 func (c *committedCount) readFeeds(causes []int64) (feeds int64, err error) {
-	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), feedLookupTimeout)
+	ctx, cancel := c.clock.WithTimeout(poolguard.WithTransactionTracking(c.lifetime), feedLookupTimeout)
 	defer cancel()
 	err = c.pool.QueryRow(ctx, feedsOfCauses, slices.Min(causes), causes).Scan(&feeds)
 	return feeds, err

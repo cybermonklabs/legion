@@ -1,20 +1,26 @@
 package events
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,7 +63,7 @@ func TestACommittedEventCountsUnderItsTypeOrOther(t *testing.T) {
 			t.Parallel()
 			registry := metrics.New()
 			broker := NewBroker()
-			broker.Count(registry, nil)
+			t.Cleanup(broker.Count(registry, nil))
 			broker.Committed(model.Event{ID: 1, Type: row.eventType})
 			if counts := committedCounts(t, registry); counts[row.label] != 1 || len(counts) != 1 {
 				t.Fatalf("one committed %s counted %v, want 1 under %q alone", row.eventType, counts, row.label)
@@ -112,26 +118,21 @@ func TestTheEventsThatCanCauseAFeedAreTheTriggersOwn(t *testing.T) {
 }
 
 // A feed is counted once by the process that committed its cause, however often the lookup fails
-// first, and the commit's caller waits for none of it. A feed stored for a write that this process
-// did not commit is not counted, and neither is one that names an event no lookup is due for.
+// first. A feed stored for a write that this process did not commit is not counted, and neither is
+// one that names an event no lookup is due for.
 func TestTheFeedsOfACommittedWriteAreCountedOnceThoughTheirLookupFails(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedEventOwners(t, database)
 	broker, registry := NewBroker(), metrics.New()
-	broker.Count(registry, database.Pool)
+	t.Cleanup(broker.Count(registry, database.Pool))
 	edit, priority, closed := issueUpdated("PP-1"), issueUpdated("PP-1"), issueUpdated("PP-2")
 	edit.Payload = model.IssueEventPayload{Changed: []string{"title"}}
 	priority.Payload = model.IssueEventPayload{Changed: []string{"priority"}}
 	closed.Type = model.IssueClosed.Type()
 	edit, priority, closed = appendEvent(t, database, broker, edit), appendEvent(t, database, broker, priority), appendEvent(t, database, broker, closed)
 	for seq, cause := range []int64{edit.ID, priority.ID, closed.ID, closed.ID, closed.ID + 1_000} {
-		if _, err := database.Pool.Exec(t.Context(), `
-			insert into events (project_key, seq, type, actor, payload, notify)
-			values ('PP', $1, 'controller.feed', '{"kind":"system","id":"controller-feed"}', jsonb_build_object('write', jsonb_build_object('event_id', $2::bigint)), false)`,
-			seq+1, cause); err != nil {
-			t.Fatalf("store a feed of event %d: %v", cause, err)
-		}
+		storeFeed(t, database, seq+1, cause)
 	}
 
 	rename(t, database, "events", "events_away")
@@ -148,6 +149,160 @@ func TestTheFeedsOfACommittedWriteAreCountedOnceThoughTheirLookupFails(t *testin
 	awaitCounts(t, registry, map[string]int64{"issue.updated": 2, "issue.closed": 1, model.ControllerFeedEventType: 3})
 }
 
+func storeFeed(t *testing.T, database *store.Store, seq int, cause int64) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into events (project_key, seq, type, actor, payload, notify)
+		values ('PP', $1, 'controller.feed', '{"kind":"system","id":"controller-feed"}', jsonb_build_object('write', jsonb_build_object('event_id', $2::bigint)), false)`,
+		seq, cause); err != nil {
+		t.Fatalf("store a feed of event %d: %v", cause, err)
+	}
+}
+
+func storeCloseWithFeed(t *testing.T, database *store.Store, broker *Broker, key string, seq int) model.Event {
+	t.Helper()
+	closed := issueUpdated(key)
+	closed.Type = model.IssueClosed.Type()
+	closed = appendEvent(t, database, broker, closed)
+	storeFeed(t, database, seq, closed.ID)
+	return closed
+}
+
+func holdEvents(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	for _, statement := range []string{`set local idle_in_transaction_session_timeout = 0`, `lock table events in access exclusive mode`} {
+		if _, err := holder.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("hold the events table: %s: %v", statement, err)
+		}
+	}
+	return holder
+}
+
+// A lookup held in its read holds up no writer, and the feed of a write committed meanwhile is
+// counted too. The fake clock stands still, so the read's own limit does not end it.
+func TestTheFeedOfAWriteCommittedDuringALookupIsCounted(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	broker, registry := NewBroker(), metrics.New()
+	t.Cleanup(broker.Count(registry, database.Pool))
+	broker.committed.Load().clock = clocktest.New(time.Now())
+	earlier := storeCloseWithFeed(t, database, broker, "PP-1", 1)
+	later := storeCloseWithFeed(t, database, broker, "PP-2", 2)
+	holder := holdEvents(t, database)
+
+	testwait.Returns(t, "the earlier write's caller, with its lookup held", func() { broker.Committed(earlier) })
+	storetest.WaitForStatementBehind(t, database, holder, feedsOfCauses)
+	broker.Committed(later)
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("let the lookup go: %v", err)
+	}
+	awaitCounts(t, registry, map[string]int64{"issue.closed": 2, model.ControllerFeedEventType: 2})
+}
+
+// The lookup leaves the last free connection of its pool to the requests. It warns once of a long
+// wait for a second one, and counts the feed when it gets it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
+func TestTheLookupOfFeedsLeavesItsPoolsLastFreeConnection(t *testing.T) {
+	logs := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	small := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
+	})
+	broker, registry, fake := NewBroker(), metrics.New(), clocktest.New(time.Now())
+	t.Cleanup(broker.Count(registry, small.Pool))
+	broker.committed.Load().clock = fake
+	closed := storeCloseWithFeed(t, database, broker, "PP-1", 1)
+	conn, err := small.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("take one of the pool's two connections: %v", err)
+	}
+	defer conn.Release()
+	const warning = "waits for a spare database connection"
+
+	before, began := small.Pool.Stat().AcquireCount(), fake.Now()
+	nextLook := func() time.Time {
+		return testwait.Until(t, "the lookup to wait for a second free connection", func() ([]time.Time, bool) {
+			if took := small.Pool.Stat().AcquireCount() - before; took != 0 {
+				t.Fatalf("the lookup took the pool's last free connection %d times, want none", took)
+			}
+			looks := fake.Armed()
+			return looks, len(looks) == 1
+		})[0]
+	}
+	broker.Committed(closed)
+	for fake.Now().Sub(began) < 4*feedLookupStarvedAfter {
+		look := nextLook()
+		if waited := fake.Now().Sub(began); waited < feedLookupStarvedAfter && logs.Lines(warning) != "" {
+			t.Fatalf("the lookup warned after %v, want no line before %v:\n%s", waited, feedLookupStarvedAfter, logs.Lines(warning))
+		}
+		fake.Set(look)
+	}
+	look := nextLook()
+	conn.Release()
+	testwait.Until(t, "the pool to hold a spare connection", func() (string, bool) {
+		stat := small.Pool.Stat()
+		return fmt.Sprintf("%d of %d connections taken", stat.AcquiredConns(), stat.MaxConns()), leavesAConnection(small.Pool)
+	})
+	fake.Set(look)
+	awaitCounts(t, registry, map[string]int64{"issue.closed": 1, model.ControllerFeedEventType: 1})
+	if lines := logs.Lines(warning); strings.Count(lines, warning) != 1 {
+		t.Errorf("one wait of %v for a spare connection logged:\n%s\nwant one warning", 4*feedLookupStarvedAfter, lines)
+	}
+}
+
+// Stopping the count ends its lookup at once wherever the lookup waits. The fake clock stands still,
+// so nothing but the stop ends the wait.
+func TestStoppingTheCountEndsItsLookup(t *testing.T) {
+	t.Parallel()
+	retry := func(t *testing.T, _ *store.Store, fake *clocktest.Fake) {
+		fake.AwaitArmedAt(t, "the lookup's next try", fake.Now().Add(feedLookupRetry.Base))
+	}
+	for _, row := range []struct {
+		name    string
+		arrange func(t *testing.T, database *store.Store) (pool *store.Pool, reached func(*testing.T, *store.Store, *clocktest.Fake))
+	}{
+		{"in its read", func(t *testing.T, database *store.Store) (*store.Pool, func(*testing.T, *store.Store, *clocktest.Fake)) {
+			holder := holdEvents(t, database)
+			return database.Pool, func(t *testing.T, database *store.Store, _ *clocktest.Fake) {
+				storetest.WaitForStatementBehind(t, database, holder, feedsOfCauses)
+			}
+		}},
+		{"after a failed read", func(t *testing.T, database *store.Store) (*store.Pool, func(*testing.T, *store.Store, *clocktest.Fake)) {
+			rename(t, database, "events", "events_away")
+			return database.Pool, retry
+		}},
+		{"with one connection in its pool", func(t *testing.T, database *store.Store) (*store.Pool, func(*testing.T, *store.Store, *clocktest.Fake)) {
+			return storetest.SingleConnection(t, database).Pool, retry
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker, fake := NewBroker(), clocktest.New(time.Now())
+			pool, reached := row.arrange(t, database)
+			stop := broker.Count(metrics.New(), pool)
+			count := broker.committed.Load()
+			count.clock = fake
+			broker.Committed(model.Event{ID: 1, Type: model.IssueClosed.Type()})
+			reached(t, database, fake)
+			testwait.Returns(t, "the stop of the count", stop)
+			broker.Committed(model.Event{ID: 2, Type: model.IssueClosed.Type()})
+			if running := count.running.Running(); running != 0 {
+				t.Errorf("%d lookups run after the count stopped, want none", running)
+			}
+		})
+	}
+}
+
 func rename(t *testing.T, database *store.Store, from, to string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
@@ -160,21 +315,6 @@ func awaitCounts(t *testing.T, registry *metrics.Registry, want map[string]int64
 	testwait.Until(t, fmt.Sprintf("the committed events to count %v", want), func() (map[string]int64, bool) {
 		counts := committedCounts(t, registry)
 		return counts, maps.Equal(counts, want)
-	})
-}
-
-func TestTheLookupOfFeedsEndsWithItsPool(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	broker := NewBroker()
-	broker.Count(metrics.New(), database.Pool)
-	database.Pool.Close()
-	broker.Committed(model.Event{ID: 1, Type: model.IssueClosed.Type()})
-	testwait.Until(t, "the lookup to end", func() (string, bool) {
-		count := broker.committed.Load()
-		count.mu.Lock()
-		defer count.mu.Unlock()
-		return fmt.Sprintf("waiting %v, looking %t", count.causes, count.looking), len(count.causes) == 1 && !count.looking
 	})
 }
 

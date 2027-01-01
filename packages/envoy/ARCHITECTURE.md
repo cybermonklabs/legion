@@ -1707,6 +1707,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
   No writer can hand the broker an event that a trigger stored, so the process that committed the write looks its feeds up after the commit, in the background, to count them among its committed events.
   The lookup runs only for an event that meets the trigger's condition, no request waits for it, and a process that relays the event counts nothing.
+  The caller that turns the count on owns the lookup and stops it before the pool closes.
+  Shutdown stops it once the API's background work has ended, and a feed not counted by then stays uncounted.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
