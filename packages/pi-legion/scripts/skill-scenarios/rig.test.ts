@@ -2644,6 +2644,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   }
 
   const systemSources = new Set(systemMountSources());
+  if (existsSync("/etc/resolv.conf")) systemSources.add(realpathSync("/etc/resolv.conf"));
 
   const realBwrap = process.env.TEST_SRCDIR
     ? process.env.LEGION_TEST_BWRAP &&
@@ -2713,7 +2714,7 @@ sleep() { open_gate; command sleep 0.05; }`;
             );
             writeFileSync(
               path.join(bin, "pin", "bin", "omp"),
-              `#!/usr/bin/python3\nimport json, os, urllib.request\nroutes = ${JSON.stringify(routes)}
+              `#!/usr/bin/python3\nimport json, os, socket, urllib.request\nroutes = ${JSON.stringify(routes)}
 routes[1] = os.environ["DISPATCH_URL"]
 routes[4] = "http://" + os.environ["ENVOY_NATS_URL"]
 routes[5] = os.environ["ENVOY_URL"]
@@ -2724,7 +2725,15 @@ for url in routes:
             results.append(response.read().decode())
     except OSError:
         results.append("refused")
-print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": results}))\n`,
+with socket.socket(socket.AF_UNIX) as resolver:
+    try:
+        resolver.connect("/run/systemd/resolve/io.systemd.Resolve")
+    except OSError:
+        resolver_visible = False
+    else:
+        resolver_visible = True
+print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": results,
+                  "resolverVisible": resolver_visible}))\n`,
               { mode: 0o755 }
             );
           },
@@ -2733,11 +2742,12 @@ print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": resu
         expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "", stderr: "" });
         const output = read("seen");
         expect(output.split("\n").at(-2)).toBe("exit=0");
-        const { namespace, results } = JSON.parse(output.split("\n")[0]);
+        const { namespace, results, resolverVisible } = JSON.parse(output.split("\n")[0]);
         const hostNamespace = readlinkSync("/proc/self/ns/net");
         expect(namespace).toMatch(/^net:\[\d+\]$/);
         expect(namespace).not.toBe(hostNamespace);
         expect(results).toEqual(["model", "dispatch", "refused", "refused", "nats", "envoy"]);
+        expect(resolverVisible).toBe(false);
         console.log(`Host network namespace ${hostNamespace}`);
         console.log(`Agent network namespace ${namespace}`);
         console.log("Model stand-in answered");

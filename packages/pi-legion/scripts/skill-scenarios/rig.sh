@@ -535,8 +535,8 @@
 #     directory, no label's checkout, nothing else of the batch's services (no Postgres URL or
 #     socket), and nothing of the operator's home or the disks but those installs: a search of the
 #     whole machine (`find / -name …`) would read other labels' profiles in older work directories,
-#     and the operator's own plugins. Each agent has a private network namespace with routes to
-#     its configured model and the stand-in services it needs. It cannot reach other runs' ports.
+#     and the operator's own plugins. Its private network namespace reaches the configured model,
+#     the run's own services and the batch's shared Envoy and NATS.
 #     visible-world.ts walks every name
 #     of the view. score.ts does not score a run that reads a skill file outside its own label or a
 #     file of another label's checkout (unscored). It flags, and still scores, a run whose tool
@@ -574,9 +574,8 @@
 # held.txt says what held the run. owner-walk's
 # `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: agents of
 # one kind share one role token on the listener.
-# launch_rpc starts Oh My Pi with neither launch's systemd scope nor its bubblewrap view, so an
-# agent can read the whole machine, the map among it: of "Each run" above, the view and its PID
-# namespace hold for launch's agents alone.
+# launch_rpc gives its agent a private network and PID namespace.
+# It retains access to the host's files, including the map, and has no systemd scope.
 #
 # An owner-cases run (owner-cases.sh: run_owner_cases, owner_cases_session) is an owner's run on a rebuilt case in
 # place of owner-walk's world: owner-cases-run.ts rebuilds the case's staged bundle with rebuild.ts
@@ -1204,6 +1203,10 @@ system_view() {
   for link in /etc/*; do
     [ -L "$link" ] || continue
     target=$(realpath -e -- "$link" 2>/dev/null) || continue
+    if [ "${1:-}" = network ] && [ "$link" = /etc/resolv.conf ]; then
+      view_bind --ro-bind "$target"
+      continue
+    fi
     case $target in /etc/* | /usr/* | /proc/* | /dev/*) ;; *) view_bind --ro-bind "$(dirname -- "$target")" ;; esac
   done
   view+=(--dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /var/tmp)
@@ -1269,7 +1272,7 @@ fresh_gateway_key() {
 agent_view() {
   local omp=$1 mise=${2:-} dir link target key_file pane_path data tool agent_tools=(git jj jq python3)
   local models=$R/home/.omp/profiles/$profile/agent/models.yml
-  system_view
+  system_view network
   view_bind --bind "$R/tmp" /tmp
   view_bind --bind "$R/cwd"
   view_bind --bind "$R/home"
@@ -1387,7 +1390,7 @@ memory_cap_remove() {
 }
 
 launch_network() {
-  local python models=$P/home/.omp/profiles/$profile/agent/models.yml urls='[]'
+  local python models=$1 urls='[]'
   python=$(PATH=/usr/bin:/bin:$PATH command -v python3) || fail "python3 is not on PATH: a run's agent needs the network relay"
   if [ -f "$models" ]; then
     urls=$("$bun_bin" -e '
@@ -1397,7 +1400,7 @@ launch_network() {
       ).filter(Boolean)));
     ' "$models") || fail "cannot read the profile's model destinations"
   fi
-  "$python" -I "$here/launch-network.py" prepare "$R/pane.env" "$evidence/logs/command.log" \
+  "$python" -I "$here/launch-network.py" prepare "$R/pane.env" "${2:-}" \
     "$R/network.json" <<<"$urls" || fail "cannot prepare the agent's network"
   network=("$python" -I "$here/launch-network.py" run "$R/network.json")
 }
@@ -1418,7 +1421,7 @@ launch() {
   memory_cap "$memory_max" "${R##*/}" agent '' ''
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in PID and network namespaces and a view of its own"
   command_service
-  launch_network
+  launch_network "$P/home/.omp/profiles/$profile/agent/models.yml" "$evidence/logs/command.log"
   agent_view "$omp" "$mise"
   pid_view
   view+=(--unshare-net --chdir "$R/cwd")

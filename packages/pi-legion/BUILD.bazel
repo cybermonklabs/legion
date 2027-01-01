@@ -408,14 +408,17 @@ bun_test(
         name = "bun_test_controller_p0_" + case,
         size = "small",
         srcs = _CONTROLLER_P0_TESTS,
-        before = _IDS_BEFORE + "\n",
+        before = _IDS_BEFORE + ("""
+ln -s "$TEST_SRCDIR/$LEGION_TEST_BWRAP" "$TEST_TMPDIR/bin/bwrap"
+[ "$(command -v bwrap)" = "$TEST_TMPDIR/bin/bwrap" ]
+""" if case != "t37" else "\n"),
         bun_args = [
             "--timeout=60000",
             "--test-name-pattern=^controller-p0.%s:" % case.upper(),
         ] + _CONTROLLER_P0_TESTS,
-        data = data + _RIG_BINARIES.values(),
+        data = data + _RIG_BINARIES.values() + (["@bubblewrap//:bwrap"] if case != "t37" else []),
         deadline = 60,
-        env = _RIG_ENV,
+        env = _RIG_ENV | ({"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"} if case != "t37" else {}),
         git_index = "ids",
         overlay = API_GENERATED,
         script = None,
@@ -423,7 +426,10 @@ bun_test(
             "nats_jetstream",
             "postgres_bun",
         ],
-        tags = (["cpu:4"] if case in ("t36", "t38") else []) + ["x86_64"],
+        tags = ([
+            "cpu:4",
+            "requires-userns",
+        ] if case != "t37" else []) + ["x86_64"],
         tools = _GO_TOOLS + [
             "loopback_libpq",
             "postgresql",
@@ -547,10 +553,14 @@ bun_test(
 bun_test(
     name = "bun_test_launch_network",
     size = "small",
-    srcs = ["scripts/skill-scenarios/rig.test.ts"],
+    srcs = [
+        "scripts/skill-scenarios/rig.test.ts",
+        "scripts/skill-scenarios/rig-rpc.test.ts",
+    ],
     bun_args = [
         "--test-name-pattern",
-        "launch reaches the configured model host",
+        "launch reaches the configured model host|launch_rpc reaches its model",
+        "scripts/skill-scenarios/rig-rpc.test.ts",
         "scripts/skill-scenarios/rig.test.ts",
     ],
     data = _RIG_DATA + ["@bubblewrap//:bwrap"],

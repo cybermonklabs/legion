@@ -22,15 +22,16 @@ def prepare(pane, command_log, manifest):
     env = dict(
         line.split("=", 1) for line in Path(pane).read_text().splitlines() if line
     )
-    command = re.search(
-        r"^listening on (127\.0\.0\.1:\d+)$",
-        Path(command_log).read_text(),
-        re.MULTILINE,
-    )
-    if command is None:
-        raise ValueError("the command service did not report its loopback port")
     local_urls = [(key, env[key]) for key in LOCAL_ENDPOINTS if env.get(key)]
-    local_urls.append(("command service", "http://" + command[1]))
+    if command_log:
+        command = re.search(
+            r"^listening on (127\.0\.0\.1:\d+)$",
+            Path(command_log).read_text(),
+            re.MULTILINE,
+        )
+        if command is None:
+            raise ValueError("the command service did not report its loopback port")
+        local_urls.append(("command service", "http://" + command[1]))
     aliases = {}
     routes = {}
     for name, url in local_urls + [("model", url) for url in json.load(sys.stdin)]:
