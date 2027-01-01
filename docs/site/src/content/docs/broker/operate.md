@@ -5649,10 +5649,12 @@ the count here is two again. Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
 backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two connections still
 boots and still serves; each listener redials for as long as the pod runs. Every connection the broker
-opens sends `default_transaction_isolation = 'read committed'` in its startup message, so a pooler on
-that path must pass that parameter: PgBouncer refuses a startup parameter it does not track unless
-`track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it, which leaves
-the broker at the database's default isolation. The two pools above also send `enable_seqscan = 'off'`.
+opens sends `default_transaction_isolation = 'read committed'` and `jit = 'off'` in its startup message,
+so a pooler on that path must pass both: PgBouncer refuses a startup parameter it does not track unless
+`track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it. Without the first,
+the broker runs at the database's default isolation. Without the second, PostgreSQL can compile the read
+of a large batch of tokens again at each call, which takes longer than the read: switch `jit` off for the
+database then. The two pools above also send `enable_seqscan = 'off'`.
 PgBouncer refuses that one with `unsupported startup parameter: enable_seqscan`, and then no session
 gets in at the hub, and with `BROKER_NATS_HOLD_READ=true` nobody but the operator. The log has the error
 in the warning
