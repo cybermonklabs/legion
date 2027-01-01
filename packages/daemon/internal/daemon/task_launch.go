@@ -1029,6 +1029,21 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	reviewTask := taskUsesReviewRange(attempt.Definition)
 	_, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement)
 	productionInPod := podRuntime && attempt.Definition.Type == "production"
+	// awaitPodRound answers a start that waits for the update round of its issue's pod (runtime.ErrAwaitingPodRound).
+	// The retro of a closed issue waits by the error: only the retro's machine holds this wait, the pass that answers
+	// the error keeps that machine for the round (keepWaitingRetro), and a pass that ends with no error lets it go
+	// (letWaitingRetrosGo), so no round would open for it. Any other task waits by a deferred read: the round's end reads its start again
+	// (supervise endPodUpdate), not each paced read, and a production start keeps its bounded reoffer too, as does a
+	// wait the claim does not record, which no round's end would reach.
+	awaitPodRound := func(err error) error {
+		if start != supervise.EndsWithIssue {
+			return err
+		}
+		if (productionInPod && !outsideTask || m.View().Claim.AwaitsPod == nil) && w.taskIssues != nil {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
+		return nil
+	}
 	adoptQueued := c.Pending != nil && c.Pending.TaskLaunch == nil && c.Pending.ID == queued.ID &&
 		string(c.Token) == queued.Claim && c.Issue == issue &&
 		int64(c.Pending.Generation) == queued.Generation && cmp.Or(c.Pending.Entry, c.Pending.PhaseAssignmentEntry) ==
@@ -1049,18 +1064,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	if waitsForTheSamePod(sup.deps.Runtime, m, c) {
-		if start != supervise.EndsWithIssue {
-			// Only the retro's machine holds this wait, and a pass that ends with no error lets that machine go
-			// (letWaitingRetrosGo), so no round would open for it.
-			return fmt.Errorf("start %s: %w", worker, runtime.ErrAwaitingPodRound)
-		}
 		// The issue's pod refused this start for want of its slot, and only the pod's update round replaces
-		// that pod, so a start now meets the same refusal. The round's end asks for this task again; a
-		// production start keeps its bounded reoffer too.
-		if productionInPod && !outsideTask && w.taskIssues != nil {
-			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
-		}
-		return nil
+		// that pod, so a start now meets the same refusal.
+		return awaitPodRound(fmt.Errorf("start %s: %w", worker, runtime.ErrAwaitingPodRound))
 	}
 	var recoverNotice func(supervise.Claim) bool
 	var adopted string
@@ -1108,7 +1114,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				if allowed, err := mayLaunch(ctx); !allowed || err != nil {
 					return err
 				}
-				return w.deferBehindPreviousTree(ctx, m, launch, snapshot.Revision, m.StartTaskProcess(ctx, "", start, nil))
+				// This start answers its pod's refusal as an error for every task but a retro (awaitPodRound keeps the
+				// retro's machine): the issue's next read finds the claim waiting for its pod (waitsForTheSamePod).
+				err := m.StartTaskProcess(ctx, "", start, nil)
+				if errors.Is(err, runtime.ErrAwaitingPodRound) && start != supervise.EndsWithIssue {
+					return awaitPodRound(err)
+				}
+				return w.deferBehindPreviousTree(ctx, m, launch, snapshot.Revision, err)
 			}
 			if noDelivery {
 				m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
@@ -1496,14 +1508,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
-	if errors.Is(err, runtime.ErrTaskPodHeld) || errors.Is(err, runtime.ErrAwaitingPodRound) && start == supervise.EndsWithIssue {
-		// A start that waits for its pod's update round is read again when that round ends (supervise
-		// endPodUpdate), not at each paced read. A production start keeps its bounded reoffer too, and so does a
-		// wait the claim does not record, which no round's end would reach.
+	if errors.Is(err, runtime.ErrTaskPodHeld) {
+		// A start held for its pod is read again when the pod's update round ends (supervise endPodUpdate), not at
+		// each paced read. A production start keeps its bounded reoffer too, and so does a wait the claim does not
+		// record, which no round's end would reach.
 		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound) && m.View().Claim.AwaitsPod == nil) && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil
+	}
+	if errors.Is(err, runtime.ErrAwaitingPodRound) {
+		return awaitPodRound(err)
 	}
 	if errors.Is(err, supervise.ErrTaskStartPaced) {
 		// The wake pacing keeps the claim's place; at its turn the machine asks for this issue again
