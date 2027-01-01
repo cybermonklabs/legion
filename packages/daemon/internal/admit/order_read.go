@@ -67,7 +67,7 @@ func (a *Admission) orderFollowsSlot(ctx context.Context, issue string, slots []
 	}
 	read, mayRead := ctx.Value(orderReadKey{}).(*orderUnread)
 	if !mayRead {
-		return false, nil
+		return true, nil
 	}
 	holders := make([]string, 0, len(slots))
 	for _, slot := range slots {
