@@ -64,15 +64,6 @@ func answeredConflictOf(r *http.Request) *AnsweredConflict {
 	return answered
 }
 
-func (a *KeyedAnswer) Reset() {
-	a.header, a.status, a.HeldRefusal, a.Recipients = nil, 0, HeldRefusal{}, nil
-	a.Body.Reset()
-}
-
-// ClientWriter is the writer of the request whose answer a holds, and whether the handler's failures are
-// that request's client leaving: a keyed write runs on past its client, so its handler's are not.
-func (a *KeyedAnswer) ClientWriter() (http.ResponseWriter, bool) { return a.W, a.Unkeyed }
-
 // ConflictCause says in the log how Postgres ended a write that met another.
 func ConflictCause(err error) string {
 	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
