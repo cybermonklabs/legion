@@ -137,10 +137,10 @@ type SavedList struct {
 // the times in which mail can be missing. The host tells of each once.
 //
 // Replaced are answers for sessions of SessionMail.Replaced, and for Config.PreviousSession. The host stores each with
-// its session, which it adds where it has none of that name. It tells its agent
-// of ReplacedHeld, with By, and of ReplacedUnknown: then mail of that session can be missing since the last message
-// that it handled, or since it first connected. It tells nothing of a session that never connected. LeftOut takes the
-// place of the one before, and the agent hears of it.
+// its session, which it adds where it has none of that name. It tells its agent of ReplacedHeld, with By, and of
+// ReplacedUnknown: then mail of that session can be missing since the last message that it handled, or since it first
+// connected. It tells nothing of a session that never connected. LeftOut takes the place of the one before, and the
+// agent hears of it.
 type SessionNews struct {
 	Answered        []string
 	List            *SavedList
