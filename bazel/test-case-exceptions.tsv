@@ -10188,6 +10188,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_rank_load_test	go	["TestCreatesGoOnBesideTheBoardMovesOfTheirProject"]	600	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]	120	-
@@ -17032,7 +17033,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/boardrank:boardrank_test	go	["TestNewIssueRankGoesAfterItsProjectsLastIssue"]	300	-
 //packages/envoy/internal/dispatch/boardrank:boardrank_test	go	["TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects"]	300	-
 //packages/envoy/internal/dispatch/boardrank:boardrank_test	go	["TestRankKeysAreTakenOnceEachInKeyOrder"]	300	-
-//packages/envoy/internal/dispatch/boardrank:boardrank_test	go	["TestWaitKeyWaitsForTheKeyAloneAndReleasesIt"]	300	-
 //packages/envoy/internal/dispatch/brokertokens:brokertokens_test	go	["TestBrokerTokensAskAgainForAGrantOnceItEnds"]	300	-
 //packages/envoy/internal/dispatch/brokertokens:brokertokens_test	go	["TestBrokerTokensClientKeepsEachTunnelToItsGrant"]	300	-
 //packages/envoy/internal/dispatch/brokertokens:brokertokens_test	go	["TestBrokerTokensClientSpeaksHTTP1Alone"]	300	-

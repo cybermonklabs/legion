@@ -169,6 +169,13 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	return nil
 }
 
+// AwaitRoomCleared waits until the failed room of a document that PrepareIssueClose could not
+// prepare has left this process's memory. Until then a write that joins the document is refused, so
+// the caller waits here, with no transaction open, before it tries again.
+func (s *Service) AwaitRoomCleared(ctx context.Context, artifactID string) error {
+	return s.awaitRoomRecovery(ctx, artifactID)
+}
+
 func closePreparationFailure(snapshot CloseSnapshot, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || store.ReadSQLState(err).PgError() != nil {
 		return err

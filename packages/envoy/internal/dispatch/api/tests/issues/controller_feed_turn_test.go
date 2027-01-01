@@ -1,0 +1,166 @@
+//go:build testhooks
+
+package issues_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func awaitWaiting(t *testing.T, database *store.Store, what string, want int) (atLock int) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		var err error
+		if atLock, err = storetest.CountLockWaits(t.Context(), database, "%"); err != nil {
+			t.Fatalf("count the waits at a lock: %v", err)
+		}
+		inMemory := database.Pool.WritersInMemoryForTest()
+		return fmt.Sprintf("%d wait at a lock and %d in memory", atLock, inMemory), atLock+inMemory >= want
+	})
+	return atLock
+}
+
+func holdFeedRow(t *testing.T, database *store.Store, project string, owners ...store.Owner) pgx.Tx {
+	t.Helper()
+	holder, err := database.Pool.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("begin the other write: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if err := store.LockOwners(t.Context(), holder, owners...); err != nil {
+		t.Fatalf("lock the owners of the other write: %v", err)
+	}
+	if _, err := holder.Exec(t.Context(), `select 1 from projects where key = $1 for no key update`, project); err != nil {
+		t.Fatalf("lock %s as a feed to it does: %v", project, err)
+	}
+	return holder
+}
+
+func TestAWriteThatFeedsAControllerWaitsForItsProjectWithoutItsIssue(t *testing.T) {
+	t.Parallel()
+	const issue, child = "TEAM-1", "TEAM-2"
+	const elsewhere, below = "SECRET-1", "TEAM-3"
+	for _, write := range []struct {
+		name, method, path string
+		body               map[string]any
+		want               int
+		keeps              []store.Owner
+	}{
+		{"a new issue", http.MethodPost, "/api/v1/issues", map[string]any{"project": "TEAM", "title": "A new issue"}, http.StatusCreated,
+			[]store.Owner{store.ProjectOwner("TEAM")}},
+		{"a close", http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"status": "done"}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(child), store.ProjectOwner("TEAM")}},
+		{"a priority", http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{"priority": 1}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(issue)}},
+		{"the priorities it serves", http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{"advances": []string{"board"}, "advances_revision": 0}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(issue)}},
+		{"a parent", http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"parent": nil}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(child)}},
+		{"a priority above an issue of the project", http.MethodPatch, "/api/v1/issues/" + elsewhere, map[string]any{"priority": 1}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(elsewhere)}},
+		{"a state of done", http.MethodPut, apitest.IssueStatePath(child), map[string]any{"state": "done"}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(child)}},
+		{"a state that leaves the children without a parent", http.MethodPut, apitest.IssueStatePath(issue), map[string]any{"state": "done", "unlink_children": true}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(issue), store.IssueOwner(child)}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			apitest.CreateTestProject(t, handler, "SECRET", "TEAM")
+			publishControllers(t, database, "SECRET", "TEAM")
+			apitest.RequireTaken(t, "create a priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+				map[string]any{"id": "board", "title": "The board"}, "alice"), http.StatusCreated)
+			for _, planted := range []struct {
+				key    string
+				fields map[string]any
+			}{
+				{issue, map[string]any{"project": "TEAM", "title": "An issue", "priority": 2}},
+				{child, map[string]any{"project": "TEAM", "title": "A child", "parent": issue}},
+				{elsewhere, map[string]any{"project": "SECRET", "title": "An issue of another project", "priority": 2}},
+				{below, map[string]any{"project": "TEAM", "title": "A child of another project's issue", "parent": elsewhere}},
+			} {
+				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", planted.fields, "alice")
+				apitest.RequireTaken(t, "create "+planted.key, created, http.StatusCreated)
+				if key := apitest.DecodeBody[model.Issue](t, created).Key; key != planted.key {
+					t.Fatalf("the new issue is %s, want %s", key, planted.key)
+				}
+			}
+			since := newestEventID(t, database)
+			holder := holdFeedRow(t, database, "TEAM")
+
+			answered := apitest.ServeRequest(t, handler, write.method, write.path, write.body, "alice")
+			awaitWaiting(t, database, write.name+" to wait for the project", 1)
+			for _, owner := range write.keeps {
+				if err := store.LockOwner(testwait.Context(t), holder, owner); err != nil {
+					t.Fatalf("the holder of the project takes %s, which the waiting write must not keep: %v", owner.LockKey(), err)
+				}
+			}
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the other write: %v", err)
+			}
+			apitest.RequireTaken(t, write.name, apitest.AwaitResponse(t, answered), write.want)
+			if feeds := feedsSince(t, database, since)["TEAM"]; len(feeds) == 0 {
+				t.Error("the write told TEAM's controller nothing, so it never needed the row it waited for")
+			}
+		})
+	}
+}
+
+func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
+	t.Parallel()
+	const closes, places = 20, 8
+	for _, other := range []struct {
+		name   string
+		owners []store.Owner
+		free   func(issues []string) []string
+	}{
+		{"behind a create", []store.Owner{store.ProjectOwner("TEAM")}, func([]string) []string { return nil }},
+		{"behind a feed from another project", nil, func(issues []string) []string { return issues }},
+	} {
+		t.Run(other.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			apitest.CreateTestProject(t, handler, "TEAM")
+			publishControllers(t, database, "TEAM")
+			issues := make([]string, closes)
+			for i := range issues {
+				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": "TEAM", "title": fmt.Sprintf("Issue %d", i)}, "alice")
+				apitest.RequireTaken(t, "create an issue", created, http.StatusCreated)
+				issues[i] = apitest.DecodeBody[model.Issue](t, created).Key
+			}
+			holder := holdFeedRow(t, database, "TEAM", other.owners...)
+
+			answers := make([]<-chan *httptest.ResponseRecorder, closes)
+			for i, issue := range issues {
+				answers[i] = apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice")
+			}
+			if atLock := awaitWaiting(t, database, "each close to wait for the project", closes); atLock > places {
+				t.Errorf("%d closes wait at a lock with a connection, want %d at most", atLock, places)
+			}
+			for _, issue := range other.free(issues) {
+				if err := store.LockOwner(testwait.Context(t), holder, store.IssueOwner(issue)); err != nil {
+					t.Fatalf("the holder of the project takes %s, which the waiting close must not keep: %v", issue, err)
+				}
+			}
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the other write: %v", err)
+			}
+			for i, answer := range answers {
+				apitest.RequireTaken(t, "the close of "+issues[i], apitest.AwaitResponse(t, answer), http.StatusOK)
+			}
+		})
+	}
+}

@@ -100,6 +100,7 @@ go_library(
         "comment_queries.go",
         "conditional_reads.go",
         "content_writes.go",
+        "controller_feed_rows.go",
         "controller_rule.go",
         "coverage.go",
         "covered_repositories.go",
