@@ -108,14 +108,16 @@ func tableOf(node *pgquery.RangeVar) relation {
 // classifyMigration classifies each statement of a migration. earlier names a refused statement of
 // an earlier migration in the candidate whose effect can last past that migration, or is "".
 func classifyMigration(sql, earlier string) (migration, error) {
-	return classifyMigrationAfter(sql, earlier, nil)
+	return classifyMigrationAfter(sql, earlier, nil, nil)
 }
 
 // classifyMigrationAfter classifies a migration after the earlier new migrations of the candidate.
 // checked maps each column that one of them adds with a CHECK to the path of that migration. The
 // result's checked maps each such column after this migration, under its name then, and each column
-// this migration adds with a CHECK to "".
-func classifyMigrationAfter(sql, earlier string, checked map[column]string) (migration, error) {
+// this migration adds with a CHECK to "". existing holds the names of the relations and types that the
+// previous release has in public: those its migrations leave there (previousNames) and those its
+// daemon's Go source gives at run time (runtimeNames).
+func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing map[string]bool) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
 		return migration{}, fmt.Errorf("cannot parse migration SQL: %w\n%s", err, strings.TrimSpace(sql))
@@ -152,7 +154,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 		for _, c := range checks {
 			result.checked[c.column] = ""
 		}
-		part, refusal := classifyStatement(stmt)
+		part, refusal := classifyStatement(stmt, existing)
 		unrecordable := unrecordableChange(stmt)
 		if unrecordable == "" {
 			unrecordable = checkedDefaultChange(stmt, result.checked)
@@ -369,20 +371,19 @@ var builtinTypes = func() map[string]bool {
 var serialTypes = map[string]bool{"smallserial": true, "serial2": true, "serial": true, "serial4": true, "bigserial": true, "serial8": true}
 
 // createdNames are the names of the relations and types a statement creates, or renames or moves a
-// relation or type to, without a schema or in the session's temporary schema, which PostgreSQL
-// searches for types before pg_catalog: by the alias pg_temp or by its own name pg_temp_N. A
-// relation has a row type of its own name: a table, also one that CREATE TABLE AS or SELECT INTO
-// makes, a view, a materialized view, a foreign table or a composite type. The names of the tables
-// that IMPORT FOREIGN SCHEMA into that schema makes are not in the text, so it gives "*". An EXPLAIN
-// creates nothing unless it runs its statement.
+// relation or type to, without a schema or in a temporary schema (temporarySchema), which PostgreSQL
+// searches for types before pg_catalog where it is the session's own. A relation has a row type of
+// its own name: a table, also one that CREATE TABLE AS or SELECT INTO makes, a view, a materialized
+// view, a foreign table or a composite type. The names of the tables that IMPORT FOREIGN SCHEMA into
+// that schema makes are not in the text, so it gives "*". An EXPLAIN creates nothing unless it runs
+// its statement.
 func createdNames(stmt *pgquery.Node) []string {
 	if explain := stmt.GetExplainStmt(); explain != nil && !explainRuns(explain) {
 		return nil
 	}
-	temporary := func(schema string) bool { return schema == "pg_temp" || strings.HasPrefix(schema, "pg_temp_") }
 	var names []string
 	add := func(schema, name string) {
-		if name != "" && (schema == "" || temporary(schema)) {
+		if name != "" && (schema == "" || temporarySchema(schema)) {
 			names = append(names, name)
 		}
 	}
@@ -437,7 +438,7 @@ func createdNames(stmt *pgquery.Node) []string {
 				add(schema, node.GetNewname())
 			}
 		case *pgquery.AlterObjectSchemaStmt:
-			if !temporary(node.GetNewschema()) {
+			if !temporarySchema(node.GetNewschema()) {
 				break
 			}
 			switch node.GetObjectType() {
@@ -448,12 +449,23 @@ func createdNames(stmt *pgquery.Node) []string {
 				add(node.GetNewschema(), name)
 			}
 		case *pgquery.ImportForeignSchemaStmt:
-			if temporary(node.GetLocalSchema()) {
+			if temporarySchema(node.GetLocalSchema()) {
 				names = append(names, "*")
 			}
 		}
 	})
 	return names
+}
+
+// temporarySchema says whether schema names a temporary schema: pg_temp, which is the session's own,
+// or a temporary schema by its own name pg_temp_N. PostgreSQL creates a relation in a pg_temp_N only
+// for the session whose schema it is and fails the statement otherwise, so a relation there is in
+// the session's own. A type that is not a relation, such as an enum, it creates in any schema where
+// the role may create, and a superuser may create in another session's pg_temp_N, which that session
+// searches first for a type named with no schema. createdNames keeps each name in a pg_temp_N, since
+// the schema can be the session's own; createdIn refuses such a type, since it can be another's.
+func temporarySchema(schema string) bool {
+	return schema == "pg_temp" || strings.HasPrefix(schema, "pg_temp_")
 }
 
 // explainRuns says whether an EXPLAIN runs its statement: whether its last ANALYZE option has no
@@ -573,15 +585,49 @@ func renameChecked(stmt *pgquery.Node, checked map[column]string) {
 	}
 }
 
-// unrecordableChange says why no record can accept a statement, or is "": it can change how
-// PostgreSQL reads a CHECK (checkReadChange), or it adds an inheritance child or a partition
-// (inheritanceChange), which the rule for a CHECK on an added column assumes no table has.
+// unrecordableChange says why no record can accept a statement, or is "": it adds an inheritance
+// child or a partition (inheritanceChange), which the rule for a CHECK on an added column assumes no
+// table has, it lets a schema come before public (schemaChange), or it can change how PostgreSQL
+// reads a CHECK (checkReadChange).
 func unrecordableChange(stmt *pgquery.Node) string {
 	if change := inheritanceChange(stmt); change != "" {
 		return change + ", which the rule for a CHECK on an added column assumes no table has"
 	}
+	if change := schemaChange(stmt); change != "" {
+		return change + ", after which it can come before public on the search path \"$user\", public, where each later statement that names no schema, also in a later migration, creates its relation or type, which no audit of this migration can check"
+	}
 	if change := checkReadChange(stmt); change != "" {
 		return change + ", which can change how PostgreSQL reads a CHECK"
+	}
+	return ""
+}
+
+// schemaChange says how a statement creates or renames a schema, or makes a role the owner of a
+// schema other than public or grants a role a privilege on one, or is "". A schema other than public
+// can come before public on the daemon's search path "$user", public: PostgreSQL searches only the
+// schemas that the session's role may use, and creates a relation or type whose statement names no
+// schema in the first of them. The store's migrations name no schema, and CREATE TABLE IF NOT EXISTS
+// with no schema then creates an empty table in that schema with no error. An audit of one migration
+// cannot check the later ones, so no record accepts such a statement. A REVOKE lets no role search a
+// schema it did not search before.
+func schemaChange(stmt *pgquery.Node) string {
+	switch {
+	case stmt.GetCreateSchemaStmt() != nil:
+		return "creates a schema"
+	case stmt.GetRenameStmt().GetRenameType() == pgquery.ObjectType_OBJECT_SCHEMA:
+		return "renames schema " + stmt.GetRenameStmt().GetSubname()
+	}
+	if owner := stmt.GetAlterOwnerStmt(); owner.GetObjectType() == pgquery.ObjectType_OBJECT_SCHEMA {
+		if name := owner.GetObject().GetString_().GetSval(); name != "public" {
+			return "changes the owner of schema " + name
+		}
+	}
+	if grant := stmt.GetGrantStmt(); grant.GetIsGrant() && grant.GetObjtype() == pgquery.ObjectType_OBJECT_SCHEMA {
+		for _, object := range grant.GetObjects() {
+			if name := object.GetString_().GetSval(); name != "public" {
+				return "grants a privilege on schema " + name
+			}
+		}
 	}
 	return ""
 }
@@ -753,16 +799,305 @@ func statementKind(stmt *pgquery.Node) string {
 	return strings.ToUpper(strings.ReplaceAll(name, "_", " "))
 }
 
-func classifyStatement(node *pgquery.Node) (migration, error) {
+// classifyStatement classifies one statement of a migration. The daemon's store sets no search_path,
+// so its sessions use PostgreSQL's default, "$user", public, and a deployment's connection string can
+// put other schemas before public. A schema there that has a relation or type a new migration creates
+// hides a relation or type of public that the previous release names without a schema. The check
+// cannot know the role or the connection string, so a statement that creates a relation or type in a
+// schema it names other than public refuses (createdIn), with a finding that a record can accept
+// after an audit, and keeps its other refusals. So does a CREATE TABLE, VIEW or TYPE that names no
+// schema and creates a name that the previous release has in public, existing (previousNames and
+// runtimeNames): in public it fails, or with IF NOT EXISTS does nothing, so it takes effect only where
+// PostgreSQL finds a schema before public, such as the role's own, made outside the migrations. A
+// statement that creates or renames a schema, or lets a role search or create in one, refuses with no
+// finding in classifyMigrationAfter (schemaChange).
+func classifyStatement(node *pgquery.Node, existing map[string]bool) (migration, error) {
+	var result migration
+	var err error
 	if index := node.GetIndexStmt(); index != nil {
-		return classifyIndex(index)
+		result, err = classifyIndex(index)
+	} else {
+		changes, known := classifyDDL(node)
+		result = migration{changes: changes}
+		if !known {
+			err = errors.New("cannot classify migration statement")
+		}
 	}
-	changes, known := classifyDDL(node)
-	result := migration{changes: changes}
-	if !known {
-		return result, errors.New("cannot classify migration statement")
+	var shadow error
+	switch schema, object, relation := createdIn(node); {
+	case schema == "":
+		if name := unqualifiedCreate(node); name != "" && existing[name] {
+			shadow = fmt.Errorf("creates %s with no schema, a name that the previous release has in public, where the statement fails or does nothing, so it takes effect only in a schema before public on the search path \"$user\", public, where it hides the previous release's %s", name, name)
+		}
+	case schema == "public", schema == "pg_temp", temporarySchema(schema) && relation:
+	case temporarySchema(schema):
+		shadow = fmt.Errorf("creates %s in %s, a temporary schema that can be another session's, which that session searches first for a type named with no schema", object, schema)
+	default:
+		shadow = fmt.Errorf("creates %s in a schema other than public, which can come before public on the search path \"$user\", public and take a name that the previous release writes without a schema", object)
 	}
-	return result, nil
+	switch {
+	case shadow == nil:
+		return result, err
+	case err != nil:
+		return result, fmt.Errorf("%w; %w", shadow, err)
+	}
+	return result, shadow
+}
+
+// unqualifiedCreate returns the name of the table, view or type that a CREATE TABLE, CREATE VIEW, or
+// CREATE TYPE of an enum or a composite type creates where the statement names no schema, or "". A
+// temporary table or view is in the session's own temporary schema, so it gives "".
+func unqualifiedCreate(node *pgquery.Node) string {
+	relation := func(rel *pgquery.RangeVar) string {
+		if rel.GetSchemaname() != "" || rel.GetRelpersistence() == "t" {
+			return ""
+		}
+		return rel.GetRelname()
+	}
+	switch typed := node.GetNode().(type) {
+	case *pgquery.Node_CreateStmt:
+		return relation(typed.CreateStmt.GetRelation())
+	case *pgquery.Node_ViewStmt:
+		return relation(typed.ViewStmt.GetView())
+	case *pgquery.Node_CompositeTypeStmt:
+		return relation(typed.CompositeTypeStmt.GetTypevar())
+	case *pgquery.Node_CreateEnumStmt:
+		if names := typed.CreateEnumStmt.GetTypeName(); len(names) == 1 {
+			return names[0].GetString_().GetSval()
+		}
+	}
+	return ""
+}
+
+// previousNames are the names of the relations and types that the store migrations of the previous
+// release, by path, leave in public, read in the order Migrate applies them: each that a statement
+// creates, or renames or moves a relation or type to, with no schema or in public, and that no later
+// statement drops, renames or moves away. A temporary relation is in pg_temp. A DO block or a function
+// body can create one that the check cannot read.
+func previousNames(files map[string]string) (map[string]bool, error) {
+	names := make(map[string]bool)
+	indexes := make(map[[2]string]string)
+	for _, filename := range migrationOrder(slices.Collect(maps.Keys(files))) {
+		parsed, err := pgquery.Parse(files[filename])
+		if err != nil {
+			return nil, fmt.Errorf("cannot parse previous migration %s: %w", filename, err)
+		}
+		for _, statement := range parsed.GetStmts() {
+			publicNames(statement.GetStmt(), names, indexes)
+		}
+	}
+	return names, nil
+}
+
+// publicNames applies one statement of a previous migration to names, the relations and types in
+// public, and to indexes, the table of each index that a CREATE INDEX names, by the schema and the name
+// of the index. It adds each name that the statement creates, or renames or moves a relation or type
+// to, with no schema or in public, and removes each that it drops, renames or moves away. An index goes
+// with its table, as in PostgreSQL: a DROP of the table removes it, a rename of the table keeps it, and
+// a SET SCHEMA of the table moves it. A DROP ... CASCADE removes nothing else that depends on what it
+// drops, such as a view.
+func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]string) {
+	schemaOf := func(schema string) string {
+		if schema == "" {
+			return "public"
+		}
+		return schema
+	}
+	split := func(list []*pgquery.Node) (schema, name string) {
+		if len(list) > 1 {
+			schema = list[len(list)-2].GetString_().GetSval()
+		}
+		if len(list) > 0 {
+			name = list[len(list)-1].GetString_().GetSval()
+		}
+		return schema, name
+	}
+	add := func(schema, name string) {
+		if name != "" && schemaOf(schema) == "public" {
+			names[name] = true
+		}
+	}
+	remove := func(schema, name string) {
+		if schemaOf(schema) == "public" {
+			delete(names, name)
+		}
+	}
+	// on lists the indexes that a CREATE INDEX made on the table schema.table.
+	on := func(schema, table string) [][2]string {
+		var found [][2]string
+		for index, of := range indexes {
+			if index[0] == schemaOf(schema) && of == table {
+				found = append(found, index)
+			}
+		}
+		return found
+	}
+	// relocate renames or moves the relation schema.name to toSchema.toName, with each index on it,
+	// and keeps the table of an index that it renames.
+	relocate := func(schema, name, toSchema, toName string) {
+		remove(schema, name)
+		add(toSchema, toName)
+		if table, ok := indexes[[2]string{schemaOf(schema), name}]; ok {
+			delete(indexes, [2]string{schemaOf(schema), name})
+			indexes[[2]string{schemaOf(toSchema), toName}] = table
+		}
+		for _, index := range on(schema, name) {
+			delete(indexes, index)
+			remove(schema, index[1])
+			indexes[[2]string{schemaOf(toSchema), index[1]}] = toName
+			add(toSchema, index[1])
+		}
+	}
+	// drop removes the relation schema.name and each index on it.
+	drop := func(schema, name string) {
+		remove(schema, name)
+		delete(indexes, [2]string{schemaOf(schema), name})
+		for _, index := range on(schema, name) {
+			delete(indexes, index)
+			remove(schema, index[1])
+		}
+	}
+	relation := func(rel *pgquery.RangeVar) {
+		if rel.GetRelpersistence() != "t" {
+			add(rel.GetSchemaname(), rel.GetRelname())
+		}
+	}
+	relations := map[pgquery.ObjectType]bool{pgquery.ObjectType_OBJECT_TABLE: true, pgquery.ObjectType_OBJECT_VIEW: true, pgquery.ObjectType_OBJECT_MATVIEW: true,
+		pgquery.ObjectType_OBJECT_FOREIGN_TABLE: true, pgquery.ObjectType_OBJECT_INDEX: true, pgquery.ObjectType_OBJECT_SEQUENCE: true}
+	types := map[pgquery.ObjectType]bool{pgquery.ObjectType_OBJECT_TYPE: true, pgquery.ObjectType_OBJECT_DOMAIN: true}
+	switch typed := stmt.GetNode().(type) {
+	case *pgquery.Node_CreateStmt:
+		relation(typed.CreateStmt.GetRelation())
+	case *pgquery.Node_CreateForeignTableStmt:
+		relation(typed.CreateForeignTableStmt.GetBaseStmt().GetRelation())
+	case *pgquery.Node_CreateTableAsStmt:
+		relation(typed.CreateTableAsStmt.GetInto().GetRel())
+	case *pgquery.Node_ViewStmt:
+		relation(typed.ViewStmt.GetView())
+	case *pgquery.Node_CreateSeqStmt:
+		relation(typed.CreateSeqStmt.GetSequence())
+	case *pgquery.Node_IndexStmt:
+		table, index := typed.IndexStmt.GetRelation(), typed.IndexStmt.GetIdxname()
+		if table.GetRelpersistence() != "t" && index != "" {
+			// An index of a name that exists already fails, or with IF NOT EXISTS does nothing.
+			if _, ok := indexes[[2]string{schemaOf(table.GetSchemaname()), index}]; !ok {
+				indexes[[2]string{schemaOf(table.GetSchemaname()), index}] = table.GetRelname()
+			}
+			add(table.GetSchemaname(), index)
+		}
+	case *pgquery.Node_CompositeTypeStmt:
+		relation(typed.CompositeTypeStmt.GetTypevar())
+	case *pgquery.Node_CreateEnumStmt:
+		add(split(typed.CreateEnumStmt.GetTypeName()))
+	case *pgquery.Node_CreateDomainStmt:
+		add(split(typed.CreateDomainStmt.GetDomainname()))
+	case *pgquery.Node_CreateRangeStmt:
+		add(split(typed.CreateRangeStmt.GetTypeName()))
+	case *pgquery.Node_DefineStmt:
+		if typed.DefineStmt.GetKind() == pgquery.ObjectType_OBJECT_TYPE {
+			add(split(typed.DefineStmt.GetDefnames()))
+		}
+	case *pgquery.Node_RenameStmt:
+		rename := typed.RenameStmt
+		switch {
+		case relations[rename.GetRenameType()]:
+			relocate(rename.GetRelation().GetSchemaname(), rename.GetRelation().GetRelname(), rename.GetRelation().GetSchemaname(), rename.GetNewname())
+		case types[rename.GetRenameType()]:
+			schema, name := split(rename.GetObject().GetList().GetItems())
+			remove(schema, name)
+			add(schema, rename.GetNewname())
+		}
+	case *pgquery.Node_AlterObjectSchemaStmt:
+		move := typed.AlterObjectSchemaStmt
+		switch {
+		case relations[move.GetObjectType()]:
+			relocate(move.GetRelation().GetSchemaname(), move.GetRelation().GetRelname(), move.GetNewschema(), move.GetRelation().GetRelname())
+		case types[move.GetObjectType()]:
+			schema, name := split(move.GetObject().GetList().GetItems())
+			remove(schema, name)
+			add(move.GetNewschema(), name)
+		}
+	case *pgquery.Node_DropStmt:
+		dropped := typed.DropStmt
+		switch {
+		case relations[dropped.GetRemoveType()]:
+			for _, object := range dropped.GetObjects() {
+				drop(split(object.GetList().GetItems()))
+			}
+		case types[dropped.GetRemoveType()]:
+			for _, object := range dropped.GetObjects() {
+				remove(split(object.GetTypeName().GetNames()))
+			}
+		}
+	}
+}
+
+// createdIn returns the schema that a statement names for the relation or type it creates, what it
+// creates there, and whether that is a relation, or "" for the schema where the statement names none:
+// a table, view or type that CREATE TABLE, CREATE VIEW or CREATE TYPE creates, an index that CREATE
+// INDEX creates, or the sequence of a serial or identity column that ALTER TABLE adds, which
+// PostgreSQL creates in its table's schema. An enum is the one type here that is not a relation. A
+// quoted name that holds a dot names no schema.
+func createdIn(node *pgquery.Node) (schema, object string, relation bool) {
+	named := func(rel *pgquery.RangeVar) (string, string) {
+		if rel.GetSchemaname() == "" {
+			return "", ""
+		}
+		return rel.GetSchemaname(), rel.GetSchemaname() + "." + rel.GetRelname()
+	}
+	switch typed := node.GetNode().(type) {
+	case *pgquery.Node_CreateStmt:
+		schema, object = named(typed.CreateStmt.GetRelation())
+		return schema, object, true
+	case *pgquery.Node_ViewStmt:
+		schema, object = named(typed.ViewStmt.GetView())
+		return schema, object, true
+	case *pgquery.Node_CompositeTypeStmt:
+		schema, object = named(typed.CompositeTypeStmt.GetTypevar())
+		return schema, object, true
+	case *pgquery.Node_CreateEnumStmt:
+		names := typed.CreateEnumStmt.GetTypeName()
+		if len(names) >= 2 {
+			schema = names[len(names)-2].GetString_().GetSval()
+			return schema, schema + "." + names[len(names)-1].GetString_().GetSval(), false
+		}
+	case *pgquery.Node_IndexStmt:
+		var table string
+		if schema, table = named(typed.IndexStmt.GetRelation()); schema == "" {
+			return "", "", false
+		}
+		if name := typed.IndexStmt.GetIdxname(); name != "" {
+			return schema, fmt.Sprintf("index %s on %s", name, table), true
+		}
+		return schema, "an index on " + table, true
+	case *pgquery.Node_AlterTableStmt:
+		alter := typed.AlterTableStmt
+		var table string
+		if schema, table = named(alter.GetRelation()); schema == "" || alter.GetObjtype() == pgquery.ObjectType_OBJECT_TYPE {
+			return "", "", false
+		}
+		var sequences []string
+		for _, command := range alter.GetCmds() {
+			cmd := command.GetAlterTableCmd()
+			name := cmd.GetName()
+			filled := cmd.GetSubtype() == pgquery.AlterTableType_AT_AddIdentity
+			if def := cmd.GetDef().GetColumnDef(); cmd.GetSubtype() == pgquery.AlterTableType_AT_AddColumn && def != nil {
+				name = def.GetColname()
+				names := def.GetTypeName().GetNames()
+				filled = len(names) == 1 && serialTypes[names[0].GetString_().GetSval()]
+				for _, constraint := range def.GetConstraints() {
+					filled = filled || constraint.GetConstraint().GetContype() == pgquery.ConstrType_CONSTR_IDENTITY
+				}
+			}
+			if filled {
+				sequences = append(sequences, "the sequence of "+table+"."+name)
+			}
+		}
+		if len(sequences) > 0 {
+			return schema, strings.Join(sequences, ", "), true
+		}
+	}
+	return "", "", false
 }
 
 func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
@@ -818,8 +1153,6 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 		return classifyCreatedTable(typed.CreateStmt)
 	case *pgquery.Node_ViewStmt:
 		return nil, !typed.ViewStmt.GetReplace()
-	case *pgquery.Node_CreateSchemaStmt:
-		return nil, len(typed.CreateSchemaStmt.GetSchemaElts()) == 0
 	case *pgquery.Node_CreateEnumStmt, *pgquery.Node_CompositeTypeStmt, *pgquery.Node_CommentStmt:
 		return nil, true
 	}

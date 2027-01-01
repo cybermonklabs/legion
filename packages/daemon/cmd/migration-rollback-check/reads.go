@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -21,7 +22,20 @@ import (
 
 var queryPrefix = regexp.MustCompile(`(?is)^(?:[\s(]+|--[^\n]*\n|/\*.*?\*/)*(?:select|with|update|insert|delete|merge|copy|table)\b`)
 
-func previousReads(sources map[string]string, targets []columnChange) (map[column]string, error) {
+// nameWord matches a string that holds CREATE or ALTER as a word, in any case, anywhere in it: each
+// string that can hold a statement that gives a relation or type a name, also after another statement.
+// runtimeNames parses each such string and skips one that does not parse, such as a message.
+var nameWord = regexp.MustCompile(`(?i)\b(?:create|alter)\b`)
+
+// daemonString is a distinct constant string of the previous daemon's Go source, with the position of
+// its first use.
+type daemonString struct{ text, at string }
+
+// daemonStrings type-checks each package of sources, the previous daemon's Go source by path, less its
+// tests, and returns each distinct constant string in it, in the order of the packages' paths and of
+// their files. It fails when sources hold no Go file but tests, since then the check can read neither
+// the columns that the previous daemon reads nor the names that it gives at run time.
+func daemonStrings(sources map[string]string) ([]daemonString, error) {
 	fileset := token.NewFileSet()
 	packages := map[string][]*ast.File{}
 	for _, filename := range slices.Sorted(maps.Keys(sources)) {
@@ -35,9 +49,11 @@ func previousReads(sources map[string]string, targets []columnChange) (map[colum
 		key := path.Join(path.Dir(filename), file.Name.Name)
 		packages[key] = append(packages[key], file)
 	}
-	reads := map[column]string{}
+	if len(packages) == 0 {
+		return nil, errors.New("found no non-test Go source in the previous daemon")
+	}
+	var found []daemonString
 	seen := map[string]bool{}
-	parsedStatements := 0
 	for _, key := range slices.Sorted(maps.Keys(packages)) {
 		files := packages[key]
 		info := types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
@@ -49,31 +65,69 @@ func previousReads(sources map[string]string, targets []columnChange) (map[colum
 				if !ok {
 					return true
 				}
-				sql := staticString(expr, &info)
-				if seen[sql] || !queryPrefix.MatchString(sql) {
-					return true
-				}
-				seen[sql] = true
-				parsed, err := pgquery.Parse(sql)
-				if err != nil {
-					return true
-				}
-				parsedStatements += len(parsed.GetStmts())
-				for _, statement := range parsed.GetStmts() {
-					for _, c := range queryReads(statement.GetStmt(), targets) {
-						if reads[c] == "" {
-							reads[c] = fileset.Position(expr.Pos()).String()
-						}
-					}
+				if text := staticString(expr, &info); text != "" && !seen[text] {
+					seen[text] = true
+					found = append(found, daemonString{text, fileset.Position(expr.Pos()).String()})
 				}
 				return true
 			})
+		}
+	}
+	return found, nil
+}
+
+func previousReads(found []daemonString, targets []columnChange) (map[column]string, error) {
+	reads := map[column]string{}
+	parsedStatements := 0
+	for _, s := range found {
+		if !queryPrefix.MatchString(s.text) {
+			continue
+		}
+		parsed, err := pgquery.Parse(s.text)
+		if err != nil {
+			continue
+		}
+		parsedStatements += len(parsed.GetStmts())
+		for _, statement := range parsed.GetStmts() {
+			for _, c := range queryReads(statement.GetStmt(), targets) {
+				if reads[c] == "" {
+					reads[c] = s.at
+				}
+			}
 		}
 	}
 	if parsedStatements == 0 {
 		return nil, fmt.Errorf("found no SQL in the previous daemon's Go source")
 	}
 	return reads, nil
+}
+
+// runtimeNames are the names that found, the constant strings of the previous daemon's Go source less
+// its tests (daemonStrings), gives relations and types in public at run time: each that a statement of
+// one of them creates, or renames or moves a relation or type to, with no schema or in public
+// (publicNames), such as the indexes of claims that store.BuildClaimIndexes builds, which no migration
+// creates. Each string keeps its names and indexes from one statement to the next, so a later statement
+// sees what an earlier one made, and the names it has after each statement join the result, so a DROP
+// in the source takes no name away, since the daemon runs such a statement only in some cases and can
+// stop between two statements. The check cannot read a string that the daemon puts together at run
+// time.
+func runtimeNames(found []daemonString) map[string]bool {
+	names := map[string]bool{}
+	for _, s := range found {
+		if !nameWord.MatchString(s.text) {
+			continue
+		}
+		parsed, err := pgquery.Parse(s.text)
+		if err != nil {
+			continue
+		}
+		given, indexes := map[string]bool{}, map[[2]string]string{}
+		for _, statement := range parsed.GetStmts() {
+			publicNames(statement.GetStmt(), given, indexes)
+			maps.Copy(names, given)
+		}
+	}
+	return names
 }
 
 func staticString(expr ast.Expr, info *types.Info) string {

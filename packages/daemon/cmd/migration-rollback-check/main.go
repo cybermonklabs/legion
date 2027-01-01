@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -20,7 +21,8 @@ import (
 )
 
 const daemon = "packages/daemon"
-const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql"
+const migrationsDir = daemon + "/internal/store/migrations"
+const migrationFiles = ":(glob)" + migrationsDir + "/*.up.sql"
 
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
@@ -99,6 +101,24 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	if err != nil {
 		return err
 	}
+	files, err := previousMigrations(previous)
+	if err != nil {
+		return fmt.Errorf("read the store migrations of previous release %s: %w", previous, err)
+	}
+	existing, err := previousNames(files)
+	if err != nil {
+		return err
+	}
+	sources, err := daemonSources(previous)
+	if err != nil {
+		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+	}
+	found, err := daemonStrings(sources)
+	if err != nil {
+		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+	}
+	atRunTime := runtimeNames(found)
+	maps.Copy(existing, atRunTime)
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
@@ -112,7 +132,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigrationAfter(string(sql), lasting, checked)
+		part, err := classifyMigrationAfter(string(sql), lasting, checked, existing)
 		if lasting == "" && part.lasting != "" {
 			lasting = part.lasting + " in " + filename
 		}
@@ -139,9 +159,14 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		}
 	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
+	given := "none"
+	if len(atRunTime) > 0 {
+		given = strings.Join(slices.Sorted(maps.Keys(atRunTime)), ", ")
+	}
+	fmt.Fprintf(out, "Daemon rollback check read %d names that the previous daemon's Go source gives in public at run time: %s\n", len(atRunTime), given)
 	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
-		problems = append(problems, checkReferences(out, previous, loaded, targets))
+		problems = append(problems, checkReferences(out, found, loaded, targets))
 	}
 	if replay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
@@ -188,12 +213,8 @@ type migration struct {
 	checked map[column]string
 }
 
-func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {
-	sources, err := daemonSources(previous)
-	if err != nil {
-		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
-	}
-	reads, err := previousReads(sources, targets)
+func checkReferences(out io.Writer, found []daemonString, loaded []migration, targets []columnChange) error {
+	reads, err := previousReads(found, targets)
 	if err != nil {
 		return err
 	}
@@ -215,6 +236,9 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 	return errors.Join(problems...)
 }
 
+// daemonSources are the previous daemon's Go files at ref, by path, less its tests and the files that
+// the go tool ignores: those under a directory named testdata, and those with a directory or file name
+// that starts with a dot or _.
 func daemonSources(ref string) (map[string]string, error) {
 	archive, err := git("archive", "--format=tar", ref, daemon)
 	if err != nil {
@@ -230,7 +254,7 @@ func daemonSources(ref string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") {
+		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") || ignoredByGo(file.Name) {
 			continue
 		}
 		content, err := io.ReadAll(reader)
@@ -238,5 +262,46 @@ func daemonSources(ref string) (map[string]string, error) {
 			return nil, err
 		}
 		sources[file.Name] = string(content)
+	}
+}
+
+func ignoredByGo(name string) bool {
+	parts := strings.Split(name, "/")
+	return slices.Contains(parts[:len(parts)-1], "testdata") || slices.ContainsFunc(parts, func(part string) bool {
+		return strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_")
+	})
+}
+
+// previousMigrations are the store migrations of ref, by path.
+func previousMigrations(ref string) (map[string]string, error) {
+	listing, err := git("ls-tree", "-r", "-z", "--name-only", ref, "--", migrationsDir)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	if !bytes.Contains(listing, []byte(".up.sql")) {
+		return files, nil
+	}
+	archive, err := git("archive", "--format=tar", ref, migrationsDir)
+	if err != nil {
+		return nil, err
+	}
+	reader := tar.NewReader(bytes.NewReader(archive))
+	for {
+		file, err := reader.Next()
+		if err == io.EOF {
+			return files, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if file.Typeflag != tar.TypeReg || path.Dir(file.Name) != migrationsDir || !strings.HasSuffix(file.Name, ".up.sql") {
+			continue
+		}
+		content, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, err
+		}
+		files[file.Name] = string(content)
 	}
 }
