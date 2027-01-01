@@ -73,7 +73,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.NoteReadShape(r.Context(), query.shape())
-	roster, err := s.AskedRoster(r.Context())
+	ctx, roster, err := s.AskedRoster(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -82,7 +82,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteUnansweredRoster(w, r, roster)
 		return
 	}
-	ctx, answer, err := s.agentsPageOf(r.Context(), w, roster, query, position)
+	ctx, answer, err := s.agentsPageOf(ctx, w, roster, query, position)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

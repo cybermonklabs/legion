@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -43,7 +44,8 @@ const fileOfSession = `insert into artifacts (session_id, slug, name, kind, crea
 	values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))`
 
 // newAgainRig lists a session of SEEN, one of OTHER, one of SEEN that also worked in HIDDEN, and one that no project is
-// recorded for, which makes each read of them ask for the pod bindings. turn makes SEEN private.
+// recorded for, which makes each read of them ask for the pod bindings. turn makes SEEN private. The first read that asks
+// for the listener's list waits for it, and no later one does.
 func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
 	t.Helper()
 	reader.BindingsField = map[string]podview.Binding{againLeaves: {Pod: againLeavingPod}, againStays: {Pod: againStayingPod}, againTwice: {Pod: "example-pod-c"}}
@@ -65,7 +67,8 @@ func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (
 		_, _ = io.WriteString(w, `[`+strings.Join(listed, ",")+`]`)
 	}))
 	testcleanup.Add(t, listener.Close)
-	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader}), nil)
+	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader, Metrics: metrics.New()}), nil)
+	*core.RosterCacheTtlForTest(api.ServerRostersForTest(f.Rig.Served)) = apitest.PastTheRun
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 	apitest.SeedExec(t, f.Rig.Database, "the second project of a session", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2]::text[])`, againTwice, apitest.SightHidden)
 	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER", againTwice: apitest.SightSeen} {
@@ -173,6 +176,7 @@ func TestAnAnswerFromTheServersMemoryIsDecidedOnce(t *testing.T) {
 			t.Parallel()
 			reader, reads := &eventfulPodReader{}, &viewerReads{}
 			_, get, _ := newAgainRig(t, reader, apitest.TracePublicSocketStore(t, storetest.Open(t), reads))
+			get("/api/v2/agents")
 			bringsPods := strings.Contains(target, "pod")
 			var stored string
 			for _, from := range []struct{ bindings, series bool }{{true, true}, {false, true}, {true, false}, {false, false}} {

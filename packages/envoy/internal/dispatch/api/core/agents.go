@@ -41,32 +41,37 @@ const SessionHeldText = "held_messages: {count, reason}, the number of messages 
 	"message records do not answer, and why, as the session last reported them (PATCH " +
 	"/api/v2/agents/{session_id}); left out while it holds none, and while the session is not live."
 
-// AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
-// with why there is none. Its callers leave out the sessions that the caller of r may not see.
-func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
-	roster, err := s.AskedRoster(r.Context())
+// AnsweredRoster returns the listener's answer with every session, whoever asks, and the request to go on with
+// (AskedRoster), or answers the request with why there is none. Its callers leave out the sessions that the caller of the
+// request may not see.
+func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (*http.Request, RouteRoster, bool) {
+	ctx, roster, err := s.AskedRoster(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return RouteRoster{}, false
+		return r, RouteRoster{}, false
 	}
 	if !roster.Answered {
 		s.WriteUnansweredRoster(w, r, roster)
-		return RouteRoster{}, false
+		return r, RouteRoster{}, false
 	}
-	return roster, true
+	return r.WithContext(ctx), roster, true
 }
 
-// AskedRoster returns the listener's answer with every session, whoever asks. A roster that is not
-// Answered lists none, and its Reason or Err says why, except where no listener is configured.
-func (s *Server) AskedRoster(ctx context.Context) (RouteRoster, error) {
+// AskedRoster returns the listener's answer with every session, whoever asks, and the context to go on with, which
+// CallerAfterWait answers where the roster Waited. A roster that is not Answered lists none, and its Reason or Err says why,
+// except where no listener is configured.
+func (s *Server) AskedRoster(ctx context.Context) (context.Context, RouteRoster, error) {
 	if s.Deps.Envoy == nil {
-		return RouteRoster{}, nil
+		return ctx, RouteRoster{}, nil
 	}
 	roster, err := s.sendRouteRoster(ctx).whole(ctx, s, true)
 	if err == nil && !roster.Answered && s.Lifetime.Err() != nil {
 		roster = s.ListRouteRoster(ctx)
 	}
-	return roster, err
+	if err == nil && roster.Waited {
+		ctx, err = s.CallerAfterWait(ctx)
+	}
+	return ctx, roster, err
 }
 
 func (s *Server) WriteUnansweredRoster(w http.ResponseWriter, r *http.Request, roster RouteRoster) {

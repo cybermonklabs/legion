@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After the wait for the listener's list of sessions, the lists of agents, their states, their pods and
+  the steps of an issue repeat the checks of their caller that they made before it. A request that finds
+  the list in the database or in the server's memory makes no further read.
+time: 2027-01-01T20:30:00Z
+custom:
+  Issue: INFRA-10471
