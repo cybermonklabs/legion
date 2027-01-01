@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +47,7 @@ type release70Listener struct {
 	lastSeen     int64
 	stored       map[string]bool
 	copies       []string
+	held         map[string]string
 	dropReply    bool
 }
 
@@ -103,7 +107,7 @@ func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if repeat {
-		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "ev-carried-side-question", "recipient": send.TargetSession, "duplicate": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": cmp.Or(l.held[send.IdempotencyKey], "ev-carried-side-question"), "recipient": send.TargetSession, "duplicate": true})
 		return
 	}
 	if l.kept {
@@ -125,6 +129,20 @@ func (l *release70Listener) storedCopies() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.copies)
+}
+
+func handedOverKey(dedupeKey string, seq uint64) string {
+	sum := sha256.Sum256([]byte(dedupeKey + "|kept|" + strconv.FormatUint(seq, 10)))
+	return "takeover." + hex.EncodeToString(sum[:16])
+}
+
+func (r carrierRig) copyEvent(t *testing.T) string {
+	t.Helper()
+	var event string
+	if err := r.database.Pool.QueryRow(t.Context(), `select coalesce(side_question_copy_event_id, '') from definitions where id = $1::uuid`, r.id).Scan(&event); err != nil {
+		t.Fatalf("read the copy event id definition %s records: %v", r.id, err)
+	}
+	return event
 }
 
 type carriedRow struct {
@@ -830,6 +848,88 @@ func TestTheCarrierPrintsTheDedupeKeyOfTheCopyTheListenerStoredWhetherOrNotItsRe
 				t.Fatalf("carry-side-questions printed the envelope line %q: %t, want %t: only a reply that arrives names the envelope\n%s",
 					envelope, strings.Contains(printed, envelope), !row.dropReply, printed)
 			}
+			if !row.dropReply {
+				return
+			}
+			rig.listener.mu.Lock()
+			rig.listener.dropReply = false
+			rig.listener.mu.Unlock()
+			code, printed = rig.carry(t)
+			unproven := "definition " + rig.id + ": session " + carriedWriter + ": unproven: the listener answered 200 as a duplicate of copy ev-carried-side-question stored under this key before this send"
+			envelope = "definition " + rig.id + ": envelope ev-carried-side-question, duplicate true\n"
+			if code != 3 || !strings.Contains(printed, unproven) || !strings.Contains(printed, envelope) {
+				t.Fatalf("the run after the lost reply exited %d, want 3 with %q and %q: no answer tied the stored copy to this carrier, and the earlier release's API sends the same key (RunbookOrderReview v10 finding 4)\n%s",
+					code, unproven, envelope, printed)
+			}
 		})
+	}
+}
+
+func TestTheCarrierCallsACopyItCannotTieToItsOwnSendUnproven(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		ownFirst bool
+	}{
+		{name: "the earlier release's API stored the copy before the carrier's first send"},
+		{name: "the listener holds another publisher's copy after the carrier recorded its own", ownFirst: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCarrierRig(t)
+			rig.sendAsThisRelease(t)
+			rig.age(t, model.IntentMaxRetryAge-time.Hour)
+			rig.lapseAsRelease82(t)
+			key := "definition:" + rig.id
+			sent := 0
+			if row.ownFirst {
+				rig.listener.mu.Lock()
+				rig.listener.registryDown = true
+				rig.listener.mu.Unlock()
+				if code, printed := rig.carry(t); code != 3 || rig.copyEvent(t) != "ev-carried-side-question" {
+					t.Fatalf("the first run exited %d and recorded copy %q, want 3 with copy ev-carried-side-question recorded\n%s", code, rig.copyEvent(t), printed)
+				}
+				sent = 1
+			}
+			rig.listener.mu.Lock()
+			rig.listener.registryDown = false
+			rig.listener.stored = map[string]bool{key: true}
+			rig.listener.held = map[string]string{key: "ev-earlier-api"}
+			rig.listener.mu.Unlock()
+			unproven := "definition " + rig.id + ": session " + carriedWriter + ": unproven: the listener answered 200 as a duplicate of copy ev-earlier-api stored under this key before this send; the earlier release's API sends the same key definition:" + rig.id + ", and nothing ties that copy to this carrier; deadline "
+			envelope := "definition " + rig.id + ": envelope ev-earlier-api, duplicate true\n"
+			keyLine := "definition " + rig.id + ": dedupe key agent." + carriedWriter + ".definition:" + rig.id + "\n"
+			for run := 1; run <= 2; run++ {
+				code, printed := rig.carry(t)
+				if code != 3 || !strings.Contains(printed, unproven) || !strings.Contains(printed, envelope) || !strings.Contains(printed, keyLine) {
+					t.Fatalf("run %d with the copy ev-earlier-api under %s exited %d, want 3 with %q, %q and %q: nothing ties that copy to this carrier (RunbookOrderReview v10 finding 4)\n%s",
+						run, key, code, unproven, envelope, keyLine, printed)
+				}
+			}
+			if sends, _ := rig.listener.taken(); len(sends) != sent+2 {
+				t.Fatalf("the listener took %d sends, want %d: the question stays listed while it is unproven", len(sends), sent+2)
+			}
+		})
+	}
+}
+
+func TestTheCarrierRecordsTheEventIDThatItsCopyKeepsThroughAHandover(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	rig.sendAsThisRelease(t)
+	rig.age(t, model.IntentMaxRetryAge-time.Hour)
+	rig.lapseAsRelease82(t)
+	code, printed := rig.carry(t)
+	copies := rig.listener.storedCopies()
+	if code != 0 || len(copies) != 1 {
+		t.Fatalf("carry-side-questions exited %d with %d copies stored, want 0 with one\n%s", code, len(copies), printed)
+	}
+	handedEvent, handedKey := "ev-carried-side-question", handedOverKey(copies[0], 1)
+	if !strings.Contains(printed, "definition "+rig.id+": envelope "+handedEvent+", duplicate false\n") || strings.Contains(printed, handedKey) {
+		t.Fatalf("carry-side-questions printed %q, want the envelope line naming %s, the event id a handed-over copy keeps (legion-envoy-v70.0.0 9405a008 cmd/listener/role_handover.go:496,508-511), and not the takeover key %s",
+			printed, handedEvent, handedKey)
+	}
+	if got := rig.copyEvent(t); got != handedEvent {
+		t.Fatalf("definition %s records copy %q, want %s: the link to the copy is its event id, which a handover keeps", rig.id, got, handedEvent)
 	}
 }
