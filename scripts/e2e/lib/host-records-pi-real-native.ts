@@ -1,0 +1,384 @@
+import { strict as assert } from "node:assert";
+import { randomUUID } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { jetstreamManager } from "@nats-io/jetstream";
+import type { PiHost } from "./host-records-pi-host";
+import type { PiScenarios } from "./host-records-pi-scenarios";
+import { claimedRole } from "./host-records-role";
+import { type Json, jsonl, Refusal, record, until } from "./host-records-runtime";
+
+/**
+ * A real Oh My Pi on Envoy's native path, at the real services of scripts/e2e/native-services.sh. The sessions reach project NAT alone,
+ * since the broker of that script gives their account no other project.
+ */
+const PROJECT = "NAT";
+/** How long a repeated message gets to show. */
+const QUIET_MS = 10_000;
+/** How long the turn that holds the waiting message goes on after the move began. */
+const TURN_BESIDE_THE_MOVE_MS = 60_000;
+/** The move waits up to 12 minutes for the old logins to end, and then for the listener to delete its consumer. */
+const LONGEST_MOVE_MS = 25 * 60_000;
+
+interface Services {
+  readonly servers: string;
+  readonly broker: string;
+  readonly tokens: string;
+  readonly seedFile: string;
+  readonly bin: string;
+}
+
+function servicesOf(scenarios: PiScenarios): Services {
+  const file = scenarios.rig.realServices;
+  if (!file || process.env.HOST_RECORDS_NATIVE_SERVERS !== "real")
+    throw new Refusal("This case needs HOST_RECORDS_REAL_SERVICES=yes and HOST_RECORDS_NATIVE_SERVERS=real");
+  return JSON.parse(readFileSync(file, "utf8")) as Services;
+}
+
+interface Ran {
+  readonly code: number;
+  readonly out: string;
+  readonly err: string;
+}
+
+/** Runs a program, and ends it after `ms`: its code is then not 0. */
+async function ran(argv: readonly string[], ms = 120_000): Promise<Ran> {
+  const program = Bun.spawn([...argv], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH, HOME: "/nonexistent" }, timeout: ms, killSignal: "SIGKILL" });
+  const [out, err, code] = await Promise.all([new Response(program.stdout).text(), new Response(program.stderr).text(), program.exited]);
+  return { code: code ?? -1, out, err };
+}
+
+async function rolesTo(services: Services, side: "listener" | "service"): Promise<void> {
+  const gave = await ran([join(services.bin, "nativestores"), "-servers", services.servers, "-seed-file", services.seedFile, `roles-to-${side}`]);
+  if (gave.code !== 0) throw new Refusal(`The roles did not go to the ${side}: ${gave.err}`);
+}
+
+const marker = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
+
+/** What the servers hold for a session on the native path. */
+class Stores {
+  private constructor(
+    private readonly manager: Awaited<ReturnType<typeof jetstreamManager>>,
+    private readonly session: string
+  ) {}
+  static async of(scenarios: PiScenarios, host: PiHost): Promise<Stores> {
+    return new Stores(await jetstreamManager(scenarios.relay.connection), host.id);
+  }
+  /** The newest list of topics that the log holds from the session. */
+  async list(): Promise<string | undefined> {
+    const stored = await this.manager.streams
+      .getMessage("ENVOY_NOTIFICATIONS", { last_by_subj: `notifications.envoy.list.${this.session}` })
+      .catch(() => null);
+    return stored ? new TextDecoder().decode(stored.data) : undefined;
+  }
+  async copies(words: string): Promise<number> {
+    const { state } = await this.manager.streams.info("ENVOY_MAILBOXES");
+    let found = 0;
+    for (let seq = state.first_seq; seq <= state.last_seq && seq > 0; seq += 1) {
+      const stored = await this.manager.streams.getMessage("ENVOY_MAILBOXES", { seq }).catch(() => null);
+      if (stored?.subject.startsWith(`notifications.envoy.mailbox.session.${this.session}.`) && new TextDecoder().decode(stored.data).includes(words)) found += 1;
+    }
+    return found;
+  }
+}
+
+/** Starts a host whose session the broker puts on native. The listener never hears of it, so its first turn says that it runs. */
+async function startNative(scenarios: PiScenarios, host: PiHost, resume = false): Promise<Stores> {
+  await host.start(resume, undefined, false);
+  await (await host.promptStarted(`HOST-RECORDS-START-${resume ? 2 : 1}`))();
+  return Stores.of(scenarios, host);
+}
+
+async function registryAnswer(scenarios: PiScenarios, host: PiHost): Promise<number> {
+  const response = await fetch(`${scenarios.rig.listener}/v1/registry/${host.id}`, { signal: AbortSignal.timeout(10_000) });
+  return response.status;
+}
+
+async function followed(scenarios: PiScenarios, host: PiHost, stores: Stores): Promise<string> {
+  const issue = await scenarios.relay.ensureIssue(PROJECT, "A topic of a session on native");
+  const topic = `notifications.dispatch.issue.${PROJECT}.${issue}.comment.created`;
+  await host.prompt(`HOST-RECORDS-FOLLOW:${topic}`);
+  await until(`the list to name ${topic}`, async () => ((await stores.list())?.includes(issue) ? true : undefined), 120_000, () => host.programLog().slice(-3_000));
+  return issue;
+}
+
+function byTheRelay(scenarios: PiScenarios, host: PiHost, words: string): number {
+  return scenarios.relay.deliveries.filter((row) => row.session === host.id && String(row.data).includes(words)).length;
+}
+
+type Attempt = { readonly answer: Json } | { readonly error: string };
+
+/** A send whose refusal the case records and does not fail on. */
+const attempt = (sending: Promise<Json>): Promise<Attempt> =>
+  sending.then(
+    (answer) => ({ answer }),
+    (error: unknown) => ({ error: String(error).slice(0, 1_500) })
+  );
+
+interface Arrived {
+  readonly words: string;
+  readonly copies: number;
+  readonly relayFrames: number;
+  readonly afterMs: number;
+}
+
+/** A session's program can change to the new path after the move has ended, so its first message there gets ten minutes. */
+async function shownLate(scenarios: PiScenarios, host: PiHost, words: string): Promise<void> {
+  await until(`the conversation to show ${words}`, async () => ((await scenarios.rows(host, words)).length > 0 ? true : undefined), 600_000, () => host.programLog().slice(-3_000));
+  await scenarios.shown(host, words);
+}
+
+/** Waits for the words in the conversation, and proves that they came by the mailbox and not by the relay. */
+async function arrives(scenarios: PiScenarios, host: PiHost, stores: Stores, words: string, sentAt: number): Promise<Arrived> {
+  await shownLate(scenarios, host, words);
+  const afterMs = Date.now() - sentAt;
+  const arrived = { words, copies: await stores.copies(words), relayFrames: byTheRelay(scenarios, host, words), afterMs };
+  record(join(host.dir, "native-arrivals.jsonl"), { at: Date.now(), ...arrived });
+  console.log(`native-arrival ${JSON.stringify(arrived)}`);
+  assert.equal(arrived.copies, 1, `The mailbox holds ${arrived.copies} copies of ${words}`);
+  assert.equal(arrived.relayFrames, 0, `The relay carried ${words} to a session on native`);
+  return arrived;
+}
+
+async function onceMore(scenarios: PiScenarios, host: PiHost, words: readonly string[]): Promise<void> {
+  await Bun.sleep(QUIET_MS);
+  for (const each of words) await scenarios.shown(host, each);
+}
+
+/** A partner on the relay, whose agent writes with envoy_send. */
+async function partnerOf(scenarios: PiScenarios, dir: string): Promise<PiHost> {
+  const partner = scenarios.pi(join(dir, "partner"), { environment: onRelay(), tools: ["envoy_send"] });
+  await partner.start();
+  return partner;
+}
+
+/** A host that names no native server asks the broker for the relay alone. */
+const onRelay = (): Record<string, string> => ({ ENVOY_NATIVE_NATS_URL: undefined }) as unknown as Record<string, string>;
+
+/** What the partner's agent reads after its envoy_send. */
+async function partnerSends(scenarios: PiScenarios, partner: PiHost, session: string, words: string): Promise<{ readonly text: string; readonly isError: boolean }> {
+  const before = jsonl(await partner.journal()).length;
+  await scenarios.tool(partner, "envoy_send", { session_id: session, message: words });
+  const answer = await until(
+    "the answer of envoy_send",
+    async () =>
+      jsonl(await partner.journal())
+        .slice(before)
+        .find((entry) => entry.type === "message" && entry.message?.role === "toolResult" && entry.message.toolName === "envoy_send"),
+    120_000
+  );
+  const text = JSON.stringify(answer.message.content).slice(0, 1_500);
+  record(join(partner.dir, "sends.jsonl"), { at: Date.now(), session, words, text });
+  console.log(`native-send ${JSON.stringify({ words, text })}`);
+  return { text, isError: answer.message.isError === true };
+}
+
+/** A session that begins on native: a topic message and a person's direct message, each handled once. */
+export async function piBeginsOnNative(scenarios: PiScenarios, dir: string): Promise<void> {
+  servicesOf(scenarios);
+  const host = scenarios.pi(dir);
+  const stores = await startNative(scenarios, host);
+  const issue = await followed(scenarios, host, stores);
+  const topicWords = marker("native-topic");
+  let sentAt = Date.now();
+  await scenarios.relay.commentIssue(issue, topicWords);
+  await arrives(scenarios, host, stores, topicWords, sentAt);
+  await host.capture("topic-arrived");
+  const registry = await registryAnswer(scenarios, host);
+  record(join(host.dir, "listener-registry.jsonl"), { at: Date.now(), registry });
+  console.log(`native-registry ${JSON.stringify({ registry })}`);
+
+  const directWords = marker("native-direct");
+  sentAt = Date.now();
+  await scenarios.relay.publish(host.id, directWords);
+  await arrives(scenarios, host, stores, directWords, sentAt);
+
+  const personWords = marker("native-person");
+  sentAt = Date.now();
+  const person = await attempt(scenarios.relay.person(host.id, personWords));
+  record(join(host.dir, "person-send.jsonl"), { at: Date.now(), person });
+  console.log(`native-person ${JSON.stringify(person).slice(0, 1_500)}`);
+  if ("answer" in person) {
+    const end = await until(
+      "the person's message to show or to fail",
+      async () => {
+        if ((await scenarios.rows(host, personWords)).length > 0) return "shown";
+        const { attempts } = await scenarios.told(host, person.answer.id);
+        return attempts.some(({ state }) => state === "failed") ? JSON.stringify(attempts) : undefined;
+      },
+      120_000
+    );
+    record(join(host.dir, "person-send.jsonl"), { at: Date.now(), end });
+    console.log(`native-person-end ${end.slice(0, 1_500)}`);
+    if (end === "shown") await arrives(scenarios, host, stores, personWords, sentAt);
+  }
+
+  const partner = await partnerOf(scenarios, dir);
+  const agentWords = marker("native-agent");
+  sentAt = Date.now();
+  const told = await partnerSends(scenarios, partner, host.id, agentWords);
+  if (!told.isError) await arrives(scenarios, host, stores, agentWords, sentAt);
+  const agentRows = (await scenarios.rows(host, agentWords)).length;
+  record(join(host.dir, "agent-send.jsonl"), { at: Date.now(), told, agentRows });
+  console.log(`native-agent ${JSON.stringify({ told, agentRows })}`);
+
+  await onceMore(scenarios, host, [topicWords, directWords]);
+  const personRows = (await scenarios.rows(host, personWords)).length;
+  await host.capture("final-native");
+  assert(personRows <= 1, `The conversation shows the person's message ${personRows} times`);
+  assert.equal(agentRows, told.isError ? 0 : 1, `The conversation shows the partner's message ${agentRows} times`);
+}
+
+/** A running session that moves from the relay to native with one message waiting and one role held. */
+export async function piMovesToNative(scenarios: PiScenarios, dir: string): Promise<void> {
+  const services = servicesOf(scenarios);
+  const { relay, rig } = scenarios;
+  await rolesTo(services, "listener");
+  const host = scenarios.pi(dir, { environment: onRelay() });
+  await host.start();
+  const role = await claimedRole(host, relay, rig.listener);
+  const live = marker("before-the-move");
+  await relay.agent(host.id, live);
+  await scenarios.shown(host, live);
+  assert(byTheRelay(scenarios, host, live) > 0, "The relay did not carry the message before the move");
+
+  await scenarios.restart(host, async () => {
+    host.environment = {};
+  });
+  await role.heldBy(host.id);
+  const partner = await partnerOf(scenarios, dir);
+  const unwatch = relay.watchTurns(host.id);
+  const { busy } = await scenarios.busyTurn(host).finally(unwatch);
+  const waiting = marker("waits-at-the-move");
+  const floor = relay.deliveries.length;
+  await relay.agent(host.id, waiting);
+  await relay.delivery(host.id, waiting, floor);
+  await host.capture("before-the-move");
+
+  await rolesTo(services, "service");
+  await Bun.sleep(QUIET_MS);
+  const moveOf = (...flags: readonly string[]): readonly string[] => [
+    join(services.bin, "envoy-admin"), "session", "move", host.id, "--to", "native", "--servers", services.servers,
+    "--sign-in-url", services.broker, "--token-file", join(services.tokens, "session-move-token"), "--served-roles", "all", ...flags,
+  ];
+  /** The move refuses to start while the listener changes the session's consumer, and says to run it again. */
+  const begun = async (flags: readonly string[], ms: number): Promise<Ran> => {
+    for (let tries = 1; ; tries += 1) {
+      const end = await ran(moveOf(...flags), ms);
+      if (tries === 6 || end.code === 0 || !`${end.out}${end.err}`.includes("is changing its consumer at this moment")) return end;
+      await Bun.sleep(5_000);
+    }
+  };
+  const checked = await begun(["--check"], 300_000);
+  record(join(host.dir, "move-check.jsonl"), { at: Date.now(), ...checked });
+  console.log(`native-move-check ${JSON.stringify(checked).slice(0, 2_500)}`);
+  assert.equal(checked.code, 0, `The move could not start: ${JSON.stringify(checked).slice(0, 2_500)}`);
+  const movedFrom = Date.now();
+  const moving = begun([], LONGEST_MOVE_MS);
+  await Bun.sleep(TURN_BESIDE_THE_MOVE_MS);
+  scenarios.model.release(busy);
+  await scenarios.shown(host, waiting);
+  const during = marker("sent-in-the-move");
+  const taken = await attempt(relay.agent(host.id, during));
+  const roleTaken = await attempt(role.send("in-the-move").then((words) => ({ words })));
+  record(join(host.dir, "sent-in-the-move.jsonl"), { at: Date.now(), sinceMs: Date.now() - movedFrom, during, taken, roleTaken });
+  console.log(`native-in-the-move ${JSON.stringify({ taken, roleTaken }).slice(0, 1_500)}`);
+  const moved = await moving;
+  const move = { tookMs: Date.now() - movedFrom, ...moved };
+  record(join(host.dir, "move.jsonl"), { at: Date.now(), ...move });
+  console.log(`native-move ${JSON.stringify(move).slice(0, 2_500)}`);
+  await host.capture("after-the-move");
+  assert.equal(move.code, 0, `The move did not end well: ${JSON.stringify(move).slice(0, 2_500)}`);
+
+  const stores = await Stores.of(scenarios, host);
+  if ("answer" in taken) {
+    await shownLate(scenarios, host, during);
+    const came = { afterTheMoveMs: Date.now() - movedFrom - move.tookMs, relayFrames: byTheRelay(scenarios, host, during), copies: await stores.copies(during) };
+    record(join(host.dir, "came-after-the-move.jsonl"), { at: Date.now(), ...came });
+    console.log(`native-came-after-the-move ${JSON.stringify(came)}`);
+  }
+  const afterwards = marker("sent-after-the-move");
+  let sentAt = Date.now();
+  const sent = await partnerSends(scenarios, partner, host.id, afterwards);
+  assert(!sent.isError, `A send from the relay to the moved session was refused: ${sent.text}`);
+  await arrives(scenarios, host, stores, afterwards, sentAt);
+
+  sentAt = Date.now();
+  const toRole = await role.send("after-the-move");
+  await shownLate(scenarios, host, toRole);
+  const roleCame = { afterMs: Date.now() - sentAt, relayFrames: byTheRelay(scenarios, host, toRole) };
+  record(join(host.dir, "role-after-the-move.jsonl"), { at: Date.now(), ...roleCame });
+  console.log(`native-role ${JSON.stringify(roleCame)}`);
+  assert.equal(roleCame.relayFrames, 0, "The relay carried a role's message to a session on native");
+  await onceMore(scenarios, host, [live, waiting, ...("answer" in taken ? [during] : []), afterwards, toRole]);
+  const roleRows = "answer" in roleTaken ? (await scenarios.rows(host, roleTaken.answer.words)).length : null;
+  record(join(host.dir, "role-in-the-move.jsonl"), { at: Date.now(), roleRows });
+  console.log(`native-role-in-the-move ${JSON.stringify({ roleRows })}`);
+  if (roleRows !== null) assert.equal(roleRows, 1, `A message sent to the role during the move shows ${roleRows} times`);
+  await host.capture("final-native");
+}
+
+/**
+ * Lets the message's saves go one at a time, and stops after the one that says that the session handled it: the record stands then, and
+ * Envoy has no answer yet. `append` is held before a save and `after-append` after it, so no save can pass between two holds.
+ */
+async function heldAtTheCompletion(scenarios: PiScenarios, host: PiHost, eventId: string, from: number): Promise<Json> {
+  const reached = async (operation: string, count: number): Promise<Json> =>
+    until(
+      `save ${count} of the message at ${operation}`,
+      async () =>
+        jsonl(await host.file("events"))
+          .slice(from)
+          .filter((event) => event.operation === operation && event.identity?.eventId === eventId)[count - 1],
+      120_000
+    );
+  for (let save = 1; save <= 6; save += 1) {
+    await reached("append", save);
+    await host.control("after-append", "hold", eventId);
+    const { recordIds } = await reached("after-append", save);
+    const completion = (await scenarios.records(host, "completion")).find(({ id }) => recordIds?.includes(id));
+    if (completion !== undefined) return completion;
+    await host.control("append", "hold", eventId);
+  }
+  throw new Error("Six saves of the message, and none says that the session handled it");
+}
+
+/** A kill after the agent handled a message and before Envoy has the answer, and the restart. */
+export async function piKilledOnNative(scenarios: PiScenarios, dir: string): Promise<void> {
+  servicesOf(scenarios);
+  const host = scenarios.pi(dir);
+  const stores = await startNative(scenarios, host);
+  const issue = await followed(scenarios, host, stores);
+  const handled = marker("handled-then-killed");
+  const eventId = randomUUID();
+  const from = (await scenarios.eventCount(host));
+  await host.control("append", "hold", eventId);
+  let sentAt = Date.now();
+  await scenarios.relay.publish(host.id, handled, { event_id: eventId });
+  const completion = await heldAtTheCompletion(scenarios, host, eventId, from);
+  await arrives(scenarios, host, stores, handled, sentAt);
+  await host.capture("before-the-kill");
+  await host.kill();
+  rmSync(join(host.root, "proof", "control.json"), { force: true });
+  record(join(host.dir, "killed.jsonl"), { at: Date.now(), completion });
+  console.log(`native-killed ${JSON.stringify({ completion: completion.id })}`);
+
+  const restarted = await scenarios.eventCount(host);
+  await startNative(scenarios, host, true);
+  const next = marker("after-the-restart");
+  sentAt = Date.now();
+  await scenarios.relay.publish(host.id, next);
+  await arrives(scenarios, host, stores, next, sentAt);
+  const onTheTopic = marker("topic-after-the-restart");
+  sentAt = Date.now();
+  await scenarios.relay.commentIssue(issue, onTheTopic);
+  await arrives(scenarios, host, stores, onTheTopic, sentAt);
+  await onceMore(scenarios, host, [handled, next, onTheTopic]);
+  const again = jsonl(await host.file("events"))
+    .slice(restarted)
+    .filter((event) => event.identity?.eventId === eventId)
+    .map(({ operation }) => operation);
+  record(join(host.dir, "given-again.jsonl"), { at: Date.now(), again });
+  console.log(`native-given-again ${JSON.stringify({ again })}`);
+  await host.capture("final-native");
+}
