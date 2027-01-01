@@ -41,6 +41,9 @@ func TestACommandBarBroadcastIsOneRowThatSendsOneBroadcast(t *testing.T) {
 	if len(plan.Rows) != 1 || plan.Rows[0].Class != "call" || plan.Rows[0].Tool != agentwire.ToolDispatch {
 		t.Fatalf("the plan holds %+v, want one call row for both sessions", plan.Rows)
 	}
+	if plan.Rows[0].Undoable {
+		t.Fatalf("the broadcast's row says Undo reverses it, and its route declares no Undo: %+v", plan.Rows[0])
+	}
 	if made := broadcasts(); made != 0 {
 		t.Fatalf("the plan sent %d broadcasts before the person approved it", made)
 	}
