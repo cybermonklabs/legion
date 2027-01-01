@@ -83,7 +83,7 @@ func (m ResolvedMention) lacksMode() bool {
 // answerLost says that the role service may have taken this try. The attempt then names the holder that
 // Dispatch read, since that session may have the post and may answer it.
 func (outcome SendOutcome) answerLost() bool {
-	return outcome.answer != nil && outcome.answer.Reason == rolesend.MaybeStored
+	return outcome.answer != nil && outcome.answer.MayBeStored()
 }
 
 func (outcome SendOutcome) takenByRoleService() bool {
