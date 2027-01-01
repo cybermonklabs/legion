@@ -167,5 +167,5 @@ func validateTransformed(out, doc *Node) error {
 	if err := out.Validate(); err != nil {
 		return err
 	}
-	return refuseUncreatable(out.Children, func() *Node { return doc })
+	return refuseUncreatableChange(out, doc)
 }
