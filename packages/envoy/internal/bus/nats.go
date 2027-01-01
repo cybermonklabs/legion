@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -65,7 +66,9 @@ type connectOpts struct {
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
+	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
 	windowClock                 clock.Clock
+	flushClock                  clock.Clock
 	environment                 func(string) (string, bool)
 	messageIDKey                *MessageIDKey
 	streamSubjectsRefresh       time.Duration
@@ -83,7 +86,6 @@ type connectOpts struct {
 	inboxPrefix                 string
 	permissionErrOnSubscribe    bool
 	observer                    *connectionObserver
-	replyPathHooks              ReplyPathHooks
 	remoteNATSAuthorized        bool
 	streamMessageReads          bool
 	maxPayloadCap               int64
@@ -107,6 +109,7 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	batchGateVersion            func(context.Context, *nats.Conn) string
 	unreadable                  unreadableSeries
 }
 
@@ -143,7 +146,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, requestAcknowledgementWait: untilDeadline, windowClock: clock.Real(), environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), connectedVersion: natsversion.ConnectedVersion, batchGateVersion: reportedVersion}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -202,8 +205,17 @@ func (wallClock) WithTimeout(parent context.Context, timeout time.Duration) (con
 	return context.WithTimeout(parent, timeout)
 }
 
+func untilDeadline(_ time.Duration, deadline time.Time) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(context.Background(), deadline)
+}
+
 func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.publishAcknowledgementClock = clock })
+	return clientOption(func(o *connectOpts) {
+		o.publishAcknowledgementClock = clock
+		o.requestAcknowledgementWait = func(timeout time.Duration, _ time.Time) (context.Context, context.CancelFunc) {
+			return clock.WithTimeout(context.Background(), timeout)
+		}
+	})
 }
 
 func WithReconnectErrClock(now func() time.Time) DialOption {
@@ -211,7 +223,7 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 }
 
 func WithWindowClock(c clock.Clock) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.windowClock = c })
+	return clientOption(func(o *connectOpts) { o.windowClock, o.flushClock = c, c })
 }
 
 func WithReplicas(n int) ConnectOption {
@@ -392,7 +404,9 @@ type Client struct {
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
+	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
 	windowClock                 clock.Clock
+	flushClock                  clock.Clock
 	ciDeliveries                sync.Map
 	consumerNames               consumernames.Mode
 	sourceCheck                 bool
@@ -488,6 +502,7 @@ type Client struct {
 	dialClock               clock.Clock
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	batchGateVersion        func(context.Context, *nats.Conn) string
 	unreadable              unreadableSeries
 	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
@@ -716,7 +731,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
+		requestAcknowledgementWait:  opts.requestAcknowledgementWait,
 		windowClock:                 opts.windowClock,
+		flushClock:                  opts.flushClock,
 		clientTestHooks:             opts.testHooks.ofClient(),
 		consumerNames:               opts.consumerNames,
 		sourceCheck:                 opts.sourceCheck,
@@ -740,6 +757,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
+		batchGateVersion:            opts.batchGateVersion,
 		unreadable:                  opts.unreadable,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
@@ -806,16 +824,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 }
 
 func (c *Client) jetStreamOn(nc *nats.Conn) (servedJetStream, error) {
-	timeout := publishAcknowledgementTimeout
-	if c.customAcknowledgementClock() {
-		timeout = 0
-	}
-	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(timeout))
-}
-
-func (c *Client) customAcknowledgementClock() bool {
-	_, wall := c.publishAcknowledgementClock.(wallClock)
-	return c.publishAcknowledgementClock != nil && !wall
+	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(c.publishAsyncTimeoutForTest(publishAcknowledgementTimeout)))
 }
 
 func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
@@ -1154,6 +1163,13 @@ func (c *Client) ownClock() clock.Clock {
 		return clock.Real()
 	}
 	return cmp.Or(c.clock, clock.Real())
+}
+
+func (c *Client) ownFlushClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.flushClock, c.ownClock())
 }
 
 func (c *Client) ownDialClock() clock.Clock {
@@ -2002,6 +2018,20 @@ func (c *Client) deliveringSubscriptions() []*nats.Subscription {
 
 const reconnectRecheck = time.Second
 
+func (c *Client) awaitConnChange(ctx context.Context, changed <-chan struct{}) error {
+	recheck := c.ownClock().NewTimer(reconnectRecheck)
+	defer recheck.Stop()
+	select {
+	case <-ctx.Done():
+		return reconnectWaitEnded(ctx)
+	case <-c.stopCh:
+		return errStopped
+	case <-changed:
+	case <-recheck.C():
+	}
+	return nil
+}
+
 func (c *Client) ensureConnWithContext(ctx context.Context) error {
 	for {
 		c.mu.Lock()
@@ -2023,21 +2053,9 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		}
 		if conn != nil && status != nats.CLOSED {
 			c.reconnectWaits.Add(1)
-			if c.reconnectWaitTickForTest(changed) {
-				continue
+			if err := c.aroundReconnectWaitForTest(c.awaitConnChange)(ctx, changed); err != nil {
+				return err
 			}
-			recheck := c.ownClock().NewTimer(reconnectRecheck)
-			select {
-			case <-ctx.Done():
-				recheck.Stop()
-				return reconnectWaitEnded(ctx)
-			case <-c.stopCh:
-				recheck.Stop()
-				return errStopped
-			case <-changed:
-			case <-recheck.C():
-			}
-			recheck.Stop()
 			continue
 		}
 
@@ -2834,14 +2852,17 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	conn := watch.conn
+	requestCtx, stopWatching := watch.bound(ctx)
+	defer stopWatching()
 	forward.Reply = conn.NewInbox()
-	replies, err := conn.SubscribeSync(forward.Reply)
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(forward.Reply) })
+	if !subscribed {
+		return nil, c.endedBeforeSend(ctx, conn, subject)
+	}
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)
 	}
-	requestCtx, stopWatching := watch.bound(ctx)
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
-	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
 			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil

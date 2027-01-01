@@ -4,7 +4,6 @@
 ["TestAByteThatIsNoUTF8IsStoredAsTheReplacementCharacter"]	300
 ["TestACheckRunDeliveryIsStoredWhole"]	300
 ["TestACopyTokenIsAStatussStateAndAnotherEventsAction"]	300
-["TestADeliveryWhoseBodyNamesNoRepositoryTakesItFromItsSubject"]	300
 ["TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder"]	300
 ["TestAMarkerEnvelopeStoresTheRunBodyOmitted"]	300
 ["TestAMarkerRowKeepsTheMarkersPositionUntilARunIsRead"]	300
