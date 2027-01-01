@@ -318,6 +318,7 @@
           "^packages/dispatch/web/src/features/issue/issue-frame\\.ts$",
           "^packages/dispatch/web/src/features/issue/issue-priority\\.ts$",
           "^packages/dispatch/web/src/features/issue/issue-tab-list\\.ts$",
+          "^packages/dispatch/web/src/features/issue/tab-chords\\.ts$",
           "^packages/dispatch/web/src/features/issue/parent-status/IssueStatusNotes\\.tsx$",
           "^packages/dispatch/web/src/features/issue/parent-status/ParentStatusDialog\\.tsx$",
           "^packages/dispatch/web/src/features/issue/parent-status/useIssueStatusMove\\.ts$",

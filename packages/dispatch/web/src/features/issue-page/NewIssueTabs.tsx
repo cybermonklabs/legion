@@ -3,7 +3,9 @@ import { type ReactNode, useMemo } from "react";
 import { FittingTabs } from "../../components/FittingTabs";
 import { type IssueTabRowProps, useIssueTabs } from "../issue/issue-tab-list";
 import { OutlineControl } from "../issue/OutlineControl";
+import { tabBindings } from "../issue/tab-chords";
 import type { IssueTab } from "../refs/page-routes";
+import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
 import { usePageEscape } from "./usePageEscape";
 import { useViewCounts } from "./useViewCounts";
@@ -25,6 +27,9 @@ const OUTLINED: ReadonlySet<IssueTab> = new Set([
   "plan",
 ]);
 
+/** Today's page opens Dashboard by no key. */
+const CHORDS = tabBindings([{ keys: "t w", label: "Dashboard tab", tab: "dashboard" }]);
+
 export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
   const every = useIssueTabs(row, useViewCounts(row.issue, row.page.views));
   // The children stand over the panels, in `ChildrenSection`.
@@ -32,6 +37,7 @@ export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
   const outlined =
     useMediaQuery(OUTLINE_QUERY) && row.page.tree === true && OUTLINED.has(row.activeTab);
   const box = usePageEscape<HTMLDivElement>(row);
+  useKeymap("issue", CHORDS);
   return (
     <div data-testid="issue-tabs" ref={box}>
       <FittingTabs

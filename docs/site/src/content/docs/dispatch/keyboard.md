@@ -190,7 +190,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `Shift+R` | Request changes on the approval request whose pill or action holds the focus in **Review** |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
-| `t w` | Dashboard tab |
+| `t w` | Dashboard tab, on the new issue page |
 | `t c` | Conversation tab |
 | `t s` | Spec tab |
 | `t k` | Verification tab |

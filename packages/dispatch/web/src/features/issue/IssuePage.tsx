@@ -23,7 +23,6 @@ import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
-import { tabButtonId } from "../../components/Tabs";
 import { useKeptElement } from "../../components/useKeptElement";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { goesToDocument, useNavigationState, usePageAddress } from "../../lib/page-address";
@@ -58,7 +57,7 @@ import {
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { KeptPanel } from "../shell/KeptPanel";
-import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { VerificationTab } from "../verification/VerificationTab";
@@ -74,6 +73,7 @@ import { ItemMatchList } from "./ItemMatchList";
 import type { IssueHead, IssuePageFrame } from "./issue-frame";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
+import { type TabChord, tabBindings } from "./tab-chords";
 import { useIssueDetail } from "./useIssueDetail";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
@@ -164,8 +164,7 @@ function ItemLandingFailure({
   );
 }
 
-const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
-  { keys: "t w", label: "Dashboard tab", tab: "dashboard" },
+const TAB_CHORDS: readonly TabChord[] = [
   { keys: "t c", label: "Conversation tab", tab: "conversation" },
   { keys: "t s", label: "Spec tab", tab: "spec" },
   { keys: "t k", label: "Verification tab", tab: "verification" },
@@ -418,17 +417,7 @@ function IssueDetail({
 
   useKeymapScope("issue");
   useKeymapScope(activeTab === "threads" ? "threads" : null);
-  useKeymap(
-    "issue",
-    tabChords.map(({ keys, label, tab }) => ({
-      effect: "moves the reader" as const,
-      id: `tab-${tab}`,
-      keys,
-      label,
-      run: () => document.getElementById(tabButtonId("issue", tab))?.click(),
-      when: () => document.getElementById(tabButtonId("issue", tab)) !== null,
-    }))
-  );
+  useKeymap("issue", tabBindings(TAB_CHORDS));
 
   useLayoutEffect(() => {
     const top = panelScroll.current[activeTab];
