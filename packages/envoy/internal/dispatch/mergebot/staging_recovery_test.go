@@ -131,11 +131,13 @@ func TestMergeBotRecoveryRestartsBeforeTheWindowJudgesTheInput(t *testing.T) {
 
 func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 	t.Parallel()
+	// ci-ok, the listed check, fails on a job that it needs and that was cancelled: the cancel
+	// explains the failure, so the staging tests the same commit again (spec R3).
 	t.Run("cancelled", func(t *testing.T) {
 		t.Parallel()
 		r := newStagingRig(t)
 		holdRecoveryPushes(r)
-		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 			{Name: "private-names", Status: "completed", Conclusion: "success"},
 			{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
 		r.step(t)
@@ -165,14 +167,14 @@ func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 	})
 }
 
-// A cancelled required job is no pass even when its run reports success: the job's own
-// conclusion, not the run's, restarts the staging.
+// A cancelled job that ci-ok needs is no pass even when its run reports success: ci-ok fails on it,
+// and the job's own conclusion, not the run's, restarts the staging.
 func TestMergeBotRecoveryACancelledRequiredJobIsNoPassInASuccessfulRun(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	holdRecoveryPushes(r)
 	r.d.ended = map[int64]string{100: "success"}
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 		{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
 	r.step(t)
 	s := r.first(t)
@@ -224,12 +226,13 @@ func runCauses(t *testing.T, r *stagingRig) int {
 // the third such end, whatever names it, ends the group with that end's cause and blames no member.
 func TestMergeBotRecoveryNotAResult(t *testing.T) {
 	t.Parallel()
-	// end makes GitHub end run with conclusion. In a cancelled run each job passed, or, when
-	// second, one of them was cancelled. A stale run holds a test that failed in its groups step
-	// and a job that timed out, which makes only a cancelled run a result; unless second, it also
-	// holds a job that failed in setup, and GitHub refuses the run's failure evidence. A run that
-	// never started has no job, GitHub refuses to list its jobs, and its run listing fails once it
-	// has shown the end. The caller sets the bot up before end, which gives it the refusals.
+	// end makes GitHub end run with conclusion. A cancelled run ended before its ci-ok, the listed
+	// check, ran, so the checks decide nothing (spec R21); each job that ran passed, or, when second,
+	// one of them was cancelled. A stale run holds a test that failed in its groups step and a job
+	// that timed out, which makes only a cancelled run a result; unless second, it also holds a job
+	// that failed in setup, and GitHub refuses the run's failure evidence. A run that never started
+	// has no job, GitHub refuses to list its jobs, and its run listing fails once it has shown the
+	// end. The caller sets the bot up before end, which gives it the refusals.
 	end := func(r *stagingRig, run int64, conclusion string, second bool) {
 		if r.d.ended == nil {
 			r.d.ended = map[int64]string{}
@@ -237,11 +240,10 @@ func TestMergeBotRecoveryNotAResult(t *testing.T) {
 		r.d.ended[run] = conclusion
 		switch conclusion {
 		case "cancelled":
-			jobs := []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
-				{Name: "private-names", Status: "completed", Conclusion: "success"},
+			jobs := []mergebot.RunJob{{Name: "private-names", Status: "completed", Conclusion: "success"},
 				{Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
 			if second {
-				jobs[2].Conclusion = "cancelled"
+				jobs[1].Conclusion = "cancelled"
 			}
 			r.g.jobs[run] = jobs
 		case "stale":

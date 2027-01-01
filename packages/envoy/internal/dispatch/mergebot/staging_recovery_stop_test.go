@@ -143,6 +143,7 @@ func (s *cancelsCounted) ObserveCancels(ctx context.Context, repo string, id uui
 
 // A confirmed timeout stored with a cancelled run's end is a result: a listing that no longer shows
 // the run past the start grace does not restart the staging, and the bot tries to store no lost run.
+// The stored timeout is the run's failure, so the bot splits at once, without the run.
 func TestStagingPushRunKeepsATimeoutWhenTheListingLosesTheRun(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
@@ -156,11 +157,9 @@ func TestStagingPushRunKeepsATimeoutWhenTheListingLosesTheRun(t *testing.T) {
 	counted := &cancelsCounted{StagingStore: r.s}
 	r.b.Stagings = counted
 	r.step(t)
-	if s := r.first(t); counted.calls != 0 || s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
-		t.Fatalf("a listing without the run restarted a staging with a stored timeout: lost-work stores=%d %+v", counted.calls, s)
+	if counted.calls != 0 {
+		t.Fatalf("a listing without the run stored lost work for a staging with a stored timeout: %d", counted.calls)
 	}
-	r.g.noRuns = false
-	r.step(t)
 	requirePushRunUnknownSplit(t, r)
 }
 
@@ -475,12 +474,13 @@ func TestMergeBotStagingKeepsAPushsFirstRecovery(t *testing.T) {
 }
 
 // A third lost run that names no pull request keeps naming none when the bot stops after it
-// stored the run and before the end, and the next step ends the staging from the stored run.
+// stored the run and before the end, and the next step ends the staging from the stored run. Each
+// run was cancelled before any job ran.
 func TestMergeBotStagingResumesAThirdLostRunThatNamesNoPullRequest(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
-	r.g.everyRun(pushJobs("success"))
+	r.g.everyRun([]mergebot.RunJob{})
 	end := &stagingStop{at: "after_verdict"}
 	r.b.Stagings = &stoppingStagingStore{StagingStore: r.s, stop: end}
 	for range 3 {

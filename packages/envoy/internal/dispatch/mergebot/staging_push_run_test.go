@@ -227,11 +227,13 @@ func TestStagingPushRunCancellationRecoversSameMembers(t *testing.T) {
 	}
 }
 
+// A workflow cancelled before any job ran is a run with no result: the third such run ends the
+// staging and names no pull request.
 func TestStagingPushRunACancelledWorkflowNamesNoPullRequest(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
-	r.g.everyRun(pushJobs("success"))
+	r.g.everyRun([]mergebot.RunJob{})
 	for range 3 {
 		r.step(t)
 	}
@@ -248,14 +250,15 @@ func TestStagingPushRunACancelledWorkflowNamesNoPullRequest(t *testing.T) {
 	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: {}, 4: {}})
 }
 
-// A run whose only cancelled job is the run's private-names is a run with no result like any other:
-// the third such run ends the staging cancelled_three_times, so no such staging holds the repository.
+// A run whose only cancelled jobs are the run's private-names and the ci-ok that needs it is a run
+// with no result like any other: the third such run ends the staging cancelled_three_times, so no
+// such staging holds the repository.
 func TestStagingPushRunThreeCancelledPrivateNamesRunsEndTheStaging(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
 	r.g.everyRun([]mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"},
 		{Name: "private-names", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"},
 	})
 	for range 3 {

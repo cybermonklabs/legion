@@ -43,6 +43,10 @@ func TestStagingCompletedRunStartsItsBoundBeforeUnreadableJobs(t *testing.T) {
 			r.g.noRuns = true
 			r.step(t)
 			r.g.noRuns = false
+			// ci-ok failed: the bot reads the run's jobs for a lost or cancelled job that explains it
+			// before the failure decides (spec R3), and here GitHub refuses them.
+			r.atStagingCommit([]mergebot.StagingCheck{check(100001, mergebot.CIOKCheck, actionsApp, "failure"),
+				check(2, "pr-title", actionsApp, "success")}, verdictStatus)
 			r.b.StagingGitHub = &unreadableCompletedJobs{StagingReads: r.g}
 			r.step(t)
 			s := stagingForTimeout(t, r)
