@@ -31,7 +31,7 @@ func (s *Server) QueueForUnknownSession(
 	ctx context.Context, message model.Message, pending PendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (SendOutcome, error) {
-	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate)
+	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate, pending.protected)
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}

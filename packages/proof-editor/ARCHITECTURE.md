@@ -98,7 +98,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Any message ends the time for the first one.
   The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so that time cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
   It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
-  That time and the one for the first message start again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
+  That time starts again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
+  A focus while the first message is awaited gives only the rest of that message's time, which starts again in the same way; where no time is left, it replaces the socket at once, also while bytes leave it.
   A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, ignores what that socket still reports, and leaves the random retry as fallback.
 
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
@@ -147,6 +148,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Two who type at one place would then each be carried along behind the other's last letter, and their words would be torn.
   Behind its own last letter each goes on where it wrote, and both words stay whole, in whichever order.
   The earlier end of a selection stays in front of its first letter, so a selection holds its words and no others, and the next key takes those alone.
+
+- The selection that a person's own edit saves with its step of the shared Undo is held in the same way, so the one that comes back holds no letter that somebody else has written behind it since (`holdThePlaceOfAnUndo`, `src/caret-through-their-changes.ts`).
+  The step that an Undo or a Redo itself saves, and the two places that a list key saves, are not held.
+  The page holds it once, as it writes the step: a view that is updated without a change writes again, and by then the step's own words are gone.
+  A bare caret keeps the place that y-prosemirror saves, because one held in front of somebody else's words makes the next key write those words anew, and what is typed into them at that moment is lost.
+  An error while it holds a place is caught: Yjs calls `beforeTransaction` outside its own `try`, so an error there leaves the document's transaction open, and the page sends nothing any more.
 
 - What a page writes goes into Yjs at the caret, also beside an equal letter (`textChange` in the patch of `y-prosemirror`).
   A comparison of two texts cannot tell a space typed in front of a space from one typed behind it, and the caret stays behind the letter that the page wrote.

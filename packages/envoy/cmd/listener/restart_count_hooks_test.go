@@ -385,7 +385,7 @@ func (r *restartRig) madeAgainAndConfirmed(t *testing.T, before *jetstream.Consu
 		return again.Created, floor
 	}
 	_, floor = storeAs(t, r.relayRig, landedCreateSession, "elsewhere-")
-	pull, err := other.Pull(testwait.Context(t), landedCreateSession, before.Name, bus.PullRequeued(bus.SessionConsumerMaxAckPending))
+	pull, err := other.Pull(testwait.Context(t), landedCreateSession, before.Name, nil, bus.PullRequeued(bus.SessionConsumerMaxAckPending))
 	if err != nil {
 		t.Fatalf("pull on another process's behalf: %v", err)
 	}
@@ -738,7 +738,7 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 					}
 				}
 				var err error
-				if open, err = other.Pull(testwait.Context(t), landedCreateSession, before.Name, bus.PullRequeued(bus.SessionConsumerMaxAckPending)); err != nil {
+				if open, err = other.Pull(testwait.Context(t), landedCreateSession, before.Name, nil, bus.PullRequeued(bus.SessionConsumerMaxAckPending)); err != nil {
 					t.Fatalf("pull on another process's behalf: %v", err)
 				}
 				t.Cleanup(open.Stop)
@@ -827,7 +827,7 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 			case row.elsewhere:
 				start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, filters)
 				if err == nil {
-					pull, err = other.Pull(testwait.Context(t), landedCreateSession, start.Name)
+					pull, err = other.Pull(testwait.Context(t), landedCreateSession, start.Name, nil)
 				}
 				if err != nil {
 					t.Fatalf("the other process's restart: %v", err)
@@ -895,7 +895,7 @@ func TestARefusedStartEndsWhatMadeItsRestartReplaceTheConsumer(t *testing.T) {
 			if len(r.run.resume) != 0 {
 				t.Error("the registration heard during the refused restart would end the wait before the next one")
 			}
-			elsewhere, err := r.otherProcess(t, consumernames.ModeFresh).Pull(testwait.Context(t), landedCreateSession, made.Name)
+			elsewhere, err := r.otherProcess(t, consumernames.ModeFresh).Pull(testwait.Context(t), landedCreateSession, made.Name, nil)
 			if err != nil {
 				t.Fatalf("pull on another listener's behalf: %v", err)
 			}
@@ -983,7 +983,7 @@ func TestAnAdoptedConsumerThatKeepsItsOldFilterLosesNoMessage(t *testing.T) {
 			var passed uint64
 			consumers.SetUpdateFault(func(name string) error {
 				consumers.SetUpdateFault(nil)
-				pull, err := other.Pull(testwait.Context(t), landedCreateSession, name)
+				pull, err := other.Pull(testwait.Context(t), landedCreateSession, name, nil)
 				if err != nil {
 					t.Fatalf("pull on another listener's behalf: %v", err)
 				}
@@ -1459,7 +1459,7 @@ func (r *restartRig) deleteReadsNothing(t *testing.T) {
 	consumers := r.deps.consumers.consumers
 	consumers.SetInfoFault(func(string) error { return errors.New("the consumer was not read") })
 	defer consumers.SetInfoFault(nil)
-	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerFailed {
+	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil, nil); done != consumerFailed {
 		t.Fatalf("the plant did not take: the delete whose read of the consumer failed ended %v", done)
 	}
 }
@@ -1811,7 +1811,7 @@ func restartRows() []restartRow {
 			made := r.info(t).Name
 			r.ends(t)
 			r.deps.consumers.consumers.SetDeleteSendFault(func(string) error { return errors.New("the delete was not sent") })
-			if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerFailed {
+			if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil, nil); done != consumerFailed {
 				t.Fatalf("the plant did not take: the first delete ended %v, want a failure", done)
 			}
 			r.deps.consumers.consumers.SetDeleteSendFault(nil)

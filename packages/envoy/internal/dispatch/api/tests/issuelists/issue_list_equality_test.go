@@ -148,10 +148,6 @@ const (
 		from issues i` + mainIssueComponentsLateral + `
 		where i.project_key = $1
 		order by ` + mainIssueStatusCase + `, i.rank asc, i.created_at asc`
-	mainDeliveryIssueFacts = `
-		select i.key, coalesce(comp.ids, '{}'::text[])
-		from issues i` + mainIssueComponentsLateral + `
-		where i.key = any($1)`
 )
 
 const mainProjectList = `
@@ -643,40 +639,6 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 		}
 		if got := issueFactText(t, issue.Components); got != treeWant[issue.Key] {
 			t.Errorf("the tree reads %s with components %s, want main's %s", issue.Key, got, treeWant[issue.Key])
-		}
-	}
-
-	deliveryWant := map[string]string{}
-	rows, err = pool.Query(ctx, mainDeliveryIssueFacts, fixture.keys)
-	if err != nil {
-		t.Fatalf("read main's delivery facts: %v", err)
-	}
-	for rows.Next() {
-		var key string
-		var ids []string
-		if err := rows.Scan(&key, &ids); err != nil {
-			t.Fatalf("scan main's delivery facts: %v", err)
-		}
-		qualified := make([]string, len(ids))
-		for index, id := range ids {
-			qualified[index] = core.DeliveryComponentKeyForTest("LIST", id)
-		}
-		deliveryWant[key] = fmt.Sprint(qualified)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read main's delivery facts: %v", err)
-	}
-	facts, err := api.ServerDeliveryIssueFactsForTest(fixture.server, ctx, fixture.keys)
-	if err != nil {
-		t.Fatalf("read the delivery facts: %v", err)
-	}
-	if len(facts) != len(deliveryWant) {
-		t.Fatalf("the delivery facts cover %d issues, want main's %d", len(facts), len(deliveryWant))
-	}
-	for key, issue := range facts {
-		if got := fmt.Sprint(core.DeliveryIssueComponentsForTest(&issue)); got != deliveryWant[key] {
-			t.Errorf("the delivery facts give %s components %s, want main's %s", key, got, deliveryWant[key])
 		}
 	}
 }

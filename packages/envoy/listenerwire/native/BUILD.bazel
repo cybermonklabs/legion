@@ -11,7 +11,6 @@ go_library(
         "budget.go",
         "catchup.go",
         "context.go",
-        "context_records.go",
         "copy_generated.go",
         "dead_letter.go",
         "delivery_mode.go",
@@ -48,8 +47,10 @@ go_library(
         "session_list_generated.go",
         "session_mail.go",
         "session_mail_generated.go",
+        "session_mail_size.go",
         "session_words.go",
         "sizes.go",
+        "stored_copy.go",
         "subjects.go",
         "subjects_generated.go",
         "task_subagent.go",
@@ -67,7 +68,6 @@ go_test(
         "agent_input_vectors_test.go",
         "budgets_vectors_test.go",
         "catchup_vectors_test.go",
-        "context_records_vectors_test.go",
         "context_vectors_test.go",
         "dead_letter_vectors_test.go",
         "delivery_mode_test.go",
@@ -92,20 +92,20 @@ go_test(
         "role_push_vectors_test.go",
         "role_service_vectors_test.go",
         "session_list_vectors_test.go",
+        "session_mail_size_test.go",
         "session_mail_vectors_test.go",
         "sizes_test.go",
-        "sourced_head_test.go",
+        "stored_copy_test.go",
         "subjects_vectors_test.go",
         "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/native/native_test.tsv",
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/dead-letter.json",  # keep
         "//packages/contracts:fixtures/envoy-native/delivery-mode.json",  # keep
         "//packages/contracts:fixtures/envoy-native/digest.json",  # keep

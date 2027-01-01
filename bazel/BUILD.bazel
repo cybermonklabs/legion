@@ -98,11 +98,7 @@ harness_test(
         "size_ratchet.py",
         "slow_tests.py",
         "slow_tests_test.py",
-        "//:.github/scripts/build-service.sh",
-        "//:.github/scripts/ci-build-and-test.sh",
-        "//:.github/scripts/ci-collect-test-reports.py",
-        "//:.github/workflows/ci.yaml",
-        "//:.github/workflows/main-cache.yaml",
+        "//patches:all_files",  # the framing guard reads rules_go-case-cap.patch
     ],
 )
 

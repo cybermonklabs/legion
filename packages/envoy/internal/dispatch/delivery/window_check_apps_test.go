@@ -3,6 +3,8 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -293,27 +295,67 @@ func TestLegacyWindowPolicyIgnoresDistinctRunReporting(t *testing.T) {
 	}
 }
 
+func TestTheWindowTakesNoReplacedRunOfARecordForARunningOne(t *testing.T) {
+	t.Parallel()
+	const actions = 15368
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced %t", replaced), func(t *testing.T) {
+			t.Parallel()
+			run := func(name string, id int, attempt int, fields map[string]any) map[string]any {
+				check := map[string]any{"name": name, "check_run_id": id, "url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/9/job/%d", id),
+					"app_id": fmt.Sprint(actions), "suite_id": "501", "run_attempt": attempt}
+				maps.Copy(check, fields)
+				return check
+			}
+			first := run("test", 101, 1, map[string]any{"status": "in_progress", "started_at": "2026-12-20T09:00:00Z", "observed_at": "2026-12-20T09:00:00Z"})
+			lint := run("lint", 201, 2, map[string]any{"status": "completed", "conclusion": "success", "started_at": "2026-12-20T10:01:00Z",
+				"completed_at": "2026-12-20T10:05:00Z", "observed_at": "2026-12-20T10:05:00Z"})
+			record := legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
+				ofOtherApp := map[string]any{"name": "test", "check_run_id": 300, "status": "completed", "conclusion": "success", "app_id": "5341240",
+					"started_at": "2026-12-20T09:01:00Z", "completed_at": "2026-12-20T09:05:00Z", "observed_at": "2026-12-20T09:05:00Z"}
+				checks, runs := map[string]any{"test": ofOtherApp}, map[string]any{"test": []any{first, ofOtherApp}}
+				attempts := []any{map[string]any{"number": 1, "started_at": "2026-12-20T08:59:00Z"}}
+				suite := map[string]any{"id": "501", "app_id": fmt.Sprint(actions), "status": "in_progress", "observed_at": "2026-12-20T08:59:00Z"}
+				if replaced {
+					checks["lint"], runs["lint"] = lint, []any{lint}
+					attempts = append(attempts, map[string]any{"number": 2, "started_at": "2026-12-20T10:00:00Z", "ended_at": "2026-12-20T10:06:00Z"})
+					maps.Copy(suite, map[string]any{"status": "completed", "conclusion": "success", "observed_at": "2026-12-20T10:06:00Z", "latest_runs": 1})
+				}
+				maps.Copy(wire, map[string]any{"checks": checks, "runs": runs, "runs_whole": true, "webhook": true, "suites": map[string]any{"501": suite},
+					"checks_by_app": map[string]any{"test": map[string]any{fmt.Sprint(actions): map[string]any{"check_run_id": 101, "status": "in_progress", "observed_at": "2026-12-20T09:00:00Z"}}},
+					"suite_facts":   map[string]any{"501": map[string]any{"path": ".github/workflows/ci.yaml", "event": "pull_request", "run_id": "9", "attempts": attempts}}})
+			})
+			sum := cirecord.SummaryOf(record)
+			if slices.Contains(sum.SupersededRunIDs, 101) != replaced {
+				t.Fatalf("the record names %v as replaced, want run 101 among them: %t", sum.SupersededRunIDs, replaced)
+			}
+			want := []mergewindow.CheckRun{{Name: "test", App: actions, Running: !replaced}}
+			got := slices.DeleteFunc(legacyWindowCheckRuns(sum), func(run mergewindow.CheckRun) bool { return run.Name != "test" || run.App != actions })
+			if !slices.Equal(got, want) {
+				t.Fatalf("the window reads the runs %+v of App %d, want %+v", got, actions, want)
+			}
+		})
+	}
+}
+
 func TestAnUnfinishedRunIsNoPassForTheWindowInAnyGroup(t *testing.T) {
 	t.Parallel()
-	earlier, err := decodeLegacyWindowSettlement(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unfinished := earlier
-	if err := json.Unmarshal([]byte(`{"kind":"checks","generation":1,"snapshot":"older","check_runs":[{"name":"test","id":101,"conclusion":"success","app_id":15368}]}`), &earlier); err != nil {
-		t.Fatal(err)
-	}
+	earlier := cirecord.Summary{Generation: 1, Snapshot: "older", CheckRuns: []cirecord.CheckRunRef{{Name: "test", ID: 101, Conclusion: "success", AppID: 15368}}}
 	if _, passed, _, _ := windowCheckResults(earlier); !slices.Equal(passed, []string{"test"}) {
 		t.Fatalf("the earlier event passes %v, want test, or this test proves nothing", passed)
 	}
-	for _, group := range []string{"failed", "cancelled", "skipped", "passed"} {
-		in := unfinished
-		if err := json.Unmarshal([]byte(`{"kind":"checks","generation":2,"snapshot":"newer","check_runs":[{"name":"test","id":110,"app_id":15368}],"`+group+`":{"count":1,"checks":["test"]}}`), &in); err != nil {
-			t.Fatal(err)
-		}
-		if in.Failed.Count+in.Cancelled.Count+in.Skipped.Count+in.Passed.Count != 1 {
-			t.Fatalf("the newer event holds %+v, want one check in the group %s, or this test proves nothing", in, group)
-		}
+	test := cirecord.StatusGroup{Count: 1, Checks: []string{"test"}}
+	for _, tc := range []struct {
+		group string
+		newer cirecord.Summary
+	}{
+		{"failed", cirecord.Summary{Failed: test}},
+		{"cancelled", cirecord.Summary{Cancelled: test}},
+		{"skipped", cirecord.Summary{Skipped: test}},
+		{"passed", cirecord.Summary{Passed: test}},
+	} {
+		in := tc.newer
+		in.Generation, in.Snapshot, in.CheckRuns = 2, "newer", []cirecord.CheckRunRef{{Name: "test", ID: 110, AppID: 15368}}
 		for _, afterAPass := range []bool{false, true} {
 			held := &earlier
 			if !afterAPass {
@@ -321,8 +363,52 @@ func TestAnUnfinishedRunIsNoPassForTheWindowInAnyGroup(t *testing.T) {
 			}
 			_, passed, _, strict := windowCheckResults(reduceWindowChecks(held, in))
 			if len(passed) != 0 || len(strict) != 0 {
-				t.Errorf("in the group %s, after a pass of run 101 %t: the window passes %v and %v, want neither: run 110 has no conclusion", group, afterAPass, passed, strict)
+				t.Errorf("in the group %s, after a pass of run 101 %t: the window passes %v and %v, want neither: run 110 has no conclusion", tc.group, afterAPass, passed, strict)
 			}
+		}
+	}
+}
+
+func TestTheWindowWaitsForARunOnlyWhereEachReadOfOneGenerationGivesItAStatus(t *testing.T) {
+	t.Parallel()
+	const actions, other = 15368, 5341240
+	own := func(status string) cirecord.CheckRunRef {
+		return cirecord.CheckRunRef{Name: "test", ID: 101, Status: status, AppID: actions}
+	}
+	views := map[string]func(generation uint64, status string) cirecord.Summary{
+		"the newest run of its name": func(generation uint64, status string) cirecord.Summary {
+			return cirecord.Summary{Generation: generation, CheckRuns: []cirecord.CheckRunRef{own(status)}}
+		},
+		"a run below another App's": func(generation uint64, status string) cirecord.Summary {
+			newer := cirecord.CheckRunRef{Name: "test", ID: 300, Conclusion: "success", AppID: other}
+			return cirecord.Summary{Generation: generation, CheckRuns: []cirecord.CheckRunRef{newer}, CheckRunsByApp: []cirecord.CheckRunRef{own(status), newer}}
+		},
+	}
+	type read struct {
+		generation uint64
+		status     string
+	}
+	for view, of := range views {
+		for _, tc := range []struct {
+			name          string
+			first, second read
+			running       bool
+		}{
+			{"both give it", read{4, "in_progress"}, read{4, "in_progress"}, true},
+			{"the first alone gives it", read{4, "in_progress"}, read{4, ""}, false},
+			{"the second alone gives it", read{4, ""}, read{4, "in_progress"}, false},
+			{"a later generation gives it again", read{4, ""}, read{5, "in_progress"}, true},
+			{"an earlier generation gave it", read{5, ""}, read{4, "in_progress"}, false},
+		} {
+			t.Run(view+", "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				held := reduceWindowChecks(nil, of(tc.first.generation, tc.first.status))
+				runs := legacyWindowCheckRuns(reduceWindowChecks(&held, of(tc.second.generation, tc.second.status)))
+				i := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.App == actions })
+				if i < 0 || runs[i].Running != tc.running {
+					t.Fatalf("the window reads the runs %+v, want run 101 running: %t", runs, tc.running)
+				}
+			})
 		}
 	}
 }

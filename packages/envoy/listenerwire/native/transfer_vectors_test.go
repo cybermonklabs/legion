@@ -102,9 +102,13 @@ func TestTransferVectors(t *testing.T) {
 			t.Errorf("%s: EncodeTransfer = %s, %v; want %s", row.Name, raw, err, row.encoding())
 		}
 	}
+	const readsInRandomMapOrder = 64
 	for _, row := range vectors.Refused {
-		if transfer, err := native.DecodeTransfer(row.body()); !refusedFor(err, row.Reason) {
-			t.Errorf("%s: DecodeTransfer = %+v, %v; want a refusal %s", row.Name, transfer, err, row.Reason)
+		for range readsInRandomMapOrder {
+			if transfer, err := native.DecodeTransfer(row.body()); !refusedFor(err, row.Reason) {
+				t.Errorf("%s: DecodeTransfer = %+v, %v; want a refusal %s", row.Name, transfer, err, row.Reason)
+				break
+			}
 		}
 	}
 	for _, row := range vectors.TransferKeys {

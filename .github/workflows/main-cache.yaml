@@ -543,7 +543,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/dispatch-graph
           key: ${{ env.LEGION_GRAPH_KEY }}${{ env.LEGION_BASE_SHA }}
-          restore-keys: ${{ env.LEGION_GRAPH_KEY }}
+          restore-keys: ${{ env.LEGION_GRAPH_KEYS }}
 
       - name: Select affected targets with bazel-diff
         id: affected
@@ -942,6 +942,7 @@ jobs:
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             else
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
+                '--remote_download_regex=.*testlogs/.*/(test|attempt_[0-9]+)[.]outputs/([^/]+[.][^/]+/)?casecap/go-(cases|[0-9]+)[.]jsonl$' \
                 --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
@@ -1016,7 +1017,19 @@ jobs:
           [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
           TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
           export TESTLOGS
-          python3 -I .github/scripts/ci-collect-test-reports.py
+          collector=.github/scripts/ci-collect-test-reports.py
+          collector_ref=$LEGION_BASE_SHA
+          collector_entry=$(git ls-tree "$collector_ref" -- "$collector")
+          if [[ -z "$collector_entry" ]]; then
+            # The change introducing the collector can use only its reviewed blob.
+            collector_ref=$TESTED_SHA
+            if [[ $(git rev-parse --verify "$collector_ref:$collector") != 7b310f554fa22186b01a8ee4b065dfff17f7894f ]]; then
+              echo '::error::The comparison base has no report collector and the tested collector differs from the reviewed file.'
+              exit 1
+            fi
+          fi
+          git show "$collector_ref:$collector" > "$RUNNER_TEMP/ci-collect-test-reports.py"
+          python3 -I "$RUNNER_TEMP/ci-collect-test-reports.py"
 
       - name: Check for slow test cases
         if: *report

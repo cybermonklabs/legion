@@ -35,7 +35,7 @@ Remove the old test in the second merge.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the run has no parts, checks the test inventory against the comparison base.
-A pull request from a branch of this repository, other than Dependabot's, has no parts while the repository variable `LEGION_BUILD_SERVICE` is not `off`: `ci` runs its whole selection.
+A pull request from a branch of this repository, other than Dependabot's, has no parts unless the repository variable `LEGION_PLAN_PULL_REQUESTS` is `true`: `ci` runs its whole selection.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
 The separate `Full CI` workflow is not required for merging.
@@ -57,25 +57,26 @@ Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
 Cached reports describe the earlier execution, not a test run on this pull request.
 
-The artifact puts reports for failed attempts or failed targets under `failed-tests/` and the other reports under `test-reports/`.
-Failed attempts keep their available `test.xml` and full `test.log`.
-Passing attempts keep their available XML and the Go runner's framed run, pause and continue lines.
+The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/` and available XML reports for passing attempts under `test-reports/`.
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
 ## Slow test cases
 
 After the tests, `ci` runs the comparison base's `bazel/slow_tests.py` on the collected reports.
-It reads the case limits selected by the Go and Bun test actions and the effective timeout of each Playwright try.
-An applicable row in `bazel/slow-tests.tsv` can supply a limit or lower the runner's limit.
-The default is 60 seconds when neither supplies a limit.
+A case's limit is its row in `bazel/slow-tests.tsv`, or 60 seconds when no row applies.
+The case cap that a Go or Bun test action selects can lower that limit, never raise it.
+A Playwright try's limit is the lower of its row and the effective timeout of that try.
 A command case, the one case of a command report (a `command` suite that holds one `command` case, as a command-result writer writes it), with no row may take up to the `legion.command-deadline` its report records, where that is over 60 seconds.
 A row decides a command case, whatever deadline its report records.
 These checks apply to cached reports too.
 The step reports a passing attempt as unreadable when its report is missing, malformed, or contains no runner cases.
-It also reports a Go case as unreadable when its possible times fall on opposite sides of its limit and the attempt log does not show whether the test paused.
 CI keeps native Go case files beside the corresponding XML.
-The timing check reads them for a native Go action with Bazel's placeholder XML and for the native runs listed in a Bun report.
+A Go case's time is its native case file's seconds, less the time it waited for a slot that other tests share.
+Without a case file for it, the step uses the Go XML time, or the longest case of its suite when `test.log` is missing or holds the Go runner's own framed `=== PAUSE` line for the test, and names a missing log.
+A missing or malformed case file gives a warning, and the XML time stays.
+Bazel's own placeholder report counts only when the attempt's complete `go-cases.jsonl` timed a case, or when the action declares the native Go case adapter and a native case file at the top of the attempt's `casecap` outputs timed a case; every such file of a passed attempt must be complete.
+The step also reads the native runs that a Bun report lists.
 For an unreadable failed attempt in a failed target, it names the attempt and leaves its timing unjudged.
 The timing step can fail the job independently of `Build and test`.
 
@@ -88,7 +89,7 @@ The combined `ci-failed-targets.json` can name a failure in the `guard` phase ev
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 On a staging push or an unsplit pull request, `ci` publishes the record.
-On a split pull request, from a fork, from Dependabot, or without the build service while `LEGION_BUILD_SERVICE` is `off`, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+On a split pull request, from a fork, from Dependabot, or without the build service while `LEGION_PLAN_PULL_REQUESTS` is `true`, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
 Each `package-part` job that passes also publishes `ci-report-part-<attempt>-<part>`, which the `ci` job checks in place of the record.

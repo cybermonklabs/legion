@@ -10,15 +10,17 @@ from urllib.parse import unquote, urlsplit
 dest = Path(os.environ['BEP_DIR'])
 outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
 reports = {'test.log', 'test.xml'}
+go_clock = re.compile(r'test[.]outputs/(?:[^/]+[.][^/]+/)?casecap/go-(?:cases|[0-9]+)[.]jsonl')
+
 
 def report_key(identity):
     return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))
+
 
 failed = set()
 attempts = []
 report_keys = set()
 repeated_keys = set()
-retried = set()
 with (dest / 'bep.json').open() as events:
     for line in events:
         try:
@@ -38,9 +40,10 @@ with (dest / 'bep.json').open() as events:
             if key in report_keys:
                 repeated_keys.add(key)
             report_keys.add(key)
-            if isinstance(key[-1], int) and key[-1] > 1:
-                retried.add(key[:-1])
             attempts.append((identity, result))
+
+retried = {key[:3] for key in report_keys if key[3] != 1}
+
 
 def collect(entry):
     identity, result = entry
@@ -51,21 +54,23 @@ def collect(entry):
         or relative.is_absolute() or '..' in relative.parts):
         return
     logs = ('testlogs', *relative.parts)
-    passed = result.get('status') == 'PASSED'
-    root = dest / ('failed-tests' if label in failed or not passed else 'test-reports')
-    run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+    failed_attempt = label in failed or result.get('status') != 'PASSED'
+    root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+    key = report_key(identity)
+    run, shard, attempt = key[1:]
     if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
         return
-    # A first attempt also needs an explicit path when a retry has one.
-    key = report_key(identity)
-    suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) or key[:-1] in retried else Path()
+    suffix = Path()
+    if key[:3] in retried or (run, shard, attempt) != (1, 1, 1):
+        suffix /= f'run-{run}-shard-{shard}-attempt-{attempt}'
     if key in repeated_keys:
         suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()
     xml = None
     for output in result.get('testActionOutput', []):
         name = output.get('name')
-        rig_report = isinstance(name, str) and re.fullmatch(r'test\.outputs/casecap/go-[0-9]+\.jsonl', name)
-        if name not in reports and not rig_report:
+        if name == 'test.log' and not failed_attempt:
+            continue
+        if name not in reports and not go_clock.fullmatch(name or ''):
             continue
         uri = output.get('uri', '')
         report = root / relative / suffix / name
@@ -76,14 +81,7 @@ def collect(entry):
             # A test that sets its own build options has its logs in another configuration's folder.
             if source.is_relative_to(outputs) and source.relative_to(outputs).parts[1:len(logs) + 1] == logs and source.is_file():
                 report.parent.mkdir(parents=True, exist_ok=True)
-                if name == 'test.log' and passed:
-                    with source.open('rb') as log:
-                        timing = b''.join(line for line in log if line.startswith(
-                            (b'\x16=== RUN   ', b'\x16=== PAUSE ', b'\x16=== CONT  ')))
-                    if timing:
-                        report.write_bytes(timing)
-                else:
-                    shutil.copyfile(source, report)
+                shutil.copyfile(source, report)
                 copied = True
         if not copied:
             print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
@@ -92,7 +90,7 @@ def collect(entry):
             xml = (uri, report.relative_to(dest).as_posix())
     return xml
 
-# Pair each report with the log evidence for the same attempt.
+
 with ThreadPoolExecutor(max_workers=12) as workers:
     xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
 (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')

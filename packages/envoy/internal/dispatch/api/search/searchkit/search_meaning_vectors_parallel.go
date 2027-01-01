@@ -537,7 +537,7 @@ func meaningQueueLocks(projects, relations []string) *pgx.Batch {
 }
 
 func (q *meaningQueue) lockRelations() []string {
-	relations := []string{"embeddings", "graph_nodes"}
+	relations := []string{"embedding_queue", "embeddings", "graph_nodes"}
 	for _, arm := range q.arms {
 		relations = append(relations, arm.relations...)
 	}
@@ -1004,8 +1004,10 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 		if item.filtered != nil {
 			settings = append(settings, core.MeaningSetting{Name: "hnsw.max_scan_tuples", Value: strconv.Itoa(item.arm.graph.FilteredScanTuples), Restore: strconv.Itoa(core.MeaningScanTuples)})
 		}
-	case meaningKeptItem, meaningPassItem:
+	case meaningKeptItem:
 		settings = meaningListSettings
+	case meaningPassItem:
+		settings = meaningPassSettings
 	}
 	for _, setting := range settings {
 		store.QueueLocalSetting(batch, setting.Name, setting.Value)

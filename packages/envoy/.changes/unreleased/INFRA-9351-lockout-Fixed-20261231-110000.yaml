@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+  A request that ends a sign-in or a machine login no longer blocks another request for the same login,
+  or for its key, that arrives at the same moment. Before, each could wait for a row that the other held.
+  The database then ended one of the two, and that request failed with a server error. It could happen when
+  a used refresh token came again while its login was being ended, when a sign-in was ended while its login
+  was retired, while another login was made with the same key or while a loss of access of the person
+  arrived, and when an account that no longer holds its address was ended
+  (`POST /v1/person-subjects/revoke`) while such a loss arrived.
+
+  A person of whom the broker keeps a kind of member that it cannot read is no longer served as a full
+  member while Dispatch gives no usable answer, since they can be a restricted one. Their sign-in and
+  their pod's trade that name no project are refused `503 temporarily_unavailable`, and the enrollment of
+  a session under their sign-in that names no project is refused `503 PROJECTS_UNCHECKED`. Where Dispatch
+  answers a kind that this broker does not know, their sign-in is refused `500 server_error`, as their
+  pod's trade was before.
+
+  A trade of a person whom Dispatch last called a restricted member is refused
+  `503 temporarily_unavailable` with their machine login, from their pod or with the word `member` too
+  when Dispatch answers no kind, or one that this broker does not know. Before, these trades were refused
+  `500 server_error`, as if only the operator could help.
+
+  While Dispatch did not answer, the broker could show the secret requests of a project that had turned
+  private to everybody for up to an hour, where it still kept Dispatch's older answer that there is no
+  such project, or that the project is public. A loss of access to the project ends such an answer now,
+  also one that is still on its way.
+time: 2026-12-31T11:00:00Z
+custom:
+  Issue: INFRA-9351

@@ -21,8 +21,9 @@ func TestAFirstListTakesOnlyAConfirmationOfTheLog(t *testing.T) {
 		t.Run(stream, func(t *testing.T) {
 			_, url := testnats.Start(t)
 			s := recordStore(t, info, info, info, missing, info, info)
-			s.conn = testnats.Connect(t, url, nats.ReconnectBufSize(-1))
-			testnats.RespondOn(t, s.conn, native.SessionListPrefix+"ses_a", fmt.Sprintf(`{"stream":%q,"seq":12}`, stream))
+			conn := testnats.Connect(t, url, nats.ReconnectBufSize(-1))
+			s.conns = oneSet(conn)
+			testnats.RespondOn(t, conn, native.SessionListPrefix+"ses_a", fmt.Sprintf(`{"stream":%q,"seq":12}`, stream))
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			got, err := s.WriteList(ctx, 5*time.Second, "ses_a", "current", 0, recoveryListEntry(t), false)

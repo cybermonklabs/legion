@@ -18,7 +18,7 @@ import (
 
 func judgeFixtureRead[T any](t *testing.T, f judgeDispatchFixture, client *http.Client, path string) T {
 	t.Helper()
-	response, err := client.Get(f.dispatch.BaseURL + path)
+	response, err := client.Get(f.url + path)
 	if err != nil {
 		t.Fatal(err)
 	}

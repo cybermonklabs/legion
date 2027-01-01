@@ -126,6 +126,7 @@ export function listedFacts(
     mayAsk: facts.mayAsk || isLower || isNoList,
     ownList: list ?? ownList,
     logHeard: list?.log_id ?? facts.logHeard,
+    askedLogs: new Set([...facts.askedLogs].filter((log) => log !== list?.log_id)),
     holdsList: list !== null || facts.holdsList,
     ...namedBy(facts, call, list),
     otherNamedAt:

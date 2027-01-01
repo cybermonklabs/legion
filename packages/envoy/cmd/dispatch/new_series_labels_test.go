@@ -37,6 +37,8 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_sockets":                       false,
 	"envoy_dispatch_document_editors":              false,
 	"envoy_dispatch_room_resident_bytes":           false,
+	"envoy_dispatch_room_charged_bytes":            false,
+	"envoy_dispatch_live_heap_bytes":               false,
 	"envoy_dispatch_room_append_queue_max_updates": false,
 	"envoy_dispatch_room_sync_sends_total":         false,
 	"envoy_dispatch_room_sync_drops_total":         false,
@@ -185,6 +187,9 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 	text := scrapeMetrics(t, process)
 	if got := metricSample(t, text, store.CIReceiptsSetAsideMetric); got != float64(scale.issues) {
 		t.Errorf("%s = %v, want %d seeded receipts", store.CIReceiptsSetAsideMetric, got, scale.issues)
+	}
+	if got := metricSample(t, text, "envoy_dispatch_live_heap_bytes"); got <= 0 {
+		t.Errorf("envoy_dispatch_live_heap_bytes = %v, want what the server's last collection found in use", got)
 	}
 	return scrapeNewSeries(t, text)
 }

@@ -50,7 +50,7 @@ type architectWaiter struct {
 	take                      store.SavedTaskTake
 	launch                    store.SavedTaskLaunch
 	snapshot                  dispatch.WorkflowSnapshot
-	ended                     []report.TaskWaitProof
+	ended                     []report.TaskWaitEnd
 	row                       record.OutboxRow
 }
 
@@ -179,7 +179,7 @@ func (r *architectWaitRig) serveDispatch(w http.ResponseWriter, req *http.Reques
 			return
 		case req.Method == http.MethodPut && req.URL.Path == prefix+"/workflow/waits/"+waiter.waitID+"/acknowledgement":
 			var body struct {
-				Wait report.TaskWaitProof `json:"task_wait"`
+				Wait report.TaskWaitEnd `json:"task_wait"`
 			}
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -188,7 +188,7 @@ func (r *architectWaitRig) serveDispatch(w http.ResponseWriter, req *http.Reques
 			waiter.ended = append(waiter.ended, body.Wait)
 			finished := *waiter.snapshot.People.Waits[0].TaskWait
 			at := r.now
-			finished.EndedAt, finished.Current = &at, false
+			finished.EndedAt, finished.EndReason, finished.Current = &at, body.Wait.EndReason, false
 			waiter.snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{ID: waiter.waitID, TaskWait: &finished}}}
 			waiter.snapshot.Revision++
 			_ = json.NewEncoder(w).Encode(map[string]any{"task_wait": finished})
@@ -240,7 +240,7 @@ func (r *architectWaitRig) messages() []notify.Message {
 	return slices.Clone(r.sent)
 }
 
-func (r *architectWaitRig) proofs(waiter *architectWaiter) []report.TaskWaitProof {
+func (r *architectWaitRig) ends(waiter *architectWaiter) []report.TaskWaitEnd {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(waiter.ended)
@@ -318,10 +318,10 @@ func (r *architectWaitRig) wokenOnce(waiter *architectWaiter) {
 		got[0].IdempotencyKey != record.OutboxPublishKey(waiter.row.ID, waiter.row.CreatedAt) {
 		r.t.Fatalf("the deadline message of %s's architect is %+v, want the text %q from the daemon, live only, keyed by its row", waiter.issue, got[0], want)
 	}
-	wantProof := report.TaskWaitProof{Task: "@plan", Attempt: waiter.attempt, Launch: 1, Session: waiter.session,
-		TeamRun: waiter.take.TeamRun, BindingID: waiter.launch.BindingID}
-	if proofs := r.proofs(waiter); len(proofs) != 1 || proofs[0] != wantProof {
-		r.t.Fatalf("Dispatch ended the wait of %s's architect with %+v, want once with the architect's launch proof %+v", waiter.issue, proofs, wantProof)
+	wantEnd := report.TaskWaitEnd{TaskWaitProof: report.TaskWaitProof{Task: "@plan", Attempt: waiter.attempt, Launch: 1, Session: waiter.session,
+		TeamRun: waiter.take.TeamRun, BindingID: waiter.launch.BindingID}, EndReason: "deadline"}
+	if ends := r.ends(waiter); len(ends) != 1 || ends[0] != wantEnd {
+		r.t.Fatalf("Dispatch ended the wait of %s's architect with %+v, want once at its deadline with the architect's launch proof, %+v", waiter.issue, ends, wantEnd)
 	}
 }
 
@@ -565,8 +565,8 @@ func TestTwoQueueWaitsStandThroughACommentAndALabelAndWakeOnlyTheirArchitectsAtT
 	if standing := r.read(e3).TaskWaits(); len(standing) != 1 || !standing[0].Current || standing[0].EndedAt != nil {
 		t.Fatalf("after E3's comment and label its wait reads %+v, want it standing", standing)
 	}
-	if proofs := r.proofs(e3); len(proofs) != 0 {
-		t.Fatalf("after E3's comment and label the daemon ended its wait with %+v, want it standing until T", proofs)
+	if ends := r.ends(e3); len(ends) != 0 {
+		t.Fatalf("after E3's comment and label the daemon ended its wait with %+v, want it standing until T", ends)
 	}
 	if rows, due := r.deadlineRows(e3); rows != 1 || due == nil || !due.Equal(deadline) {
 		t.Fatalf("after E3's comment and label its wait has %d deadline rows due %v, want its one at T %s", rows, due, deadline)

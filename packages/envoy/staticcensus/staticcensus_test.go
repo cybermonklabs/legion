@@ -446,7 +446,7 @@ func TestTheReleasedFamiliesAdmitTheEdgeListenersOfAHubsFile(t *testing.T) {
 	}
 	_, err = staticcensus.StaticUserCensus(conf("edge-c"), staticcensus.ReleasedFamilies(), captured)
 	want := slices.Concat(refusedOf("notifications.envoy.resume.>", "the static user edge-c"), refusedOf("notifications.envoy.exceptions.notifications.agent.>", "the static user edge-c"),
-		refusedOf("$KV.envoy_presence.>", "the static user edge-c"))
+		refusedOf("$KV.envoy_presence.>", "the static user edge-c"), refusedOf("$KV.envoy_presence._listeners", "the static user edge-c"))
 	if err == nil || !slices.Equal(strings.Split(err.Error(), "\n"), want) {
 		t.Errorf("the census of a user that no row names is %v, not %q", err, want)
 	}

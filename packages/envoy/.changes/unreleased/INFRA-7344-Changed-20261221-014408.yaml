@@ -8,8 +8,9 @@ body: |-
   issue's route, the issue's session claimant, the authors of the issue's primary document and a
   document's credits, a thread's members, a thread root's and a replied message's author, the
   authors of the requirements and checks that a person changed, the
-  session that a follow or a subscription change names, an ask's followers, an answer's parties,
-  the previous claimant and, for a `controller.feed`, its project's controller role. A role is
+  session that a follow or a subscription change names, an ask's followers, an answer's parties
+  and the previous claimant. A `controller.feed` event is left out: the database inserts it itself,
+  so it gets no mark and no row, and the outbox looks its recipient up when it sends it. A role is
   recorded as the role, and its holder is still resolved when the copy is delivered. A session's
   row also records whether the event reaches it because it follows the comment's thread, which the
   copy says (`follows_thread`). Such a write marks the event in `event_recipients_written`.

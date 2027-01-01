@@ -820,6 +820,39 @@ test("a serves edge reads as served by and a needs edge as needed by", async () 
   expect(within(panel).getByRole("link", { name: "needed by · CORE-1" })).toBeTruthy();
 });
 
+test("a link reads the same under either of its names, told apart by what it comes from", async () => {
+  const from = (kind: "artifact" | "component" | "issue", id: string) => ({
+    created_at: "2026-11-30T00:00:00Z",
+    direction: "in" as const,
+    node: { ...graphNodeFields(), id, kind, project: "CORE" },
+    source_seq: null,
+  });
+  const names = {
+    "Attached document": ["attached_to", "part_of", "artifact"],
+    "Blocked issue": ["blocked_by", "needs", "issue"],
+    "Child issue": ["child_of", "part_of", "issue"],
+    Component: ["depends_on", "needs", "component"],
+  } as const;
+  const { getReferences, view } = renderPanel(
+    {
+      edges: Object.entries(names).flatMap(([label, [old, stays, kind]]) =>
+        [old, stays].map((name) => ({ ...from(kind, `${label} by ${name}`), kind: name }))
+      ),
+      node: { ...graphNodeFields(), id: "CORE-1", issue_key: "CORE-1", kind: "issue" },
+    },
+    "dispatch://CORE-1"
+  );
+  restore = () => {
+    getReferences.mockRestore();
+    view.unmount();
+  };
+
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  for (const label of Object.keys(names)) {
+    expect(await within(panel).findAllByText(`${label} · CORE`), label).toHaveLength(2);
+  }
+});
+
 test("Retry keeps the focus while the read it sent is out, and a press then sends nothing", async () => {
   const read: GraphReferences = {
     edges: [],

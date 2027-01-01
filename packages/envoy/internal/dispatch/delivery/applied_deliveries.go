@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,24 +66,17 @@ type dbWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`
-
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, claimEffectQuery, delivery, effect)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
+	return cievents.ClaimEffect(ctx, tx, delivery, effect)
 }
 
 func queueAttributionEffect(ctx context.Context, batch *store.WriteBatch) {
 	if delivery := deliveryIDOf(ctx); delivery != "" {
-		batch.Queue("", claimEffectQuery, delivery, effectAttribution)
+		cievents.QueueEffect(batch, delivery, effectAttribution)
 	}
 }
 

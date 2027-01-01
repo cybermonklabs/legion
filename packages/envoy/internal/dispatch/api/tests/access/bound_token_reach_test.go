@@ -54,7 +54,7 @@ func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T)
 		token := row.token
 		actor := model.Actor{Kind: "session", ID: "ses_bound", Project: new(bound), Credential: &token}
 		if row.lost {
-			token.Projects, token.LostProjects, actor.Project = nil, true, nil
+			token.Projects, token.LostProjects, actor.Project = nil, []string{bound}, nil
 		}
 		tie := core.TieOf(actor)
 		if !tie.Tied() {

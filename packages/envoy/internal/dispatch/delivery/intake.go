@@ -44,20 +44,19 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 const IntakeCaller = "webhook_intake"
 
 type Intake struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	events            *events.Broker
-	windowRepos       []string
-	windowCI          CIRecords
-	cancels           []cancel.Entry
-	pushes            PushImports
-	settings          *SettingsCache
-	attributor        *Attributor
-	records           heldRecordWatch
-	openHeads         openHeadMarks
-	mergedHeadRecords CIRecords
-	projections       *ProjectionTimer
-	outcomes          *EventOutcomes
+	pool        *store.Pool
+	github      *githubapp.Client
+	events      *events.Broker
+	windowRepos []string
+	windowCI    CIRecords
+	cancels     []cancel.Entry
+	pushes      PushImports
+	settings    *SettingsCache
+	attributor  *Attributor
+	records     heldRecordWatch
+	openHeads   openHeadMarks
+	projections *ProjectionTimer
+	outcomes    *EventOutcomes
 	heldDurable
 }
 
@@ -80,7 +79,6 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	}, in.deliver)
 	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
-	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
 	in.heldDurable.createdPast = in.recordCreatedPast
@@ -439,14 +437,13 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 }
 
 type pullRequestWriter struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	events            *events.Broker
-	attributor        *Attributor
-	clock             pageClock
-	deadlines         deadlineClock
-	log               *slog.Logger
-	mergedHeadRecords CIRecords
+	pool       *store.Pool
+	github     *githubapp.Client
+	events     *events.Broker
+	attributor *Attributor
+	clock      pageClock
+	deadlines  deadlineClock
+	log        *slog.Logger
 }
 
 // deadlineClock is the clock a writer's contexts end by, which bounds its commit read
@@ -459,7 +456,7 @@ type deadlineClock interface {
 func (in *Intake) pullRequestWriter() pullRequestWriter {
 	return pullRequestWriter{
 		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
-		clock: in.clock, deadlines: in.clock, log: in.tuning.log, mergedHeadRecords: in.mergedHeadRecords,
+		clock: in.clock, deadlines: in.clock, log: in.tuning.log,
 	}
 }
 

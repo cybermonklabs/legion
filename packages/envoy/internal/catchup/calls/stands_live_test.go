@@ -62,6 +62,27 @@ func TestAListIsReadOnlyOnceFanoutNamesIt(t *testing.T) {
 	require.True(t, r.stands(session).ListRead)
 }
 
+func TestARowOfAnEarlierLogLeavesTheListUnread(t *testing.T) {
+	r := startRig(t)
+	const session, logBefore = "ses_a", "log-before." + lossValue
+	list := r.signIn(session, ownTopic)
+	r.fanoutReads(session, copied(5, 0))
+	_, row, err := r.store.ReadFanoutRow(r.context(), session)
+	require.NoError(t, err)
+	named := *row.List
+	named.LogID = logBefore
+	for _, log := range []string{logBefore, logIdentity} {
+		row.LogID, row.List = log, &named
+		r.putRow(session, row)
+		mail := r.stands(session)
+		require.Equal(t, list.ListSeq, *mail.ListSeq)
+		require.False(t, mail.ListRead, "fan-out has not stored a row with this list under the present log: %s", log)
+		require.False(t, mail.Gaps)
+	}
+	r.fanoutReads(session, copied(5, 0))
+	require.True(t, r.stands(session).ListRead)
+}
+
 func TestAClosedTopicIsTakenOffBeforeTheAnswer(t *testing.T) {
 	r := startRig(t)
 	const session, stopped = "ses_a", "ses_b"
@@ -194,6 +215,7 @@ func TestNewestNamesOnlyUnfinishedMailboxesThatLeadHere(t *testing.T) {
 	require.Contains(t, newest(), renewed, "its first number is passed, its own one is not")
 	r.fanoutPasses(26)
 	require.NotContains(t, newest(), renewed)
+	r.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{renewed} })
 	r.changeCopy(renewed, func(copied *stores.ListCopy) {
 		copied.Writing = &stores.WritingList{
 			LogID: logIdentity, Write: ownWrite, Count: 2, After: 26, WriteBefore: copied.Newest.Write, Why: string(lists.Lost), Above: 26,
@@ -223,7 +245,10 @@ func TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor(t *testing.
 	r := startRig(t)
 	const session, replaced = "ses_a", "ses_b"
 	r.signIn(session, ownTopic)
-	r.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
+	replaces := func() {
+		r.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
+	}
+	replaces()
 	r.signIn(replaced, ownTopic)
 	older := r.copy(replaced)
 	older.RecordsID = "records-before"
@@ -255,7 +280,12 @@ func TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor(t *testing.
 	require.Equal(t, map[string]uint64{session: 0, replaced: 5}, r.stands(session).Newest)
 	without(func(duty *stores.Duty) { duty.UncopiedFor = r.presentStores() })
 	require.Equal(t, map[string]uint64{session: 0}, r.stands(session).Newest, "the mark says that the log and fan-out were asked for it")
+	r.namesStand(session, []int{0}, replaced)
+	r.advance(time.Minute)
+	r.stands(session)
+	r.namesStand(session, nil)
 
+	replaces()
 	r.changeCopy(replaced, func(copied *stores.ListCopy) {
 		*copied = stores.ListCopy{RecordsID: "records-before", LogID: logIdentity}
 	})
@@ -333,17 +363,26 @@ func TestTheMailPartTellsOfWhatIsNotConfirmed(t *testing.T) {
 		ID: gapID, Kind: native.SessionMailGapKindLost, Session: replaced, MailboxID: mailIdentity, Since: 1, OpenStart: true, Noted: true,
 	}})
 	require.NoError(t, err)
-	again := json.RawMessage(`{"mailbox_id":"` + mailIdentity + `","next":1,"to":2,"since":1,"given_at":1}`)
+	gives := map[string]func(*stores.Session){
+		"a stretch": func(record *stores.Session) {
+			record.GivenAgain = json.RawMessage(`{"mailbox_id":"` + mailIdentity + `","next":1,"to":2,"since":1,"given_at":1}`)
+		},
+		"a late copy": func(record *stores.Session) { record.Late = json.RawMessage(`[{"seq":1,"log_seq":1,"given_at":1}]`) },
+	}
 	for _, name := range []string{replaced, session} {
+		r.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
 		r.changeRecord(name, func(record *stores.Session) { record.Gaps = gaps })
 		stands := r.stands(session)
 		require.True(t, stands.Gaps, name)
 		require.False(t, stands.GivenAgain, name)
-		r.changeRecord(name, func(record *stores.Session) { record.Gaps, record.GivenAgain = nil, again })
-		stands = r.stands(session)
-		require.False(t, stands.Gaps, name)
-		require.True(t, stands.GivenAgain, name)
-		r.changeRecord(name, func(record *stores.Session) { record.GivenAgain = nil })
+		r.changeRecord(name, func(record *stores.Session) { record.Gaps = nil })
+		for what, gives := range gives {
+			r.changeRecord(name, gives)
+			stands = r.stands(session)
+			require.False(t, stands.Gaps, name)
+			require.True(t, stands.GivenAgain, "%s of %s", what, name)
+			r.changeRecord(name, func(record *stores.Session) { record.GivenAgain, record.Late = nil, nil })
+		}
 	}
 	require.Equal(t, map[string]uint64{session: 5}, r.stands(session).Newest)
 }
@@ -358,7 +397,9 @@ func TestARowFromBeforeALossOfTheMailboxesNamesNoCopyThatIsGone(t *testing.T) {
 	require.Equal(t, map[string]uint64{session: 0}, r.stands(session).Newest, "the mailboxes hold nothing")
 
 	r.loses(native.FanoutLossStoreMailboxes, native.FanoutLoss{Value: strings.Repeat("f", 32), Before: lossValue, Through: 3, At: 1, StreamID: "mail-a"})
-	r.fanoutReads(session, copied(5, 0))
+	row = copied(5, 0)
+	row.Steps = []uint64{3, 0}
+	r.fanoutReads(session, row)
 	after := r.stands(session)
 	require.Equal(t, map[string]uint64{session: 3}, after.Newest)
 	require.True(t, after.Gaps, "the first answer after a loss tells of it")
@@ -368,9 +409,13 @@ func TestAHeartbeatThatCannotReadAReplacedSessionHasNoAnswer(t *testing.T) {
 	r := startRig(t)
 	const session, replaced = "ses_a", "ses_b"
 	r.signIn(session, ownTopic)
-	r.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
+	waits := func() {
+		r.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
+	}
+	waits()
 	require.Equal(t, map[string]uint64{session: 0}, r.stands(session).Newest)
 	require.Empty(t, r.found)
+	waits()
 	r.put(recordsBucket+"list."+replaced, []byte("{}"))
 	_, err := r.calls.MailStands(r.context(), r.conn, session)
 	var again *lists.TryAgain

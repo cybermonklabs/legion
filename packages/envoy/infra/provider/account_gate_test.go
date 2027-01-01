@@ -118,6 +118,18 @@ func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, row.jobs, hub.Jobs(), row.hash)
 	}
+
+	inputs = inputs.Set("storesJob", accountGateStores(property.New("second")))
+	_, err = update(later, false)
+	require.NoError(t, err)
+	inputs = inputs.Set("storesJob", accountGateStores(property.New("first")))
+	hub.Jobs()
+	later, err = update(later, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, hub.Jobs(), "the state of an update that was killed is not saved")
+	_, err = update(later, false)
+	require.NoError(t, err)
+	require.Zero(t, hub.Jobs())
 }
 
 // A preview in which the hub's file or the hash of the stores' Job is not known yet passes the check, and an input of another form does

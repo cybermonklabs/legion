@@ -7,8 +7,8 @@
  	defer p.mu.Unlock()
  	if p.last == nil || !p.last.counts(conn, reconnects, now) {
  		p.last = &reading{conn: conn, reconnects: reconnects, began: now, ended: make(chan struct{})}
--		go p.read(context.WithoutCancel(ctx), p.last, store)
-+		go p.read(ctx, p.last, store)
+-		go p.read(context.WithoutCancel(ctx), p.last, store.For(stores.PrivateRead))
++		go p.read(ctx, p.last, store.For(stores.PrivateRead))
  	}
  	return p.last
  }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -26,7 +27,7 @@ type message struct {
 	record  rolelease.CopyRecord
 }
 
-func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolelease.Public, ask SendRequest) (message, error) {
+func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Public, ask SendRequest, now time.Time) (message, error) {
 	var stated contracts.Envelope
 	if err := json.Unmarshal(native.StatedEnvelope(ask.Envelope), &stated); err != nil {
 		return message{}, fmt.Errorf("%w: its envelope cannot be read: %w", ErrInvalidSend, err)
@@ -36,7 +37,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolele
 		from = rolelease.Sender{Kind: by.Kind, Session: by.Session}
 	}
 	m := message{id: rolelease.CopyID(from, ask.ID, role)}
-	item, body, err := e.text(by, m.id, stated, ask.Envelope)
+	item, body, err := textOf(by, m.id, stated, ask.Envelope, now)
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)
 	}
@@ -61,7 +62,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolele
 	return m, nil
 }
 
-func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelope, sent []byte) (contracts.Envelope, []byte, error) {
+func textOf(by rolelease.Caller, copyID string, item contracts.Envelope, sent []byte, now time.Time) (contracts.Envelope, []byte, error) {
 	if by.Kind == rolelease.CallerDispatch {
 		return item, sent, item.Validate()
 	}
@@ -70,7 +71,7 @@ func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelop
 		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) {
 			return item, nil, fmt.Errorf("the dedupe key %q is a listener's", item.DedupeKey)
 		}
-		item = e.sessionText(by.Session, item)
+		item = sessionText(by.Session, item, now)
 		item.SourceEventID, item.TraceID = eventID, eventID
 	}
 	item.EventID = eventID
@@ -81,7 +82,7 @@ func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelop
 	return item, body, err
 }
 
-func (e *Engine) sessionText(session string, stated contracts.Envelope) contracts.Envelope {
+func sessionText(session string, stated contracts.Envelope, now time.Time) contracts.Envelope {
 	said := contracts.Message{
 		Source: stated.Source, SourceSession: session, Text: stated.PayloadSummary, InReplyTo: stated.InReplyTo,
 		Supersedes: stated.Supersedes, Urgency: stated.Urgency, ExpectsReply: stated.ExpectsReply, ExpiresAt: stated.ExpiresAt,
@@ -90,7 +91,7 @@ func (e *Engine) sessionText(session string, stated contracts.Envelope) contract
 		said.Payload = &stated.Payload
 	}
 	item := contracts.MessageEnvelope(said, stated.Topic, stated.DedupeKey)
-	item.IssuedAt = e.now().UnixMilli()
+	item.IssuedAt = now.UnixMilli()
 	if session != "" {
 		item.Sender = &contracts.EnvelopeSender{SessionID: session}
 	}

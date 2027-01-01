@@ -94,7 +94,7 @@ func TestAMessageStoredWhileAStartMakesTheConsumerAgainIsNoReceiptAfterAHandOver
 		stored <- later
 		return nil
 	})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	later := testwait.Receive(t, "the relay's first start to come to its create", stored)
 	requireFrames(t, standIn.receive(t, 2), held, later)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
@@ -123,7 +123,7 @@ func testARecreationRaisesTheBoundary(t *testing.T, refused bool) {
 	rig := outcomeRigOver(relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, stall.relayed), url), url, relayPauseFirst, relayPauseMax, nil))
 	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(rig.met)
 	_, logged := withRelayLog(t, rig)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_outcome_recreation"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)

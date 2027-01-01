@@ -30,6 +30,7 @@ import (
 )
 
 func (s *Server) listComments(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, commentsAtCutReadBound)
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return

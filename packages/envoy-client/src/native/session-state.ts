@@ -18,6 +18,7 @@ import type {
 import type { CallBound } from "./call-bound";
 import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
+import type { ListRow } from "./list-row";
 import { type Mailbox, type ReadCall, type ReadReason, type ReceiptCall, TRY_MS } from "./mailbox";
 import type { Row } from "./row";
 import { type Elsewheres, elsewhereUntil, type Naming } from "./session-elsewhere";
@@ -107,12 +108,11 @@ export type SessionEvent =
   | {
       readonly kind: "heartbeat";
       readonly fence: HeartbeatFence;
-      readonly mail?: HeartbeatMail;
+      readonly mail?: HeartbeatMail | undefined;
     }
   | {
       readonly kind: "close" | "end";
       readonly withinMs: number;
-      readonly awaitsRoles?: true;
     };
 
 export type SessionAct =
@@ -137,6 +137,7 @@ export type Queued =
       readonly store: string;
       readonly mail: SessionMailCopy;
       readonly item: Exclude<SessionItem, { kind: "gap" }>;
+      readonly isOnlyLive?: true;
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
@@ -171,7 +172,7 @@ export interface Session {
   readonly version: number;
   readonly follows: Follows;
   readonly mailbox: Mailbox;
-  readonly awaitsHandled?: true;
+  readonly awaitsHandled?: true | undefined;
   readonly row: Row<Queued>;
   readonly refusals: Refusals;
   readonly calls: number;
@@ -192,17 +193,20 @@ export interface Session {
     readonly dropped: number;
     readonly reads: Readonly<Partial<Record<ReadReason, number>>>;
   };
-  readonly movedAt?: number;
-  readonly hostPause?: number;
+  readonly movedAt?: number | undefined;
+  readonly hostPause?: number | undefined;
   /** @internal When the host last put off each message. One whose five seconds are over leaves with the next put-off. */
   readonly putAside: ReadonlyMap<string, number>;
-  readonly gapDemand?: number;
-  readonly unknownSince?: number;
-  readonly offSince?: number;
-  readonly whole?: { readonly until?: number };
-  readonly saving?: { readonly id: number; readonly until?: number };
+  /** @internal The furthest place of each session that the pages of a mailbox have reached in this program, the mailbox with the newest page
+   * last. */
+  readonly furthest: ReadonlyMap<string, ReadonlyMap<string, bigint>>;
+  readonly gapDemand?: number | undefined;
+  readonly unknownSince?: number | undefined;
+  readonly offSince?: number | undefined;
+  readonly whole?: { readonly until?: number } | undefined;
+  readonly saving?: { readonly id: number; readonly until?: number } | undefined;
   readonly changeSince: ReadonlyMap<string, number>;
-  readonly mailHeldSince?: number;
+  readonly mailHeldSince?: number | undefined;
   readonly watched: SessionWatch;
   readonly quietBeats: number;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
@@ -215,16 +219,7 @@ export interface Session {
    * once the recovery is stored, and holds back every list but one that the mail waits for.
    */
   readonly lost: { readonly tries: number; readonly pace?: Pace };
-  /**
-   * @internal The answered lists in a row that named removals in `saved`, the newest notice of them, and the topics whose
-   * removal a `stored` has left standing. Their pause holds back a list that goes for newer notices or for such a topic alone.
-   */
-  readonly confirming: {
-    readonly tries: number;
-    readonly newest: number;
-    readonly again?: ReadonlySet<string>;
-    readonly pace?: Pace;
-  };
+  readonly listRow: ListRow;
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;
@@ -232,8 +227,9 @@ export interface Session {
     readonly sent: boolean;
     readonly answered: boolean;
     readonly presence: boolean;
-    readonly awaitsRoles?: boolean;
-    readonly listId?: string;
+    /** @internal Every end waits first for the event `roles-ended`. */
+    readonly awaitsRoles: boolean;
+    readonly listId?: string | undefined;
   };
   readonly ready: boolean;
 }

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -100,11 +102,11 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 			after := rig.shownDeploys(t)
 			want := []string{"Acme/Widgets", "acme/widgets"}
 			if len(after) != len(want) {
-				t.Errorf("the reader lists %v, want the rows %v", after, want)
+				t.Errorf("the rows show the deploys %v, want one of each of the rows %v", after, want)
 			}
 			for _, repo := range want {
 				if after[repo] != first {
-					t.Errorf("READER: %s#1 shows the deploy %d (0 is none, the late one is %d), want %d", repo, after[repo], late, first)
+					t.Errorf("ROW: %s#1 shows the deploy %d (0 is none, the late one is %d), want %d", repo, after[repo], late, first)
 				}
 			}
 			if before["Acme/Widgets"] == 0 && rig.changesOf(t, "Acme/Widgets") == logged {
@@ -160,7 +162,7 @@ func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 	}
 	for _, repo := range []string{"Acme/Widgets", "acme/widgets"} {
 		if got := rig.shownDeploys(t)[repo]; got != first {
-			t.Errorf("READER: %s#1 shows the deploy %d (0 is none, the pass's is %d), want %d", repo, got, late, first)
+			t.Errorf("ROW: %s#1 shows the deploy %d (0 is none, the pass's is %d), want %d", repo, got, late, first)
 		}
 	}
 }
@@ -515,16 +517,18 @@ func (rig *attributionRig) attributionOf(t *testing.T) (merge string, at time.Ti
 
 func (rig *attributionRig) shownDeploys(t *testing.T) map[string]int64 {
 	t.Helper()
-	prs, err := ListPullRequestsInWindow(rig.ctx, rig.pool, time.Unix(0, 0), time.Now())
+	rows, err := rig.pool.Query(rig.ctx, `select repo, coalesce(deploy_id, 0) from delivery_pull_requests`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	shown := map[string]int64{}
-	for _, pr := range prs {
-		shown[pr.Repo] = 0
-		if pr.Deploy != nil {
-			shown[pr.Repo] = pr.Deploy.DeployID
-		}
+	var repo string
+	var deploy int64
+	if _, err := pgx.ForEachRow(rows, []any{&repo, &deploy}, func() error {
+		shown[repo] = deploy
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	return shown
 }

@@ -111,21 +111,8 @@ func (s *Server) recordLegacySessionMove(ctx context.Context, input sessionMoveA
 		if pending {
 			return errSessionMoveLegacyPending
 		}
-		var principal, thumbprint *string
-		if prior != nil {
-			principal, thumbprint = &prior.Principal, &prior.KeyThumbprint
-		}
-		tag, err := tx.Exec(ctx, `
-			insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at,
-				generation, generation_submicro, legacy_source_sandbox_uid, prior_registration_principal, prior_registration_key_thumbprint)
-			values ($1, $2, $3, 'watch', statement_timestamp(), statement_timestamp(), $4, $5, $6, $7, $8)
-			on conflict (sandbox_uid) do nothing`, sandbox, input.SessionID, input.Person, generation.Truncate(time.Microsecond),
-			int16(generation.Nanosecond()%1000), source, principal, thumbprint)
-		if err == nil && tag.RowsAffected() == 0 {
-			return pgx.ErrNoRows
-		}
 		assignment.PriorRegistration = prior
-		return err
+		return insertSessionMove(ctx, tx, input, sandbox, input.Person, generation, prior)
 	})
 	return assignment, err
 }

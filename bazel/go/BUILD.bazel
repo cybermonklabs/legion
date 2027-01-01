@@ -25,6 +25,7 @@ exports_files(
     visibility = [
         "//packages/daemon:__subpackages__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/infra/serversbuild:__pkg__",
         "//packages/envoy/internal/dispatch:__subpackages__",
     ],
 )
@@ -205,6 +206,20 @@ deadline_test(
     src = "wrapper.test.sh",
     command_case = True,
     data = ["wrapper.sh"],
+)
+
+# The wrapper fails a native adapter's run whose own record is missing or cut, with the real
+# case cap checker, though a complete child record sits beside it at the top of casecap.
+deadline_test(
+    name = "native_record_test",
+    size = "small",
+    src = "native-record.test.sh",
+    command_case = True,
+    data = [
+        "wrapper.sh",
+        "//bazel/casecap:check",
+    ],
+    env = {"NATIVE_RECORD_CHECKER": "$(rlocationpath //bazel/casecap:check)"},
 )
 
 # The compiled Go fixture used by wrapper_shard_test.

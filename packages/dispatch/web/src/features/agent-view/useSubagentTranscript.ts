@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
-import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
+import {
+  backgroundRead,
+  promote,
+  type ReadContext,
+  readContext,
+  readingAs,
+} from "../../api/read-purpose";
 import {
   type AgentConversation,
   applyFrames,
@@ -141,6 +147,7 @@ export function useSubagentTranscript(
   const [readFor, setReadFor] = useState<string | null>(null);
   const [earlierLoad, setEarlierLoad] = useState<"error" | "idle" | "loading">("idle");
   const reading = useRef<AbortController | null>(null);
+  const readingFor = useRef<ReadContext | undefined>(undefined);
   const earlierRequest = useRef<AbortController | null>(null);
   const followed = useRef(false);
   const heldNow = useRef(held);
@@ -152,8 +159,14 @@ export function useSubagentTranscript(
 
   const wanted = `${attempt}\n${entry}`;
   useEffect(() => {
-    if (!front) followed.current = false;
-    if (!front || reading.current !== null) return;
+    if (!front) {
+      followed.current = false;
+      return;
+    }
+    if (reading.current !== null) {
+      if (!followed.current) promote(readingFor.current);
+      return;
+    }
     const opened = !followed.current;
     followed.current = true;
     if (readFor === wanted) return;
@@ -161,6 +174,7 @@ export function useSubagentTranscript(
     reading.current = request;
     const automatic = !opened && readFor?.startsWith(`${attempt}\n`) === true;
     const context = automatic ? backgroundRead() : readContext();
+    readingFor.current = context;
     const pageAt = async (at: string) =>
       readHistoryPage(
         await readingAs(context, () => api.getAgentStreamHistory(sessionId, at, request.signal)),
@@ -237,6 +251,7 @@ export function useSubagentTranscript(
     [earlier, earlierLoad, loadEarlier]
   );
   const retry = useCallback(() => {
+    promote(readingFor.current);
     setRead("loading");
     setAttempt((count) => count + 1);
   }, []);

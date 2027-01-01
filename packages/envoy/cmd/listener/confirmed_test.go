@@ -75,7 +75,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	d.delivery = &listenerDeliveryHandlerConfig{
 		client:              d.client,
 		clock:               heldBoundsToTheGiveUp(t),
-		forwardRole:         startRoleForward(d.client, clock.Real()),
+		forwardRole:         startRoleForward(d.client, clock.Real(), servesEachRole),
 		registry:            d.registry,
 		sessions:            d.sessions,
 		dedupeCache:         cache,

@@ -53,6 +53,10 @@ func TestAUseHasToBeRecordedOnlyWhereItsRecordHidesTheAgent(t *testing.T) {
 		requireUse(private+" and the credential is held to it", store.SessionUse{Session: session, Project: "PRIV", Projects: []string{"PRIV"}, Broker: true}, want)
 	}
 
+	for session, want := range map[string]bool{"in-pub": true, "in-priv": false} {
+		requireUse(private+" and the credential lost it", store.SessionUse{Session: session, Projects: []string{"PUB"}, Lost: []string{"PRIV"}, Broker: true}, want)
+	}
+
 	exec(`update projects set visibility = 'public'`)
 	require("while every project is public", "new", []string{"PRIV"}, false)
 	exec(`update people set member_kind = 'restricted' where email = 'dave@example.com'`)

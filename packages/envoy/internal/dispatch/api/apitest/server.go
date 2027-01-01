@@ -28,6 +28,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -81,14 +82,28 @@ func ContentWriteVerdict(stderr io.Writer, census ContentWriteCensus) int {
 	return 0
 }
 
-func SendDefaultLoggerToFile() error {
+const defaultLoggerDrainBound = 5 * time.Second
+
+// SendDefaultLoggerToFile sends the default logger's lines to a file through a queue, as a server
+// sends its own to stderr. A write logs at its commit, so without the queue one slow write to the
+// disk holds up each request of the process that logs. stop writes the lines that are still queued.
+func SendDefaultLoggerToFile() (stop func(), err error) {
 	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
 	if err != nil {
-		return fmt.Errorf("make the default logger's file: %w", err)
+		return nil, fmt.Errorf("make the default logger's file: %w", err)
 	}
-	log.SetOutput(file)
 	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
-	return nil
+	return queueDefaultLogger(file), nil
+}
+
+func queueDefaultLogger(out io.Writer) (stop func()) {
+	lines := accesslog.NewLines(out, slog.NewTextHandler(out, nil), nil, 4096, 8<<20)
+	log.SetOutput(lines)
+	return func() {
+		if left := lines.Close(defaultLoggerDrainBound); left > 0 {
+			fmt.Fprintf(os.Stderr, "dispatch api tests: %d lines of the default logger were not written\n", left)
+		}
+	}
 }
 
 func SharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {

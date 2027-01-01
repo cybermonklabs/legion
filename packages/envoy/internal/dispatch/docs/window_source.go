@@ -56,8 +56,8 @@ func (r lastingRefusal) Error() string { return string(r) }
 const (
 	refusedLoad    lastingRefusal = "the live document cannot be read, so no blocks for its windows are known"
 	refusedParse   lastingRefusal = "the stored text of the latest version does not parse"
-	refusedIndex   lastingRefusal = "a block of the index is not found in the text of its version"
-	refusedUnnamed lastingRefusal = "a block of the latest version has no ID in the live text or in the index"
+	refusedIndex   lastingRefusal = "a block of the index is not in the text of its version"
+	refusedUnnamed lastingRefusal = "a block of the latest version has its ID neither in the live text nor in the index"
 )
 
 type liveText int
@@ -66,6 +66,7 @@ const (
 	liveIsLatest liveText = iota
 	liveIsAhead
 	liveIsStray
+	liveIsHeldByRoom
 	// kept for one release: window-membership-repair
 	liveIsUnnamed
 )
@@ -78,6 +79,25 @@ func judgeLive(live, stored string, renderer *int, declared int, settling bool) 
 		return liveIsAhead
 	}
 	return liveIsStray
+}
+
+func judgeDocument(ctx context.Context, q store.Queryer, artifactID string, live renderedDocument, latest versionRendering, cursor int64, settling bool) (liveText, error) {
+	judged := judgeLive(live.markdown, latest.markdown, latest.stamp, latest.declared, settling)
+	loaded, held := live.loaded, live.loaded.Version == 0 && live.tokenErr == nil
+	if held {
+		loaded.Version = max(cursor, 1)
+	}
+	if judged != liveIsStray || !olderRendering(latest, cursor, loaded) {
+		return judged, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, q, artifactID, cursor)
+	switch {
+	case err != nil || changed:
+		return liveIsStray, err
+	case held:
+		return liveIsHeldByRoom, nil
+	}
+	return liveIsLatest, nil
 }
 
 // kept for one release: window-membership-repair
@@ -186,8 +206,9 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 	}
 	source.read, source.live, source.liveBlocks, source.unnamed = read, rendered.markdown, rendered.offsets, rendered.unnamed
 	source.readable, source.readErr = readErr == nil && hasState, readErr
+	var cursor int64
 	err = s.store.Pool.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stand, &source.stored, &source.declared, &source.number,
-		&source.renderer, &source.known, &source.indexed, &source.settling)
+		&source.renderer, &cursor, &source.known, &source.indexed, &source.settling)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return source, nil
 	}
@@ -195,7 +216,10 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 		return windowSource{}, fmt.Errorf("read the latest version of %s for its windows: %w", artifactID, err)
 	}
 	if source.readable {
-		source.judged = judgeLive(source.live, source.stored, source.renderer, source.declared, source.settling)
+		latest := versionRendering{markdown: source.stored, stamp: source.renderer, declared: source.declared}
+		if source.judged, err = judgeDocument(ctx, s.store.Pool, artifactID, rendered, latest, cursor, source.settling); err != nil {
+			return windowSource{}, err
+		}
 	}
 	if !source.known || !source.readable || source.judged != liveIsLatest {
 		if source.rows, err = indexedBlocks(ctx, s.store.Pool, artifactID); err != nil {
@@ -244,7 +268,7 @@ var latestDocumentStand = `
 		select ` + documentStand + fromLatestDocument
 
 var latestDocumentText = `
-		select ` + documentStand + `, ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version,
+		select ` + documentStand + `, ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version, v.doc_update_version,
 			b.artifact_id is not null, b.version, ` + settlementComes + fromLatestDocument
 
 var fromLatestDocument = `
