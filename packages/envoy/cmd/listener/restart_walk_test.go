@@ -172,6 +172,9 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool, relay *walkRelayState) 
 		}
 	}
 	if look && w.o.ended {
+		if a.readNothing() {
+			return nil
+		}
 		w.o.returns()
 	}
 	look = look && at >= w.o.lookedAt

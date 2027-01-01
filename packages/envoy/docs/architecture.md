@@ -2416,6 +2416,7 @@ The last look of a restart decides: one that finds none puts the session in the 
 A restart whose first update of `AckWait` finds the consumer gone takes no look at what answers the second, so where another listener has made the consumer and the restart then fails before its create, the session stays in the gauge until the next restart or registration.
 A restart that had not found the consumer gone, deletes it itself and then fails before its create is answered leaves the gauge as it was.
 `envoy_session_consumer_missing_total` counts each session that enters the gauge.
+It can count one absence twice: a registration's create ends only after the registration was answered, another listener has removed its consumer by then, the relay finds none before the create's landing takes the session out of the gauge (`land`), and the repair after that landing is refused.
 
 A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
 With fresh names a restart that finds the named consumer gone reads the session's record once more, for the count alone: where another process has changed the record so that it no longer says that the session has none, or where that read fails, the relay looks again and counts no find (`bus.ErrSessionConsumerUnsettled`).

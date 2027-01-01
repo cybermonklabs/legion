@@ -10,12 +10,54 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 func unansweredCreate(name string, reading uint64) bus.SessionConsumerStep {
 	create := &bus.SentCreate{Plan: bus.SessionConsumerStart{Name: name, StreamID: "stream-1", LastSeq: reading}}
 	create.Sends()
 	return bus.SessionConsumerStep{Kind: bus.ConsumerCreateSent, Create: create}
+}
+
+func TestALookThatReadNothingLeavesAnEndedSessionAsItWas(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_read_nothing"
+	at := func(second int64) time.Time { return time.Unix(second, 0).UTC() }
+	for _, row := range []struct {
+		name   string
+		before consumerLook
+		maker  consumerLooker
+		want   string
+	}{
+		{name: "the repair after the delete reads nothing", before: consumerLook{by: lookRepairAfterDelete}, maker: lookRepairAfterDelete, want: consumerRestartRepair},
+		{name: "another repair reads nothing", before: consumerLook{by: lookRepair}, maker: lookRepairAfterDelete, want: consumerRestartRepair},
+		{name: "a relay's restart reads nothing", before: consumerLook{by: lookRestart}, maker: lookRepairAfterDelete, want: consumerRestartRepair},
+		{name: "a relay's restart finds none, and its answer has no step", before: consumerLook{by: lookRestart, pauses: true}, maker: lookRegistration, want: consumerRestartLost},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var counted []string
+			looks := &consumerLooks{
+				relayed:   func(session.SessionEntry) bool { return true },
+				relays:    func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 3 },
+				restarted: func(reason string) { counted = append(counted, reason) },
+			}
+			looks.look(sessionID, consumerLook{by: lookRestart, start: bus.SessionConsumerStart{Name: "s-read", CreatedAt: at(1)}})
+			looks.changed(session.Change{SessionID: sessionID, Order: 4}, func() time.Time { return at(2) })
+			looks.changed(session.Change{SessionID: sessionID, Order: 5, Entry: &session.SessionEntry{}}, func() time.Time { return at(3) })
+			looks.look(sessionID, row.before)
+			create := unansweredCreate("s-read", 10)
+			create.Create.Answers(&jetstream.ConsumerInfo{Created: at(5)}, nil)
+			looks.look(sessionID, consumerLook{
+				by:    row.maker,
+				steps: []bus.SessionConsumerStep{{Kind: bus.ConsumerMissing}, create},
+				start: bus.SessionConsumerStart{Name: "s-read", CreatedAt: at(5), Created: true},
+			})
+			if want := []string{row.want}; !slices.Equal(counted, want) {
+				t.Errorf("counted %v once the consumer was made again, want %v", counted, want)
+			}
+		})
+	}
 }
 
 func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T) {

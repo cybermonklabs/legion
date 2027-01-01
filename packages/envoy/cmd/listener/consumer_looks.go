@@ -35,6 +35,10 @@ func (l consumerLook) foundNone() bool {
 	return slices.ContainsFunc(l.steps, func(step bus.SessionConsumerStep) bool { return step.Kind == bus.ConsumerMissing })
 }
 
+func (l consumerLook) readNothing() bool {
+	return len(l.steps) == 0 && l.start.CreatedAt.IsZero() && !l.pauses
+}
+
 type lookEnd uint8
 
 const (
@@ -276,7 +280,7 @@ func (l *consumerLooks) seenLocked(sessionID string, look consumerLook) (seen *c
 	switch {
 	case look.by == lookDelete:
 		return seen, seen != nil && seen.looked && (ended || why == relayCancelSessionGone)
-	case !ours || look.findsNothing && seen != nil:
+	case !ours || look.findsNothing && seen != nil || ended && look.readNothing():
 		return seen, false
 	}
 	if seen == nil || ended && !(look.by == lookRepairAfterDelete && look.foundNone()) {

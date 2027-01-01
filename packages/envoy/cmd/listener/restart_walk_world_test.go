@@ -79,6 +79,9 @@ type walkAnswer struct {
 func (a *walkAnswer) found(c *walkConsumer) {
 	a.steps = append(a.steps, walkStep{kind: walkFound, consumer: c})
 }
+
+func (a *walkAnswer) readNothing() bool { return len(a.steps) == 0 && a.ends == nil && !a.notFound }
+
 func (a *walkAnswer) readNoneLast() bool {
 	last := walkFound
 	for _, step := range a.steps {

@@ -1428,6 +1428,32 @@ func (r *restartRig) endsDuringARestart(t *testing.T, told bool) {
 	r.deletes(t)
 }
 
+func (r *restartRig) cutsAtItsRepair() (looked func() []consumerLook) {
+	consumers, looks := r.deps.consumers, &r.relays.looks
+	consumers.afterRepairPlan = func() {
+		consumers.afterRepairPlan = nil
+		r.hold.Cut()
+	}
+	var repairs []consumerLook
+	looks.mu.Lock()
+	defer looks.mu.Unlock()
+	before := looks.onLook
+	looks.onLook = func(look consumerLook) {
+		if before != nil {
+			before(look)
+		}
+		if look.by == lookRepairAfterDelete {
+			r.hold.Restore()
+			repairs = append(repairs, look)
+		}
+	}
+	return func() []consumerLook {
+		looks.mu.Lock()
+		defer looks.mu.Unlock()
+		return repairs
+	}
+}
+
 func (r *restartRig) deleteReadsNothing(t *testing.T) {
 	t.Helper()
 	consumers := r.deps.consumers.consumers
@@ -1769,6 +1795,14 @@ func restartRows() []restartRow {
 			r.deletes(t)
 			if err := testwait.Receive(t, "the delete's wait for the lock", queued); err != nil {
 				t.Fatal(err)
+			}
+		}},
+		{name: "a repair after a delete loses its connection before it reads the consumer, and its next try makes one", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			var looked func() []consumerLook
+			r.endsAndReturnsUnderItsDelete(t, func() { looked = r.cutsAtItsRepair() })
+			r.deletes(t)
+			if repairs := looked(); len(repairs) != 2 || len(repairs[0].steps) != 0 {
+				t.Fatalf("the plant did not take: the repair after the delete looked %+v, want a first look that read nothing and a second one", repairs)
 			}
 		}},
 		{name: "a delete finds the consumer that another process made", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.ends(t); r.deletes(t) }},
