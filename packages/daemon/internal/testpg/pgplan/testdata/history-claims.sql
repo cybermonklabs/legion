@@ -14,3 +14,5 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 select format('legion-other-other-%s-implementer', n), 'other', 'OTHER-' || n, 'OTHER-' || n, 'implementer', 0,
 	'ses-o' || n, '', 'idle', 0, 0, 0, 0
 from generate_series(1, 1000) as n;
+
+-- tester19718 edit
