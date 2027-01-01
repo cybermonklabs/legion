@@ -477,6 +477,22 @@ test("the page bar counts only the changes the person kept ticked", async () => 
   );
 });
 
+test("Enter on the page bar's Approve approves nothing while a change is drawn on no page, and opens the conversation", async () => {
+  const plan = changePlan([planRow(0), planRow(1, { issue: "DEMO-1", item: "DEMO-1" })]);
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  expect(screen.getByTestId("going-page-bar-drawn")).toHaveTextContent("1 of 2 drawn on the page");
+  const button = screen.getByRole("button", { name: /Approve/u });
+  await waitFor(() => {
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
+  button.focus();
+  await userEvent.setup().keyboard("{Enter}");
+  await act(async () => undefined);
+  expect(open.sent).toEqual([]);
+  expect(open.onOpen).toHaveBeenCalledTimes(1);
+});
+
 test("the page bar says how much an Undo made elsewhere took back, as the card does", async () => {
   const rows = [planRow(0), planRow(1)];
   const plan = changePlan(rows);
