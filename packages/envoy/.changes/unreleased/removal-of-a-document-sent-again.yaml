@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A repeat of `DELETE /api/v2/artifacts/{id}` under its `Idempotency-Key` answers `204` again while a project is private.
+  It answered `404`, because the removed document leaves no row to judge the caller by. Everybody but who
+  removed the document still gets the `404` of a document that never was, another token of the same person too.
+time: 2026-12-31T22:20:00Z
