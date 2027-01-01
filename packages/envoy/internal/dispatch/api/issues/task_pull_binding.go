@@ -147,11 +147,6 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 
 func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	pulls := make([]report.ResultPullRequest, 0, len(reads.removed)+len(reads.observed))
-	for pull := range reads.removed {
-		pulls = append(pulls, report.ResultPullRequest{
-			Repository: pull.repository, Number: pull.number, RepositoryID: pull.repositoryID, PullID: pull.id,
-		})
-	}
 	for ref, observed := range reads.observed {
 		if observed != nil {
 			ref.RepositoryID, ref.PullID = observed.PullRepositoryID, observed.PullRequestID
