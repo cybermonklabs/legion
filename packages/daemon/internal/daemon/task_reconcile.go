@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -325,7 +327,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		}
 		scan := missedStopScan{parentNotice: hint}
 		if snapshot.Open {
-			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
+			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan, fromScanEnd); err != nil {
 				return err
 			}
 		}
@@ -369,7 +371,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			resumed, err = q.applyLifecycle(ctx, snapshot, hint, readEvent)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
 			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
-			err = q.recoverTaskStopFromRead(ctx, snapshot)
+			err = q.recoverTaskStopFromRead(ctx, snapshot, &scan)
 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
 			var history *intake.TaskRootHistoryRead
 			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
@@ -393,7 +395,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			if hint.Kind == intake.StopReachedEventType {
 				applied = hint.Event
 			}
-			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan); err != nil {
+			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan, fromScanEnd); err != nil {
 				return err
 			}
 		}
@@ -581,9 +583,10 @@ func (w *workflowRuntime) chainUnread(member record.Issue, issue intake.Dispatch
 }
 
 const (
-	todoBeforeHoldLine   = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
-	todoNotMoveLine      = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
-	todoStoppedAgainLine = "task custody: a stop of the root after its todo in its own log holds it again, so the todo leaves the hold"
+	todoBeforeHoldLine    = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
+	todoNotMoveLine       = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
+	todoStoppedAgainLine  = "task custody: a stop of the root after its todo in its own log holds it again, so the todo leaves the hold"
+	todoVerifiedCloseLine = "task custody: the daemon's todo for a person leaves the hold of a root at its verified close, which only a person's own todo admits again"
 )
 
 // provenHold is the event that holds an issue, by the sequence of that event in the issue's own log.
@@ -1291,7 +1294,9 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 		closeRevision, closedAt = fact.Seq, fact.VerifiedCloseAt
 	}
 	recovered, err := intake.ReadTaskReopenRecovery(ctx, q.work.dispatch.EventsPage, issue.Key, closeRevision, through, *closedAt)
-	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+	// A complete history whose authorized reopen no person's todo follows yet (only the daemon's own
+	// todo, say) admits nothing: the recovery waits for that person's todo, which comes as its own event.
+	if errors.Is(err, intake.ErrTaskRootMembershipChanged) || errors.Is(err, intake.ErrTaskReopenNotAdmitted) {
 		return nil, false, errTaskRootAdmissionMoved
 	}
 	if err != nil {
@@ -1410,12 +1415,26 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 type missedStopScan struct {
 	through       int64
 	took          bool
+	seen          *record.Issue
 	stopped       bool
 	parentNotice  intake.IssueHint
 	parentChanged bool
 }
 
-func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
+// missedStopFrom says where recoverMissedTaskStop's read of the issue's log starts.
+type missedStopFrom int
+
+const (
+	// fromScanEnd starts where the scan's last read ended, or at the record's cursor if that is later.
+	fromScanEnd missedStopFrom = iota
+	// fromScanEndIfUnchanged starts there only while the record equals the one the last read saw;
+	// otherwise it starts at the record's cursor.
+	fromScanEndIfUnchanged
+	// fromCursor starts at the record's cursor, as a new scan does.
+	fromCursor
+)
+
+func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan, start missedStopFrom) error {
 	if q.work.records == nil {
 		return nil
 	}
@@ -1423,12 +1442,16 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, max(local.LastDispatchSeq, scan.through), through, scan.parentNotice)
+	from := local.LastDispatchSeq
+	if start == fromScanEnd || start == fromScanEndIfUnchanged && reflect.DeepEqual(scan.seen, local) {
+		from = max(from, scan.through)
+	}
+	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, from, through, scan.parentNotice)
 	if err != nil {
 		return err
 	}
 	scan.parentChanged = scan.parentChanged || parentChanged
-	scan.through = through
+	scan.through, scan.seen = through, local
 	held, took := local.StoppedBy != "", scan.took
 	defer func() { scan.took = took }()
 	settle := func() error {
@@ -1516,7 +1539,18 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		}
 		fact.TaskRootHistory = history
 	}
-	reopen := change.Resumed && snapshot.Open && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage"
+	reopen := (change.Resumed || change.OwnTodo) && snapshot.Open && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage"
+	if reopen && !change.Resumed {
+		// The daemon's own todo that a person asked for (an own-write asker that names the person, as
+		// for the person's approval of the root's primary spec) clears the stop in the custody write as
+		// the person's own todo does, so it asks for the root's history first too: else the custody
+		// write would clear the stop while admission refuses that todo, and the root would stand
+		// unstopped at its old generation. The custody write still settles who asked for the todo.
+		var err error
+		if reopen, err = q.askedTodoReadsHistory(ctx, fact); err != nil {
+			return false, err
+		}
+	}
 	if reopen && snapshot.Parent != nil {
 		// A root that began, which Legion records with no parent, asks for its history before a todo
 		// re-admits it (TaskRootNeedsHistory), also where Dispatch now shows it under a parent task:
@@ -1576,7 +1610,26 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
+	todoSuperseded := false
+	if !stop && (snapshot.Parent != nil || fact.Parent != "") && fact.Seq > 0 && fact.Seq < snapshot.Revision {
+		later, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision, intake.IssueHint{})
+		if err != nil {
+			return false, err
+		}
+		todoSuperseded = slices.ContainsFunc(later, func(event intake.TaskMissedEvent) bool {
+			life := event.Lifecycle
+			// A managing parent's park stops work beneath the child and leaves the child's own hold alone.
+			return event.Notice != nil || life != nil && !life.Change.ParentParked &&
+				taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change)
+		})
+	}
 	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+		return false, err
+	}
+	if todoSuperseded {
+		// The listing may offer the todo and the later stop as separate events. Settle the todo's
+		// delivery without applying its custody or workflow writes.
+		_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
 		return false, err
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
@@ -1709,6 +1762,16 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil || current == nil {
 				return err
 			}
+			// Only a person's own todo after an authorized reopen admits a root at its verified close
+			// (intake.ReadTaskReopenRecovery), so the daemon's todo for a person leaves that root's stop:
+			// else admission would refuse the todo and the root would stand unheld at its old generation.
+			if asked && current.VerifiedClosedRoot() {
+				held := current.StoppedBy
+				pg.OnCommit(ctx, func() {
+					q.work.log.Info(todoVerifiedCloseLine, "issue", hint.Issue, "seq", issue.Seq, "stopped_by", held)
+				})
+				return nil
+			}
 			// The workflow re-enters the issue on the same authorized move back to todo, so a stop
 			// this write clears never leaves the issue unheld outside its tree.
 			if !workflow.TodoMoveClearsStop(*current, issue) {
@@ -1838,6 +1901,22 @@ func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake
 	})
 }
 
+// askedTodoReadsHistory says that the daemon's own todo of an issue stopped here may be the write a
+// person asked for (personMayHaveAskedTodo), on an issue that Legion holds no verified close of. Only a
+// person's own todo after an authorized reopen admits a root after its verified close
+// (intake.ReadTaskReopenRecovery), and the daemon's todo is no such todo, so that root's recovery waits
+// for the person's todo.
+func (q *taskIssueQueue) askedTodoReadsHistory(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+	closed, err := store.ReadOnly(ctx, q.work.pool, "read whether Legion holds a verified close of the issue", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := q.work.records.Issue(ctx, tx, fact.Key)
+		return issue != nil && issue.VerifiedClosedRoot(), err
+	})
+	if err != nil || closed {
+		return false, err
+	}
+	return q.personMayHaveAskedTodo(ctx, fact)
+}
+
 // sessionResumesOwnStop reports whether a session's todo on a child clears a stop: only the stop that
 // session made on that child itself (R35). It clears no stop that reached the child from above it,
 // and none a person, the controller or a read of Dispatch made (R36).
@@ -1863,7 +1942,7 @@ func taskSnapshotStops(snapshot dispatch.WorkflowSnapshot) bool {
 // recoverTaskStopFromRead takes the stop the current workflow shows for an issue whose notification
 // was lost (R53): it reads the issue as Dispatch shows it now, at the workflow's revision, and stops
 // the issue and its open descendants as the delivered event would have (recoverTaskStop).
-func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, scan *missedStopScan) error {
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
 	if err != nil || local == nil || !local.Behind(snapshot.Revision) ||
 		!dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" && (!local.HandedOver || snapshot.Labeled) {
@@ -1877,7 +1956,7 @@ func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot d
 		return fmt.Errorf("Dispatch shows %s at revision %d with status %s, not as its workflow at revision %d with status %s; read it again",
 			issue.Key, issue.LastSeq, issue.Status, snapshot.Revision, snapshot.Status)
 	}
-	_, err = q.recoverTaskStop(ctx, snapshot, intake.ObservedIssue(issue))
+	_, err = q.recoverTaskStop(ctx, snapshot, intake.ObservedIssue(issue), scan)
 	return err
 }
 
@@ -1900,12 +1979,20 @@ func (q *taskIssueQueue) recordedForStop(ctx context.Context, key string) (*reco
 // once, without a stop (applyReadAfterMissedStops). Otherwise it applies the issue fact read with
 // the stop, as applyLifecycle applies the event's, and the stop keeps the actor the workflow names
 // for the current status (stopActorOfRead).
-func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (bool, error) {
+func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue, scan *missedStopScan) (bool, error) {
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	var scan missedStopScan
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &scan); err != nil {
+	// This read goes on where the reconcile's earlier read of the log ended only while the record is
+	// as that read found it and that read took no stop. A stop can apply and leave the record as it
+	// was (a label removal at a closed status, a stop older than the issue's readmission); a read from
+	// the record's cursor takes that stop again and so sets scan.stopped, as a new scan does.
+	start := fromScanEndIfUnchanged
+	if scan.stopped {
+		start = fromCursor
+	}
+	scan.took, scan.stopped = false, false
+	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, scan, start); err != nil {
 		return false, err
 	}
 	if scan.stopped {
@@ -2605,6 +2692,9 @@ type taskIssueFacts struct {
 	generation      int64
 	stoppedBy       string
 	releasedForWait bool
+	group           string
+	keptPlans       []string
+	passingOver     []string
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
@@ -2652,12 +2742,22 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	var failures []error
+	if facts.Runnable && facts.Admitted && keepsOwnerPlan(snapshot, local) && !slices.Contains(local.keptPlans, planChoiceKey(*snapshot.Plan)) {
+		failures = append(failures, w.tellOwnerPlanKept(ctx, snapshot.Issue, *snapshot.Plan, ownerPlanKeptWhy(snapshot), uint64(max(1, local.generation))))
+	}
+	if held := snapshot.Plan; held != nil && held.Source == record.PlanSourceDefault && held.Group == string(config.PlanGroupDefault) &&
+		slices.ContainsFunc(local.passingOver, func(body string) bool {
+			generation, _ := passingOverMarker(body)
+			return generation <= held.Generation
+		}) {
+		failures = append(failures, w.tellPassedOverPlans(ctx, snapshot.Issue, *held))
+	}
 	closed := false
 	for _, action := range taskgraph.Decide(facts) {
 		var err error
 		switch action.Kind {
 		case taskgraph.SelectDefault:
-			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults)
+			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults, passesOverOwnerPlan(snapshot, local))
 		case taskgraph.Launch:
 			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.Release:
@@ -3082,9 +3182,16 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 		var local taskIssueFacts
 		err := tx.QueryRow(ctx, `
 			select exists (select 1 from slots where issue = target.key),
-			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, ''), issues.released_for_wait_at is not null
+			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, ''), issues.released_for_wait_at is not null,
+			       coalesce((select plan from experiment_assignments
+			                 where issue_key = target.key and plan <> '' order by experiment limit 1), ''),
+			       array(select substr(event_id, length(target.key) + 2) from processed_events
+			             where source = $2 and starts_with(event_id, target.key || ' ')),
+			       array(select substr(event_id, length(target.key) + 2) from processed_events
+			             where source = $3 and starts_with(event_id, target.key || ' '))
 			from (values ($1::text)) as target(key)
-			left join issues using (key)`, issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait)
+			left join issues using (key)`, issue, planKeptSource, planPassingOverSource).Scan(&local.admitted, &local.generation, &local.stoppedBy,
+			&local.releasedForWait, &local.group, &local.keptPlans, &local.passingOver)
 		return local, err
 	})
 }
@@ -3092,7 +3199,11 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string, now time.Time) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {
 	closed := snapshot.Status == "done"
 	stopped := taskIssueStopped(snapshot, local)
+	passedOver := passesOverOwnerPlan(snapshot, local)
 	taskSlots := snapshot.Tasks
+	if passedOver {
+		taskSlots = nil
+	}
 	releasingPlan := snapshot.PlanTask != nil && snapshot.PlanTask.ReleaseRequired && team != "" && snapshot.PlanTask.TeamRun == team
 	if releasingPlan {
 		taskSlots = slices.Concat(taskSlots, []dispatch.WorkflowTaskSlot{*snapshot.PlanTask})
@@ -3103,7 +3214,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		Stopped:        stopped,
 		Closed:         closed,
 		Admitted:       local.admitted,
-		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
+		Selected:       snapshot.Plan != nil && !passedOver || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
 		DefaultBlocked: releasingPlan || origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot, now),
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(taskSlots)),
@@ -3137,6 +3248,36 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		slots[slot.Key] = slot
 	}
 	return facts, slots, waitingOn
+}
+
+func passesOverOwnerPlan(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
+	return ownerPlanOfDefaultIssue(snapshot, local) && len(snapshot.Attempts) == 0 &&
+		!slices.Contains(local.keptPlans, planChoiceKey(*snapshot.Plan))
+}
+
+func keepsOwnerPlan(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
+	return ownerPlanOfDefaultIssue(snapshot, local) && !passesOverOwnerPlan(snapshot, local)
+}
+
+func ownerPlanOfDefaultIssue(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
+	held := snapshot.Plan
+	return local.group == string(config.PlanGroupDefault) && held != nil && held.Source == record.PlanSourceOwner &&
+		held.Generation == max(1, local.generation) &&
+		held.Group != string(config.PlanGroupDefault) && held.Group != string(config.PlanGroupOwnerAlone) &&
+		held.ArtifactID != nil && held.Version != nil && !snapshot.PositionalPlan()
+}
+
+func planChoiceKey(plan dispatch.WorkflowPlan) string {
+	return fmt.Sprintf("%s/%s/%d", plan.ID, *plan.ArtifactID, *plan.Version)
+}
+
+func passingOverMarker(body string) (int64, string) {
+	generation, choice, _ := strings.Cut(body, " ")
+	parsed, err := strconv.ParseInt(generation, 10, 64)
+	if err != nil {
+		return 0, ""
+	}
+	return parsed, choice
 }
 
 func taskIssueStopped(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
@@ -3297,7 +3438,7 @@ func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue str
 	return nil
 }
 
-func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispatch.TaskPlanClient, snapshot dispatch.WorkflowSnapshot, generation uint64, defaults []taskgraph.Role) error {
+func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispatch.TaskPlanClient, snapshot dispatch.WorkflowSnapshot, generation uint64, defaults []taskgraph.Role, passing bool) error {
 	issue := snapshot.Issue
 	attempt := taskPlanAttempt(snapshot)
 	type basis struct {
@@ -3354,11 +3495,154 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	if err != nil || !allowed {
 		return err
 	}
-	_, err = plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
+	var passesOver *int
+	marker := ""
+	if passing {
+		passesOver, marker = snapshot.Plan.Version, fmt.Sprintf("%s %d %s", issue, generation, planChoiceKey(*snapshot.Plan))
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and starts_with(event_id, $2::text) and event_id <> $3`,
+				planPassingOverSource, issue+" ", marker); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, planPassingOverSource, marker)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	written, err := plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
 		Generation: generation, Source: "default", Group: group, Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),
-		PlanAttempt: attempt, ArchitectSession: selected.architectSession,
+		PlanAttempt: attempt, ArchitectSession: selected.architectSession, PassesOverVersion: passesOver,
 	})
-	return err
+	switch {
+	case err != nil || !passing:
+		return err
+	case written.Source == record.PlanSourceDefault:
+		return w.tellPassedOverPlans(ctx, issue, written)
+	case written.Source == record.PlanSourceOwner && written.ArtifactID != nil && written.Version != nil &&
+		planChoiceKey(written) == planChoiceKey(*snapshot.Plan):
+		return w.tellOwnerPlanKept(ctx, issue, written, ownerPlanKeptWhy(snapshot), generation)
+	}
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`, planPassingOverSource, marker)
+		return err
+	})
+}
+
+const (
+	planPassingOverSource = "task-plan-passing-over"
+	planNotTakenSource    = "task-plan-not-taken"
+	planKeptSource        = "task-plan-kept"
+)
+
+func (w *workflowRuntime) tellPassedOverPlans(ctx context.Context, issue string, selected dispatch.WorkflowPlan) error {
+	return w.tellPlanChoice(ctx, issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		rows, err := tx.Query(ctx, `select substr(event_id, length($2::text) + 1) from processed_events
+			where source = $1 and starts_with(event_id, $2::text)`, planPassingOverSource, issue+" ")
+		if err != nil {
+			return false, err
+		}
+		markers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return false, err
+		}
+		var settled, passed []string
+		for _, body := range markers {
+			generation, choice := passingOverMarker(body)
+			if generation > selected.Generation {
+				continue
+			}
+			settled = append(settled, issue+" "+body)
+			if generation == selected.Generation && selected.ID == workflow.PlanID(issue, uint64(generation)) {
+				passed = append(passed, choice)
+			}
+		}
+		if len(settled) == 0 {
+			return false, nil
+		}
+		if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = any($2)`,
+			planPassingOverSource, settled); err != nil || len(passed) == 0 {
+			return false, err
+		}
+		assignments, err := w.records.AssignmentsFor(ctx, tx, []string{issue})
+		if err != nil {
+			return false, err
+		}
+		group := intake.GroupClause(issue, experiment.GroupOf(assignments[issue]))
+		queued := false
+		for _, key := range passed {
+			_, rest, _ := strings.Cut(key, "/")
+			cut := strings.LastIndex(rest, "/")
+			told, err := w.queuePlanChoiceOnce(ctx, tx, issue, planNotTakenSource, key, fmt.Sprintf(
+				"The first step of %s took no plan: version %s of document %s. %s", issue, rest[cut+1:], rest[:max(cut, 0)], group))
+			if err != nil {
+				return false, err
+			}
+			queued = queued || told
+		}
+		return queued, nil
+	})
+}
+
+func ownerPlanKeptWhy(snapshot dispatch.WorkflowSnapshot) string {
+	var started []string
+	for _, attempt := range snapshot.Attempts {
+		if task := cmp.Or(attempt.Task, attempt.TaskKey); !slices.Contains(started, task) {
+			started = append(started, task)
+		}
+	}
+	slices.Sort(started)
+	const rule = "Legion passes over an owner plan only while the issue has no task attempt and no recorded step."
+	switch len(started) {
+	case 0:
+		return "Dispatch kept it because the issue has a task attempt or a recorded step, and " + rule
+	case 1:
+		return "The issue's task " + started[0] + " has a task attempt, and " + rule
+	}
+	return "The issue's tasks " + strings.Join(started, ", ") + " have task attempts, and " + rule
+}
+
+func (w *workflowRuntime) tellOwnerPlanKept(ctx context.Context, issue string, kept dispatch.WorkflowPlan, why string, generation uint64) error {
+	reason := fmt.Sprintf("Legion kept the owner plan instead of taking the experiment's default steps: version %d of document %s. %s",
+		*kept.Version, *kept.ArtifactID, why)
+	return w.tellPlanChoice(ctx, issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and starts_with(event_id, $2::text)`,
+			planPassingOverSource, issue+" "); err != nil {
+			return false, err
+		}
+		queued, err := w.queuePlanChoiceOnce(ctx, tx, issue, planKeptSource, issue+" "+planChoiceKey(kept), reason)
+		if err != nil || !queued {
+			return false, err
+		}
+		return true, w.records.MarkOwnerPlanSelected(ctx, tx, issue, generation)
+	})
+}
+
+func (w *workflowRuntime) tellPlanChoice(ctx context.Context, issue string, write func(context.Context, pgx.Tx) (bool, error)) error {
+	var queued bool
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		queued, err = write(ctx, tx)
+		return err
+	}); err != nil {
+		return err
+	}
+	if queued {
+		w.wakeOutbox(issue, record.OutboxKindNotice)
+	}
+	return nil
+}
+
+func (w *workflowRuntime) queuePlanChoiceOnce(ctx context.Context, tx pgx.Tx, issue, source, key, reason string) (bool, error) {
+	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, key)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	row, err := record.NewOutboxRow(issue, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: reason}, w.clockNow())
+	if err != nil {
+		return false, err
+	}
+	return true, w.records.Enqueue(ctx, tx, row)
 }
 
 func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {

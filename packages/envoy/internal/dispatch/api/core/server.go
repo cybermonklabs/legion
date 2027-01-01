@@ -383,31 +383,30 @@ type Server struct {
 	// (list_answers.go). Every server register mounts has one; a server a test builds directly
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
-	ListAnswers               *ListAnswerCache `json:"-" dispatch:"private"`
-	ServerRouteState          `dispatch:"private"`
-	ServerSearchState         `dispatch:"private"`
-	ServerReadWorkersState    `dispatch:"private"`
-	ServerSourceMapsState     `dispatch:"private"`
-	ServerDeliveryState       `dispatch:"private"`
-	ServerDeliveryCommitState `dispatch:"private"`
-	ServerCommentsState       `dispatch:"private"`
-	ServerEventState          `dispatch:"private"`
-	ServerLiveState           `dispatch:"private"`
-	ServerWriteState          `dispatch:"private"`
-	ServerPrioritiesState     `dispatch:"private"`
-	ServerNoticeState         `dispatch:"private"`
-	ServerResultsState        `dispatch:"private"`
-	ServerQuestionsState      `dispatch:"private"`
-	ServerFenceState          `dispatch:"private"`
-	ServerAuthState           `dispatch:"private"`
-	ServerIssueMapsState      `dispatch:"private"`
-	ServerBroadcastState      `dispatch:"private"`
-	ServerGitHubState         `dispatch:"private"`
-	ServerDocumentsState      `dispatch:"private"`
-	ServerAgentsState         `dispatch:"private"`
-	ServerGoingState          `dispatch:"private"`
-	ServerIssueListState      `dispatch:"private"`
-	ServerSessionsState       `dispatch:"private"`
+	ListAnswers            *ListAnswerCache `json:"-" dispatch:"private"`
+	ServerRouteState       `dispatch:"private"`
+	ServerSearchState      `dispatch:"private"`
+	ServerReadWorkersState `dispatch:"private"`
+	ServerSourceMapsState  `dispatch:"private"`
+	ServerDeliveryState    `dispatch:"private"`
+	ServerCommentsState    `dispatch:"private"`
+	ServerEventState       `dispatch:"private"`
+	ServerLiveState        `dispatch:"private"`
+	ServerWriteState       `dispatch:"private"`
+	ServerPrioritiesState  `dispatch:"private"`
+	ServerNoticeState      `dispatch:"private"`
+	ServerResultsState     `dispatch:"private"`
+	ServerQuestionsState   `dispatch:"private"`
+	ServerFenceState       `dispatch:"private"`
+	ServerAuthState        `dispatch:"private"`
+	ServerIssueMapsState   `dispatch:"private"`
+	ServerBroadcastState   `dispatch:"private"`
+	ServerGitHubState      `dispatch:"private"`
+	ServerDocumentsState   `dispatch:"private"`
+	ServerAgentsState      `dispatch:"private"`
+	ServerGoingState       `dispatch:"private"`
+	ServerIssueListState   `dispatch:"private"`
+	ServerSessionsState    `dispatch:"private"`
 }
 
 // Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
@@ -1087,6 +1086,17 @@ func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request
 	s.WriteHandlerError(w, r, err)
 }
 
+// WriteSignInRefusal answers a request whose signed-in person could not be read, in form. A failure of the server is
+// logged with its cause, unless the request's own client left.
+func WriteSignInRefusal(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		if code, _ := identity.Refusal(err); code.V1Status() >= http.StatusInternalServerError {
+			slog.Warn("dispatch: caller lookup failed", append([]any{"route", accesslog.RouteOf(r.Context()), "code", code.V1Name()}, apirefusal.LogFields(err)...)...)
+		}
+	}
+	identity.WriteError(w, r, form, err)
+}
+
 func writeSignInUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
 	if !errors.Is(err, identity.ErrSignInUnavailable) {
 		return false
@@ -1725,6 +1735,12 @@ func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
 	}
 	events.ObserveCommitted(ctx, committed...)
 	s.StoreEventDisplayTrees(ctx, committed)
+}
+
+// PublishFirst has ledger publish the events of a write before the write gives its owner back
+// (docs.Ledger.AfterPublish).
+func (s *Server) PublishFirst(ctx context.Context, ledger *docs.Ledger, written ...*model.Event) {
+	ledger.AfterPublish(func() { s.Publish(ctx, AppendedEvents(written...)...) })
 }
 
 // clock is the clock the server's timers run on and the deploy routes and every route that judges

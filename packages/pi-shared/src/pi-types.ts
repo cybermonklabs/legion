@@ -67,6 +67,7 @@ export interface SessionContext {
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
+    readonly getEntriesView?: () => readonly unknown[];
     readonly loadedMalformedRecords?: number;
     readonly loadHistory?: () => Promise<void>;
     readonly isHistoryLoaded?: () => boolean;

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -130,9 +131,8 @@ func (s *Server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type PatchProjectV2Input struct {
-	DefaultAssignee *string `json:"default_assignee"`
-	// kept for one release: steps-write-admits
-	GatedSteps        *[]string       `json:"gated_steps" enum:"decisions,criteria,spec"`
+	projects.Patch
+	DefaultAssignee   *string         `json:"default_assignee"`
 	DefaultRepository json.RawMessage `json:"default_repository"`
 	ProvenSessions    *bool           `json:"proven_sessions"`
 	Actor             *model.Actor    `json:"actor"`

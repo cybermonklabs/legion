@@ -1,4 +1,4 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
@@ -19,7 +19,6 @@ import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
-  USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
@@ -283,18 +282,27 @@ interface UntoldStop {
   readonly isWithdrawn: boolean;
 }
 
-function savedStops(view: RecordView, now: number): readonly UntoldStop[] {
+function savedStops(
+  view: RecordView,
+  now: number,
+  isUntold: (stop: Omit<UntoldStop, "key">) => boolean
+): readonly UntoldStop[] {
   return view.completions.flatMap((saved) => {
     const { identity, outcome, recordedAt } = saved;
     const { person } = identity;
-    const key = wordsKey(identity);
     const isWithdrawn = outcome.kind === "withdrawn" && outcome.knownToDispatch !== true;
-    return (isWithdrawn || outcome.kind === "stop-not-known") &&
-      now - recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
-      isTargetedPost(person) &&
-      key !== undefined &&
-      view.completionByAttempt.get(key) === saved
-      ? [{ key, identity, person, recordedAt, isWithdrawn }]
+    if (
+      (!isWithdrawn && outcome.kind !== "stop-not-known") ||
+      !(now - recordedAt < DELIVERY_DUPLICATE_WINDOW_MS) ||
+      !isTargetedPost(person)
+    ) {
+      return [];
+    }
+    const stop = { identity, person, recordedAt, isWithdrawn };
+    if (!isUntold(stop)) return [];
+    const key = wordsKey(identity);
+    return key !== undefined && view.completionByAttempt.get(key) === saved
+      ? [{ ...stop, key }]
       : [];
   });
 }
@@ -368,7 +376,7 @@ export function untoldWithdrawals(
   now: number,
   host: UntoldWithdrawalsHost
 ): () => Promise<void> {
-  const untold = savedStops(view, now).filter(({ isWithdrawn }) => isWithdrawn);
+  const untold = savedStops(view, now, ({ isWithdrawn }) => isWithdrawn);
   return tellInTurn(
     host,
     async () => untold,
@@ -389,7 +397,9 @@ export function untoldStops(host: UntoldStopsHost): () => Promise<void> {
     const view = await host.view().catch(() => undefined);
     return view === undefined
       ? []
-      : savedStops(view, host.now()).filter(
+      : savedStops(
+          view,
+          host.now(),
           ({ isWithdrawn, recordedAt, person }) =>
             !isWithdrawn || recordedAt < openedAt || host.wasUnnamed(person)
         );

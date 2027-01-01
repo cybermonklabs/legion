@@ -779,7 +779,7 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	var intercepted atomic.Bool
 	changeIssue := func(ctx context.Context) error {
 		change, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v1/issues/"+changeKey, strings.NewReader(edit))
