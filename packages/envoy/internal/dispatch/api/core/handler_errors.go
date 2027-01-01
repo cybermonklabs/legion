@@ -293,9 +293,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var claimed *ClaimConflict
 	if errors.As(err, &claimed) {
-		hidden := !s.callerSeesHolder(r, claimed.Claim.Actor)
+		holder, hidden := s.holderInAnswer(r, claimed.Claim.Actor)
 		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
-			return IssueClaimedError{Claim: &claimed.Claim, Code: name, Error: claimed.said(hidden)}
+			return IssueClaimedError{Claim: &claimed.Claim, Code: name, Error: claimed.said(holder, hidden)}
 		})
 		return
 	}

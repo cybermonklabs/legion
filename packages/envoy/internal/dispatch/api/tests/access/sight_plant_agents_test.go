@@ -177,6 +177,14 @@ func (p sightPlanter) plantAnsweredByBoth(visible string) {
 	}
 }
 
+func (p sightPlanter) plantDaemon(visible string) {
+	p.t.Helper()
+	daemon := testserver.NewBrokerCaller(p.t)
+	p.tour.BrokerSays("the-daemon-of-HIDDEN", testserver.LiveDaemonTokenOf(daemon.Jkt, apitest.SightHidden))
+	p.wrote("a visible comment by the hidden project's daemon", p.f.ServeAgent(p.t, testserver.TourCaller{Token: "the-daemon-of-HIDDEN", Broker: daemon},
+		http.MethodPost, "/api/v1/issues/"+visible+"/comments", map[string]any{"body": "The work ended."}, uuid.NewString()), http.StatusCreated)
+}
+
 func (p sightPlanter) plantAskedOfHidden() {
 	p.t.Helper()
 	p.placed(sightAskedByOutsider, apitest.SightHidden)
