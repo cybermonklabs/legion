@@ -136,6 +136,10 @@ type DispatchArgs struct {
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
 	RoleDelivery   string             `pulumi:"roleDelivery,optional"`
+	// SessionDelivery and DispatchEndpoints are two inputs, since the endpoints have to serve before
+	// Dispatch asks them.
+	SessionDelivery   string `pulumi:"sessionDelivery,optional"`
+	DispatchEndpoints bool   `pulumi:"dispatchEndpoints,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
@@ -485,6 +489,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
 		{"roleDelivery", args.RoleDelivery},
+		{"sessionDelivery", args.SessionDelivery},
 		{"signInClientId", args.SignInClientId},
 		{"signInClientSecretName", args.SignInClientSecretName},
 		{"signInClientSecretKey", args.SignInClientSecretKey},
@@ -814,6 +819,7 @@ type dispatchSettings struct {
 	natsAudience                                string
 	ownReplyInbox                               bool
 	roleService                                 bool
+	sessionsOverEnvoy, dispatchEndpoints        bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -1290,6 +1296,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsAudience", args.NatsAudience != ""},
 		{"ownReplyInbox", args.OwnReplyInbox},
 		{"roleDelivery", args.RoleDelivery != ""},
+		{"sessionDelivery", args.SessionDelivery != ""},
+		{"dispatchEndpoints", args.DispatchEndpoints},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
@@ -2336,6 +2344,18 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	default:
 		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
 	}
+	switch args.SessionDelivery {
+	case "", "listener":
+	case "envoy":
+		s.sessionsOverEnvoy = true
+	default:
+		return dispatchSettings{}, core.InputErrorf("sessionDelivery", "sessionDelivery %q must be listener or envoy", args.SessionDelivery)
+	}
+	if args.DispatchEndpoints && args.NatsAudience == "" {
+		return dispatchSettings{}, core.InputErrorf("dispatchEndpoints", "dispatchEndpoints needs natsAudience: "+
+			"only the login that natsAudience gives the listener may read which projects are private, and the endpoints do not start without that list")
+	}
+	s.dispatchEndpoints = args.DispatchEndpoints
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
