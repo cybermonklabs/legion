@@ -80,7 +80,7 @@ func withoutCheckInEvents(types []string) []string {
 	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
 }
 
-const checkInTableMigration = "20270101084550_check_ins"
+const checkInTableMigration = "20270101114856_check_ins"
 
 func checkInRowSecuritySQL() (string, error) {
 	const name = "check_ins"
@@ -103,7 +103,7 @@ const checkInKeyFillDone = `
 insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
 `
 
-const checkInEventsMigration = "20270101084551_events_check_in_judged"
+const checkInEventsMigration = "20270101114857_events_check_in_judged"
 
 // RowSecurityCheckInEventsSQL renders the stamp that judges both check-in events.
 func RowSecurityCheckInEventsSQL() (string, error) {

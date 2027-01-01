@@ -1,4 +1,4 @@
--- 20270101084550_check_ins.up.sql: the check-in of each issue that has one.
+-- 20270101114856_check_ins.up.sql: the check-in of each issue that has one.
 --
 -- A check-in names one comment thread of its issue, the agent session that gets its prompt there,
 -- the prompt and the interval. Only a person's request makes a row. check_ins_one_per_issue holds
