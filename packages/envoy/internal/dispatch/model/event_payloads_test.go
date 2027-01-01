@@ -55,6 +55,21 @@ func TestDeclaredEventPayloadRejectsWrongShape(t *testing.T) {
 	}
 }
 
+func TestAskWithdrawalIsTypedOnlyOnAnOpening(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"id":"ask-1","withdrawn_answer":{"user":"alice","selected":["Ship"],"text":null}}`)
+	for _, kind := range []string{"ask.opened", "ask.answered", "ask.edited", "ask.resolved"} {
+		payload, err := DecodeEventPayload(kind, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		typed := DecodedEventPayload(Event{Type: kind, Payload: payload})
+		if got, want := StoredPayloadMembers(typed)["withdrawn_answer"] != nil, kind == "ask.opened"; got != want {
+			t.Errorf("%s typed payload carries withdrawn_answer = %t, want %t", kind, got, want)
+		}
+	}
+}
+
 func TestDeployWrittenHoldsEachStoredMemberOfADeploy(t *testing.T) {
 	t.Parallel()
 	answerOnly := map[string]bool{"Receipt": true, "OrderOutcome": true}
@@ -92,7 +107,6 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	}
 	recordedMembers := map[reflect.Type]map[string]bool{}
 	shapes := map[string]reflect.Type{}
-	var recordedOpeningWithdrawal bool
 	for _, path := range paths {
 		if strings.HasSuffix(path, "event_payloads_sources.json") {
 			continue
@@ -123,9 +137,6 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 		var members map[string]json.RawMessage
 		if err := json.Unmarshal(recorded.Payload, &members); err != nil {
 			t.Fatal(err)
-		}
-		if recorded.Type == AskOpened.Type() && members["withdrawn_answer"] != nil {
-			recordedOpeningWithdrawal = true
 		}
 		shape := reflect.TypeOf(stored.value)
 		shapes[recorded.Type] = shape
@@ -163,9 +174,6 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	}
 	for shape, members := range recordedMembers {
 		for _, name := range declaredMembers(shape) {
-			if name == "withdrawn_answer" && shape == reflect.TypeFor[AskAnsweredEventPayload]() && recordedOpeningWithdrawal {
-				continue
-			}
 			if !members[name] {
 				t.Errorf("%s: no recording holds member %s", shape.Name(), name)
 			}

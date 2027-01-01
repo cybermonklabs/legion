@@ -162,6 +162,45 @@ describe("pictures of a body an event carried only in part", () => {
     expect(requests).toEqual([]);
   });
 
+  test("a take-back carries pictures from the original answer text", async () => {
+    const { client, requests } = dispatch();
+    const event: DispatchEvent = {
+      id: 9,
+      seq: 9,
+      issue_key: "DSP-1",
+      type: "ask.opened",
+      actor: comment.author,
+      notify: true,
+      created_at: comment.created_at,
+      payload: {
+        id: "ask-1",
+        issue_key: "DSP-1",
+        artifact_id: null,
+        block_id: null,
+        author: { kind: "session", id: "session-1" },
+        kind: "question",
+        question: "Which screenshot shows the result?",
+        options: [],
+        multiple: false,
+        urgency: "med",
+        anchor: null,
+        state: "open",
+        answer: null,
+        created_at: comment.created_at,
+        edited_at: null,
+        asked_of: null,
+        asked_of_by: null,
+        asked_of_at: null,
+        withdrawn_answer: { user: "alice", at: message.created_at, selected: [], text: STORED_BODY },
+      },
+    };
+
+    const texts = await eventTextsWhole(client, [event]);
+
+    expect(texts.flatMap(({ text }) => pictureAddresses(text))).toEqual([PICTURE]);
+    expect(requests).toEqual([]);
+  });
+
   test("a read that fails leaves the event the part it carried", async () => {
     const { client } = dispatch(true);
 

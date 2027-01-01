@@ -148,6 +148,25 @@ describe("an ask event reads the same with and without the document of its quest
     });
   });
 
+  test("answer withdrawals belong only to opening event payloads", () => {
+    for (const { schema, payload } of [
+      { schema: WrittenAskEventPayloadSchema, payload: opened },
+      { schema: AskAnsweredEventPayloadSchema, payload: answered },
+      { schema: WrittenAskEditEventPayloadSchema, payload: edited },
+    ]) {
+      expect(schema.safeParse(payload).success).toBe(true);
+      expect(schema.safeParse({ ...payload, withdrawn_answer: answered.answer }).success).toBe(false);
+    }
+
+    for (const { schema, payload } of [
+      { schema: AskEventPayloadSchema, payload: answered },
+      { schema: AskEditEventPayloadSchema, payload: edited },
+    ]) {
+      const accepted = schema.parse(payload);
+      expect(schema.parse({ ...payload, withdrawn_answer: answered.answer })).toEqual(accepted);
+    }
+  });
+
   test("a historical answer accepts its withdrawal time", () => {
     const { thread_logins: _, ...ask } = answered;
     const answer = { ...ask.answer, withdrawn_at: "2026-11-29T11:00:00Z" };
