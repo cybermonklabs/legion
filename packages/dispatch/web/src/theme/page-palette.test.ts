@@ -10,7 +10,10 @@ const THEME_CSS = readFileSync(join(DESIGN_SRC, "theme.css"), "utf8");
 
 const STAYS_THE_APPS = [
   "backdrop",
+  "badge-info",
+  "badge-info-ink",
   "callout-danger-line",
+  "callout-info-line",
   "callout-success-line",
   "focus",
   "status-pill-ink",
