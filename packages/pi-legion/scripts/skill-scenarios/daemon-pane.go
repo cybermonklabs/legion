@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -197,8 +196,8 @@ type paneRequest struct {
 }
 
 type paneResponse struct {
-	Env                  map[string]string `json:"env"`
-	SystemPromptArgument string            `json:"systemPromptArgument,omitempty"`
+	Env              map[string]string `json:"env"`
+	SystemPromptPath string            `json:"systemPromptPath,omitempty"`
 }
 
 func pane() error {
@@ -247,7 +246,7 @@ func pane() error {
 		res.Env[name] = value
 	}
 	if req.SystemPrompt {
-		if res.SystemPromptArgument, err = systemPromptArgument(req, token, repository); err != nil {
+		if res.SystemPromptPath, err = systemPromptPath(req, token, repository); err != nil {
 			return err
 		}
 	}
@@ -370,7 +369,7 @@ func joinedPrompt(paths []string, addressing string) (string, error) {
 	return strings.TrimRight(body.String(), "\n") + "\n\n" + addressing, nil
 }
 
-func systemPromptArgument(req paneRequest, token claim.Token, repository ghrepo.Repository) (string, error) {
+func systemPromptPath(req paneRequest, token claim.Token, repository ghrepo.Repository) (string, error) {
 	prompt, err := rolePrompt(req.StateDir, req.Project, supervise.Claim{
 		Token: token, Project: req.Project, Tree: req.Issue, Issue: req.Issue, Role: claim.Role(req.Role), Generation: 1,
 	}, repository, req.DefaultBranch, config.Gates{Design: []record.DesignStep{}})
@@ -384,5 +383,5 @@ func systemPromptArgument(req paneRequest, token claim.Token, repository ghrepo.
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o600); err != nil {
 		return "", err
 	}
-	return "--append-system-prompt " + shellprefix.Word(promptFile), nil
+	return promptFile, nil
 }

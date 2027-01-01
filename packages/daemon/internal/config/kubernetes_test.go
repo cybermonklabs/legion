@@ -1407,6 +1407,11 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "nats_urls nats://127.0.0.2:4222 names a loopback host, which in a pod is the pod itself; name the host pods reach it at when runtime is kubernetes",
 		},
 		{
+			name: "a native_nats_urls entry on loopback",
+			body: kubernetesFile + "native_nats_urls: [wss://nats.example.com:443, wss://127.0.0.2:443]\n",
+			want: "native_nats_urls wss://127.0.0.2:443 names a loopback host, which in a pod is the pod itself; name the host pods reach it at when runtime is kubernetes",
+		},
+		{
 			name: "a nats_urls entry on loopback with a password",
 			body: kubernetesWith("nats_urls: [nats://nats.internal.example:4222]\n", withNATSPassword("madeUpNatsPassword", "127.0.0.2:4222")),
 			want: "nats_urls nats://127.0.0.2:4222 names a loopback host, which in a pod is the pod itself; name the host pods reach it at when runtime is kubernetes",
@@ -1531,8 +1536,8 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		},
 		{
 			name: "worker_stop_timeout_seconds under the stop the pod's lease release needs",
-			body: "worker_stop_timeout_seconds: 8\n" + kubernetesFile,
-			want: "worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: a role's stop gives its agent 5s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (5s + 1s + 3s = 9s)",
+			body: "worker_stop_timeout_seconds: 15\n" + kubernetesFile,
+			want: "worker_stop_timeout_seconds must be at least 16 when runtime is kubernetes: a role's stop gives its agent 12s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (12s + 1s + 3s = 16s)",
 		},
 		{
 			name: "the pod block is not a mapping",
@@ -1912,8 +1917,8 @@ func TestLoadForValidationAcceptsTheStopTimeoutFloorAndTmuxBelowIt(t *testing.T)
 		body string
 		want time.Duration
 	}{
-		{"kubernetes at the floor", "worker_stop_timeout_seconds: 9\n" + kubernetesFile, 9 * time.Second},
-		{"tmux under it", minimalFile + "worker_stop_timeout_seconds: 8\n", 8 * time.Second},
+		{"kubernetes at the floor", "worker_stop_timeout_seconds: 16\n" + kubernetesFile, 16 * time.Second},
+		{"tmux under it", minimalFile + "worker_stop_timeout_seconds: 15\n", 15 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
@@ -2311,6 +2316,8 @@ func TestPodURLHostMustBeASCII(t *testing.T) {
 			"envoy_url host" + notASCII},
 		"nats_urls with a Kelvin sign": {kubernetesWith("nats_urls: [nats://nats.internal.example:4222]", "nats_urls: [\"nats://\u212Aube.example:4222\"]"),
 			"nats_urls host" + notASCII},
+		"native_nats_urls with a Kelvin sign": {kubernetesFile + "native_nats_urls: [\"wss://\u212Aube.example:443\"]\n",
+			"native_nats_urls host" + notASCII},
 		"dispatch_url with a long s": {kubernetesWith("dispatch_url: https://dispatch.internal.example", "dispatch_url: https://localho\u017Ft"),
 			"dispatch_url host" + notASCII},
 		"bind with a Kelvin sign": {kubernetesWith("bind: 10.0.0.5", "bind: \"\u212Aube.example\""),
