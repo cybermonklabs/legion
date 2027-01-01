@@ -85,7 +85,7 @@ func crossWithTheFirstRecord(t *testing.T, kind ciRowKind, inserts, ordered bool
 		if _, err := tx.Exec(ctx, settings); err != nil {
 			t.Fatal(err)
 		}
-		return tx, tx.Conn().PgConn().PID()
+		return tx, store.BackendPID(tx)
 	}
 	holder, _ := begin(`select`)
 	batch, batchPID := begin(`select`)
@@ -221,7 +221,7 @@ func TestABatchTakesTheLocksOfItsCommitsInOneOrder(t *testing.T) {
 		}
 		done := make(chan error, 1)
 		go func() { done <- lockBatch(ctx, tx, NewRegistry(testHandlers[messages[0].Kind]), batch) }()
-		if err, ended := storetest.WaitForQueuedBehind(t, holder, tx.Conn().PgConn().PID(), done); ended {
+		if err, ended := storetest.WaitForQueuedBehind(t, holder, store.BackendPID(tx), done); ended {
 			t.Fatalf("the batch ended while its first commit was held: %v", err)
 		}
 		free := make([]bool, 0, 2)

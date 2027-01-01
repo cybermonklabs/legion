@@ -66,7 +66,7 @@ func TestAHeadLocksEveryMissingSourceBeforeItsFirstWrite(t *testing.T) {
 				}
 				var waiting bool
 				err := r.pool.QueryRow(r.ctx, `select $1::integer = any(pg_blocking_pids($2::integer))`,
-					holder.Conn().PgConn().PID(), writerPID).Scan(&waiting)
+					store.BackendPID(holder), writerPID).Scan(&waiting)
 				if err != nil {
 					t.Fatal(err)
 				}

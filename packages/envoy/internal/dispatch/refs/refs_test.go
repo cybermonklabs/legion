@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1108,14 +1109,17 @@ func rowsReadBySeventhRun(t *testing.T, tx pgx.Tx, statement string, args []any)
 	t.Helper()
 	ctx := context.Background()
 	const name = "seventh_run"
-	prepared, err := tx.Conn().Prepare(ctx, name, statement)
-	if err != nil {
+	if _, err := tx.Exec(ctx, "prepare "+name+" as "+statement); err != nil {
 		t.Fatalf("prepare %s: %v", statement, err)
 	}
-	defer func() { _ = tx.Conn().Deallocate(ctx, name) }()
+	defer func() { _, _ = tx.Exec(ctx, "deallocate "+name) }()
+	var types []uint32
+	if err := tx.QueryRow(ctx, `select parameter_types::oid[] from pg_prepared_statements where name = $1`, name).Scan(&types); err != nil {
+		t.Fatalf("read the parameters of %s: %v", statement, err)
+	}
 	literals := make([]string, len(args))
 	for index, argument := range args {
-		encoded, err := tx.Conn().TypeMap().Encode(prepared.ParamOIDs[index], pgx.TextFormatCode, argument, []byte{})
+		encoded, err := pgtype.NewMap().Encode(types[index], pgx.TextFormatCode, argument, []byte{})
 		if err != nil {
 			t.Fatalf("write argument %d (%T) as a literal: %v", index+1, argument, err)
 		}

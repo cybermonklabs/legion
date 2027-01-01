@@ -137,7 +137,7 @@ func TestReferenceClearsLockDroppedTargetsWithoutGraphTuples(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-			pid := tx.Conn().PgConn().PID()
+			pid := store.BackendPID(tx)
 			workCtx, cancel := context.WithCancel(ctx)
 			done := make(chan error, 1)
 			joined := make(chan struct{})
@@ -325,7 +325,7 @@ func TestDocumentReferenceWritesLockEveryTargetBeforeTheyWrite(t *testing.T) {
 					testwait.ReceiveInCleanup(t, "the reference write to stop before its transaction ends", joined)
 					_ = tx.Rollback(context.Background())
 				})
-				pid := tx.Conn().PgConn().PID()
+				pid := store.BackendPID(tx)
 				go func() {
 					defer close(joined)
 					done <- store.RunWrite(workCtx, tx, queue)

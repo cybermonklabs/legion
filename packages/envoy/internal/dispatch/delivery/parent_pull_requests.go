@@ -445,11 +445,13 @@ const moveCommitReadMark = `
 
 func lockMovedItemSources(ctx context.Context, tx pgx.Tx, from, to string, number int) error {
 	if _, err := tx.Exec(ctx, `
-		select public.lock_unfound_item_sources(array[$1::text, $2::text], array[$3::bigint, $3::bigint], moved.unfound_issue_keys, moved.cited_addresses)
+		select public.lock_unfound_item_sources(array[$1::text, $2::text], array[$3::bigint, $3::bigint],
+			moved.unfound_issue_keys || array(select claim.body_issue_key from public.merge_bot_pull_request_claims claim
+				where claim.repo = $1 and claim.number = $3), moved.cited_addresses)
 		from public.pull_request_item_claims(regexp_replace(lower($1::text), '\.git$', ''), $3::integer) moved`, from, to, number); err != nil {
 		return fmt.Errorf("lock the issues and links that it names: %w", err)
 	}
-	if err := lockHeadCommits(ctx, tx, PullRequestHead{Repo: to, Number: number}); err != nil {
+	if err := lockMovedCommits(ctx, tx, to, number); err != nil {
 		return fmt.Errorf("lock its commits: %w", err)
 	}
 	return nil
