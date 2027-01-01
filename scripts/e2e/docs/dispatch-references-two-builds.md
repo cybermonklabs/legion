@@ -18,11 +18,17 @@ The base build migrates the empty database and seeds a public project and a priv
 
 - a comment and a question that `PUB-2`'s conversation shows, both with changed words, and a check and a task that serve its requirements;
 
+- a document that cites `PUB-2` in a passage with a footnote, and one whose links no block holds, because they stand in a block with an id of over 256 bytes;
+
+- a comment and a question whose second part holds the word that a search asks for, so that the answer names that part.
+  They are short, because the development embedder finds a long text too unlike one word;
+
 - a question and a comment on a document of the project, a decision that shaped a block of the spec, and a proposed lens;
 
 - a lens with a finding that cites an issue, and a lens on `PUB-2` that alice reserves for herself through `POST /api/v1/issues/{key}/lenses`.
 
 The seed waits for its documents to settle, since that makes the question a document holds, and the base build then starts again with a settlement delay of an hour, so that no answer moves between two comparisons.
+For the same reason both builds hold back for an hour the notice that Dispatch writes as an event of the issue 30 seconds after an edit.
 Both builds run Dispatch's development embedder, so that a search also reads by meaning, and a comparison that asks a search first waits until the search has taken in every text.
 That takes up to half a minute after an edit: a pass of the server that runs each 30 seconds cuts a text into the pieces that are embedded, and `GET /api/v1/comments/{id}/blocks` says `none` for a part until then.
 `GET /api/v1/search/results` is asked four times for each text: as it is, by words alone, for issues alone, and with `Dispatch-Meaning-Vector-Arms: on`, since a statement of its own answers each.
@@ -56,7 +62,9 @@ The reads named above it stand outside that table, because they run after every 
 
 - `varies` names the values that change with each request, which are left out.
 
-- `counted` marks a read whose pages are counted: the lists of links, the counts of references, and the parts of a comment.
+- `counted` marks a read whose pages are counted: the lists of links, the counts of references, an issue's decisions, and the parts of a comment.
+
+- `treesCounted` also counts the first page of the read with `Dispatch-Trees: 1`, where a statement of its own then looks for passages with a footnote.
 
 A read that answers 503 `REFERENCES_TIMEOUT` during the concurrent pass is not asked again under the same load; its item is kept aside and asked again at idle, one item and one build at a time, up to four more times before the answers are compared, and a build that still times out at idle fails the comparison.
 

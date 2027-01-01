@@ -20,6 +20,7 @@ type RouteForm = {
 type ItemRead = {
   route: string;
   counted?: boolean;
+  treesCounted?: boolean;
   query?: string;
   readOn?: ReadOn;
   past?: boolean;
@@ -111,13 +112,13 @@ const itemReads: Record<string, ItemRead[]> = {
     { route: "GET /api/v2/issues/{id}/asks", query: "include=thread" },
     { route: "GET /api/v2/issues/{id}/ask-threads" },
     { counted: true, route: "GET /api/v1/issues/{id}/decisions" },
-    { route: "GET /api/v1/issues/{id}/decisions", query: "view=spec-marks" },
+    { counted: true, route: "GET /api/v1/issues/{id}/decisions", query: "view=spec-marks" },
     {
       counted: true,
       route: "GET /api/v2/issues/{id}/decisions",
       query: "include=entries,open_questions",
     },
-    { route: "GET /api/v2/issues/{id}/decisions", query: "view=spec-marks" },
+    { counted: true, route: "GET /api/v2/issues/{id}/decisions", query: "view=spec-marks" },
     { route: "GET /api/v1/issues/{id}/coverage" },
     { route: "GET /api/v2/issues/{id}/coverage" },
     { route: "GET /api/v1/issues/{id}/map" },
@@ -152,6 +153,7 @@ const itemReads: Record<string, ItemRead[]> = {
       return [
         {
           counted: true,
+          treesCounted: true,
           route: "GET /api/v2/reference-rows",
           query: `${query}&limit=5`,
           readOn: ((page, asked) =>
@@ -348,7 +350,7 @@ const items: Record<string, Item[]> = {
 };
 for (const [kind, reads] of Object.entries(cfg.mode === "compare" ? {} : itemReads)) {
   for (const item of items[kind] ?? []) {
-    for (const { route, query, past, ...read } of reads) {
+    for (const { route, query, past, treesCounted, ...read } of reads) {
       const asked = query === undefined ? route : `${route}?${query}`;
       const name = read.vectorArms ? `${asked} by vector arms` : asked;
       const path = asked
@@ -356,7 +358,14 @@ for (const [kind, reads] of Object.entries(cfg.mode === "compare" ? {} : itemRea
         .replace("{issue}", item.issue ?? "")
         .replaceAll("{id}", kind === "pairs" ? item.id : encodeURIComponent(item.id));
       requests.push({ ...read, route: name, form: item.label, path });
-      requests.push({ ...read, route: name, form: `${item.label} with trees`, path, trees: true });
+      requests.push({
+        ...read,
+        counted: treesCounted,
+        route: name,
+        form: `${item.label} with trees`,
+        path,
+        trees: true,
+      });
       for (const cut of past ? (cfg.cuts ?? []) : []) {
         requests.push({
           ...read,
@@ -590,7 +599,10 @@ async function compareCosts() {
   const change = (base: number, head: number) => (base === head ? `${base}` : `${base} -> ${head}`);
   const reads = requests.flatMap((req) =>
     req.counted && req.readOn
-      ? [{ ...req, readOn: undefined, form: `${req.form}, the first page` }, req]
+      ? [
+          { ...req, readOn: undefined, form: `${req.form}, the first page` },
+          ...(req.trees ? [] : [req]),
+        ]
       : [req]
   );
   const counted = readers.slice(0, 2).flatMap((reader, n) =>
@@ -601,7 +613,7 @@ async function compareCosts() {
   );
   for (const { reader, req } of counted) {
     const pastSearch = req.route.includes("/search") && req.route.endsWith(atPastTime);
-    if (req.trees || !(req.counted || pastSearch)) continue;
+    if (!(req.counted || pastSearch)) continue;
     const cost = await costsOf(sides, reader, req);
     if (cost === undefined) continue;
     const { base, head } = cost;

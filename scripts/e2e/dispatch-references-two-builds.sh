@@ -215,6 +215,8 @@ cited_msg_id=''
 question_id=''
 asked_id=''
 moved_id=''
+footnoted_id=''
+loose_id=''
 status_id=''
 deleted_id=''
 cuts=()
@@ -262,6 +264,8 @@ fixture_manifest() {
     --arg placed_id "$placed_id" \
     --arg reworded_id "$reworded_id" \
     --arg moved_id "$moved_id" \
+    --arg footnoted_id "$footnoted_id" \
+    --arg loose_id "$loose_id" \
     --arg status_id "$status_id" \
     --arg deleted_id "$deleted_id" \
     --argjson readers "$(readers_json)" \
@@ -319,6 +323,8 @@ fixture_manifest() {
           {label: "PUB-1/notes-md", id: $notes_id},
           {label: "PUB-1/aside-md", id: $aside_id},
           {label: "PUB-1/moved-md", id: $moved_id},
+          {label: "PUB-1/footnoted-md", id: $footnoted_id},
+          {label: "PUB-1/loose-md", id: $loose_id},
           {label: "PRIV-1/spec", id: $priv1_spec_id}
         ] + (if $held_id != "" then [{label: "PUB-1/held-md", id: $held_id}] else [] end)
       ),
@@ -334,6 +340,8 @@ fixture_manifest() {
           {kind: "document", ref: "dispatch://PUB-1/artifact/notes-md"},
           {kind: "document", ref: "dispatch://PUB-1/artifact/aside-md"},
           {kind: "document", ref: "dispatch://PUB-1/artifact/moved-md"},
+          {kind: "document", ref: "dispatch://PUB-1/artifact/footnoted-md"},
+          {kind: "document", ref: "dispatch://PUB-1/artifact/loose-md"},
           {kind: "document", ref: "dispatch://PRIV-1/spec"},
           {kind: "block", ref: "dispatch://PUB-2/spec#b-r1"},
           {kind: "block", ref: "dispatch://PUB-2/spec#b-r2"},
@@ -481,6 +489,12 @@ search_answers_at() {
   call_alice GET "/api/v1/search?q=requirement&as_of=$1" >/dev/null 2>&1
 }
 
+search_finds_second_parts() {
+  call_alice GET "/api/v1/search/results?q=requirement" |
+    jq -e --arg comment "$second_part_comment_id" --arg ask "$second_part_ask_id" \
+      '[.results[] | select(.id == $comment or .id == $ask) | .block_id] == ["b2", "b2"]' >/dev/null
+}
+
 relayed_url() {
   # shellcheck disable=SC2016 # JavaScript for bun, not shell expansion
   RELAY_PORT=$1 DATABASE_URL="$database_url" bun -e '
@@ -547,14 +561,16 @@ short_lived_url() {
 }
 
 serve_base() {
-  database_url=$(short_lived_url) start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY="$1" "${embedder[@]}"
+  database_url=$(short_lived_url) start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY="$1" \
+    DISPATCH_TEST_EDIT_NOTICE_QUIET=1h "${embedder[@]}"
   await_start base "$base_pid" "$base_start_seconds" "the base build to answer /healthz" \
     curl -fsS --max-time 2 "$base_url/healthz"
 }
 
 head_build_stage() {
   begin head-build
-  database_url=$(short_lived_url) start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h "${embedder[@]}"
+  database_url=$(short_lived_url) start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h \
+    DISPATCH_TEST_EDIT_NOTICE_QUIET=1h "${embedder[@]}"
   await_start head "$head_pid" "$head_start_seconds" "this build to answer /healthz" \
     curl -fsS --max-time 2 "$head_url/healthz"
   kill -0 "$base_pid" 2>/dev/null || fail "the base build exited when this build migrated the schema"
@@ -720,6 +736,10 @@ block_reply_id=$(call_alice POST "/api/v1/issues/$pub2_key/comments" \
   "$(jq -n --arg r "$thread_id" '{body:"A reply to the first paragraph.",reply_to:$r,reply_to_block:"b1"}')" | json_field id) ||
   fail "the base build refused block reply"
 
+second_part_comment_id=$(call_alice POST "/api/v1/issues/$pub2_key/comments" \
+  "$(jq -n --arg b "Nothing here."$'\n\n'"The requirement." '{body:$b}')" | json_field id) ||
+  fail "the base build refused a comment whose second part a search finds"
+
 handbook_comment_id=$(call_alice POST "/api/v1/artifacts/$handbook_id/comments" \
   "$(jq -n --arg b "A comment on the handbook cites dispatch://$pub2_key." '{body:$b}')" | json_field id) ||
   fail "the base build refused a comment on handbook.md"
@@ -744,6 +764,10 @@ call_alice POST "/api/v1/issues/$pub2_key/comments" \
 call_alice POST "/api/v1/issues/$pub2_key/comments" \
   "$(jq -n --arg a "$question_id" '{body:"On the first option.",ask_id:$a,reply_to_block:"b2"}')" >/dev/null ||
   fail "the base build refused ask block reply"
+
+second_part_ask_id=$(call_alice POST "/api/v1/issues/$pub2_key/asks" \
+  '{"question":"Which one?","options":[{"label":"The requirement"},{"label":"Neither"}]}' | json_field id) ||
+  fail "the base build refused a question whose first option a search finds"
 
 citing_id=$(call_alice POST "/api/v1/issues/$pub1_key/comments" \
   "$(jq -n --arg b "It cites dispatch://$pub2_key/comment/$thread_id#b-b1, dispatch://$pub2_key/comment/$thread_id#b-b2, dispatch://$pub2_key/spec and dispatch://$pub2_key/spec#b-r4." '{body:$b}')" | json_field id) ||
@@ -803,6 +827,15 @@ call_alice POST "/api/v1/issues/$pub2_key/artifacts" \
   "$(jq -n --arg c ":::decision{#d1 shaped=\"dispatch://$pub2_key/spec#b-r1\"}"$'\n'"The first requirement stands, as dispatch://$pub1_key says."$'\n'":::"$'\n' '{name:"choices.md",content:$c}')" >/dev/null ||
   fail "the base build refused choices.md"
 
+footnoted_id=$(call_alice POST "/api/v1/issues/$pub1_key/artifacts" \
+  "$(jq -n --arg c "A passage with a footnote cites dispatch://$pub2_key.[^1]"$'\n\n'"[^1]: The words of the footnote."$'\n' '{name:"footnoted.md",content:$c}')" | jq -r '.artifact.id') ||
+  fail "the base build refused footnoted.md"
+unindexable_block=$(printf 'x%.0s' {1..257})
+loose_id=$(call_alice POST "/api/v1/issues/$pub1_key/artifacts" \
+  "$(jq -n --arg b "$unindexable_block" --arg t "dispatch://$pub2_key, dispatch://$pub2_key/spec#b-r1 and dispatch://$pub2_key/ask/$question_id" \
+    '{name:"loose.md",content:(":::callout{#" + $b + " kind=\"note\" title=\"" + $t + "\"}\nNo block holds the links of its title.[^1]\n:::\n\n[^1]: The words of the footnote.\n")}')" | jq -r '.artifact.id') ||
+  fail "the base build refused loose.md"
+
 moved_id=$(call_alice POST "/api/v1/issues/$pub1_key/artifacts" \
   "$(jq -n --arg c "The first block cites dispatch://$pub2_key."$'\n\n'"The second block cites nothing."$'\n' '{name:"moved.md",content:$c}')" | jq -r '.artifact.id') ||
   fail "the base build refused moved.md"
@@ -852,9 +885,13 @@ serve_base 1h
 
 grant_private_access PRIV
 
+call_alice GET "/api/v1/references?to=dispatch://$pub2_key" |
+  jq -e --arg id "$loose_id" 'any(.edges[]; .node.id == $id and (.excerpt.text | contains("[^1]")))' >/dev/null ||
+  fail "a block holds the link of loose.md, or its passage has no footnote"
+
 pub2_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PUB-2/spec'")
 priv1_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PRIV-1/spec'")
-note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 9 documents, comments, messages, asks, typed pointers and a lens on PUB-2 alice reserves"
+note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 11 documents, comments, messages, asks, typed pointers and a lens on PUB-2 alice reserves"
 note "each read at a past time asks at two: before the links moved, and after"
 pass
 
@@ -862,6 +899,7 @@ head_build_stage
 
 begin initial-comparison
 until_true 60 "a search at the last past time" search_answers_at "${cuts[-1]}"
+until_true "$head_start_seconds" "the search to find the second part of a comment and of a question" search_finds_second_parts
 compare_all "initial fixture" initial
 pass
 
