@@ -324,7 +324,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The check takes a column that a `CREATE TABLE` or `ADD COLUMN` names as added only when the untouched schema lacks it: on that schema the replay's template hook gives the check the columns of each test template, so the subtest of a column that `IF NOT EXISTS` leaves as it was still runs.
   When the untouched run gives the columns of no template, the check says UNKNOWN and refuses.
   `go test` also leaves out every subtest below one it leaves out, also one that `t.Run` names `<table>.<column>/<more>`, so the subtest still runs when, on the untouched schema, a subtest ran below one of that name.
-  `go tool test2json` reads a line of 4096 bytes or more as output of the test that runs it, so a subtest whose name makes such a line has no result of its own, and the subtest also runs when such a line of the untouched run holds its name.
+  `go tool test2json` reads a line longer than 4096 bytes, its framing marker and newline included, in parts, as output of the test that runs it, so a subtest whose name makes such a line has no result of its own, and the subtest also runs when such a line of the untouched run holds its name.
   A name that holds `/` makes no skip of its own, since the skip pattern matches one element of a subtest name.
   The check prints each such name as left out, with its columns, and says that the subtests below it are left out too, whether or not a subtest of that name runs, since `go test` reports no subtest that its skip pattern leaves out.
 
