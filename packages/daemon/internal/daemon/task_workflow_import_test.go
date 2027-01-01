@@ -1012,15 +1012,25 @@ func TestTaskWorkflowContinuesEarlierTesterAfterReceipt(t *testing.T) {
 // hears nothing of it.
 func TestTaskWorkflowTellsNothingOfAContinuationDispatchRefusedOnceAsStale(t *testing.T) {
 	t.Parallel()
-	continueEarlierTesterAfter(t, "", http.StatusConflict)
+	continueEarlierTesterAfter(t, "", http.StatusConflict, false)
+}
+
+// The earlier tester's claim holds no process when this release boots, so the supervisor starts it
+// again at a later generation before the first reconcile continues the run, as a boot does for a
+// launch the daemon before it did not finish. The continuation still completes: the run's launch is
+// kept in the tester's session with no process of its own, for the relaunched process to bind, as
+// the import keeps a launch whose claim holds no process of that launch's generation.
+func TestTaskWorkflowContinuesAnEarlierTesterTheBootRelaunched(t *testing.T) {
+	t.Parallel()
+	continueEarlierTesterAfter(t, "", http.StatusServiceUnavailable, true)
 }
 
 func continueEarlierTester(t *testing.T, verdict string) {
 	t.Helper()
-	continueEarlierTesterAfter(t, verdict, http.StatusServiceUnavailable)
+	continueEarlierTesterAfter(t, verdict, http.StatusServiceUnavailable, false)
 }
 
-func continueEarlierTesterAfter(t *testing.T, verdict string, first int) {
+func continueEarlierTesterAfter(t *testing.T, verdict string, first int, relaunched bool) {
 	t.Helper()
 	ctx := t.Context()
 	st, err := testpg.OpenStore(ctx, testpg.Clone(t, "legion_continued_tester"))
@@ -1121,6 +1131,11 @@ func continueEarlierTesterAfter(t *testing.T, verdict string, first int) {
 			t.Fatalf("stage tester report before adoption: %t, %v", ok, err)
 		}
 	}
+	if relaunched {
+		if _, err := st.Pool().Exec(ctx, `update claims set generation = 4, state = 'launching' where token = $1`, worker); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var mu sync.Mutex
 	var bodies [][]byte
 	var reports int
@@ -1201,6 +1216,16 @@ func continueEarlierTesterAfter(t *testing.T, verdict string, first int) {
 	}
 	if len(bodies) != 2 || !bytes.Equal(bodies[0], bodies[1]) || reports != wantReports || before != frozen() {
 		t.Fatalf("lost immutable input or duplicated work: %d continuation calls, %d reports", len(bodies), reports)
+	}
+	if relaunched {
+		var generation int64
+		var located bool
+		if err := st.Pool().QueryRow(ctx, `select process_generation, process_locator is not null from task_agent_launches
+			where issue = $1 and attempt = $2::uuid and launch = 3 and session = $3 and ended_at is null`, issue, id, session).
+			Scan(&generation, &located); err != nil || generation != 0 || located {
+			t.Fatalf("the continued run %s keeps launch 3 at process generation %d (with a process: %t), want the launch in %s with no "+
+				"process, for the tester relaunched at generation 4 to bind: %v", id, generation, located, session, err)
+		}
 	}
 	var notices int
 	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
