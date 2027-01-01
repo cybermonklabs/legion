@@ -345,6 +345,10 @@ func (c NoticedCopy) CopyKind() KeptCopyKind {
 	return dispatchCopyKind(c.DedupeKey, c.SourceEventID)
 }
 
+// KeptCopyExpiry is a notice that a kept copy ended undelivered, on its role's expiry subject
+// (KeptExpiredSubject). Two writers store it: the listener, which names why in Cause, and Envoy's
+// role service, which names why in FinalReason (listenerwire.ReasonExpired, or
+// listenerwire.ReasonRecipientRefused where the role's holder took the copy and refused it).
 type KeptCopyExpiry struct {
 	NoticedCopy
 	Attempt            int    `json:"attempt"`
@@ -353,6 +357,7 @@ type KeptCopyExpiry struct {
 	Cause              string `json:"cause,omitempty"`
 	Mode               string `json:"mode,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
+	FinalReason        string `json:"final_reason,omitempty"`
 	// keepForUnread is whether the decoded notice holds a keep_for that names no keep time: one
 	// that is empty, null, or no string, which KeepFor alone does not tell from a notice that holds
 	// no keep_for (NamesKeepFor).

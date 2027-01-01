@@ -5473,6 +5473,8 @@ An attempt that is kept for a role that no live session holds records which comp
 The statement that settles the attempt queued writes it, and the attempt's receipt carries it.
 The role service keeps the post for 72 hours (`model.RoleServiceKeepFor`), and its notice of the copy's end names no keep time, so the outbox's settle of that end words the attempt's error by the attempt's `deferred_by` (`model.KeptDeliveryFailureBy`), and so does the API's settle that reads the end first (`keptDeliveryEnded`).
 An attempt that a build before this one kept records none, and the dashboard names no keep time for it.
+The role service's notice of the copy's end names in `final_reason` why the copy ended: `expired`, or `recipient_refused` where the role's holder took the copy and refused it (`bus.KeptCopyExpiry.FinalReason`).
+The outbox records `recipient_refused` as the cause of the copy's end (`keptDeliveryEndOf`), so both settles word the attempt's error, and the comment about its end, as a refusal by the session that was the holder, not as the end of the 72 hours.
 Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`), and the statement that records its first reply or report names it on the attempt (`answeredBy`).
 A call that records nothing names nobody, since a session that an attempt names may answer it for good.
 After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.

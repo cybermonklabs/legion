@@ -599,9 +599,9 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 		if end, err = recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
 			return holderWrite{}, false, err
 		}
-		slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; the later release wrote the post, so its end is recorded and its attempts are left to that release",
+		slog.Info("dispatch outbox: a kept copy of a delivery for a role ended undelivered; the later release wrote the post, so its end is recorded and its attempts are left to that release",
 			"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-			"copy_sequence", notice.Sequence, "forward_unconfirmed", end.ForwardUnconfirmed)
+			"copy_sequence", notice.Sequence, "cause", end.Cause, "forward_unconfirmed", end.ForwardUnconfirmed)
 		return holderWrite{}, true, nil
 	}
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
@@ -657,9 +657,9 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 			return holderWrite{}, false, err
 		}
 	}
-	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it from there; its attempts without a reply are settled undelivered",
+	slog.Info("dispatch outbox: a kept copy of a delivery for a role ended undelivered; its attempts without a reply are settled undelivered",
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-		"copy_sequence", notice.Sequence, "forward_unconfirmed", end.ForwardUnconfirmed, "settled", len(settled))
+		"copy_sequence", notice.Sequence, "cause", end.Cause, "forward_unconfirmed", end.ForwardUnconfirmed, "settled", len(settled))
 	return written, true, nil
 }
 
@@ -672,8 +672,10 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 //     (bus.KeptCopyExpiry.NamesKeepFor); and store.KeptDeliveryUnknown where bus.ParseKeepFor does
 //     not read the keep_for it holds, also an empty one, null, or one that is no string.
 //   - The cause is the one the notice names where it is one the listener sends (listenerwire's
-//     KeptExpiryCause values); "" where it names none, which store.RecordKeptDeliveryExpiry records
-//     as expired; and store.KeptDeliveryUnknown otherwise, which model.KeptDeliveryFailure and
+//     KeptExpiryCause values); recipient_refused (listenerwire.ReasonRecipientRefused) where it
+//     names none and its final_reason, which Envoy's role service writes, is recipient_refused; ""
+//     where it names neither, which store.RecordKeptDeliveryExpiry records as expired; and
+//     store.KeptDeliveryUnknown otherwise, which model.KeptDeliveryFailure and
 //     rolesend.TellKeptEnd word as the end of the copy's keep time, as they word any cause they do
 //     not know.
 //   - The mode is the one the notice names where PostgreSQL stores it, and "" otherwise. The error
@@ -687,7 +689,11 @@ func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {
 		end.KeepFor = roleholder.KeptRoleWindow.String()
 	}
 	switch notice.Cause {
-	case "", listenerwire.KeptExpiryCauseExpired, listenerwire.KeptExpiryCauseDeliveryMode,
+	case "":
+		if notice.FinalReason == listenerwire.ReasonRecipientRefused {
+			end.Cause = listenerwire.ReasonRecipientRefused
+		}
+	case listenerwire.KeptExpiryCauseExpired, listenerwire.KeptExpiryCauseDeliveryMode,
 		listenerwire.KeptExpiryCauseKeyConflict, listenerwire.KeptExpiryCauseTooLarge:
 	default:
 		end.Cause = store.KeptDeliveryUnknown

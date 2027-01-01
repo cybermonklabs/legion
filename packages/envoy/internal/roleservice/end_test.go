@@ -51,11 +51,11 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		{rolelease.Unknown, sender, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
 		{rolelease.Yes, operator, forSession, "notifications.envoy.notice._.ses_sender", letter},
 		{rolelease.Yes, dispatch, nil, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
-			type notice struct {
-				bus.KeptCopyExpiry
-				FinalReason string `json:"final_reason"`
+			type notice bus.KeptCopyExpiry
+			want := notice{
+				NoticedCopy: bus.NoticedCopy{EventID: event, SourceEventID: "source-1", Role: "ACME.reviewer", DedupeKey: "publish.m-1", Sequence: 1, KeptAt: at},
+				Attempt:     1, DroppedAt: at, FinalReason: "recipient_refused",
 			}
-			want := notice{bus.KeptCopyExpiry{EventID: event, SourceEventID: "source-1", Role: "ACME.reviewer", Attempt: 1, DedupeKey: "publish.m-1", Sequence: 1, KeptAt: at, DroppedAt: at}, "recipient_refused"}
 			if expired {
 				want.DroppedAt, want.FinalReason = at+72*time.Hour.Milliseconds(), "expired"
 			}

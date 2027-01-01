@@ -1192,6 +1192,7 @@ the server's log has the rest.
 A comment or a message to a role that no live session holds waits for the role's next holder.
 The listener keeps it for one hour, and Envoy's role service, where it serves the role, for 72 hours.
 Its attempt says which of the two keeps it (`deferred_by`: `listener` or `role_service`), and its line on the page says the same.
+Where the role service ends such a copy because the session that held the role took it and refused it (`final_reason` `recipient_refused` in its notice), the attempt's error and the comment about its end say that this session could not take it.
 A comment or a message to a role gets such a comment too when it ends undelivered.
 It can end when a kept copy expires, the role service gives a final refusal, or Dispatch gets no final answer before its retry deadline.
 Dispatch stops retrying a post to a role at most 72 hours after its first try.
