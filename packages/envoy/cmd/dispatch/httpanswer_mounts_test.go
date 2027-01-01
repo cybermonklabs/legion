@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -116,7 +117,7 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 	storeless := register(deps)
 	for path, handler := range map[string]http.Handler{
 		"/api/v1/projects": stored, "/api/v2/projects": stored,
-		"/api/v1/whoami": storeless, api.OpenAPIV2Path: storeless,
+		"/api/v1/whoami": storeless, requestkit.OpenAPIV2Path: storeless,
 	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()

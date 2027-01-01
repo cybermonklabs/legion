@@ -351,12 +351,14 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	}
 	conn, stream := kv.streams.Conn(), "KV_"+kv.Bucket()
 	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(ctx context.Context) (*storedAnswer, error) {
-		message, err := namedRead(namedRequests{conn: conn}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
-			answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
-			if err != nil {
-				return nil, err
-			}
-			return readStoredMessage[storedAnswer](stream, answer.Data)
+		message, err := watchedOn(ctx, kv.owner, conn, func() (*storedAnswer, error) {
+			return namedRead(namedRequests{conn: conn, unwatched: true}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
+				answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
+				if err != nil {
+					return nil, err
+				}
+				return readStoredMessage[storedAnswer](stream, answer.Data)
+			})
 		})
 		if err == nil && revision == 0 {
 			err = RefuseCrossed(subject, message.Subject)

@@ -47,6 +47,30 @@ func TestAnExactReadPreservesStoredBytesAndTime(t *testing.T) {
 	require.Equal(t, uint64(7), got.Value.Seq)
 }
 
+// Any client can set the header of a deleted key on a message of a stream that holds no keys.
+func TestOnlyTheReadsOfAKeyDropTheBodyUnderADeletionsHeader(t *testing.T) {
+	t.Parallel()
+	const body = "a message with a text"
+	message, err := json.Marshal(map[string]any{"message": map[string]any{
+		"subject": "s.a", "seq": 7, "hdrs": []byte("NATS/1.0\r\nKV-Operation: DEL\r\n\r\n"), "data": []byte(body),
+	}})
+	require.NoError(t, err)
+	reply := string(message)
+	api := bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: []string{reply, reply, reply}}}
+	got, err := bus.ReadExactValue(t.Context(), api, "S", 7)
+	require.NoError(t, err)
+	require.True(t, got.Value.Marker)
+	require.Equal(t, body, string(got.Value.Data))
+	key, err := bus.LastValue(t.Context(), api, "S", "s.a", "test")
+	require.NoError(t, err)
+	require.True(t, key.Marker)
+	require.Nil(t, key.Data)
+	key, err = bus.NextValue(t.Context(), api, "S", "s.>", 1)
+	require.NoError(t, err)
+	require.True(t, key.Marker)
+	require.Nil(t, key.Data)
+}
+
 // NATS checks no more than the length of a header block, so a client can have a message stored whose header nobody can
 // decode.
 func TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn(t *testing.T) {
