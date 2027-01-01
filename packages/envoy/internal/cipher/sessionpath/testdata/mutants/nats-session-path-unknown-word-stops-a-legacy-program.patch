@@ -9,7 +9,7 @@
  	switch {
 +	case replaced != nil && !replaced.Known():
 +		return "", ErrUnknownPath
- 	case r.AwayFromHub && !r.Actor, !slices.Contains(canRun(r.Actor, programs), Native):
+ 	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
  		return Legacy, nil
 -	case replaced != nil && !replaced.Known():
 -		return "", ErrUnknownPath
