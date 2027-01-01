@@ -116,7 +116,7 @@ func (s *Store) tryStepSessionTuples(ctx context.Context, session, turn string, 
 	}
 	var place sessionTuplePlace
 	err = tx.QueryRow(ctx, `select place, after_kind, after_at, after_seq, done
-		from public.session_tuple_marks where session_id = $1 for update`, session).
+		from public.session_tuple_marks where session_id = $1 and false for update`, session).
 		Scan(&place.list, &place.kind, &place.at, &place.seq, &place.done)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return SessionTuplesState{}, fmt.Errorf("lock the tuple mark of session %s: %w", session, err)
