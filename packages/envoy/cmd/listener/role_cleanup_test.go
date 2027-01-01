@@ -564,13 +564,23 @@ func TestARoleThatItsSessionGivesUpDuringTheListenersOwnReleaseStaysFree(t *test
 
 func TestASessionThatIsDeletedDuringTheClaimBackGetsNoRole(t *testing.T) {
 	t.Parallel()
-	rig, older, newer, _ := newPrivatelyHeldRig(t)
-	rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") },
-		cleanupStep{call: 3, then: func() { rig.heartbeat(t, newer, sidesHolder, "epoch-1") }},
-		cleanupStep{call: 4, then: func() {
-			requireStatus(t, rig.call(t, http.MethodDelete, newer, "/v1/sessions/"+sidesHolder+"?client_instance_id=epoch-1", ""), http.StatusOK, "the deletion of the session")
-		}})
-	rig.requireGivenBack(t, "after the deletion", sidesPrivate, rig.register(t, sidesOther, "epoch-1", "INFRA", "PRIV"))
+	for name, deletes := range map[string]func(rig *sidesRig, t *testing.T, token string){
+		"through this listener": func(rig *sidesRig, t *testing.T, token string) {
+			requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/sessions/"+sidesHolder+"?client_instance_id=epoch-1", ""), http.StatusOK, "the deletion of the session")
+		},
+		"through another listener": func(rig *sidesRig, t *testing.T, _ string) {
+			rolestoretest.Drop(t, rig.admin, bus.SessionBucket, sidesHolder)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig, older, newer, _ := newPrivatelyHeldRig(t)
+			rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") },
+				cleanupStep{call: 3, then: func() { rig.heartbeat(t, newer, sidesHolder, "epoch-1") }},
+				cleanupStep{call: 4, then: func() { deletes(rig, t, newer) }})
+			rig.requireGivenBack(t, "after the deletion", sidesPrivate, rig.register(t, sidesOther, "epoch-1", "INFRA", "PRIV"))
+		})
+	}
 }
 
 func TestARoleThatItsSessionReleasesItselfIsNotClaimedBack(t *testing.T) {

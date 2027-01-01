@@ -375,7 +375,14 @@ func (c *roleCleanup) claimBack(ctx context.Context, of releasedRole, released u
 	case err != nil:
 		return false, err
 	}
-	if _, waits := c.watches(of); !waits {
+	_, stands := c.watches(of)
+	if stands {
+		// A session that another listener deleted ends no look of this one: only its entry shows it.
+		if _, stands, err = d.standingEntry(ctx, of.session, of.role); err != nil {
+			return false, err
+		}
+	}
+	if !stands {
 		// The session released the role itself, or ended, while this claim was on its way.
 		_, err := d.releaseAtService(ctx, caller, of.role, granted.epoch, granted.epoch, false)
 		return true, err

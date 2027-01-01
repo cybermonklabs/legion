@@ -3482,6 +3482,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the entry names the project and nobody holds the role, it claims the role for the session again.
   That claim is a soft one, so a newer process of the session or another session that took the role meanwhile keeps it, and a role that the session releases itself is looked at no more.
   Only the process whose claim was released, or the one for which the worker would claim the role, can end its looks that way, since an older process of the session knows of neither; the end of the session ends them too.
+  A session can end through another listener, so the worker reads the entry once more after its claim, and gives the claim back where the entry no longer names the project.
   A release through another listener shows in the lease, because each grant raises the epoch and a release keeps it: a free role with a later epoch than the worker released was given up since, and is looked at no more either.
   A role that its session released through another listener can still come back to it in four ways.
   In the first three no new epoch was granted in between, so the service does not tell that release from the worker's own.
