@@ -807,10 +807,40 @@ Where the disk lacks entries of that list and the transcript there holds no word
   After a restart, such an agent holds the pod as a turn does until its launcher says its state, and a report the launcher sends again with no final answer holds it until the end of its turn comes.
   While the round is open, a task that its agent has not begun waits for the new pod, and the daemon binds no new task to a session in the round's pod.
   A round that ends with no replacement wakes that task at once.
+  For a role that uses the plugin, the task is the one its claim's delivery carries and that the daemon has sent.
+  For a role that the launcher runs, it is the launch that the daemon last let the agent start; after a daemon restart, it is the open launch bound to the agent's run, unless the launcher says the agent asks for a task.
+  The daemon reads the ends of these tasks from the issue's task attempts at each task reconcile (`taskEnds`), and an issue that it has not read yet holds the pod.
+  A role that the launcher runs sends no activity report, so it gets no hold for background work.
+  Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.
+  A pod with no role process in it has no process to replace it through, and a role launched into it would be launched a second time once the round replaces the pod.
+  Only the project's pause holds it.
+  Under the pod's launch turn, a launch that would keep the live pod of its issue asks the daemon whether the round over that pod ends by this rule, so the rule is read when the launch runs and not when its claim was resumed.
+  It evicts the pod as a round's replacement does, and where the eviction does not land, the launch waits for the round (`runtime.AwaitingPodRound`) and is charged nothing against its launch budget.
+  The next sweep reads the replaced pod gone, or another pod in its place, and ends the round with the replacement's line, marked `atLaunch` (`endRoundALaunchReplaced`).
+  An end of a round names a role as one that was in the round's pod only where an agent of that role registered in that pod, or where the daemon cannot know which pods it registered in (`roundWorkers`).
 
 - A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
   A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
   An admission policy keeps the daemon's evictions in its own project (`docs/site/src/content/docs/legion/running-legion.md`, "An identity for the daemon", gives it).
+  The replacement asks once more, under the pod's own launch turn and immediately before it acts, whether it is still due.
+  A hold found then, or a turn that a role of the issue started after the replacement began, aborts it: nothing is evicted, the round stays open, and the next sweep decides again.
+  A 404 or a 409 means the pod of that name is not the pod the round named, and the daemon does nothing to it.
+  A refused replacement or an unreadable pod also keeps the round open until a later sweep succeeds.
+  The daemon records the eviction as its own act before it asks for it, as it records a suspension, so the pod's end reads `pod_end_ours`.
+  The replacement's line, `supervise: the pod of this update round is replaced and the round is over`, names the issue, the round, the pod and the round's reasons, and whether the disk is gone or on a kept volume (`diskRecovery`).
+  The record of each replacement that may take a disk (`pod_replacements`) names the round, its reasons and the repository the pod was built from, or, for a launch's own act, the launch's claim and why it replaced the pod.
+  A yield deletes the record that yields and changes nothing of the record it yields to.
+
+- `legion project release` waits, for each issue pod on its own and all pods at the same time, while a role of it is in a turn or its last activity report names a running subagent or background job, until none of its roles does or until the bound.
+  A report that has not come holds nothing, and neither does a report the daemon cannot read.
+  The release reads the roles' activity reports again every 5 seconds.
+  A pod none of whose roles is in a turn or reports such work is not held, and neither is a pod in which no role runs.
+  A pod is held as well while a started agent of it has begun a task that is unfinished, between its turns and in a declared wait too, and no bound ends that hold: the bound comes, the release logs once that the task still holds the pod, and it goes on waiting.
+  The hold is the one an update round reads (`unfinishedTask`).
+  An agent whose report Dispatch took holds nothing, though it stays idle in the pod.
+  The release logs which hold keeps the pod, an unfinished task or a turn or background work, and logs it again when that changes: a task can end while a turn goes on, and from then on the bound ends the wait.
+  As each pod's wait ends, the release stops its role processes, and a pod no role held is deleted as soon as its stop is done.
+  What a turn the bound cuts wrote goes with the pod.
 
 - Before an update round replaces a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID.
   Shutdown can report a turn's end before the runtime sees the pod displaced.

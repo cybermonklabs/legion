@@ -2017,7 +2017,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round (for a waiting role, a corrected repository or `replace_pod`), runs the new image, and each agent comes back on it in its own session.
    A release whose daemon can no longer serve an older pod raises the floor.
    A pod below it is kept until a role waits for a new pod or the issue has left its repository.
-   Then an update round replaces it once its roles answer and their turns and background work end, or at its bound; a project pause holds the replacement until the resume.
+   Then an update round replaces it once nothing holds it, with no time limit; a project pause holds the replacement until the resume.
    Or move the issue to `backlog`, and to `todo` once the release runs and its old pod is gone.
    Either way, have the roles of those issues push before you take the release.
    At a release that moves the
