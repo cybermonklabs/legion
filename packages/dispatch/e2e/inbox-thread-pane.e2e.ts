@@ -195,6 +195,71 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
   }
 });
 
+const DIAGRAM_STEP = "Ledger --> Mirror";
+
+// SLOW(>=2s): a document that draws a diagram is opened at two comments, from two pages each.
+test("a document opened at a comment draws its diagram and shows the comment's words, in the Inbox and on an issue's Threads tab @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: [
+      "# Mirror runbook",
+      "",
+      "```mermaid",
+      "graph TD",
+      `  ${DIAGRAM_STEP}`,
+      "```",
+      "",
+      `## ${SECTION_HEADING}`,
+      "",
+      ANCHORED_LINE,
+      "",
+      ...WINDOW_NOTES,
+    ].join("\n"),
+    title: "Mirror cold start",
+  });
+  const roots = [];
+  for (const quote of [ANCHOR_QUOTE, DIAGRAM_STEP]) {
+    const root = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote },
+      body: `Does "${quote}" hold?`,
+    });
+    await createComment(issue.key, { body: ANCHORED_REPLY, reply_to: root.id }, asSession());
+    roots.push(root);
+  }
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    for (const { anchor, id } of roots) {
+      for (const address of [inboxAt(replyRowId(id)), `/issues/${issue.key}/threads/${id}`]) {
+        await page.goto(address);
+        const pane = inboxPane(page);
+        await expect(
+          pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+        ).toBeVisible();
+        const block = pane.locator(
+          `[data-dispatch-thread-anchor="${anchor?.block_id}"] > [data-block-id="${anchor?.block_id}"]`
+        );
+        await expect(block).toBeVisible();
+        await expect(
+          block.locator("xpath=following-sibling::*[1]").locator("[data-inbox-thread-body]")
+        ).toContainText(ANCHORED_REPLY);
+        await restingColumn(page);
+        await expect(
+          pane.locator(`[data-id="${anchor?.mark_id}"] .dispatch-mark-active`).first()
+        ).toBeInViewport();
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 test("an anchored comment has one level-two heading with its subject while its document is read and once the document is drawn", async ({
   browser,
 }) => {
