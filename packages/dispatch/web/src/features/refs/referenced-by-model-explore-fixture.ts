@@ -165,11 +165,14 @@ function stepEvents(model: Model, step: string): ModelEvent[] {
   return [event];
 }
 
+type Half = 0 | 1;
+
 async function explore(
   maker: DriverMaker,
   setup: Setup,
   depth: number,
-  prefix: readonly string[] = []
+  prefix: readonly string[] = [],
+  half?: Half
 ): Promise<Report> {
   const kept = 20;
   const failures: Failure[] = [];
@@ -218,7 +221,8 @@ async function explore(
         record(path, error);
         continue;
       }
-      for (const event of model.enabled()) {
+      for (const [index, event] of model.enabled().entries()) {
+        if (level === 0 && half !== undefined && index % 2 !== half) continue;
         const steps = [...path, event];
         transitions += 1;
         try {
@@ -390,11 +394,12 @@ export function testEverySequence(
   }
 }
 
-export function testNamedCases(maker: DriverMaker, group: NamedCase["group"]): void {
+export function testNamedCases(maker: DriverMaker, group: NamedCase["group"], half?: Half): void {
   withFakeTime();
+  const part = half === undefined ? "" : `, half ${half + 1} of 2 by their first event,`;
   for (const named of NAMED_CASES.filter((each) => each.group === group)) {
-    test(`${named.name} (${named.setup.name}, then ${named.prefix.join(", ")}): every sequence of up to ${RUN.depth} more events holds the model's invariants (${maker.name})`, async () => {
-      const report = await explore(maker, named.setup, RUN.depth, named.prefix);
+    test(`${named.name} (${named.setup.name}, then ${named.prefix.join(", ")}): every sequence of up to ${RUN.depth} more events${part} holds the model's invariants (${maker.name})`, async () => {
+      const report = await explore(maker, named.setup, RUN.depth, named.prefix, half);
       expect(verdict(maker, report)).toBe("");
     });
   }

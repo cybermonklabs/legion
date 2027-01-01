@@ -79,23 +79,30 @@ export interface NamedCase {
     | "read again, edit"
     | "read again, newer count"
     | "read again, after the end"
+    | "read again, after the end, no count before it"
     | "read again, a list mounted after the end"
+    | "read again, a list mounted after the end, the count above its rows"
+    | "read again after a failed refresh, a list mounted after the end"
     | "read again, during the walk"
     | "read again, two counts during the walk"
     | "read again, refresh first"
     | "read again joins a refresh"
+    | "read again joins a refresh, two counts"
     | "read again joins a refresh, Retry"
     | "read again, Retry"
     | "read again, Retry joins an open"
     | "read again, press gone"
     | "read again, refresh fails after the end"
+    | "read again, refresh fails after the end, reopened"
     | "read again joins an open, refresh fails after the end"
     | "refill"
     | "failed read"
     | "failed read, target"
+    | "failed read, target of a Retry"
     | "failed read, closed again"
     | "failed next page, refresh fails"
     | "failed read, reach of a next page"
+    | "failed read, reach of an open's next page"
     | "failed read, reach of a refresh"
     | "page of held rows"
     | "failed refill, no list open"
@@ -103,10 +110,13 @@ export interface NamedCase {
     | "covered press, refresh fails after a close"
     | "covered press, page out"
     | "refresh"
+    | "refresh, a second refresh"
     | "refresh, pages evicted"
     | "refresh, Retry"
     | "refresh failed, press over held rows"
+    | "refresh failed, press over held rows after a remount"
     | "refresh failed, a row missed"
+    | "refresh failed, a row missed, the count at the rows drawn"
     | "refresh while closed, remount"
     | "refresh while closed, the open's read fails"
     | "refresh while open, the open's window waits"
@@ -182,7 +192,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46),
   },
   {
-    group: "read again, a list mounted after the end",
+    group: "read again after a failed refresh, a list mounted after the end",
     name: "a refresh fails, the read again that a press makes ends Show more at the count, and a list mounted anew names the rows it does not draw",
     prefix: [
       "remove-first",
@@ -215,7 +225,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46_COUNTING_45),
   },
   {
-    group: "read again, a list mounted after the end",
+    group: "read again, a list mounted after the end, the count above its rows",
     name: "the read again of 45 rows counted 46 ends Show more, its count read answers 46, and a list mounted anew names one row more than it can draw until it has drawn all it holds",
     prefix: [
       "press",
@@ -232,7 +242,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46),
   },
   {
-    group: "read again, after the end",
+    group: "read again, after the end, no count before it",
     name: "no count answers before the read again that a press makes finds no more rows, and a later count above the rows brings Show more back",
     prefix: [
       "remove-first",
@@ -312,7 +322,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46),
   },
   {
-    group: "refresh",
+    group: "refresh, a second refresh",
     name: "a second refresh comes while the first one's read is out, its own read fails once Details is closed, and so does the next open's",
     prefix: [
       "add-first",
@@ -421,7 +431,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed("the header, 53 rows, window 40, pages held"),
   },
   {
-    group: "refresh failed, press over held rows",
+    group: "refresh failed, press over held rows after a remount",
     name: "a refresh's read fails after a remount, Details opens, and a press over held rows comes while the open's read is out",
     prefix: ["add-first", "unmount", "mount", "fail page@0", "open", "press"],
     setup: setupNamed(COUNTED_46),
@@ -449,7 +459,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46),
   },
   {
-    group: "refresh failed, a row missed",
+    group: "refresh failed, a row missed, the count at the rows drawn",
     name: "the first link goes while a press's page is out, so that page skips the 41st, the refresh fails, and the count equals the rows drawn",
     prefix: ["press", "remove-first", "answer page@40", "fail page@0", "answer all"],
     setup: setupNamed(COUNTED_45_AT_40),
@@ -461,7 +471,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed("Details, 45 rows, count failed, window 40, pages held"),
   },
   {
-    group: "refresh failed, a row missed",
+    group: "refresh failed, a row missed, the count at the rows drawn",
     name: "two links go and a new link moves the last source to the top while a press's page is out, the refresh fails, and the count equals the rows drawn",
     prefix: [
       "press",
@@ -587,7 +597,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46),
   },
   {
-    group: "read again joins a refresh",
+    group: "read again joins a refresh, two counts",
     name: "while a refresh whose count read failed is out, counts answer 47 and then 46, and a read again joins that refresh",
     prefix: [
       "add-first",
@@ -677,7 +687,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed("Details, 53 rows, window 40, pages evicted"),
   },
   {
-    group: "failed read, target",
+    group: "failed read, target of a Retry",
     name: "the Retry of a failed press reads the pages that left the cache, an edit replaces its second page's read, and that read fails",
     prefix: [
       "press",
@@ -694,7 +704,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed("Details, 21 rows, window 20, pages held"),
   },
   {
-    group: "failed read, target",
+    group: "failed read, target of a Retry",
     name: "a refresh fails once the header is closed, and the Retry of the header that opens next reads up to the rows that the closed one asked for",
     prefix: [
       "add-first",
@@ -841,7 +851,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46),
   },
   {
-    group: "read again, refresh fails after the end",
+    group: "read again, refresh fails after the end, reopened",
     name: "a row comes while a read again is out, the refresh that would bring the row fails, and Details closes and opens again",
     prefix: [
       "press",
@@ -889,7 +899,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed("the header, 65 rows, window 20, pages held"),
   },
   {
-    group: "failed read, reach of a next page",
+    group: "failed read, reach of an open's next page",
     name: "a link comes first while an open's second page is out, so its third page is read too and fails, and the Retry draws the rows that the open asked for",
     prefix: [
       "open",
