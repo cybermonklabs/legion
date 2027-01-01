@@ -21,6 +21,7 @@ import {
   heard,
   hide,
   KINDS,
+  MADE,
   NEW,
   OLD,
   onIssue,
@@ -406,11 +407,11 @@ for (const kind of KINDS) {
           expect(order(), "the open field was closed or moved").toEqual([key, "line:beside"]);
           expect(first.line(key)).toMatchObject({
             guess: { text: "Begun. M" },
-            stored: { id: "n0", kind: STORED[kind] },
+            stored: { id: MADE, kind: STORED[kind] },
             text: "Begun. M",
           });
           expect(first.line(key)?.failed).toBeUndefined();
-          expect(first.created).toEqual(ending === "is answered" ? ["n0"] : []);
+          expect(first.created).toEqual(ending === "is answered" ? [MADE] : []);
 
           first.read();
           first.write(key, "Begun. More.");
@@ -1042,7 +1043,9 @@ for (const kind of KINDS) {
         for (const each of [first, second]) each.read();
         await tick(RETRIES_MS);
         const isNode = kind === "requirement" || kind === "check";
-        const row = isNode ? `dispatch://${kind}/n0` : `dispatch://${KEY}/${STORED[kind]}/n0`;
+        const row = isNode
+          ? `dispatch://${kind}/${MADE}`
+          : `dispatch://${KEY}/${STORED[kind]}/${MADE}`;
         expect(placesOf(server.sent, "A reply.")).toEqual([row]);
         expect([...server.rows.values()].map(({ text }) => text)).toEqual(["Begun.", "A reply."]);
       }));

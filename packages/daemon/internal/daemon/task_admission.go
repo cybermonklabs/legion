@@ -335,7 +335,7 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		return nil
 	}
 	if taskSnapshotStops(snapshot) {
-		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
+		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact, &missedStopScan{})
 		return err
 	}
 	if snapshot.Open || fact.Status != record.DoneStatus {

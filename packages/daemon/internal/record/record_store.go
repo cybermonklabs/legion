@@ -216,8 +216,6 @@ type Store interface {
 	OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error)
 	SparedThroughLinger(ctx context.Context, tx pgx.Tx, root Issue) (map[string]bool, error)
 	PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
-	SetProductionCheckWake(ctx context.Context, tx pgx.Tx, issue, project string, openedAt, wakeAt time.Time) error
-	MarkCheckWakeOverride(ctx context.Context, tx pgx.Tx, check ProductionCheck, at time.Time, cooldown time.Duration) (bool, error)
 
 	CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, tree string, from, to uint64) error
 
@@ -652,6 +650,7 @@ type Store interface {
 	RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error)
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	VisibleBlockers(ctx context.Context, tx pgx.Tx, project string) (map[string]VisibleBlockers, error)
+	VisibleBlockersForIssue(ctx context.Context, tx pgx.Tx, project, issue string) (VisibleBlockers, error)
 	PutVisibleBlockers(ctx context.Context, tx pgx.Tx, project string, seen map[string]VisibleBlockers) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 
@@ -701,6 +700,8 @@ type Store interface {
 
 	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error)
 
+	KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, reading int64) (int64, error)
+
 	StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow) ([]OutboxRow, error)
 
 	FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error
@@ -740,6 +741,8 @@ type Store interface {
 	WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]OutboxRow, error)
 
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)
+	ExpediteLingerClosesPastLinger(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]string, error)
+	ExpediteLingerCloseOf(ctx context.Context, tx pgx.Tx, root string, now time.Time) (moved, saved bool, err error)
 
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 
@@ -751,8 +754,6 @@ type Store interface {
 
 	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
 
-	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
-	CheckHoldRetryQueued(ctx context.Context, tx pgx.Tx, check ProductionCheck) (bool, error)
 	LockCheckWakeLease(ctx context.Context, tx pgx.Tx, issue string, id int64, leaseToken string, now time.Time) error
 
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)

@@ -42,8 +42,8 @@ then it refuses naming the first required variable that is unset, refuses a valu
 the worker image the `roles` container runs is checked for it at boot (`internal/capabilities/image.go`), so it is never an operator dependency to install.
 There is no `dispatch` CLI dependency at all: Dispatch reads go straight to its own JSON API with the bearer `DISPATCH_TOKEN_FILE` holds.
 That bearer, and the daemon's bearer `LEGION_E2E_DAEMON_TOKEN_FILE` holds, never appear in any process's argv (`/proc/<pid>/cmdline` is world-readable):
-each reaches `curl` through a `-K` config file of its own (`mktemp`, `chmod 600`, one `header = "Authorization: Bearer <token>"` line).
-An `INT` or `TERM` on the whole process group (a terminal's Ctrl-C) or on the script's own pid alone removes those config files and a raw-fetch temp file mid-write and stops the script with the shell's conventional 130/143:
+each reaches `curl` through a `-K` config file of its own (mode 0600, one `header = "Authorization: Bearer <token>"` line) in a private directory the script makes in `/dev/shm`; it stops where it cannot make one there.
+An `INT` or `TERM` on the whole process group (a terminal's Ctrl-C) or on the script's own pid alone removes that directory and a raw-fetch temp file mid-write and stops the script with the shell's conventional 130/143:
 `raw_fetch` arms its own local traps around each fetch, since most calls run inside a `$(…)` subshell, where a variable a signal handler reads in the parent is never set, and restores the script's standing handlers before returning.
 The script never touches a shared session-state root.
 

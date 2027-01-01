@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -55,6 +56,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"send it in the PATCH that edits them, and the edit is refused where they changed since. " +
 			"A comment that is not deleted carries failed_deliveries where the newest delivery attempt to one of its mentions failed: " +
 			"that attempt for each such mention, as the comment's own read gives it. " +
+			"A supersession of a branch is no node: supersession on the branch's head carries it, with of answer where the head is the " +
+			"ask's current answer, superseded on each row of the branch names it, and superseded_answers on an ask lists each answer " +
+			"that has one. Its state is settled where a person agreed to it or the branch holds no requirement that is not gone, " +
+			"and proposed while a requirement of the branch waits for a person's agreement. " +
 			"may_write and may_settle say whether the caller may write and settle the issue's nodes. " +
 			"Once a requirement or check of the issue is made or moved, the cursor of an earlier page is refused: read the first page again. " +
 			"It cannot go with branch, kind or comments_before. " +
@@ -64,7 +69,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: apiissues.IssueTreeQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.TreeQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.TreeBranchMissing, Code: apicode.NotFound},
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},

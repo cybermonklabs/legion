@@ -17,7 +17,8 @@ func ItemWindowIDs(t *testing.T, database *store.Store, kind refs.ItemKind, item
 	t.Helper()
 	ownerKey := kind.WindowOwnerKey(itemID)
 	rows, err := database.Pool.Query(context.Background(), `
-		select id from embeddings where kind = $1 and split_part(id, '#', 1) = $2 order by id
+		select id from embeddings e full join embedding_queue q using (kind, id)
+		where kind = $1 and split_part(id, '#', 1) = $2 order by id
 	`, kind.WindowKind(), ownerKey)
 	if err != nil {
 		t.Fatalf("read the windows of %s %s: %v", kind, itemID, err)

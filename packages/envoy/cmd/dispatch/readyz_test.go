@@ -911,7 +911,7 @@ func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T
 	answer := httptest.NewRecorder()
 	answered := make(chan struct{}, 1)
 	go func() {
-		readyzHandler(database, &readiness.Build{}, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
+		readyzHandler(database, &readiness.Build{}, nil, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
 		answered <- struct{}{}
 	}()
 	testwait.UntilBeforeAnswer(t, "the prerequisite read waits for the held table", "the probe", answered, func() (bool, bool) {

@@ -39,7 +39,9 @@ export const legionRoleStaysText = (role: string): string =>
 const SESSION_STATE_GUIDE =
   `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
   "It is then `unresponsive` through one hour after `last_seen`. " +
-  `It is \`gone\` after more than an hour or if it has no registration. ${UNRESPONSIVE_RULE}`;
+  "It is `gone` after more than an hour or if it has no registration. " +
+  "The listener can return `unresponsive` past that hour if the session's plugin answers its probe. " +
+  `Use the session status the listener returns, not your own age calculation from \`last_seen\`. ${UNRESPONSIVE_RULE}`;
 
 const DELIVERY_CONTRACT = "Use `at` for freshness, not to order deliveries across topics.";
 
@@ -92,7 +94,12 @@ const TOPIC_GUIDE =
   "The other topics end in `.comment`, `.review`, `.mention`, `.checks` or `.merge_state`.\n" +
   "- Checks: wait for `.checks` with the commit's `sha`. For the same `sha`, an event with " +
   '`superseded_settlement: "true"` updates an earlier settlement. ' +
-  "Read failing check names and URLs in the event and each latest run in `check_runs`. " +
+  "Read each run by its own ID in `check_run_details`, same-named runs included, with its `group` and `disposition`. " +
+  "`run_counts` counts them, `failing_checks` links the current failed ones and `superseded_run_ids` names replaced ones. " +
+  "Report all passed only if that list is readable, not empty and holds only `current` runs in the `passed` group. " +
+  "If the list is missing, empty or unreadable, the result is unknown. An `unresolved` run makes it incomplete. " +
+  "Keep a run you hold for that commit until a settlement lists its ID or names it in `superseded_run_ids`. " +
+  "`check_runs` and the status groups hold one run per name and can hide a failure. " +
   "A `skipped` run did not run on that commit. For each `statuses` context, keep the latest `created_at`. " +
   "Keep a context when the next settlement omits it. " +
   "Read `references/check-settlement.md` in the Envoy skill for the check and status fields.\n" +
@@ -399,6 +406,8 @@ export function sendConfirmationText(
     readonly duplicate: boolean;
   } & SendTargetState
 ): string {
+  const forRecipient = result.recipient === "" ? "" : ` for ${result.recipient}`;
+  const toRecipient = result.recipient === "" ? "" : ` to ${result.recipient}`;
   if (result.state === "stopped" || result.state === "no_receiver") {
     const seen =
       result.lastSeen === undefined ? "" : ` (last seen ${lastSeenText(result.lastSeen)})`;
@@ -407,12 +416,12 @@ export function sendConfirmationText(
         ? `the session is stopped${seen}; if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, it gets the message`
         : `the session runs but takes no message into its conversation now; the message is stored, and if the session takes messages within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, it gets the message`;
     if (result.duplicate) {
-      return `queued once for ${result.recipient}: ${STORED_ONCE}; ${waits}`;
+      return `queued once${forRecipient}: ${STORED_ONCE}; ${waits}`;
     }
-    return `queued ${result.envelope.event_id} for ${result.recipient}: ${waits}`;
+    return `queued ${result.envelope.event_id}${forRecipient}: ${waits}`;
   }
   if (result.duplicate) {
-    return `sent to ${result.recipient} once: ${STORED_ONCE}`;
+    return `sent${toRecipient} once: ${STORED_ONCE}`;
   }
   const since =
     result.lastSeen === undefined ? "" : ` since ${new Date(result.lastSeen).toISOString()}`;
@@ -420,7 +429,7 @@ export function sendConfirmationText(
     result.recipientState === "unresponsive"
       ? `unresponsive${since}, so it is stored until that session answers; ${UNRESPONSIVE_RULE}`
       : result.recipientState;
-  return `sent ${result.envelope.event_id} to ${result.recipient} (${state})${result.confirmed ? "" : " (recipient unconfirmed by listener)"}`;
+  return `sent ${result.envelope.event_id}${toRecipient} (${state})${result.confirmed ? "" : " (recipient unconfirmed by listener)"}`;
 }
 
 const KEY_TAKEN_AGAIN = {

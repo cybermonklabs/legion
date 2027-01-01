@@ -19,6 +19,7 @@ import {
 } from "./api";
 import { openBearerContext } from "./bearer-browser";
 import { sessionIds } from "./session-ids";
+import { openSignOut } from "./shell";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -917,7 +918,7 @@ for (const what of ["post", "requirement"] as const) {
         asked.push(dialog.message());
         void dialog.dismiss();
       });
-      await page.getByRole("button", { exact: true, name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await expect
         .poll(() => asked)
         .toEqual([
@@ -966,7 +967,7 @@ for (const what of ["saved", "new"] as const) {
         void dialog.dismiss();
       });
       const signedOut = page.waitForRequest((request) => request.url().includes("/auth/logout"));
-      await page.getByRole("button", { exact: true, name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await signedOut;
       expect(asked).toEqual([]);
       await expect

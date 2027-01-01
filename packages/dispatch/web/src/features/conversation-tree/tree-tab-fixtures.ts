@@ -7,7 +7,7 @@ import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import { keptLinesEntry } from "./kept-lines";
-import { KEY, treeNode } from "./tree-fixtures";
+import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
   type LinesPage,
@@ -37,7 +37,8 @@ export const STORED = {
 export const KINDS = Object.keys(STORED) as LineKind[];
 
 export const OLD = "Old words.";
-export const SAVED = "saved";
+export const SAVED = nodeId(99);
+export const MADE = nodeId(0);
 export const NEW = "line:new";
 
 interface Op {
@@ -199,7 +200,7 @@ function oneRequestPerKey() {
 export const wordsOf = ({ body, ops = [], question }: SentBody): string =>
   body ?? question ?? ops.find((op) => op.text !== undefined)?.text ?? "";
 
-const parent = treeNode({ id: "r", kind: "requirement", text: "The log keeps its order." });
+const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
 
 export function issueServer() {
   const rows = new Map<string, Row>();
@@ -221,7 +222,7 @@ export function issueServer() {
     const kind = ops[0]?.kind ?? (path.endsWith("/asks") ? "ask" : "comment");
     const isCreate = method === "POST" && (ops.length === 0 || ops[0]?.op === "create");
     const named = (ops[0]?.node ?? path).split("/");
-    const id = isCreate ? `n${rows.size}` : (named.find((each) => rows.has(each)) ?? "");
+    const id = isCreate ? nodeId(rows.size) : (named.find((each) => rows.has(each)) ?? "");
     const row = rows.get(id) ?? { kind, negative: "", revision: 0, text: "", was: [] };
     const address = `dispatch://${row.kind}/${id}`;
     const isNode = row.kind === "requirement" || row.kind === "check";
@@ -416,7 +417,7 @@ export function beginOf(kind: LineKind): Partial<Line> {
   return {
     after: null,
     kind,
-    parent: "requirement/r",
+    parent: `requirement/${IDS.r1}`,
     text: "",
     ...(kind === "check" ? { negative: "N0" } : {}),
   };

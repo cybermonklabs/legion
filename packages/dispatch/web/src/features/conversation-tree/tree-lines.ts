@@ -1,4 +1,5 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
+import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import {
@@ -537,7 +538,7 @@ export function createRequest(
         { kind: "requirement", op: "create", text, ...place },
       ]);
     case "check": {
-      if (!under.startsWith("dispatch://requirement/")) return undefined;
+      if (parseDispatchReference(under)?.kind !== "requirement") return undefined;
       const negative = line.negative?.trim() ?? "";
       return nodeOperationsRequest(issueKey, [
         {
@@ -607,12 +608,12 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   if (!Array.isArray(nodes)) return undefined;
   const address: unknown = nodes[0]?.address;
   if (typeof address !== "string") return undefined;
-  const found = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u.exec(address);
-  if (found === null) return undefined;
+  const route = parseDispatchReference(address);
+  if (!isTreeNodeRoute(route)) return undefined;
   const revision: unknown = nodes[0]?.revision;
   return {
-    id: found[2] ?? "",
-    kind: found[1] as "requirement" | "check",
+    id: route.id,
+    kind: route.kind,
     ...(typeof revision === "string" ? { revision } : {}),
   };
 }

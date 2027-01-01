@@ -35,7 +35,7 @@ type (
 	//go:fix inline
 	SightClassForAPI = SightClass
 	//go:fix inline
-	documentOwnerKind = DocumentOwnerKind
+	DocumentOwnerKindForAPI = DocumentOwnerKind
 	//go:fix inline
 	CliBinding = CLIBinding
 	//go:fix inline
@@ -192,8 +192,6 @@ const (
 	//go:fix inline
 	KindStreamForAPI = KindStream
 
-	//go:fix inline
-	DefaultListLimitForAPI = DefaultListLimit
 	//go:fix inline
 	MaxListLimitForAPI = MaxListLimit
 
