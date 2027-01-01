@@ -3,9 +3,9 @@
 # must fail: TestARenewedCredentialKeepsItsSessionsList/a_binding_of_another_daemon
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -74,7 +74,9 @@
+@@ -79,7 +79,9 @@
  	}
- 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
+ 	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), listLimit, answerReserve)
  	defer cancel()
 -	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
 +	list := sessionlist.Of(answer)
