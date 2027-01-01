@@ -4409,7 +4409,7 @@ reset_fake() {
     "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
     "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" "$fake/written-reads" \
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/hnsw-m1-pids" "$fake/hnsw-m1-left" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
-    "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/fill-resumed" "$fake/fill-paused-after-multiply" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
+    "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/fill-rules-read" "$fake/fill-resumed" "$fake/fill-paused-after-multiply" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
     "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker" \
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
@@ -12222,7 +12222,7 @@ jq -e --arg s "$sum" '.copy_check | .result == "not_zero" and .sha256 == $s and 
   "$fake/runner/work/copy/prepare.json" >/dev/null || fail "prepare.json does not hold the lines of the copy's check: $(jq -c .copy_check "$fake/runner/work/copy/prepare.json")"
 cmp -s "$check" "$fake/restore/work/copy-check.sql" && grep -F -- '-f /work/copy-check.sql' "$fake/kubectl.log" | grep -F 'default_transaction_read_only = on' | grep -F "transaction_timeout = '4h'" | grep -qF -- '-v percent=10 ' ||
   fail "the copy's check did not run from its file, not read only and for 4 hours at most, or not at --copy-check-percent: $(grep -F 'copy-check.sql' "$fake/kubectl.log")"
-jq -e '[.steps[].name] | index("copy-check") == index("freeze") - 1' "$fake/runner/work/copy/prepare.json" >/dev/null || fail "the copy's check is not a step of its own right before the freeze: $(jq -c '[.steps[].name]' "$fake/runner/work/copy/prepare.json")"
+jq -e '[.steps[].step] | index("copy-check") == index("vacuum") - 1' "$fake/runner/work/copy/prepare.json" >/dev/null || fail "the copy's check is not a step of its own right before the freeze: $(jq -c '[.steps[].step]' "$fake/runner/work/copy/prepare.json")"
 in_order "visibility=$(kline '-check-visibility public')" "copy-check=$(kline '-f /work/copy-check.sql')" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
 pass "prepare --copy-check-sql runs the file once on the finished copy, read only, puts its counts into the log and prepare.json, names each line that is not 0 and goes on"
 }
