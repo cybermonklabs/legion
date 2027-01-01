@@ -377,13 +377,21 @@ An answered root in the admission line reads `waiting`.
 For a root with an unanswered request, see `waitingOn`.
 Issues outside the workflow carry no `why`.
 
-An issue gets the label in one of three ways:
+An issue gets the label in one of these ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
+
 - **A person asks the controller to**, in a message or the answer to one of its asks, and the
   controller sets the label for them.
+
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
   yours, and the controller files it with the label.
+
+- **An architect starts a child of its tree**: when it moves the child to `todo`, it adds the
+  label too.
+
+- **A finished root hands over an unfinished child**: the daemon moves the child to `todo` as a
+  tree of its own and adds the label.
 
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.
@@ -771,7 +779,6 @@ It resolves the reasons for the change through independent results, not through 
 6. Once every carried reason resolves, Legion ends every task of the change and returns the issue to `verifying`.
    No fresh reviewer or architect acceptance step follows.
    The remaining [close conditions](#the-close) still apply.
-   Legion opens a new production check at the retained merge where the project runs one, once no issue beneath remains in the workflow.
 
 Repository work still needs a new pull request and the normal task steps.
 An own pull request merged before `merging` also keeps those steps.
@@ -787,35 +794,8 @@ Withdrawing a reason of an active change requests that read immediately, without
 A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
 
 A production failure needs a fresh production assessment at the merge the change retained, not just a new read of verification results.
-Recovery also requires a fresh read in the change's generation in which every check the production look runs passes.
-That set must be nonempty; a pass outside it cannot replace those passes or the bound assessment.
-Recording a result for an `after_merge` or `default_branch` Verification check with no `ci_check` requests that assessment while the change remains open.
-The daemon delivers its task to the checking role, using the production-check opening, look ID, pending wake and whole-check bound.
-The task names the carried production failures it assesses.
-Its delivery, retry after a failed checking claim, daemon recovery and fresh-session replacement keep the same change generation and retained merge.
-A failed assessment can be assessed again after another recorded result.
-Each fail report reads the check's own issue's Dispatch event-log position before applying, as does a final pending report that closes a current reassessment.
-Results at or below that report prefix, including the failed look's own result and sibling results recorded before it reported, request no new assessment of that retained merge across generations.
-The prefix is not an atomic cross-store close: another writer can commit after the read and before local close.
-If consumed after close, that result can request one eligible look; if consumed while the look is open, it is spent without another look on redelivery.
-Failure to obtain a positive position refuses the closing report so the caller can report again.
-Older rows and report facts have an unknown prefix, 0, and keep their unfenced trigger behavior until a new closing report supplies one.
-
-Pending and failed assessments preserve the change's unfinished work, including a planner at work or a wait for an open child.
-If the checking claim later takes a phase task, that task owns its failure; a remembered assessment does not.
-An assessment wake cannot retry a failed phase worker.
-
-A final pending report closes the assessment as `not_run`, which also proves no recovery.
-A later recorded result can request another look of that assessment without ending the change first.
-Redelivery and repeated reads start no assessment loop.
-An old pass, a pass of another merge, or a report naming another assessment or a superseded look proves no recovery.
-The current look can still report after its timeout until another look replaces it.
-
-Once a fresh pass and a fresh verification-results read resolve every carried reason, the change ends in `verifying` at the same generation.
-Its own tasks end, but no child's work is cancelled.
-Legacy records with no failure merge or assessment identity cannot establish this no-pull-request recovery; a corrective merge still ends their change normally.
-
-If the change instead opens and merges a corrective pull request, that merge ends the retained-merge assessment.
+The daemon starts no production assessment ([the production check](#the-production-check)), and a recorded result requests none.
+So a change that a production failure started ends at the merge of a corrective pull request, which ends the retained-merge assessment.
 The assessment keeps its actual failed or `not_run` outcome, but no longer holds the corrective merge's close or starts another change.
 The corrective merge needs its own production pass, and every ordinary check of the same generation still needs its pass.
 
@@ -867,28 +847,12 @@ A next change that starts before the root closes leaves its existing check time 
 
 ## The production check
 
-Where your project asks for it, the close also waits for a production check:
+The daemon opens no production check and starts no look of one.
 `projects.<KEY>.production_check` in `legion.yaml` takes `off` or `tester` and is `tester` by
-default.
-The check opens at the first read of the issue's checks after its merge that counts, where no issue
-beneath it is in the workflow.
-A read counts only when each check's basis counts for the recorded merge under [the close rules](#the-close).
-It opens at no read where a check fails or a defect waits.
-A next change opens its own production check when it merges, or when it ends
-[without a pull request](#a-next-change-without-a-pull-request) at the retained merge.
-The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
-one.
-A project that sets `off` opens no production check, but its close still waits on the checks of its Verification document.
-The loader refuses any other value, naming the key and the value it read. The check's record
-carries the role, written when the check opened, so changing the setting leaves an open check with
-the role it started under, and only that role may report on it.
-The look's task names each check of the issue whose `when` is `after_merge` or `default_branch`
-and that names no `ci_check`, and the checking role runs each of them at each look.
-The production check keeps the recorded merge's identity, even when a read counts at a later containing merge.
-Only the look's production target and its `after_merge` result basis use that accepted later merge.
-The task lists the recorded pull request and its merge separately from that production target.
-Checks owned by CI contribute to that target even though the task does not list them as work for the look.
-A read that counts at a later containing merge does not by itself open a second check beside the open one or restart that check's current look.
+default. The loader refuses any other value, naming the key and the value it read.
+The daemon passes the role to Dispatch as the `production_check_role` of each plan it imports,
+and an empty role for `off`.
+The close still waits on the checks of the issue's Verification document.
 A check whose `subject` is `code` is recorded at a commit of the repository's default branch that holds the task's result basis.
 A check whose `subject` is `production` or `graph` is recorded at the commit `dispatch results` names as its program's deploy: the build that the live system runs, which holds that basis.
 The task keeps the recorded merge as the result basis for `default_branch` checks.
@@ -904,102 +868,22 @@ The close still waits.
 The project controller reads that reason in Dispatch and asks a person if the wait passes its time limit.
 A check with no `subject` reads as `code`: a pass on the default branch at a commit that holds the required merge decides it, and no deploy does.
 
-Each look of the check reaches the deploy as your deployment instructions say (the merge commit
-published to your deploy role, with no reply awaited), reads whether production carries the merge,
-and ends one of three ways:
-`pass`, once the agent drove the change in production through a user's own access path, drove each
-requirement of the issue only the deploy can show as the requirement names it, and recorded a
-result of each check the look's task names, naming what woke the look (Dispatch keeps the results:
-the pull request's one `Checks:` line names `dispatch results --issue <KEY>`, which shows them, and
-the pull request's full head commit);
-`pending`, when production does not carry the merge yet, or an observation a requirement names has
-not happened yet;
-or `fail`, a requirement observed as not met, or a defect of the change, naming the issue, the pull
-request, the merge commit, what it drove and what failed.
-A `fail` starts the next change of the issue ([the close](#the-close)) and goes to no controller.
-The record is those results and the pull request.
-Each look's report gives `check_opened_at`, the RFC 3339 opening time its task gives, with the stored microseconds unchanged, and `look_id`, the secret id of that look, which only its task gives.
-The daemon takes the report's look from that id, never from the turn the agent is in, and it refuses a report with no look id, or with an id that is not the current look's, and records nothing.
-`check_opened_at` selects the production check report.
-Without it, `handoff_complete` is a step completion or a report of the retro the agent serves.
-The daemon refuses a step completion with `CHECK_LOOK_NOT_SERVED` in `done`, or in `verifying`
-while the agent's claim serves a look. A refusal records nothing.
-A look's task ends when its look ends, and the daemon sends no task of a look that has ended.
-A child's open checks stay open when it re-enters, and a root's when it is re-admitted.
-The daemon closes each open check as not run when it starts a next change.
-After re-entry or re-admission, the earlier run's checks close as not run when the new run's merge opens a check that replaces them.
-Leaving the workflow without such a merge also closes them as not run.
-If the bound of one of them comes due during the re-entered or re-admitted run and no look of it is open, the daemon closes it as not run instead of starting its last look.
-A merge into a stacked base provides a replacement at departure only if a later merge has already brought the change into the default branch or a branch that is not another issue's.
-Checks of different merges in the same run stay open together; the close waits for each one.
-
-Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
-the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The
-look ends, and the checking session stays live and reachable between looks.
-The checking session keeps its pod while it is live, including after the issue closes or the tree
-starts to linger. In a lingering tree, the daemon releases the pod when the last open check closes
-and any retro using it has ended.
-The conversation stays in the session database. A role-topic message, direct Envoy message or
-Dispatch-routed human comment or answer reaches the live session.
-A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
-At the named time, Legion sends the next look to the role the check records.
-It starts that role if needed. It sends no look to another role.
-If a closed tree prevents the start, Legion logs that the look ended without a report and tells nobody: no architect runs on the issue then, and the controller gets no notice of it.
-At each ordinary retry time, Legion checks whether the same condition still holds without opening a look.
-When it clears, the next retry opens a look. The start can use the usual wait for automatic pod replacement.
-The check still tries its last look at its bound.
-A time less than 60 seconds ahead becomes 60 seconds ahead.
-A time at or after the check's own bound starts no look of its own, because the look at that bound already stands.
-Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
-no daemon boot, and the daemon reads no deployment's production workflows at all.
-A boot that runs another release than the project's last boot, or a release either boot did not record,
-can reissue the current look with a new look identifier: when the open look has none, as the first look
-of a check that an upgrade made from a saved wait has, or when a queued start of the check's role or a
-task that a claim holds is for the current look of this check but names no look identifier or an old
-one, or is held by a claim of another role, and no such start or task fits the current look.
-No time ends a look:
-it ends when its agent reports it, when the agent's claim fails, when its start is held as above,
-or when the check closes,
-so an agent in a turn finishes that turn.
-A look whose start is held starts the next look two hours later.
-An agent whose claim fails, in a look or after it ended, backs the check off:
-the next look comes two hours later after the first such look,
-and twice as long after each failed look in a row after it
-(four hours, eight, and so on, never past the check's bound),
-until a look the agent reports sets it back to two hours.
-That look tries the agent once more, with one attempt left of the budget its failure spent,
-so an agent that cannot start is launched once a look rather than a whole budget's worth of times;
-a failure that spent no budget, a provider error's, starts a fresh run.
-The architect is told of each such failure, with its cause, how the agent's last pod ended
-and when the next look tries it.
-An operator's `legion claims retry`, or the controller's retry or fresh session,
-gives the agent its whole budget again.
-The whole check is bounded at `production_check_hours` (336, fourteen days, by default), counted
-from its open: the look at that bound, if it starts, is the last.
-On the last look, a requirement still unobserved is `pending`, which closes the check as not run,
-and the agent writes so on the pull request.
-A requirement observed as not met is a `fail`.
-A check closed as not run is no pass, so the issue stays open, and its owning architect is told
-once.
-After that, each result recorded for a check without a pass opens one more look.
-While the controller has paused verification with `backlog` or `icebox`, no look starts.
-A last look that ends during the pause leaves the check open rather than closing it as not run.
-Setting the issue to `todo` resumes verification and makes the look held by the pause due again.
-`legion state` prints how many checks
-are open and the oldest of them, with when its next look is due.
+A release before SAMI-1 opened a check at a merge, with a bound, by default 14 days after the opening.
+At each boot the daemon closes as not run each open check of the project.
+Until then such a check holds nothing: its queued wake and bound start no look, the daemon
+delivers no start of its look, the resume of its issue closes it as not run, and a result Dispatch
+records reopens no check.
+The close as `done` closes each open check of the issue as not run.
 
 A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
 with it.
-Where a merged child closes while a production check remains open, its waiting checker stays live and messageable, and its pod stays with it.
-When the last check closes, the ordinary close takes the remaining resources.
-Independent operator/controller holds, a project pause, a new run, and claims that failed to start keep their existing rules.
 A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
 database.
-Its Sandboxes are deleted at the root's close unless an open production check or retro still uses that member's session, whose pod then stays until that check or retro ends.
-A message or scheduled look reaches the checker without reopening the issue or tree.
+Its Sandboxes are deleted at the root's close unless a retro still uses that member's session, whose pod then stays until that retro ends.
+The end of the linger closes each open production check of the tree as not run.
 Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
