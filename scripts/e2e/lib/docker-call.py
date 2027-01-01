@@ -25,7 +25,7 @@ def standard_descriptors():
         except OSError as exc:
             if exc.errno != errno.EBADF:
                 raise
-            null = os.open(os.devnull, os.O_RDONLY if fd == 0 else os.O_WRONLY)
+            null = os.open(os.devnull, os.O_RDONLY)
             if null != fd:
                 os.dup2(null, fd)
                 os.close(null)
