@@ -270,3 +270,46 @@ func TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox(t *testing
 	requireInputError(t, err, "name")
 	require.ErrorContains(t, err, "makes the durable name listener-<id> 259 bytes long")
 }
+
+func TestTheServersContainerRunsTheStepFirst(t *testing.T) {
+	t.Parallel()
+	const dispatch = "/usr/local/bin/envoy-dispatch"
+	container := renderedContainerOf(t, renderedDispatch(t), "dispatch-task", "dispatch")
+	for _, row := range []struct {
+		name  string
+		step  int
+		calls []string
+	}{
+		{"a step that passes", 0, []string{"migrate", ""}},
+		{"a step that fails", 3, []string{"migrate"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			standIn, calls := filepath.Join(dir, "envoy-dispatch"), filepath.Join(dir, "calls")
+			require.NoError(t, testexec.WriteFile(standIn, []byte(`#!/bin/sh
+printf '%s %s\n' "$$" "$*" >>"$CALLS"
+[ "$*" != migrate ] || exit "$STEP"
+`), 0o755))
+			var argv []string
+			for _, arg := range append(container.EntryPoint, container.Command...) {
+				argv = append(argv, strings.ReplaceAll(arg, dispatch, standIn))
+			}
+			cmd := exec.Command(argv[0], argv[1:]...)
+			cmd.Env = append(os.Environ(), "CALLS="+calls, "STEP="+strconv.Itoa(row.step))
+			out, _ := cmd.CombinedOutput()
+			require.Equal(t, row.step, cmd.ProcessState.ExitCode(), "the container ends with the step's status: %s", out)
+			recorded, err := os.ReadFile(calls)
+			require.NoError(t, err)
+			var got []string
+			for line := range strings.Lines(string(recorded)) {
+				pid, args, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+				got = append(got, args)
+				if args == "" {
+					require.Equal(t, strconv.Itoa(cmd.Process.Pid), pid, "the server takes the shell's process, so ECS's signal reaches it")
+				}
+			}
+			require.Equal(t, row.calls, got)
+		})
+	}
+}

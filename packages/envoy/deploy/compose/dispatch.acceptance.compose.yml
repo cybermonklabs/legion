@@ -27,7 +27,13 @@ services:
       args:
         DISPATCH_TEST_HOOKS: "1"
     network_mode: host
-    entrypoint: ["/out/dispatchd-test"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        [ "$$#" -gt 0 ] || /out/dispatchd-test migrate || exit
+        exec /out/dispatchd-test "$$@"
+      - dispatchd-test
     depends_on:
       postgres-acceptance:
         condition: service_healthy

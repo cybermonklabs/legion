@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,17 +19,59 @@ import (
 )
 
 const (
-	dispatchMigrateJobType   = "kubernetes:batch/v1:Job"
-	dispatchMigrateJobName   = "migrate-example-dispatch"
-	dispatchMigratePodGolden = "dispatch-pod-with-migrate-step.golden"
+	dispatchMigrateJobType = "kubernetes:batch/v1:Job"
+	dispatchMigrateJobName = "migrate-example-dispatch"
 )
 
 func TestDispatchWithoutTheMigrateStepRendersNoMigrationJob(t *testing.T) {
 	t.Parallel()
-	m, err := runDispatch(t, dispatchArgs(), true)
-	require.NoError(t, err)
-	require.NotContains(t, m.Types(), dispatchMigrateJobType)
-	require.NotContains(t, appEnv(t, m), "DISPATCH_MIGRATE_STEP")
+	type rendered struct {
+		inputs         any
+		dependencies   []string
+		create, update string
+	}
+	for _, shape := range []struct {
+		name string
+		args func() *gcp.DispatchArgs
+	}{
+		{"one app Deployment", dispatchArgs},
+		{"roles", rolloutArgs},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			render := func(step *bool) map[string]rendered {
+				t.Helper()
+				args := shape.args()
+				args.MigrateStep = step
+				m, err := runDispatchNamed(t, args.Hostname, args, true)
+				require.NoError(t, err)
+				objects := map[string]rendered{}
+				for _, r := range m.Registrations() {
+					timeouts := r.RPC.GetCustomTimeouts()
+					objects[r.Type+"::"+r.Name] = rendered{
+						normalizedProperty(resource.NewProperty(r.Inputs)),
+						slices.Sorted(slices.Values(r.RPC.GetDependencies())), timeouts.GetCreate(), timeouts.GetUpdate(),
+					}
+				}
+				return objects
+			}
+			unset, on, off := render(nil), render(pulumi.BoolRef(true)), render(pulumi.BoolRef(false))
+			require.Equal(t, on, unset, "unset renders what true renders")
+
+			hostname := shape.args().Hostname
+			job := dispatchMigrateJobType + "::migrate-" + hostname
+			policy := "kubernetes:networking.k8s.io/v1:NetworkPolicy::migrate-" + hostname
+			for _, key := range []string{job, policy} {
+				require.Contains(t, on, key)
+				delete(on, key)
+			}
+			for key, object := range on {
+				object.dependencies = slices.DeleteFunc(object.dependencies, func(urn string) bool { return strings.HasSuffix(urn, job) })
+				on[key] = object
+			}
+			require.Equal(t, on, off, "false renders the same without the Job, its policy and every wait for it")
+		})
+	}
 }
 
 func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
@@ -57,7 +100,7 @@ func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
 func runDispatchWithMigrateStep(t *testing.T, edit func(*gcp.DispatchArgs)) *pulumitest.Mocks {
 	t.Helper()
 	args := dispatchArgs()
-	args.MigrateStep = true
+	args.MigrateStep = pulumi.BoolRef(true)
 	if edit != nil {
 		edit(args)
 	}
@@ -126,16 +169,16 @@ func TestTheMigrateDeadlineSetsTheJobsDeadlineAndItsWait(t *testing.T) {
 
 	for _, row := range []struct {
 		name    string
-		step    bool
+		step    *bool
 		seconds int
 		want    string
 	}{
-		{"119 seconds", true, 119, "migrateDeadlineSeconds 119 is below 120: the migrate Job's deadline counts its pod's start, the wait for a node, " +
+		{"119 seconds", nil, 119, "migrateDeadlineSeconds 119 is below 120: the migrate Job's deadline counts its pod's start, the wait for a node, " +
 			"the image pull and the proxy sidecar's start, so a shorter one can end the Job before envoy-dispatch migrate runs; leave it unset for 1800"},
-		{"a second past the longest wait", true, ceiling + 1, "migrateDeadlineSeconds 9223372037 is above 9223372036, the longest wait Pulumi's " +
+		{"a second past the longest wait", pulumi.BoolRef(true), ceiling + 1, "migrateDeadlineSeconds 9223372037 is above 9223372036, the longest wait Pulumi's " +
 			"engine reads as a duration, so the apply would refuse the Job's wait; leave it unset for 1800"},
-		{"without migrateStep", false, 300, "migrateDeadlineSeconds is set without migrateStep: it bounds the migrate Job, which only migrateStep " +
-			"renders, so it would change nothing; set migrateStep or leave it unset"},
+		{"migrateStep false", pulumi.BoolRef(false), 300, "migrateDeadlineSeconds is set beside migrateStep false: it bounds the migrate Job, which " +
+			"migrateStep false leaves out, so it would change nothing; unset one of them"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -150,7 +193,7 @@ func TestTheMigrateDeadlineSetsTheJobsDeadlineAndItsWait(t *testing.T) {
 	for _, seconds := range []int{119, 120} {
 		t.Run(fmt.Sprintf("preview at %d seconds", seconds), func(t *testing.T) {
 			args := dispatchArgs()
-			args.MigrateStep = true
+			args.MigrateStep = pulumi.BoolRef(true)
 			deadline(seconds)(args)
 			m := newMocks()
 			m.Preview = true
@@ -249,7 +292,7 @@ func TestAFailedMigrateJobRegistersNoAppDeployment(t *testing.T) {
 		return nil
 	}
 	args := dispatchArgs()
-	args.MigrateStep = true
+	args.MigrateStep = pulumi.BoolRef(true)
 	err := runDispatchOnMocks(t, m, "example-dispatch", args, newGCPProvider, newRandomProvider, newTailscaleProvider)
 	require.ErrorContains(t, err, "migrate job failed")
 	m.One(t, dispatchMigrateJobType)
@@ -266,7 +309,7 @@ func TestTheMigrateStepSetsTheStepSettingAndTheProbes(t *testing.T) {
 	t.Parallel()
 	m := runDispatchWithMigrateStep(t, nil)
 	require.Equal(t, "on", appEnv(t, m)["DISPATCH_MIGRATE_STEP"])
-	requirePodGolden(t, m, "example-dispatch", dispatchMigratePodGolden)
+	requirePodGolden(t, m, "example-dispatch", "dispatch-pod.golden")
 	requireAppAwaitCoversItsStart(t, m)
 }
 
@@ -278,7 +321,7 @@ func TestARolloutChangeChangesTheMigrateJobsTemplate(t *testing.T) {
 	for _, name := range []string{"image", "env", "secret checksum", "unchanged"} {
 		t.Run(name, func(t *testing.T) {
 			args := dispatchArgs()
-			args.MigrateStep = true
+			args.MigrateStep = pulumi.BoolRef(true)
 			m := newMocks()
 			switch name {
 			case "image":

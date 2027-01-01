@@ -334,7 +334,7 @@ func generatedInput(typ reflect.Type) reflect.Value {
 }
 
 func setMigrateStep(args *gcp.DispatchArgs) {
-	args.MigrateStep, args.MigrateDeadlineSeconds = true, pulumi.IntRef(300)
+	args.MigrateStep, args.MigrateDeadlineSeconds = pulumi.BoolRef(true), pulumi.IntRef(300)
 }
 
 func dispatchRoleArgsWithEveryPoolSize() *gcp.DispatchArgs {

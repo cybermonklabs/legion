@@ -53,6 +53,12 @@ docker compose -f compose/dispatch.compose.yml pull
 docker compose -f compose/dispatch.compose.yml up -d
 ```
 
+At each start, Dispatch's container first runs `envoy-dispatch migrate` of its image, and then the server.
+If that command fails, the container ends with its error and Docker starts it again; until it has ended, nothing answers `/healthz`.
+The shell that runs it passes no signal on, so a stop during a migration kills it once `stop_grace_period` is over, and the next start runs it again.
+A container that gets a subcommand runs that alone: `docker compose -f compose/dispatch.compose.yml run --rm dispatch config check` migrates nothing.
+An image without the `migrate` command ends with exit status 2 under this compose file: start it with the compose file of its own release.
+
 ## Auto-deployer
 
 `scripts/autodeploy.sh` reads the manifest digest and the `org.opencontainers.image.revision`
@@ -72,6 +78,7 @@ Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/do
 
 2. Set `ENVOY_IMAGE_TAG` in `compose/.env` to the release that the guide has you run first, such as `51.1.1` or `79.6.0`, and unset it in the shell, which overrides the file.
    A release's image has the version alone as its tag, not `legion-envoy-v79.6.0`.
+   While you run one of these releases, leave `DISPATCH_NATIVE_NATS_URLS` out of `compose/.env`: `migrate` of an older release can stop at a `DISPATCH_` setting that it does not know.
 
 3. On an old backup, now restore the database, then take the steps of the upgrade guide that begin at **After you restore a backup and before Dispatch starts**, its last one apart.
 
