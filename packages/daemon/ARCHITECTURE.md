@@ -405,6 +405,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A listing newer than the record of a root that waits or runs at `todo` offers each stop in the log between them to the issue worker and leaves the record where it stands, so the root neither starts nor runs on over that stop (`listingPassesStopOfRoot` in `internal/daemon/listed_writes.go`).
   It reads that log once for each newer revision (`rootLogReadOnce`), because a queue can hold many roots and each comment raises a revision.
   Of a running root it reads the log only at `todo`, so a park that another actor moves on to `in_progress` before the daemon reads either stops nothing.
+  A stop notice that found its root closed is applied once more when an older `todo`, read later, starts that root.
+  A stop drops the queued `in_progress` of the run it ends, and the outbox drops that write where Dispatch's log holds an end of the run that the daemon has not taken (`rootStillRuns` in `internal/daemon/outbox.go`).
   A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
   On the task route, a stopped root's own `todo` whose event never arrives reaches the issue worker's custody write from the read that shows it, a snapshot reload or a listing; that write clears the stop on it only where no later stop of the root (a move to a parked status or the removal of the `legion` label) follows it in the root's own log.
   Resuming a parent does not resume its stopped descendants.
@@ -412,6 +414,16 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Verification parks with no stop recorded still resume on an in-workflow status.
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
+
+- A `todo` of an issue with no tree of its own, listed or read from its event, waits until the daemon has taken each stop and close that Dispatch shows above it (`stopAboveTodo` in `internal/daemon/task_admission.go`).
+  Without that wait the issue joins the tree that the stop is about to end, and stays in it with no slot.
+  A boot leaves the stop to the issue reconcile, which runs after it: the boot's listing has a time limit, and the stop can need several reads of Dispatch.
+  An issue that the daemon has no record of starts nothing where the issue's own log holds a stop newer than its `todo`, until the next `todo`, whatever stands above the issue now: its parent can run again by then, or the issue can have another parent.
+  Every listing path asks this of a `todo`, the recovery of a repository included (`stopHoldsListedTodo` in `internal/daemon/task_admission.go`).
+  The daemon reads that log once for each newer revision, and it starts the issue where Dispatch answers with a log that no later read repairs (`ErrTaskLogUnusable`).
+  The notice of a stop of such an issue raises the sequence up to which the daemon has applied the issue's facts (`NoteDispatchApplied` in `internal/record/dispatch_issues.go`), so the transaction that would start the issue refuses a listing or an event older than the stop.
+  A start over an older stop records the sequence of its `todo` (`ReadmittedSeq`), so the late notice of that stop ends nothing (`settleStopReached` in `internal/intake/facts.go`).
+  A child that stayed in an ended tree takes its own park from the log before the `todo` that follows it, so that `todo` starts it in a tree of its own (`listingPassesParkBelowEndedTree` in `internal/daemon/task_admission.go`).
 
 - Dispatch replays an idempotency key only on the route that kept it, so a daemon that moves a keyed status write to another route gives the write a key of its own there.
   `expected_sequence` then refuses a write that the earlier release landed, and the daemon reads the issue again.

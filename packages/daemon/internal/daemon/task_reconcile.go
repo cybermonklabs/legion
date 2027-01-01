@@ -326,11 +326,17 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision {
 			before = hint.Revision - 1
 		}
-		scan := missedStopScan{parentNotice: hint}
-		if takes, err := q.takesStops(ctx, snapshot); err != nil {
+		scan, unread := missedStopScan{parentNotice: hint}, snapshot
+		closes := hint.Kind == "issue.closed" && snapshot.Parent == nil && snapshot.Status == record.DoneStatus
+		unread.Open = unread.Open || closes
+		if takes, err := q.takesStops(ctx, unread); err != nil {
 			return err
 		} else if takes {
-			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan, fromScanEnd); err != nil {
+			err := q.recoverMissedTaskStop(ctx, unread, before, 0, &scan, fromScanEnd)
+			if closes && errors.Is(err, intake.ErrTaskLogUnusable) {
+				q.work.log.Warn("workflow: a close is taken with no stop before it, since Dispatch's log cannot show one",
+					"issue", snapshot.Issue, "sequence", snapshot.Revision, "error", err)
+			} else if err != nil {
 				return err
 			}
 		}
@@ -385,6 +391,9 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			}
 			if history != nil {
 				q.work.wakeIssueReconcile(snapshot.Issue)
+			}
+			if resumed {
+				scan.through, scan.took = 0, false
 			}
 		}
 		if err != nil {
@@ -1505,6 +1514,9 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	}
 	scan.parentChanged = scan.parentChanged || parentChanged
 	scan.through, scan.seen = through, local
+	if snapshot.Open && snapshot.Status == record.DoneStatus {
+		missed = afterLastTodo(missed)
+	}
 	held, took := local.StoppedBy != "", scan.took
 	root := claim.IsTreeRoot(local.Key, local.Tree)
 	defer func() { scan.took = took }()
@@ -1568,6 +1580,15 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		}
 	}
 	return nil
+}
+
+func afterLastTodo(missed []intake.TaskMissedEvent) []intake.TaskMissedEvent {
+	for i := len(missed) - 1; i >= 0; i-- {
+		if life := missed[i].Lifecycle; life != nil && (life.Change.Resumed || life.Change.OwnTodo) {
+			return missed[i+1:]
+		}
+	}
+	return missed
 }
 
 func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*record.Issue, error) {
@@ -1694,6 +1715,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		// delivery without applying its custody or workflow writes.
 		_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
 		return false, err
+	}
+	if !stop && snapshot.Status == "todo" && fact.Parent != "" {
+		if waits, err := q.work.todoWaitsForStopAbove(ctx, &fact); err != nil || waits {
+			return false, err
+		}
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
 		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {
