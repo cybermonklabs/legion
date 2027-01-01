@@ -429,7 +429,8 @@ ln -s "$TEST_SRCDIR/$LEGION_TEST_BWRAP" "$TEST_TMPDIR/bin/bwrap"
             "postgres_bun",
         ],
         tags = ([
-            "cpu:4",
+            "cpu:16",
+            "exclusive-if-local",
             "requires-userns",
         ] if case != "t37" else []) + ["x86_64"],
         tools = _GO_TOOLS + [

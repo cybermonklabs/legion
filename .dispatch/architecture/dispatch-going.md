@@ -37,7 +37,7 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest/module_going.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_going.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/going.txt
-  - packages/envoy/internal/dispatch/api/tests/access/module_going_test.go
+  - packages/envoy/internal/dispatch/api/tests/sight/module_going_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_going_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_going_test.go
   - packages/envoy/internal/dispatch/apptest/callerfixture/module_going.go

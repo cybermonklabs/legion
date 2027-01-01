@@ -47,14 +47,28 @@ func (task generatedTask) occurrence(issue string) string {
 	return uuid.NewSHA1(mergeOccurrenceNamespace, []byte(fmt.Sprintf("%s/%d/%s", issue, task.generation, task.serves))).String()
 }
 
-func (plan *Plan) generatedTasks() []generatedTask {
+func defaultMergeNeedsAttempt(task PlanTask) bool {
+	return len(task.Attests) != 0 && (task.Merges == nil || *task.Merges)
+}
+
+func (w *TaskWorkflow) sourceSeparatelyMerges(task PlanTask) bool {
+	if len(task.Attests) != 0 {
+		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+		if attempt == nil || ResultPullRequest(attempt) == nil {
+			return false
+		}
+		task = w.resultMergeTask(attempt, &task)
+	}
+	return w.SeparatelyMerges(task)
+}
+
+func (w *TaskWorkflow) generatedTasks() []generatedTask {
 	var generated []generatedTask
-	workflow := TaskWorkflow{Plan: plan}
-	for _, task := range plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+	for _, task := range w.Plan.Tasks {
+		if !w.sourceSeparatelyMerges(task) {
 			continue
 		}
-		duty := generatedTask{generation: plan.Generation, serves: task.TaskKey()}
+		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
 		for _, role := range []string{generatedMerger, generatedRetro} {
 			duty.role = role
 			generated = append(generated, duty)
@@ -88,7 +102,7 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
 		return nil, nil
 	}
 	task := &w.Plan.Tasks[index]
-	if task.TaskKey() != duty.serves || !w.SeparatelyMerges(*task) {
+	if task.TaskKey() != duty.serves || !w.sourceSeparatelyMerges(*task) {
 		return nil, nil
 	}
 	return task, attempt
@@ -385,7 +399,12 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 		}
 	}
 	for _, contribution := range included {
-		if w.NeedsIndependentPass(contribution) && !independent[contribution.TaskKey()] {
+		attempt := w.TaskResultAttempt(w.Slot(contribution.TaskKey()))
+		needsPass := w.NeedsIndependentPass(contribution)
+		if attempt != nil {
+			needsPass = w.Plan.Group != "owner-alone" && w.suppliesPullOutput(attempt, pull)
+		}
+		if needsPass && !independent[contribution.TaskKey()] {
 			return nil, false
 		}
 	}
@@ -402,7 +421,11 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 		contributors[attempt.TaskKey] = attempt
 		for _, edge := range attempt.Inputs {
 			input := w.Attempt(edge.Attempt)
-			if input != nil && !input.Delivered && PlanTask(input.Definition).ProducesWork() && !w.SeparatelyMerges(PlanTask(input.Definition)) {
+			if input == nil || input.Delivered {
+				continue
+			}
+			task := w.TaskForAttempt(input)
+			if task.ProducesWork() && !w.SeparatelyMerges(task) {
 				collect(input)
 			}
 		}
@@ -483,7 +506,7 @@ func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
 		return false
 	}
 	for _, source := range w.Plan.Tasks {
-		if !w.SeparatelyMerges(source) {
+		if !w.EffectiveSeparatelyMerges(source) {
 			continue
 		}
 		work := w.TaskResultAttempt(w.Slot(source.TaskKey()))
@@ -529,9 +552,9 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 				add(input)
 			}
 		}
-		if task.ProducesWork() {
+		if task.HasProducerRole() {
 			for _, id := range task.Attests {
-				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.ProducesWork() && !workflow.SeparatelyMerges(input) {
+				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.HasProducerRole() && !workflow.SeparatelyMerges(input) {
 					add(input)
 				}
 			}

@@ -1823,7 +1823,8 @@ func TestTaskLaunchRecordsTheResolvedRoleTypeOnce(t *testing.T) {
 	})
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	const task = "check"
-	rig.SetPlan(t, map[string]any{"id": task, "role": "checker", "workspace": "worktree"})
+	rig.SetPlan(t, map[string]any{"id": task, "role": "checker", "workspace": "worktree"},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{task}})
 	team := uuid.NewString()
 	attempt := rig.Take(t, task, team)
 	path := "/runs/" + attempt + "/launches/1"
@@ -1878,6 +1879,61 @@ func TestTaskLaunchRecordsTheResolvedRoleTypeOnce(t *testing.T) {
 		}
 	}
 	t.Fatalf("no recorded attempt %s after retry", attempt)
+}
+
+func TestARecordedImplementationBindingSurvivesAnUpgradeBeforeSessionRegistration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		savedRoleType string
+		want          int
+	}{
+		{name: "recorded implementation", savedRoleType: "implementation", want: http.StatusOK},
+		{name: "untyped reservation", want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "build", "role": "repo-builder", "merges": false})
+			attempt := rig.Take(t, "build", rig.Team)
+			worker := rig.Worker(t, "session-repository-builder")
+			path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
+			body := report.Binding{TeamRun: rig.Team, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, attempt),
+				Repository: apitest.SettlementRepo, Revision: apitest.TaskWorkflowHead, AgentKey: worker.Token}
+			confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "reserve the launch before the worker registers",
+				rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK))
+			if confirmed.Placement == nil {
+				t.Fatal("the reserved launch has no placement")
+			}
+			body.Repository, body.Revision, body.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
+			if tc.savedRoleType != "" {
+				// The old server recorded the resolved type before the daemon started the worker.
+				apitest.SeedExec(t, rig.Database, "record type on the existing binding", `
+					update workflow_task_attempts
+					set task = jsonb_set(task, '{launch_role_types}', jsonb_build_object('1', $3::text))
+					where issue_key = $1 and id = $2::uuid`, rig.Issue.Key, attempt, tc.savedRoleType)
+			}
+			before := apitest.TaskAttemptIn(t, rig.Workflow(t), attempt)
+			if len(before.Launches) != 1 || before.Launches[0].RoleType != tc.savedRoleType || before.Launches[0].Session != "" {
+				t.Fatalf("wrong launch state before session registration: %+v", before.Launches)
+			}
+			body.RoleType, body.Session = "implementation", worker.Token
+			answer := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
+			if tc.want == http.StatusConflict {
+				apitest.RequireRefused(t, answer, tc.want, "RUN_REPORT_CONFLICT")
+				after := apitest.TaskAttemptIn(t, rig.Workflow(t), attempt)
+				if !strings.Contains(answer.Body.String(), "no task checks build") || !reflect.DeepEqual(before, after) {
+					t.Fatalf("the refusal must name the missing checker and leave the reservation intact: %s, %+v", answer.Body, after.Launches)
+				}
+				return
+			}
+			apitest.WantStatus(t, "finish registering the already authorized launch", answer, tc.want)
+			receipt := rig.ReportFor(t, attempt, body.BindingID, worker,
+				report.Facts{Summary: "Built the package", Commit: apitest.TaskWorkflowHead})
+			if !receipt.ForLaunch(rig.Issue.Key, attempt, 1, worker.Token) || receipt.Commit != apitest.TaskWorkflowHead {
+				t.Fatalf("the report was attached to different work: %+v", receipt)
+			}
+		})
+	}
 }
 
 func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
@@ -2161,6 +2217,214 @@ func TestBuiltInJoinerAcceptsItsBoundImplementationReport(t *testing.T) {
 		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
 	if handoff.ID != received.HandoffID || handoff.Body != facts.Body {
 		t.Fatalf("implementation handoff = %+v, want receipt handoff %s with the original body", handoff, received.HandoffID)
+	}
+}
+
+func TestAnOlderDaemonCanReportItsAttestingJoinToNewDispatch(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "build", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "needs": []string{"build"}, "attests": []string{"build"}, "merges": true},
+		apitest.ReviewOfJoin("review"))
+	build := f.Take(t, "build", f.Team)
+	builder := f.Worker(t, "session-build")
+	head := apitest.TaskWorkflowHead
+	f.ReportFor(t, build, f.ConfirmAt(t, build, builder, head), builder,
+		report.Facts{Summary: "Built the change", Body: "{}", Commit: head})
+
+	join := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-join")
+	binding := f.ConfirmAt(t, join, joiner, head)
+	started := apitest.TaskAttemptIn(t, f.Workflow(t), join)
+	if len(started.Launches) != 1 || started.Launches[0].RoleType != "" {
+		t.Fatalf("the older daemon's launch unexpectedly recorded a role type: %+v", started.Launches)
+	}
+	const changed = "abcdef0123456789abcdef0123456789abcdef01"
+	facts := report.Facts{Summary: "Checked the change", Body: "{}", Verdict: "pass", Commit: changed}
+	apitest.WantStatus(t, "the untyped checker cannot report on another revision", f.Submit(t, join, binding, joiner, facts), http.StatusBadRequest)
+	facts.Commit = head
+	receipt := f.ReportFor(t, join, binding, joiner, facts)
+	settled := apitest.TaskAttemptIn(t, f.Workflow(t), join)
+	if settled.Report == nil || settled.Report.ID != receipt.ID || settled.Report.Commit != head ||
+		settled.Decision != report.TaskPass || !settled.PassStands {
+		t.Fatalf("the older join's assigned check did not stand: %+v", settled)
+	}
+}
+
+func TestAnUntypedJoinKeepsItsDefaultMergerWhenThePlanSyncs(t *testing.T) {
+	testDefaultJoinMerger(t, defaultJoinMergerCase{syncPlan: true})
+}
+
+func TestAnOlderDaemonReportAddsDefaultMergeDutiesWithoutAPlanWrite(t *testing.T) {
+	t.Run("untyped launch", func(t *testing.T) {
+		testDefaultJoinMerger(t, defaultJoinMergerCase{})
+	})
+	t.Run("typed launch", func(t *testing.T) {
+		testDefaultJoinMerger(t, defaultJoinMergerCase{roleType: "joining"})
+	})
+	t.Run("untyped launch after the merge assignment changed", func(t *testing.T) {
+		testDefaultJoinMerger(t, defaultJoinMergerCase{amendPlan: true})
+	})
+}
+
+type defaultJoinMergerCase struct {
+	roleType  string
+	syncPlan  bool
+	amendPlan bool
+}
+
+func testDefaultJoinMerger(t *testing.T, tc defaultJoinMergerCase) {
+	t.Helper()
+	const head = apitest.TaskWorkflowHead
+	ctx := t.Context()
+	buildTask := map[string]any{"id": "build", "role": "implementer", "merges": false}
+	joinTask := map[string]any{"id": "join", "role": "joiner", "needs": []string{"build"}, "attests": []string{"build"}}
+	reviewTask := map[string]any{"id": "review", "role": "reviewer", "needs": []string{"join"}, "attests": []string{"build", "join"}}
+	initialJoin := joinTask
+	if tc.roleType == "" {
+		initialJoin = map[string]any{"id": "join", "role": "joiner", "needs": []string{"build"}, "merges": tc.amendPlan}
+	}
+	f := testserver.NewTaskSettlementFixture(t, buildTask, initialJoin, reviewTask)
+	apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `
+		update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	duties := func() []workflowstore.TaskSlot {
+		t.Helper()
+		state, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return generatedRoleSlots(*state, "build", "join", "review")
+	}
+	joinSlot := apitest.TaskSlotIn(t, f.Workflow(t), "join")
+	storedMerges := func() bool {
+		t.Helper()
+		var merges bool
+		if err := f.Database.Pool.QueryRow(ctx, `select merges from workflow_task_slots where issue_key = $1 and task_key = $2`,
+			f.Issue.Key, joinSlot.Key).Scan(&merges); err != nil {
+			t.Fatalf("read the join slot's merge assignment: %v", err)
+		}
+		return merges
+	}
+	requireBlockerDelivery := func(wantIntegrations, wantQualified, wantOwed int64) {
+		t.Helper()
+		var integrations, qualified, owed int64
+		err := f.Database.Pool.QueryRow(ctx, `select integrations, qualified, owed from issue_blocker_deliveries(array[$1]::text[])
+			where blocker = $1`, f.Issue.Key).Scan(&integrations, &qualified, &owed)
+		if err != nil || integrations != wantIntegrations || qualified != wantQualified || owed != wantOwed {
+			t.Errorf("blocker delivery = %d integrations, %d qualified, %d owed (%v), want %d, %d, %d",
+				integrations, qualified, owed, err, wantIntegrations, wantQualified, wantOwed)
+		}
+	}
+	before := duties()
+	if tc.amendPlan && (!storedMerges() || len(before) != 2 || joinSlot.Attempt != "") {
+		t.Fatalf("the untaken merging task must already have two duties: %+v", before)
+	}
+	if !tc.amendPlan && len(before) != 0 {
+		t.Fatalf("the selected plan already has merge duties: %+v", before)
+	}
+	build := f.Take(t, "build", f.Team)
+	builder := f.Worker(t, "session-default-build")
+	f.ReportFor(t, build, f.ConfirmAt(t, build, builder, head), builder,
+		report.Facts{Summary: "Built the change", Body: "{}", Commit: head})
+	join := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-default-join")
+	pull := report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+	launchPull := pull.Number
+	if tc.roleType == "" && !tc.amendPlan {
+		launchPull = 0
+	}
+	binding := uuid.NewString()
+	apitest.WantStatus(t, "bind the join launch", f.Call(t, http.MethodPut,
+		"/runs/"+join+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+			BindingID: binding, TeamRun: f.Team, Session: joiner.Token, AgentKey: joiner.Token, RoleType: tc.roleType,
+			Repository: pull.Repository, PullRequest: launchPull, Revision: head, ReadinessRevision: f.LaunchRevision(t, join),
+		}), http.StatusOK)
+	if tc.roleType == "" {
+		f.SetPlan(t, buildTask, joinTask, reviewTask)
+		after := duties()
+		if storedMerges() || !slices.EqualFunc(before, after, func(a, b workflowstore.TaskSlot) bool { return a.Key == b.Key }) {
+			t.Fatalf("the plan edit must clear the merge flag and keep the same duties: before=%+v after=%+v", before, after)
+		}
+	}
+	facts := report.Facts{Summary: "Joined the change", Body: "{}", Commit: head, Verdict: "pass", PullRequest: &pull}
+	receipt := f.ReportFor(t, join, binding, joiner, facts)
+	t.Logf("launch pull %d, result pull %s#%d, receipt %s", launchPull, pull.Repository, pull.Number, receipt.ID)
+	if tc.amendPlan {
+		if !storedMerges() {
+			t.Error("the untyped report left the authored slot's merge flag false")
+		}
+		requireBlockerDelivery(1, 0, 1)
+	}
+	if !tc.syncPlan {
+		first := duties()
+		t.Logf("generated duties %+v", first)
+		replayed := f.ReportFor(t, join, binding, joiner, facts)
+		if replayed.ID != receipt.ID || !reflect.DeepEqual(duties(), first) {
+			t.Fatal("replaying the join report changed its receipt or generated duties")
+		}
+		if tc.roleType != "" {
+			if len(first) != 0 {
+				t.Fatalf("the typed attester acquired merge duties: %+v", first)
+			}
+			return
+		}
+		if len(first) != 2 || !slices.ContainsFunc(first, func(slot workflowstore.TaskSlot) bool {
+			return slot.Role == "merger" && slot.Serves != nil
+		}) || !slices.ContainsFunc(first, func(slot workflowstore.TaskSlot) bool {
+			return slot.Role == "retro" && slot.Serves != nil
+		}) {
+			t.Fatalf("the untyped join report did not create one merger and one retro: %+v", first)
+		}
+	}
+	review := f.Take(t, "review", f.Team)
+	reviewer := f.Worker(t, "session-default-review")
+	f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, head), reviewer, "pass")
+
+	if tc.syncPlan {
+		tx, err := f.Database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		plan, err := workflowstore.NewestPlan(ctx, tx, f.Issue.Key)
+		if err != nil || plan == nil {
+			t.Fatalf("read selected plan: %v", err)
+		}
+		if err := workflowstore.SyncTaskPlan(ctx, tx, f.Issue.Key, plan, plan, nil); err != nil {
+			t.Fatalf("sync the selected plan: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	state := f.Workflow(t)
+	at := slices.IndexFunc(state.Tasks, func(slot workflowstore.TaskSlot) bool {
+		return slot.Role == "merger" && slot.Serves != nil && *slot.Serves == joinSlot.Key && slot.Ready
+	})
+	if at < 0 {
+		t.Fatalf("the untyped join's default merger did not become ready: %+v", state.Tasks)
+	}
+	merge := testserver.TakeGeneratedRolesTask(t, f, state.Tasks[at])
+	merger := f.Worker(t, "session-default-merge")
+	mergeBinding := f.ConfirmAt(t, merge, merger, head)
+	now := time.Now()
+	pull.MergeCommit = strings.Repeat("c", 40)
+	if err := delivery.UpsertPullRequestHead(ctx, f.Database.Pool, api.ServerDepsForTest(f.Served).Events,
+		apitest.WithTestPullIDs(delivery.PullRequestHead{
+			Repo: pull.Repository, Number: pull.Number, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key,
+			BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+			State: "merged", MergeCommitSHA: pull.MergeCommit, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+			VerifiedHeadRepository: pull.Repository,
+		})); err != nil {
+		t.Fatal(err)
+	}
+	f.ReportFor(t, merge, mergeBinding, merger, report.Facts{Summary: "Merged the join", Commit: head, PullRequest: &pull})
+	if attempt := apitest.TaskAttemptIn(t, f.Workflow(t), join); !attempt.Delivered {
+		t.Fatalf("the protected merge did not deliver the original join attempt: %+v", attempt)
+	}
+	if tc.amendPlan {
+		requireBlockerDelivery(1, 1, 0)
 	}
 }
 

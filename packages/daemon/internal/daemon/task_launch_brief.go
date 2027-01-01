@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,19 +25,29 @@ import (
 
 func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) dispatch.WorkflowTask {
 	definition := attempt.Definition
+	definition.Merges = nil
 	if snapshot.Plan == nil || attempt.TaskKey == "" {
 		return definition
 	}
+	var selectedID string
+	if i := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == attempt.TaskKey }); i >= 0 {
+		selectedID = snapshot.Tasks[i].ID
+	}
 	for _, selected := range snapshot.Plan.Tasks {
+		if selected.Role != definition.Role {
+			continue
+		}
 		key := selected.BlockID
 		if key == "" {
 			key = "default/" + selected.ID
 		}
-		if key == attempt.TaskKey && selected.Role == definition.Role {
+		if selected.ID == selectedID && selectedID != "" || selectedID == "" && key == attempt.TaskKey {
+			definition.Merges = selected.Merges
+		}
+		if key == attempt.TaskKey {
 			definition.Text = selected.Text
 			definition.Guidance = selected.Guidance
 			definition.RolePrompt = selected.RolePrompt
-			break
 		}
 	}
 	return definition
@@ -45,6 +56,7 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 type taskTextOptions struct {
 	CommentReviews bool
 	TaskByCommand  bool
+	RoleType       string
 	Branch         *taskbranch.Choice
 }
 
@@ -140,6 +152,11 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		return work + "\n\n" + reportedTask(snapshot, attempt, definition, p).ReportSection(), nil
 	}
 
+	if attestsWithImplementationRole(definition, cmp.Or(definition.Type, options.RoleType)) &&
+		definition.Merges != nil && *definition.Merges {
+		text.WriteString("\n\n" + nativeResultPullInstruction)
+	}
+
 	at := phase.Phase("step")
 	switch claim.Role(definition.Role) {
 	case claim.RolePlanner:
@@ -149,6 +166,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	case claim.RoleTester:
 		at = phase.Testing
 	case claim.RoleReviewer:
+		at = phase.Reviewing
+	}
+	if at == phase.Implementing && len(definition.Attests) != 0 {
 		at = phase.Reviewing
 	}
 	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
@@ -162,6 +182,12 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	encoded, _ := json.Marshal(identity)
 	fmt.Fprintf(&text, "\n\nTask report identity: %s", encoded)
 	return text.String(), nil
+}
+
+const nativeResultPullInstruction = "Include `pull_request` in the JSON `report` only for a pull request your own task delivers. Omit it for the pull request whose work you checked. Give its `repository`, `number`, `repository_id` from GitHub's `base.repo.id`, and `pull_id` from `id`."
+
+func attestsWithImplementationRole(definition dispatch.WorkflowTask, roleType string) bool {
+	return len(definition.Attests) != 0 && report.IsProducerTask(definition.Role, roleType, nil)
 }
 
 func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, placement report.Placement, role claim.Role) {
@@ -193,6 +219,10 @@ func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch
 func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, definition dispatch.WorkflowTask, p report.Placement) taskway.Task {
 	task := taskway.Task{Role: definition.Role, Type: definition.Type, Production: legacyProductionTask(definition.BlockID),
 		Revision: p.Revision, Repository: p.Repository, PullRequest: p.PullRequest}
+	if attestsWithImplementationRole(definition, definition.Type) {
+		task.Type = "reviewing"
+		task.ReportOwnPull = definition.Merges != nil && *definition.Merges
+	}
 	task.Delivers = slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 		return slot.Key == attempt.TaskKey && slot.Serves != nil
 	})

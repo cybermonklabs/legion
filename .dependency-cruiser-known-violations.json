@@ -991,18 +991,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/dispatch/web/src/features/writes/write-groups.ts",
-    "to": "packages/dispatch/web/src/features/writes/write-store.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/dispatch/web/src/features/writes/write-store.ts",
-    "to": "packages/dispatch/web/src/features/writes/write-groups.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/dispatch/web/src/hooks/userPreference.ts",
     "to": "packages/dispatch/web/src/api/queries.ts",
     "owner": "INFRA-7732"

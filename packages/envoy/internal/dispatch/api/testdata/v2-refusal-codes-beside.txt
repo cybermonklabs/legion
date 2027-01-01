@@ -131,6 +131,7 @@ RESTRICTED_MEMBER_UNAVAILABLE
 
 # The answer is too large to give whole, or the place in a list is past its time.
 MAP_TOO_LARGE
+MERGE_BOT_DAY_NOT_KEPT
 PAGE_TOKEN_EXPIRED
 TREE_NODE_TOO_LARGE
 
