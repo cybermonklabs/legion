@@ -304,12 +304,12 @@ func (s *Server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, ledger *d
 	return comments[0], nil
 }
 
-func (s *Server) freshComment(ctx context.Context, who model.Actor, id string) (model.Comment, error) {
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, id)
+func (s *Server) freshComment(ctx context.Context, q core.Queryer, who model.Actor, id string) (model.Comment, error) {
+	comment, err := s.LoadComment(ctx, q, id)
 	if err != nil {
 		return model.Comment{}, err
 	}
-	comments, err := s.HydrateCommentSideTables(ctx, s.Deps.Store.Pool, who, []model.Comment{comment})
+	comments, err := s.HydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, err
 	}
@@ -321,12 +321,36 @@ func (s *Server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 	if !ok {
 		return
 	}
-	comment, err := s.freshComment(r.Context(), who, id)
+	comment, err := s.freshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.WriteRefreshed(w, r, status, stored, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+}
+
+func (s *Server) rereadEditedComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+	who, ok := s.ActingReader(w, r)
+	if !ok {
+		return
+	}
+	var revision string
+	var comment model.Comment
+	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		var err error
+		if revision, err = refs.WordsRevision(r.Context(), tx, refs.ItemComment, id); err != nil {
+			return err
+		}
+		comment, err = s.freshComment(r.Context(), tx, who, id)
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WriteRefreshed(w, r, status, stored, displaymodel.EditedComment{
+		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), WordsRevision: revision,
+	})
 }
 
 func (s *Server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
@@ -342,7 +366,7 @@ func (s *Server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	if !ok {
 		return
 	}
-	comment, err := s.freshComment(r.Context(), who, id)
+	comment, err := s.freshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

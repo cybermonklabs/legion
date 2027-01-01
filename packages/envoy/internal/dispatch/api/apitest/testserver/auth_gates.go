@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -57,11 +56,13 @@ var UnmarkedGates = []string{
 	issues.GoneNodeUnderIssueQueryForTest,
 	core.ProjectNamedPeopleSQLForTest,
 	core.OwnedPodSessionsStatementForTest,
-	apiMoveAccess.DocumentProjectsByIDForTest,
 	"select team_project, coalesce(task->>'team_issue', '')",
 	"select exists (select 1 from workflow_task_attempts",
 	"from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = $3",
 	"select p.key, p.proven_sessions, coalesce(h.role, '')",
+	"select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')",
+	"select issue_key from check_results where id = $1",
+	"left join check_results result on result.id = listed.id",
 	"select number from pull_request_former_heads",
 	"select project_key from issues where repo = $1 and project_key is not null",
 	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
