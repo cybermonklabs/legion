@@ -151,15 +151,16 @@ func TestStagingChecksDecideWithoutItsPushRun(t *testing.T) {
 		requireRed(t, r.steps(t, 4))
 	})
 	t.Run("a_later_push_does_not_read_an_earlier_pushs_end", func(t *testing.T) {
+		// ci-ok was cancelled at the commit: the first push has no result, and the second push,
+		// of the same commit, finds that cancelled check there still. It waits for its own.
 		t.Parallel()
 		r := newStagingRig(t)
+		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
 		checks := passingChecks()
 		checks[0].Conclusion = "cancelled"
 		r.atStagingCommit(checks, verdictStatus)
-		requireNoResult(t, r.steps(t, 4))
-		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
-		if s := r.steps(t, 3); s.Verdict != "" || len(s.Pushes) != 2 {
-			t.Fatalf("staging = %+v; want the second push to wait, not to end on the first push's cancelled check", s)
+		if s := r.steps(t, 4); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels[mergebot.CIOKCheck] != 1 {
+			t.Fatalf("staging = %+v; want the first push with no result, and the second push waiting, not ended on the first push's cancelled check", s)
 		}
 		r.atStagingCommit(passingChecks(), verdictStatus)
 		if s := r.steps(t, 2); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 2 {
