@@ -62,6 +62,10 @@ type Key struct {
 	First, Second KeyPart
 }
 
+func (k Key) hashesInput() bool {
+	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput
+}
+
 func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Number: n} }
 func hashName(name string) KeyPart         { return KeyPart{Form: HashLiteral, Text: name} }
 func hashInput(prefix string) KeyPart      { return KeyPart{Form: HashInput, Text: prefix} }
