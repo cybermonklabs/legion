@@ -384,7 +384,8 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return s.namesSeenBy(ctx, names, append(slices.Clone(before), after))
+	_ = before
+	return s.namesSeenBy(ctx, names, []model.Viewer{after})
 }
 
 func (s *Server) namesSeenBy(ctx context.Context, names []string, viewers []model.Viewer) (seen, mentioned, lost []string, err error) {
