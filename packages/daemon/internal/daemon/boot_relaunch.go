@@ -272,9 +272,6 @@ func taskLaunchUnstartedAt(c supervise.Claim, launch store.SavedTaskLaunch) bool
 		launch.ProcessLocator == nil && launch.EndedAt == nil
 }
 
-// A start held after its first preparation leaves a launch bound to a generation that has no
-// process, and so does a process that was made and never recorded. A nil locator is therefore not
-// absence: the binding is cleared only after the runtime's own search answers for that generation.
 func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) bool {
 	if c.Locator != nil || c.Generation == 0 || !slices.Contains(supervise.RunsNothingStates(), c.State) {
 		return false

@@ -166,6 +166,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		s, err = r.ensureSandbox(bounded, l)
 		if err != nil {
+			if guestRelease != nil {
+				r.settleRefusedAdoption(ctx, l, err)
+			}
 			return fail("ensure its sandbox", err)
 		}
 	}
@@ -1296,6 +1299,9 @@ func (r *Runtime) suspendFailedLaunch(ctx context.Context, token claim.Token, s 
 }
 
 func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error) {
+	if err := r.refuseLeftTree(ctx, l); err != nil {
+		return nil, err
+	}
 	deadline := r.clock.Now().Add(r.bootTimeout)
 	var refused error
 	var refusedAt string
@@ -1321,7 +1327,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			// An adopted warm pod that is gone is not made again under its name: the launch's
 			// next try names the issue's own Sandbox (sandboxOf), which it makes.
 			if strings.HasPrefix(l.name, poolNamePrefix) {
-				return nil, fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", l.name)
+				return nil, adoptedGuestGone(l.name)
 			}
 			if err := l.checkIssueVolume(nil); err != nil {
 				return nil, err
@@ -1362,6 +1368,9 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if err != nil {
 			return nil, err
 		}
+		if strings.HasPrefix(l.name, poolNamePrefix) && s.Labels[labelIssue] != labelValue(l.spec.Issue) {
+			return nil, adoptedGuestGone(l.name)
+		}
 		if s.Labels[labelProject] != r.project {
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
@@ -1377,19 +1386,46 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 				return s, nil
 			}
 			// A warm pod its issue adopted carries no tree until its first launch writes it, in a
-			// patch of the tree label alone that ends no pod: no tree's role ran there before.
+			// patch of the tree label alone that ends no pod: no tree's role ran there before. A
+			// warm pod that refuses that label holds no data of the issue, so it is deleted rather
+			// than tried again by each launch.
 			if s.Labels[labelPool] == poolGuest && s.Labels[labelTree] == "" && s.Labels[labelIssue] == labelValue(l.spec.Issue) {
-				return r.patch(ctx, s, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
-					jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: tree})
+				labelled, err := r.patch(ctx, s, treeLabelOps(s, l.spec.Tree)...)
+				if err == nil {
+					return labelled, nil
+				}
+				if !patchRefused(err) {
+					return nil, fmt.Errorf("label the warm pod %s the issue adopted for tree %s: %w", l.name, tree, err)
+				}
+				refusal := fmt.Errorf("the warm pod %s the issue adopted refused its label for tree %s: %w", l.name, tree, err)
+				if err := r.deleteSandbox(ctx, u); err != nil {
+					return nil, fmt.Errorf("%w; deleting it failed: %w", refusal, err)
+				}
+				r.forgetAdoption(labelValue(l.spec.Issue), s.UID)
+				r.log.Info("sandbox runtime: deleted a warm pod its issue adopted that refused its tree label",
+					"sandbox", l.name, "uid", s.UID, "issue", l.spec.Issue, "tree", tree, "err", err)
+				return nil, fmt.Errorf("%w; it is deleted, and the next try takes another warm pod or makes the issue's own Sandbox", refusal)
 			}
 			if refused != nil && s.ResourceVersion == refusedAt {
 				return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, refused)
 			}
-			ops := []jsonPatchOp{
-				{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
-				{Op: "add", Path: labelPatchPath(labelTree), Value: tree},
+			ops := treeLabelOps(s, l.spec.Tree)
+			home, held, _, err := r.sandboxHome(ctx, l.spec.Issue, s.Labels[labelTree])
+			if err != nil {
+				return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
 			}
-			if s.mode() != modeSuspended {
+			if home != "" && home != l.spec.Tree {
+				return nil, r.launchOfLeftTree(ctx, l, home)
+			}
+			// A role of the issue that still runs in the tree on the label holds the Sandbox: the launch waits, and
+			// a later read relabels it and keeps its pod once that role has stopped. Only a Sandbox with no home
+			// ends its pod here.
+			if home == l.spec.Tree && held != "" && s.mode() != modeSuspended {
+				return nil, fmt.Errorf("%w: sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
+					runtime.ErrPreviousTreeInUse, l.name, s.Labels[labelTree], tree, held)
+			}
+			endsPod := s.mode() != modeSuspended && home != l.spec.Tree
+			if endsPod {
 				if l.spec.WaitForPodRound {
 					pod, err := r.pinnedIssuePod(ctx, s)
 					if err != nil {
@@ -1458,6 +1494,35 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			return nil, err
 		}
 	}
+}
+
+func (r *Runtime) refuseLeftTree(ctx context.Context, l launch) error {
+	if _, controller := l.kind.(controllerPod); controller {
+		return nil
+	}
+	home, err := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
+	if err != nil {
+		return fmt.Errorf("sandbox %s for tree %s: %w", l.name, l.spec.Tree, err)
+	}
+	if home == "" || home == l.spec.Tree {
+		return nil
+	}
+	return r.launchOfLeftTree(ctx, l, home)
+}
+
+func (r *Runtime) launchOfLeftTree(ctx context.Context, l launch, home string) error {
+	if home == l.spec.Issue {
+		live, err := r.store.TreeLive(ctx, r.project, home)
+		if err != nil {
+			return fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, home, err)
+		}
+		if !live {
+			return fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue waits to enter; a launch of tree %s waits until that wait ends",
+				runtime.ErrPreviousTreeInUse, l.name, home, l.spec.Tree)
+		}
+	}
+	return fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue is in; a launch of tree %s does not take it back",
+		runtime.ErrLaunchOfLeftTree, l.name, home, l.spec.Tree)
 }
 
 func (l launch) checkIssueVolume(s *sandbox) error {
@@ -2507,6 +2572,17 @@ func (r *Runtime) patch(ctx context.Context, s *sandbox, ops ...jsonPatchOp) (*s
 		return nil, err
 	}
 	return decodeSandbox(u)
+}
+
+func adoptedGuestGone(name string) error {
+	return fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", name)
+}
+
+func treeLabelOps(s *sandbox, tree string) []jsonPatchOp {
+	return []jsonPatchOp{
+		{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
+		{Op: "add", Path: labelPatchPath(labelTree), Value: labelValue(tree)},
+	}
 }
 
 func sandboxPatchBody(uid types.UID, ops []jsonPatchOp) ([]byte, error) {

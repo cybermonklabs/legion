@@ -60,7 +60,7 @@ func TestAProjectReleaseSettlesTheTaskStartItCutAndEndsThatStartByItsAttempt(t *
 	}
 	started := make(chan error, 1)
 	go func() {
-		started <- m.StartTaskProcess(ctx, "", func(ctx context.Context, generation uint64, _ string) error {
+		started <- m.StartTaskProcess(ctx, "", supervise.EndsWithIssue, func(ctx context.Context, generation uint64, _ string) error {
 			return f.store.BindTaskProcess(ctx, f.launch, generation)
 		})
 	}()
