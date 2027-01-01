@@ -1680,7 +1680,7 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 // If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists, "issue", "document", "comment", "ask", "message")
+	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists, mainAt4975KindNames[:])
 }
 
 // TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssuesAndDocuments compares the
@@ -1690,15 +1690,15 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // way. The test below holds the words of the other three kinds.
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssuesAndDocuments(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList, "issue", "document")
+	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList, mainAt4975KindNames[:2])
 }
 
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForCommentsAsksAndMessages(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList, "comment", "ask", "message")
+	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList, mainAt4975KindNames[2:])
 }
 
-func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.SearchKeywordListsForTest, kinds ...string) {
+func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.SearchKeywordListsForTest, kinds []string) {
 	t.Helper()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {

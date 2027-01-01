@@ -114,4 +114,10 @@ go_test(
     ],
 )
 
-test_parts()
+test_parts(
+    capped_parts = ["main_rows_test"],
+    long_parts = [
+        "main_rows_test",
+        "walk_templates_test",
+    ],
+)

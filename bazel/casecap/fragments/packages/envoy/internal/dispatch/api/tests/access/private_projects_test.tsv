@@ -1,0 +1,9 @@
+["TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
+["TestAHiddenCheckAWriteNamesAnswersAsAMissingOne"]	300
+["TestAKeyCheckTellsNoHiddenIssueFromAMissingOne"]	300
+["TestAParentStatusConflictLeavesOutAPrivateProjectsIssue"]	300
+["TestAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
+["TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
+["TestARequestForAPrivateProjectsAskAnswersAsAMissingOne"]	300
+["TestAStatusChangeLeavesOutAPrivateProjectsIssue"]	300
+["TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
