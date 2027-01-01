@@ -346,8 +346,8 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	}
 	event := apitest.CommentCreatedEvent(t, rig.Database, id)
 	switch {
-	case node.Supertag != graphstore.KindComment:
-		t.Errorf("the node's supertag is %q, want %s", node.Supertag, graphstore.KindComment)
+	case node.Type.Supertag() != graphstore.KindComment:
+		t.Errorf("the node's supertag is %q, want %s", node.Type.Supertag(), graphstore.KindComment)
 	case node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive:
 		t.Errorf("the node is %s/%s, want %s/%s", node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
 	case !node.MadeAt.Equal(createdAt):
@@ -362,14 +362,14 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 		if tuple.FromKind != graphstore.KindComment || tuple.FromID != id {
 			continue
 		}
-		if tuple.Kind == graphstore.TupleAuthoredBy {
+		if tuple.Name() == graphstore.TupleAuthoredBy {
 			t.Errorf("the comment states it was authored by %s %q, and Dispatch's system actor is nobody the store names",
 				tuple.ToKind, tuple.ToID)
 		}
-		if tuple.ToKind == graphstore.KindValue && (tuple.Kind == graphstore.AttributeVisibility || tuple.Kind == graphstore.AttributeState) {
-			attributes[tuple.Kind] = true
+		if tuple.ToKind == graphstore.KindValue && (tuple.Name() == graphstore.AttributeVisibility || tuple.Name() == graphstore.AttributeState) {
+			attributes[tuple.Name()] = true
 			if tuple.SourceEvent != event {
-				t.Errorf("the comment's %s tuple carries cause %d, want its comment.created, %d", tuple.Kind, tuple.SourceEvent, event)
+				t.Errorf("the comment's %s tuple carries cause %d, want its comment.created, %d", tuple.Name(), tuple.SourceEvent, event)
 			}
 		}
 	}

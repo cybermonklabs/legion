@@ -222,7 +222,8 @@ type CIEvent struct {
 type CIEventReason string
 
 // The reasons. CIEventUnavailable says that the store of the events did not answer in time, CIEventEnded that it has
-// the text no more, and CIEventTooLarge that the text does not fit into an answer.
+// the text no more, or that its answer says something this library does not know, and CIEventTooLarge that the text does
+// not fit into an answer.
 const (
 	CIEventUnavailable CIEventReason = "unavailable"
 	CIEventEnded       CIEventReason = "ended"

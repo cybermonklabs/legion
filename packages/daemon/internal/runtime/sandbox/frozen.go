@@ -42,7 +42,18 @@ func frozen(pod *corev1.Pod) bool {
 // endedForSilence closes the word that the Sandbox keeps of the end, so that the next daemon knows it too.
 const endedForSilence = ", so the daemon ended the pod"
 
-type frozenEnd struct{ ownEnd }
+type frozenEnd struct {
+	ownEnd
+	counted bool
+}
+
+func (e frozenEnd) annotations() map[string]*string {
+	named := e.ownEnd.annotations()
+	if uid := string(e.uid); e.counted {
+		named[frozenPodAnnotation] = &uid
+	}
+	return named
+}
 
 func (e frozenEnd) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
 	r.meanToEndPod(string(e.uid), e.end)
@@ -52,10 +63,10 @@ func (e frozenEnd) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
 // record of the same pod counts nothing.
 func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
 	silent := fmt.Errorf("the launcher of pod %s on node %s did not answer", pod.Name, pod.Spec.NodeName)
-	if err := r.recordPodFailure(ctx, s, pod, "", true, silent); err != nil {
+	if err := r.recordPodFailure(ctx, s, pod, runtime.PodFailure{Frozen: true}, silent); err != nil {
 		return nil, fmt.Errorf("record that it did not answer: %w", err)
 	}
-	ended, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd{uid: pod.UID, end: silent.Error() + endedForSilence}})
+	ended, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: silent.Error() + endedForSilence}, counted: r.countsPod(s)})
 	if err != nil {
 		return nil, err
 	}
