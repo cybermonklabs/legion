@@ -36,6 +36,7 @@ type mailbox struct {
 	seen    []uint64
 	replay  *mailrules.ReplayStretch
 	nowhere []uint64
+	old     fromOld
 	expired int
 }
 
@@ -82,7 +83,7 @@ func (b *mailbox) facts(now int64, store bus.StreamInfo) lossFacts {
 	}
 	return lossFacts{
 		Session: b.at.Session, MailboxID: b.at.Mailboxes.Name, Now: now, After: b.from.Seq, Index: b.index, Row: b.at.Row,
-		Store: store, MustAsk: b.numbers.MustAsk, Run: b.run, Read: read,
+		Store: store, MustAsk: b.numbers.MustAsk, Run: b.run, Read: read, Nowhere: b.old.nowhere(),
 	}
 }
 
@@ -262,6 +263,12 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
 	}
 	if late := mailrules.StillLate(next.Late, b.nowhere, now); len(late) != len(next.Late) {
 		next.Late, changed = late, true
+	}
+	if came, gone := b.old.late(b.numbers.MayComeLate(!b.own, now)); len(came)+len(gone) != 0 {
+		asked := len(next.MustAsk)
+		next = mailrules.NoteLate(next, came, now)
+		next.MustAsk = mailrules.StillToAsk(next.MustAsk, gone, b.place().Seq, now)
+		changed = changed || len(next.MustAsk) != asked
 	}
 	return next, changed, false
 }
