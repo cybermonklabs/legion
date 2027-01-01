@@ -2585,7 +2585,9 @@ func undeliveredEventType(event model.Event) string {
 	}
 }
 
-var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
+// unpublishedFields are the members of a stored event that no copy holds. A strategic priority belongs to no project, so a copy, which
+// names its receivers by the event's project, could show one to a limited member. Who wants an issue's priorities reads the issue.
+var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins", "advances", "advances_revision")
 
 func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
 	for _, name := range unpublishedFields {
