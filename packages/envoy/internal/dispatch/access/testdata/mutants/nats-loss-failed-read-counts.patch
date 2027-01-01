@@ -3,11 +3,11 @@
 # must fail: TestTheGaugeRisesWhileTheNotesCannotBeRead
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -96,6 +96,7 @@
- 	readAt := s.clock.Now()
- 	losses, err := s.read(ctx)
+@@ -131,6 +131,7 @@
+ 		losses, err = pgx.CollectRows(rows, pgx.RowToStructByPos[cipherwire.AccessLoss])
+ 	}
  	if err != nil {
 +		s.since.Store(&readAt)
- 		return false, fmt.Errorf("read the notes of lost access: %w", err)
+ 		return nil, readAt, fmt.Errorf("read the notes of lost access: %w", err)
  	}
  	if len(losses) == 0 {

@@ -382,6 +382,7 @@ func TestStatusTellsEachCallWithoutAnAnswer(t *testing.T) {
 		t.Run(verb, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := statusRig(t, statusEach(verb, treatment{loseRequest: true}))
+				r.config.Times.Heartbeat = 24 * time.Hour
 				r.svc.store(reviewer, "one")
 				r.start(t)
 				after(time.Second)
@@ -542,9 +543,11 @@ func TestStatusNoLineHoldsAMessagesText(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := statusRig(t, nil)
-		r.host.answers = func(*given) *nativeclient.Answer {
-			never := nativeclient.Never("unwanted")
-			return &never
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			if g.Item.Unreadable != nil {
+				return &nativeclient.Handled
+			}
+			return &nativeclient.Never
 		}
 		origin := "envoy.roles.v1.send.session." + otherSession + ".c1"
 		r.svc.storeCopy(reviewer, statusNewerBody(statusSecret), origin, false)
@@ -592,8 +595,7 @@ func TestStatusCountsARefusalWithoutAnAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := statusRig(t, statusEach(native.RoleCallVerbRefuse, treatment{loseRequest: true}))
 		r.host.answers = func(*given) *nativeclient.Answer {
-			never := nativeclient.Never("not for this agent")
-			return &never
+			return &nativeclient.Never
 		}
 		r.svc.store(reviewer, "one")
 		r.start(t)

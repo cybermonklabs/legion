@@ -496,7 +496,7 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
 	tab := bytes.IndexByte(source, '\t')
-	scanWork.Add(indexByteWork(len(source), tab))
+	countScanSearch(len(source), tab, 1)
 	context.Set(tabFreeKey, tab < 0)
 	reader := &lastLineColumns{Reader: gmtext.NewReader(source)}
 	root := p.Parse(reader, parser.WithContext(context))

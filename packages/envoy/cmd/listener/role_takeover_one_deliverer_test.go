@@ -96,8 +96,7 @@ func (rig *delivererRig) serveOK(t *testing.T, path string, body any) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON(path, string(encoded)))
+	recorder := answeredByTheGiveUp(t, rig.mux, postJSON(path, string(encoded)))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("POST %s %s: status %d, body %s; want 200", path, encoded, recorder.Code, recorder.Body.String())
 	}
@@ -719,7 +718,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		roleDeadLetters:     met.NewCounter("bench_role_dead_letters", "bench"),
 		roleReceipts:        met.NewCounter("bench_role_receipts", "bench"),
 		roleKeptUndecodable: met.NewCounter("bench_role_kept_undecodable", "bench"),
-		publishDeadLetter:   client.PublishStoredAs,
+		publishDeadLetter:   client.PublishOwnNotice,
 		publishExpiryNotice: client.PublishKeptCopyExpiry,
 		keepPublish:         client.PublishStoredAckKeptFor,
 		deferredUnplaceable: newUnplaceableDeferrals(0),

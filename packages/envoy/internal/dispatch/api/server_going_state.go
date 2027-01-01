@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 func registerGoingRunEvents(s *server, deps core.Deps) {
 	s.GoingRunEvents = deps.GoingRunEvents
 	if s.GoingRunEvents == nil {
-		s.GoingRunEvents = NewGoingRunEventSignal()
+		s.GoingRunEvents = apigoing.NewGoingRunEventSignal()
 	}
 }
 
@@ -37,7 +38,7 @@ func registerGoingAgentReads(s *server) *http.ServeMux {
 }
 
 func registerGoingAgentRead(agentReads *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
+	if route.Method == http.MethodGet && apigoing.GoingAgentReadRoute(route.Pattern) {
 		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
 	}
 }
@@ -51,7 +52,7 @@ func registerGoingWrites(s *server) *http.ServeMux {
 }
 
 func registerGoingWrite(goingWrites *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if goingWriteRoute(route.Method, route.Pattern) {
+	if apigoing.GoingWriteRoute(route.Method, route.Pattern) {
 		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
 	}
 }

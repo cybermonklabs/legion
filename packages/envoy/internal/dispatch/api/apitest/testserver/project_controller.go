@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,9 +20,9 @@ type ControllerAPIRig struct {
 	Caller *BrokerCaller
 }
 
-func NewControllerAPIRig(t *testing.T, options TestServerOptions) *ControllerAPIRig {
+func NewControllerAPIRig(t *testing.T, options TestServerOptions, tokens ...func(*ciphertoken.Options)) *ControllerAPIRig {
 	t.Helper()
-	rig := &ControllerAPIRig{BrokerTokenRig: NewBrokerTokenRigOn(t, options), Caller: NewBrokerCaller(t)}
+	rig := &ControllerAPIRig{BrokerTokenRig: NewBrokerTokenRigOn(t, options, tokens...), Caller: NewBrokerCaller(t)}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.OtherControllerProject} {
 		made := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
 		apitest.RequireTaken(t, "create project "+project, made, http.StatusCreated)
@@ -80,7 +81,7 @@ func (rig *ControllerAPIRig) StoredControllerWrittenAt(t *testing.T, project str
 
 func (rig *ControllerAPIRig) Issue(t *testing.T, project, title string, fields map[string]any) model.Issue {
 	t.Helper()
-	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", apitest.ControllerIssueBody(project, title, fields)))
+	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v2/issues", apitest.ControllerIssueBody(project, title, fields)))
 }
 
 func (rig *ControllerAPIRig) P0Cases(t *testing.T, parent, createTitleSuffix string) []apitest.ControllerP0Case {

@@ -441,6 +441,7 @@ const transcriptCap = 8 << 10
 const (
 	transcriptSender = "ses_corpus_sender"
 	transcriptHolder = "ses_corpus_holder"
+	transcriptTarget = "ses_corpus_target"
 )
 
 type transcriptSize struct {

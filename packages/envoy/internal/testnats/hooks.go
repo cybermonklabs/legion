@@ -184,10 +184,6 @@ func Subject(subject string) Match {
 	return Match{"subject " + subject, func(e Event) bool { return e.Subject == subject }}
 }
 
-func InAccount(name string) Match {
-	return Match{"account " + name, func(e Event) bool { return e.Account == name }}
-}
-
 func ClientNamed(name string) Match {
 	return Match{"client " + name, func(e Event) bool { return e.Client == name }}
 }

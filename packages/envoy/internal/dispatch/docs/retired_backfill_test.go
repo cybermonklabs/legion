@@ -169,11 +169,8 @@ func preStoreDocument(t *testing.T, database *store.Store, service *Service, slu
 func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, pass, waiter string, run func(context.Context, *store.Store) (R, error)) (R, error) {
 	t.Helper()
 	ctx := t.Context()
-	call := storetest.SingleConnection(t, database)
-	var pid uint32
-	if err := call.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the backend %s runs on: %v", pass, err)
-	}
+	application := "retirement-" + document
+	call := storetest.SingleConnectionNamed(t, database, application)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the retirement: %v", err)
@@ -196,6 +193,7 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 		answer, err = run(ctx, call)
 		returned <- err
 	}()
+	pid := storetest.LockWaitingBackend(t, database, application, returned)
 	if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, returned); answered {
 		t.Fatalf("%s returned (%v) before %s, on backend %d, queued behind the owner lock of %s", pass, early, waiter, pid, document)
 	}

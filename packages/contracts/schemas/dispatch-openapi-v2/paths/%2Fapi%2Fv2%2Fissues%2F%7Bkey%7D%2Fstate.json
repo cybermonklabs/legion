@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set an issue's state, recording an optional reason in the same write as the state and any option moves, a bearer naming its session in actor. state: backlog puts it on the backlog; state: done closes it, withdrawing open asks and releasing its claim; every state the Legion lifecycle holds is taken. reason is posted as an ordinary issue message in the same transaction; omitted or null posts none. A reason longer than the 32,000-unit event body limit, measured in UTF-16 units, is 400 CAP_EXCEEDED. include_children moves open issues below with it; unlink_children makes open direct children roots, at most 1,023 of them in one write, else 400 CAP_EXCEEDED; expected_sequence fences the write on the issue's sequence; dry_run plans without writing. A body equal to the present state from the caller who set it with no relatives moving answers 200 and writes nothing. In projects the parent-status rule lists, a status change on a Legion child needs a person, its proven project controller, or its proven managing architect for a permitted move. The managing architect can move an unstarted and unpaused child from triage to todo. In listed projects and projects with proven sessions enabled, the managing architect can park an active child in backlog. The same session can return that child to todo if the child can run and the parent is unchanged. Only a person or the project's controller can resume a child they stopped or a child without a verified parent park. The daemon keeps lifecycle writes for children already in Todo or in flight. A move of a Legion root to backlog in a listed project also needs a person or its proven controller. With proven sessions enabled, a move of Legion work to triage, icebox, backlog or done, or a parent change, needs a person or its proven controller. The managing architect can park its active child or move work inside its own Legion tree. The daemon's status writes still follow the listed-project rule. The other requirements for changing parents still apply. A refusal is 403 STATUS_WRITE_NOT_PERMITTED. The status_role on an event records the permission used to park or stop the child. A write that meets other writes of the same parents or dependencies at each of its attempts is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is stale, 404 ISSUE_NOT_FOUND.",
+    "description": "Set an issue's state, recording an optional reason in the same write as the state and any option moves, a bearer naming its session in actor. state: backlog puts it on the backlog; state: done closes it, withdrawing open asks and releasing its claim; every state the Legion lifecycle holds is taken. reason is posted as an ordinary issue message in the same transaction; omitted or null posts none. A reason longer than the 32,000-unit event body limit, measured in UTF-16 units, is 400 CAP_EXCEEDED. include_children moves open issues below with it; unlink_children makes open direct children roots, at most 1,023 of them in one write, else 400 CAP_EXCEEDED; expected_sequence fences the write on the issue's sequence; dry_run plans without writing. A body equal to the present state from the caller who set it with no relatives moving answers 200 and writes nothing. In projects the parent-status rule lists, a status change on a Legion child needs a person, its proven project controller, or its proven managing architect for a permitted move. In every project, the only agent session that can move a Legion child to testing or needs_review is the child's own proven architect; in a listed project it can make that move from an active status when the parent does not change. A person, the proven project controller and the project's daemon keep their rights to these moves. The managing architect can move an unstarted and unpaused child from triage to todo. In listed projects and projects with proven sessions enabled, the managing architect can park an active child in backlog. The same session can return that child to todo if the child can run and the parent is unchanged. Only a person or the project's controller can resume a child they stopped or a child without a verified parent park. The daemon keeps lifecycle writes for children already in Todo or in flight. A move of a Legion root to backlog in a listed project also needs a person or its proven controller. With proven sessions enabled, a move of Legion work to triage, icebox, backlog or done, or a parent change, needs a person or its proven controller. The managing architect can park its active child or move work inside its own Legion tree. The daemon's status writes still follow the listed-project rule. The other requirements for changing parents still apply. A refusal is 403 STATUS_WRITE_NOT_PERMITTED. The status_role on an event records the permission used to park or stop the child. A write that meets other writes of the same parents or dependencies at each of its attempts is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is stale, 404 ISSUE_NOT_FOUND.",
     "operationId": "putApiV2IssuesByKeyState",
     "parameters": [
       {
@@ -105,7 +105,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -116,9 +116,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -139,6 +139,11 @@
             "schema": {
               "$ref": "#/components/schemas/StatusChangeAnswer"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -154,14 +159,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -180,14 +185,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/ParentStatusConflictBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ParentStatusConflictBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -221,6 +226,7 @@
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_MESSAGE": 400,
       "INVALID_QUERY": 400,
       "INVALID_STATUS": 400,
@@ -239,6 +245,7 @@
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
       "MESSAGE_INPUT": 400,
+      "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
