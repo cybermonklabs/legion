@@ -477,8 +477,13 @@ def base_exceptions(base, files):
     )
 
 
+def base_tree(scratch):
+    """The worktree of the change base that base_graph adds in scratch and removes."""
+    return scratch.resolve() / "size-base"
+
+
 def base_graph(base, scratch):
-    tree = scratch.resolve() / "size-base"
+    tree = base_tree(scratch)
 
     def worktree(action, *args):
         result = subprocess.run(

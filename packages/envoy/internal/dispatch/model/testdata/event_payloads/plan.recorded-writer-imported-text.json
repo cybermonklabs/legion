@@ -13,10 +13,7 @@
       {
         "id": "build",
         "block_id": "b-build",
-        "needs": [
-          "dispatch://ACME-2/spec#b-library",
-          "dispatch://ACME-3"
-        ],
+        "needs": ["dispatch://ACME-2/spec#b-library", "dispatch://ACME-3"],
         "attesters": null,
         "role": "implementer",
         "type": "feature",

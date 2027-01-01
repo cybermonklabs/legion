@@ -216,8 +216,12 @@ func (rig *fenceRig) makePrivate(t *testing.T, project string) {
 
 func (rig *fenceRig) raiseRequest(t *testing.T, project, token string, epoch any, key string) *http.Request {
 	t.Helper()
-	request := rig.caller.Presenting(t, http.MethodPut, "/api/v2/projects/"+project+"/legion/fence", token,
-		map[string]any{"epoch": epoch})
+	return rig.raiseAt(t, "/api/v2/projects/"+project+"/legion/fence", token, epoch, key)
+}
+
+func (rig *fenceRig) raiseAt(t *testing.T, path, token string, epoch any, key string) *http.Request {
+	t.Helper()
+	request := rig.caller.Presenting(t, http.MethodPut, path, token, map[string]any{"epoch": epoch})
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
@@ -1714,7 +1718,8 @@ func (rig *fenceRig) requireARaiseRefusesWrite(t *testing.T, memory *filestest.M
 			return false, false
 		}
 	})
-	requireFenceAnswer(t, name+": the raise to 3 while the write is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+	requireFenceAnswer(t, name+": the raise to 3 at /api/internal while the write is held",
+		rig.Serve(rig.raiseAt(t, "/api/internal/projects/"+fenceTestProject+"/fence", fenceDaemonTokenOf(fenceTestProject), 3, "")), fenceTestProject, 3)
 	before := apitest.DatabaseFingerprint(t, rig.Database)
 	release()
 	held := testwait.Receive(t, name+": the held write", answered)

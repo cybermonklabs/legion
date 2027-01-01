@@ -4,15 +4,18 @@ package conversations_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -263,6 +266,25 @@ func TestAReplyIsRefusedByADeleteThatCommitsWhileItWaitsForTheOwnerLock(t *testi
 			}
 		})
 	apitest.HoldWriterBehindOwnerLock(t, "POST /api/v1/messages/{id}/reply (replyMessage)", write)
+}
+
+func TestAReplyWhoseSessionUseOutlastsItsLimitIsFoundBehindTheOwnerLock(t *testing.T) {
+	t.Parallel()
+	write := testserver.SessionReplyWrite(t,
+		func(t *testing.T, answer *httptest.ResponseRecorder, _ testserver.ItemRowFixture, _ string) {
+			apitest.WantStatus(t, "the reply once the owner lock was released", answer, http.StatusCreated)
+		}, nil)
+	apitest.SeedExec(t, write.Database, "a use of a session that outlasts its limit", fmt.Sprintf(`
+		create function test_slow_use() returns trigger language plpgsql as
+			$$ begin perform pg_sleep(%f); return new; end $$;
+		create trigger test_slow_use before insert on agent_sessions
+			for each row execute function test_slow_use();
+	`, (core.SessionUseTimeoutForTest+time.Second/2).Seconds()))
+	before := write.Pid()
+	apitest.HoldWriterBehindOwnerLock(t, "POST /api/v1/messages/{id}/reply (replyMessage)", write)
+	if write.Pid() == before {
+		t.Fatalf("the use of the session closed no connection: the reply stayed on backend %d, so this shows nothing", before)
+	}
 }
 
 func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {

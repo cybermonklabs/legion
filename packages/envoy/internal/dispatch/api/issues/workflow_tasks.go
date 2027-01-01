@@ -106,6 +106,9 @@ func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workfl
 	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 		return false, err
 	}
+	if err := requireBoundNamedMergerPlacement(workflow, attempt, latest.Placement); err != nil {
+		return false, err
+	}
 	teamIssue := attempt.TeamIssue
 	if teamIssue == "" {
 		teamIssue = target.Issue
@@ -183,7 +186,8 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
-		if source := workflow.MergerSource(attempt); source != nil && workflowstore.ResultPullRequest(source) != nil {
+		if source := workflow.MergerSource(attempt); source != nil &&
+			(workflowstore.ResultPullRequest(source) != nil || unchangedNamedMergerSource(attempt, source)) {
 			return nil
 		}
 		repository, err = taskLaunchRepository(workflow, attempt, requested)
@@ -355,6 +359,42 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 		return "", core.ErrReportStale
 	}
 	return repository, nil
+}
+
+func requireBoundNamedMergerPlacement(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement) error {
+	if attempt.Definition.MergeOf == "" {
+		return nil
+	}
+	if capability := attempt.Authority.Capability; capability != nil &&
+		(placement == nil || placement.Repository == "" || capability.Role != attempt.Definition.Role ||
+			!strings.EqualFold(capability.Repository, placement.Repository)) {
+		return core.ErrReportStale
+	}
+	if source := workflow.MergerSource(attempt); source != nil &&
+		unchangedNamedMergerSource(attempt, source) && workflowstore.ResultPullRequest(source) == nil &&
+		!matchesUnchangedMergerPlacement(placement, taskReceiptPlacement(source)) {
+		return core.ErrReportStale
+	}
+	return nil
+}
+
+func unchangedNamedMergerSource(attempt, source *workflowstore.TaskAttempt) bool {
+	return attempt.Definition.MergeOf != "" && source.Report != nil && source.Report.Commit == ""
+}
+
+func taskReceiptPlacement(attempt *workflowstore.TaskAttempt) *report.Placement {
+	for _, launch := range attempt.Launches {
+		if uint64(launch.Number) == attempt.Report.Launch {
+			return launch.Placement
+		}
+	}
+	return nil
+}
+
+func matchesUnchangedMergerPlacement(placement, source *report.Placement) bool {
+	return placement != nil && source != nil && source.Repository != "" &&
+		placement.PullRequest == 0 && placement.Revision == source.Revision &&
+		strings.EqualFold(placement.Repository, source.Repository)
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
@@ -550,6 +590,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if assigned == nil && a.Definition.PullRequest > 0 {
 		assigned = &report.ResultPullRequest{Repository: a.Definition.Repository, Number: a.Definition.PullRequest}
 	}
+	var unchanged *report.Placement
 	source := workflow.MergerSource(a)
 	if source != nil {
 		assigned = workflowstore.ResultPullRequest(source)
@@ -558,6 +599,13 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 				return nil, core.ErrReportStale
 			}
 			requested = assigned.Repository
+		} else if unchangedNamedMergerSource(a, source) {
+			unchanged = taskReceiptPlacement(source)
+			if unchanged == nil || !strings.EqualFold(requested, unchanged.Repository) || input.PullRequest != 0 ||
+				input.Revision != "" && input.Revision != unchanged.Revision {
+				return nil, core.ErrReportStale
+			}
+			requested, input.Revision = unchanged.Repository, unchanged.Revision
 		}
 	}
 	delivery, merge, production := workflow.ProductionMerge(a)
@@ -621,7 +669,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if latest != nil {
 		p := latest.Placement
 		if p == nil || input.Repository != "" && !strings.EqualFold(input.Repository, p.Repository) ||
-			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
+			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest ||
+			unchanged != nil && !matchesUnchangedMergerPlacement(p, unchanged) {
 			return nil, core.ErrReportStale
 		}
 		active := !latest.Retired && latest.Number == turn.Number && latest.Session != "" && latest.Session == input.Session
@@ -672,6 +721,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		place.Repository, place.PullRequest, place.Revision = strings.ToLower(assigned.Repository), assigned.Number, currentHead
 		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
+	} else if unchanged != nil {
+		place.RepositoryID = unchanged.RepositoryID
 	} else if reviewInputs {
 		pull := workflow.ReviewInputPull(a, place)
 		if input.PullRequest != 0 && (pull == nil || input.PullRequest != pull.Number) {
@@ -695,7 +746,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			place.Revision = place.CheckoutRevision
 		}
 	}
-	if workspace != "issue" && place.Revision == "" && defaultHead.repository == place.Repository {
+	if unchanged == nil && workspace != "issue" && place.Revision == "" && defaultHead.repository == place.Repository {
 		place.Revision = defaultHead.revision
 		place.RepositoryID = defaultHead.repositoryID
 	}
@@ -906,6 +957,9 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			}
 		}
 		if err := requireTaskArchitect(ctx, write.tx, write.Issue, launch.Session, a); err != nil {
+			return nil, err
+		}
+		if err := requireBoundNamedMergerPlacement(workflow, a, launch.Placement); err != nil {
 			return nil, err
 		}
 	}

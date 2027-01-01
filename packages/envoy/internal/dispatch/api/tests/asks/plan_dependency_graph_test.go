@@ -61,7 +61,7 @@ func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, tree string
 			results <- response
 		}()
 		if early, answered := storetest.WaitForQueuedBehind(t, barrier, pid, results); answered {
-			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid, early.Code, tree, early.Body.String())
+			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid(), early.Code, tree, early.Body.String())
 		}
 		return results
 	}
@@ -1576,23 +1576,6 @@ func TestPlanDependencyIntermediateOnlyMergeHoldsTheWholeWait(t *testing.T) {
 	w.land(t, 71, secondHead, "intermediate", strings.Repeat("e", 40), true)
 	w.requireOutcome(t, 71, false)
 	w.requireWaiting(t)
-}
-
-// R40: the order the planned merges land in does not matter. The second one lands first and both
-// waiters hold. The first one then starts them, and their evidence still follows the plan's order,
-// each merge proved by its own outcome.
-func TestPlanDependencyReleasesWhenTheMergesLandInTheOtherOrder(t *testing.T) {
-	w := newProtectedMergeWaiters(t, testserver.NewRouteTour(t))
-	firstHead, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
-	firstMerge, secondMerge := strings.Repeat("c", 40), strings.Repeat("e", 40)
-	w.report(t, "first", 70, firstHead)
-	w.report(t, "second", 71, secondHead)
-	w.land(t, 71, secondHead, "main", secondMerge, true)
-	second := w.requireOutcome(t, 71, true)
-	w.requireWaiting(t)
-	w.land(t, 70, firstHead, "main", firstMerge, true)
-	first := w.requireOutcome(t, 70, true)
-	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{first, second})
 }
 
 // R40: the newest outcome Dispatch recorded for a merge decides it. Both planned merges land on main

@@ -288,7 +288,7 @@ func TestNamedMergeCompletesUnchangedWorkWithoutAPull(t *testing.T) {
 Inspect the current revision.
 :::
 
-:::plan_task{#deliver merge_of="work"}
+:::plan_task{#deliver merge_of="work" workspace="worktree"}
 Deliver the inspected work if it changed.
 :::
 
@@ -311,9 +311,13 @@ Use the delivered revision.
 			TeamRun: f.Team, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision, DependencyInputs: slot.DependencyInputs,
 		})
 	}
+	claim := func(slot workflowstore.TaskSlot) report.TaskGrant {
+		t.Helper()
+		return apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take "+slot.ID, take(slot), http.StatusOK))
+	}
 	start := func(slot workflowstore.TaskSlot, worker testserver.TourCaller) (report.TaskGrant, string) {
 		t.Helper()
-		grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take "+slot.ID, take(slot), http.StatusOK))
+		grant := claim(slot)
 		binding := uuid.NewString()
 		launch := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm "+slot.ID,
 			f.Call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
@@ -337,9 +341,66 @@ Use the delivered revision.
 		t.Fatalf("the delivery dependent is ready before the named merger reports: %+v", waiting)
 	}
 	apitest.RequireRefused(t, take(waiting), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	f.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, map[string]any{
+			"ref": "refs/heads/main", "object": map[string]string{"type": "commit", "sha": apitest.LifecycleNextHead},
+		})
+	})
 	merger := f.Worker(t, "session-unchanged-merger")
-	merge, mergeBinding := start(apitest.TaskSlotIn(t, f.Workflow(t), "deliver"), merger)
-	f.ReportFor(t, merge.Attempt, mergeBinding, merger, report.Facts{Summary: "The inspected revision has no change to merge"})
+	merge := claim(apitest.TaskSlotIn(t, f.Workflow(t), "deliver"))
+	mergeBinding := uuid.NewString()
+	path := "/runs/" + merge.Attempt + "/launches/1"
+	bind := func(revision string) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.Call(t, http.MethodPut, path+apitest.DurableReportBind, f.Daemon, report.Binding{
+			TeamRun: f.Team, Session: merger.Token, BindingID: mergeBinding, ReadinessRevision: f.LaunchRevision(t, merge.Attempt),
+			Revision: revision,
+		})
+	}
+	confirm := func(label string) {
+		t.Helper()
+		launch := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, label, bind(""), http.StatusOK))
+		if place := launch.Placement; place == nil || place.Workspace != "worktree" ||
+			place.Repository != repo || place.Revision != revision || place.PullRequest != 0 || place.PullID != 0 {
+			t.Errorf("%s selected %+v, want the producer's %s at %s without a pull", label, place, repo, revision)
+		}
+	}
+	confirm("bind the named merger after the default branch advanced")
+	t.Log("retry the bound named merger with the advanced revision")
+	apitest.RequireRefused(t, bind(apitest.LifecycleNextHead), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	confirm("retry the bound named merger without a requested revision")
+	eligible := func() *httptest.ResponseRecorder {
+		t.Helper()
+		request := f.RequestFor(t, http.MethodGet, path+"?task="+url.QueryEscape(merge.Task), f.Daemon, nil)
+		request.Header.Set("X-Dispatch-Task-Session", merger.Token)
+		request.Header.Set("X-Dispatch-Task-Team", f.Team)
+		request.Header.Set("X-Dispatch-Task-Binding", mergeBinding)
+		return f.Serve(request)
+	}
+	setSavedRevision := func(prior, next string) {
+		t.Helper()
+		tag, err := f.Database.Pool.Exec(t.Context(), `update workflow_run_launches
+			set placement = jsonb_set(placement, '{revision}', to_jsonb($1::text))
+			where issue_key = $2 and run_id = $3 and binding_id::text = $4 and launch = 1
+				and session = $5 and placement->>'repository' = $6 and placement->>'revision' = $7`,
+			next, f.Issue.Key, merge.Attempt, mergeBinding, merger.Token, repo, prior)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("change the bound merger revision from %s to %s: %v (%v)", prior, next, err, tag)
+		}
+	}
+	apitest.WantStatus(t, "the merger bound at the producer's revision is eligible", eligible(), http.StatusOK)
+	setSavedRevision(revision, apitest.LifecycleNextHead)
+	t.Log("renew eligibility on the old binding at the advanced revision")
+	apitest.RequireRefused(t, eligible(), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	facts := report.Facts{Summary: "The inspected revision has no change to merge"}
+	t.Log("report unchanged work on the old binding at the advanced revision")
+	apitest.RequireRefused(t, f.Submit(t, merge.Attempt, mergeBinding, merger, facts), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), merge.Attempt); got.Report != nil {
+		t.Fatalf("the merger bound at the advanced revision recorded a live result: %+v", got.Report)
+	}
+	setSavedRevision(apitest.LifecycleNextHead, revision)
+	apitest.WantStatus(t, "the same launch is eligible at the producer's revision", eligible(), http.StatusOK)
+	f.ReportFor(t, merge.Attempt, mergeBinding, merger, facts)
 	after := f.Workflow(t)
 	ready := apitest.TaskSlotIn(t, after, "consume")
 	want := report.TaskDependencyResult{Issue: f.Issue.Key, TaskKey: merge.Task, Attempt: work.Attempt, Repository: repo, Revision: revision}

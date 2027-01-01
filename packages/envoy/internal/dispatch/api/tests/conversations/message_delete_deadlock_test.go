@@ -54,7 +54,7 @@ func (d *messageDeleteDeadlocks) TraceBatchEnd(_ context.Context, _ *pgx.Conn, d
 	d.record(data.Err)
 }
 
-func messageDeleteDeadlockHandler(t *testing.T, deps core.Deps) (http.Handler, uint32, *messageDeleteDeadlocks) {
+func messageDeleteDeadlockHandler(t *testing.T, deps core.Deps) (http.Handler, storetest.CurrentPID, *messageDeleteDeadlocks) {
 	t.Helper()
 	observed := &messageDeleteDeadlocks{}
 	config := deps.Store.Pool.Config()

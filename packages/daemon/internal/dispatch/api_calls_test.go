@@ -490,17 +490,13 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"SubmitRunReportBody": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			written, err := json.Marshal(sampled[report.Submission](d, "Submission").Facts)
-			if err != nil {
-				return err
-			}
-			body, err := dispatch.ReportOfLaunch(written, 1, callUUID, "session")
+			body, err := json.Marshal(sampled[report.Submission](d, "Submission"))
 			if err != nil {
 				return err
 			}
 			return errorOf(c.SubmitRunReportBody(ctx, callIssue, callUUID, "key", body))
 		},
-		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, "RUN_REPORT_", "RUN_REPORT_CONFLICT"}),
+		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
 		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"ApplyRunReport": {

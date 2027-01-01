@@ -258,7 +258,9 @@ test("the Legion tool omits guidance for the retired rerun_child operation", () 
 test("the Legion tool tells a controller that a pod update asks no role and has no bound", () => {
   const { description } = toolFor(CONTROLLER_SESSION);
   expect(description).toContain("Legion asks no role to answer.");
-  expect(description).toContain("The round replaces the pod once nothing holds it, with no time limit");
+  expect(description).toContain(
+    "The round replaces the pod once nothing holds it, with no time limit"
+  );
   expect(description).not.toContain("update-stalled");
   expect(description).not.toContain("its bound");
 });

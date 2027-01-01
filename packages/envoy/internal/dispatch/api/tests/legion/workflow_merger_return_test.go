@@ -10,15 +10,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	pulldelivery "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -825,16 +828,30 @@ func testAMergerRelaunchedAtAMovedHead(t *testing.T, launch int) {
 
 func TestOutsideNamedMergerUsesItsSourceRepository(t *testing.T) {
 	t.Parallel()
+	t.Run("explicit issue repository", func(t *testing.T) {
+		testOutsideNamedMergerRepository(t, true)
+	})
+	t.Run("omitted merger repository", func(t *testing.T) {
+		testOutsideNamedMergerRepository(t, false)
+	})
+}
+
+func testOutsideNamedMergerRepository(t *testing.T, explicitRepository bool) {
+	t.Helper()
 	f := testserver.NewTaskSettlementFixture(t)
 	const repo, number, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
 	const issueRepo = "acme/issue"
+	merger := map[string]any{"id": "merge", "role": "merger", "merge_of": "work", "workspace": "worktree"}
+	if explicitRepository {
+		merger["repository"] = issueRepo
+	}
 	apitest.WantStatus(t, "select a default plan with a named merger",
 		f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
 			"source": "default", "generation": 1, "merge_mode": "explicit",
 			"tasks": []map[string]any{
 				{"id": "work", "role": "implementer", "repository": repo},
 				{"id": "review", "role": "reviewer", "attests": []string{"work"}},
-				{"id": "merge", "role": "merger", "merge_of": "work", "repository": issueRepo, "workspace": "worktree"},
+				merger,
 			},
 		}), http.StatusOK)
 	work := f.Take(t, "work", f.Team)
@@ -849,10 +866,39 @@ func TestOutsideNamedMergerUsesItsSourceRepository(t *testing.T) {
 	f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, head), reviewer, "pass")
 	f.ServeRepositoryRead(issueRepo)
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), issueRepo)
-	requireOutsideNamedMergerRepository(t, f, "merge", "default/merge", issueRepo, repo, head, number)
+	attempt, binding, worker := requireOutsideNamedMergerRepository(t, f, "merge", "default/merge", issueRepo, repo, head, number)
+
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
+	now := time.Now()
+	const landed = apitest.MergeCommit
+	final := apitest.WithTestPullIDs(pulldelivery.PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key,
+		BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+		State: "merged", MergeCommitSHA: landed, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+		VerifiedHeadRepository: repo,
+	})
+	if err := pulldelivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, final); err != nil {
+		t.Fatal(err)
+	}
+	finalized := f.Workflow(t)
+	if slot := apitest.TaskSlotIn(t, finalized, "merge"); slot.DeliveryReady == nil || !*slot.DeliveryReady ||
+		!apitest.TaskAttemptIn(t, finalized, work).Delivered {
+		t.Fatalf("the producer's protected merge is missing: slot %+v, pulls %+v", slot, finalized.PullRequests)
+	}
+
+	facts := report.Facts{Summary: "The source pull reached its protected branch.", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repoID, PullID: pullID, MergeCommit: landed}}
+	setOutsideNamedMergerCapability(t, f, attempt, repo, issueRepo)
+	t.Log("a launch with the mismatched capability cannot report the protected merge")
+	apitest.RequireRefused(t, f.Submit(t, attempt, binding, worker, facts), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); got.Report != nil {
+		t.Fatalf("the mismatched capability recorded a live merge result: %+v", got.Report)
+	}
+	setOutsideNamedMergerCapability(t, f, attempt, issueRepo, repo)
+	f.ReportFor(t, attempt, binding, worker, facts)
 }
 
-func requireOutsideNamedMergerRepository(t *testing.T, f testserver.TaskSettlementFixture, task, key, issueRepo, repo, head string, number int) {
+func requireOutsideNamedMergerRepository(t *testing.T, f testserver.TaskSettlementFixture, task, key, issueRepo, repo, head string, number int) (string, string, testserver.TourCaller) {
 	t.Helper()
 	team, run := testserver.ActiveTaskTeam(t, f.RouteTour)
 	read := func() workflowstore.TaskWorkflow {
@@ -892,28 +938,19 @@ func requireOutsideNamedMergerRepository(t *testing.T, f testserver.TaskSettleme
 		t.Fatalf("held merger = %+v, want attempt %s launchable on %s", held, grant.Attempt, repo)
 	}
 	worker := team.Worker(t, "session-outside-named-merger")
-	launchPath := "/runs/" + grant.Attempt + "/launches/1" + apitest.DurableReportBind
+	launchPath := "/runs/" + grant.Attempt + "/launches/1"
+	binding := uuid.NewString()
 	bind := func(repository string) *httptest.ResponseRecorder {
 		t.Helper()
-		return f.Call(t, http.MethodPut, launchPath, team.Daemon, report.Binding{
-			TeamRun: run, Session: worker.Token, BindingID: uuid.NewString(), AgentKey: worker.Token,
+		return f.Call(t, http.MethodPut, launchPath+apitest.DurableReportBind, team.Daemon, report.Binding{
+			TeamRun: run, Session: worker.Token, BindingID: binding, AgentKey: worker.Token,
 			ReadinessRevision: held.ReadinessRevision, Repository: repository,
 		})
 	}
 	apitest.WantStatus(t, "refuse a launch requesting the issue repository", bind(issueRepo), http.StatusConflict)
-	setCapability := func(prior, next string) {
-		t.Helper()
-		tag, err := f.Database.Pool.Exec(t.Context(), `update workflow_task_attempts
-			set task = jsonb_set(task, '{execution_capability,repository}', to_jsonb($1::text))
-			where issue_key = $2 and id = $3 and task->'execution_capability'->>'repository' = $4`,
-			next, f.Issue.Key, grant.Attempt, prior)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("change the held attempt's repository from %s to %s: %v, %v", prior, next, tag, err)
-		}
-	}
-	setCapability(repo, issueRepo)
+	setOutsideNamedMergerCapability(t, f, grant.Attempt, repo, issueRepo)
 	apitest.WantStatus(t, "refuse a matching launch request for a previously granted wrong repository", bind(issueRepo), http.StatusConflict)
-	setCapability(issueRepo, repo)
+	setOutsideNamedMergerCapability(t, f, grant.Attempt, issueRepo, repo)
 	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the launch on the exact source pull",
 		bind(repo), http.StatusOK))
 	repoID, pullID := apitest.TestPullIDs(repo, number)
@@ -925,6 +962,32 @@ func requireOutsideNamedMergerRepository(t *testing.T, f testserver.TaskSettleme
 	stored := apitest.TaskAttemptIn(t, read(), grant.Attempt)
 	if len(stored.Launches) != 1 || stored.Launches[0].Placement == nil || *stored.Launches[0].Placement != *place {
 		t.Fatalf("the accepted launch did not store its placement: %+v", stored.Launches)
+	}
+	eligible := func() *httptest.ResponseRecorder {
+		t.Helper()
+		request := f.RequestFor(t, http.MethodGet, launchPath+"?task="+url.QueryEscape(key), team.Daemon, nil)
+		request.Header.Set("X-Dispatch-Task-Session", worker.Token)
+		request.Header.Set("X-Dispatch-Task-Team", run)
+		request.Header.Set("X-Dispatch-Task-Binding", binding)
+		return f.Serve(request)
+	}
+	apitest.WantStatus(t, "the launch with the source repository is eligible", eligible(), http.StatusOK)
+	setOutsideNamedMergerCapability(t, f, grant.Attempt, repo, issueRepo)
+	t.Log("the already bound launch with the issue repository cannot renew eligibility")
+	apitest.RequireRefused(t, eligible(), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	setOutsideNamedMergerCapability(t, f, grant.Attempt, issueRepo, repo)
+	apitest.WantStatus(t, "the launch with the source repository can retry its binding", bind(repo), http.StatusOK)
+	return grant.Attempt, binding, worker
+}
+
+func setOutsideNamedMergerCapability(t *testing.T, f testserver.TaskSettlementFixture, attempt, prior, next string) {
+	t.Helper()
+	tag, err := f.Database.Pool.Exec(t.Context(), `update workflow_task_attempts
+		set task = jsonb_set(task, '{execution_capability,repository}', to_jsonb($1::text))
+		where issue_key = $2 and id = $3 and task->'execution_capability'->>'repository' = $4`,
+		next, f.Issue.Key, attempt, prior)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("change the held attempt's repository from %s to %s: %v, %v", prior, next, tag, err)
 	}
 }
 

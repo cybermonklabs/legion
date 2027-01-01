@@ -1,47 +1,16 @@
 package storetest
 
 import (
-	"fmt"
-	"io/fs"
-	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// OpenBeforeExplicitMergeUpgrade clones a Dispatch store before merge tasks become explicit.
+// OpenBeforeExplicitMergeUpgrade clones a current Dispatch store with the explicit merge migration pending.
 func OpenBeforeExplicitMergeUpgrade(t testing.TB) *store.Store {
 	t.Helper()
-	const version = "20261231080953"
-	return OpenFrom(t, "before the explicit merge migration "+version, func(databaseURL string) error {
-		embedded := store.Migrations()
-		entries, err := fs.ReadDir(embedded, "migrations")
-		if err != nil {
-			return err
-		}
-		prior := fstest.MapFS{}
-		found := false
-		for _, entry := range entries {
-			name := entry.Name()
-			prefix, _, _ := strings.Cut(name, "_")
-			if prefix >= version {
-				found = found || name == version+"_workflow_explicit_merges.up.sql"
-				continue
-			}
-			path := "migrations/" + name
-			body, err := fs.ReadFile(embedded, path)
-			if err != nil {
-				return err
-			}
-			prior[path] = &fstest.MapFile{Data: body}
-		}
-		if !found {
-			return fmt.Errorf("embedded explicit merge migration %s is missing", version)
-		}
-		return migrateWith(databaseURL, prior)
-	})
+	return OpenWithout(t, 20261231080953)
 }
 
 // ActivateNamedMergeFixture certifies an isolated database whose only reader is the in-process test server.
