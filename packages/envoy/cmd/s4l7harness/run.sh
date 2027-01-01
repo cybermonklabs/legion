@@ -42,6 +42,7 @@ head2)
 ctl-s1) run s1-stderr s1-stderr-update ;;
 ctl-s2) run s2a-writebytes s2b-invariant-planted s2b-invariant-code ;;
 ctl-s8s9) run s8-other-tree s8-planted-tree s8-own-tree s9-fresh s9-mixed ;;
+s10) run s10-target s10-supplied ;;
 s3)
   echo "S4T CGROUP-MEMBERSHIP BEGIN"
   cat /proc/self/cgroup

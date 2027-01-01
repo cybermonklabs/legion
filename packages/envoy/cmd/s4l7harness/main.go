@@ -10,6 +10,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -96,6 +97,9 @@ type fakeStorage struct {
 	requests   int
 	writes     []string
 	mediaReads map[objKey]int
+	// events, when set, is a file that gets one line per object write and delete, in order. The
+	// fixture engine appends its own start lines to the same file (surface 10's order check).
+	events string
 }
 
 func newFakeStorage() *fakeStorage {
@@ -169,6 +173,7 @@ func (f *fakeStorage) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.writes = append(f.writes, "delete "+bucket+"/"+name)
+		f.eventLocked(fmt.Sprintf("store-delete %s/%s ns=%d", bucket, name, time.Now().UnixNano()))
 		delete(f.objects, key)
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -244,7 +249,22 @@ func (f *fakeStorage) putLocked(key objKey, body []byte) storedObject {
 	f.sequence++
 	obj := storedObject{generation: f.sequence, created: time.Now().UTC(), body: body}
 	f.objects[key] = obj
+	f.eventLocked(fmt.Sprintf("store-write %s/%s gen=%d ns=%d", key.bucket, key.name, obj.generation, obj.created.UnixNano()))
 	return obj
+}
+
+func (f *fakeStorage) eventLocked(line string) {
+	if f.events == "" {
+		return
+	}
+	file, err := os.OpenFile(f.events, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		panic(err)
+	}
+	defer file.Close()
+	if _, err := io.WriteString(file, line+"\n"); err != nil {
+		panic(err)
+	}
 }
 
 func (f *fakeStorage) put(bucket, name string, body []byte) {
@@ -284,6 +304,12 @@ func (f *fakeStorage) since(requests, writes int) (int, []string) {
 
 type harness struct {
 	bin, work, job  string
+	pod             string
+	extraEnv        []string
+	events          string
+	failMark        string
+	fetchLog        string
+	gh              *githubFixture
 	fake            *fakeStorage
 	server          *httptest.Server
 	store           codegraphbases.Store
@@ -305,8 +331,10 @@ func newHarness(bin, job string) (*harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &harness{bin: bin, work: work, job: job, fake: newFakeStorage()}
+	h := &harness{bin: bin, work: work, job: job, pod: podUID, fake: newFakeStorage()}
 	h.rec, h.bstdout, h.bstderr = filepath.Join(work, "engine.rec"), filepath.Join(work, "builder.stdout"), filepath.Join(work, "builder.stderr")
+	h.events, h.failMark = filepath.Join(work, "events.log"), filepath.Join(work, "engine-fail")
+	h.fake.events = h.events
 	h.server = httptest.NewServer(http.HandlerFunc(h.serve))
 	client, err := codegraphbases.NewClient(context.Background(), option.WithEndpoint(h.server.URL+"/storage/v1/"), option.WithoutAuthentication())
 	if err != nil {
@@ -327,6 +355,10 @@ func newHarness(bin, job string) (*harness, error) {
 
 func (h *harness) close() {
 	h.server.Close()
+	if h.gh != nil {
+		h.gh.proxy.Close()
+		h.gh.api.Close()
+	}
 	_ = os.RemoveAll(h.work)
 }
 
@@ -464,12 +496,17 @@ type engineParams struct {
 // engineScript is the release bundle's Node runtime: bin/codegraph execs it as
 // `node <bundle dir> base <verb> ...`. It records each invocation's arguments and environment in
 // h.rec, and whether the builder's stderr already held the memory bound line when it started.
+// It appends a start line to the storage event file first, so that surface 10 can order the
+// engine's start against the target record's creation. Mode target (surface 10) records the
+// commit argument and the checkout's HEAD, fails while h.failMark exists, and seals the tree of
+// the commit argument.
 func (h *harness) engineScript(p engineParams) string {
 	script := `#!/bin/sh
 set -u
 rec='@REC@'
 shift
 verb=${2:-}
+printf 'engine %s ns=%s\n' "$verb" "$(date +%s%N)" >> '@EVENTS@'
 {
   printf 'invocation %s\n' "$verb"
   env | LC_ALL=C sort
@@ -485,10 +522,16 @@ case '@MODE@' in
 stderr-fail) printf '@STDERR@' >&2; exit 1;;
 invariant) printf '{"invariant":"%s"}\n' '@INVARIANT@'; exit 4;;
 abort134) exit 134;;
+target)
+  clone=$(sed -n 's/.*"sourceClone":"\([^"]*\)".*/\1/p' "$CODEGRAPH_SHARED_CONFIG")
+  printf 'target-build %s %s %s\n' "$verb" "$6" "$(git -C "$clone" rev-parse HEAD)" >> "$rec"
+  if [ -e '@FAILMARK@' ]; then printf 'fixture engine: injected build failure\n' >&2; exit 1; fi;;
 esac
 repo=$4
 gen=$8
 if [ "$verb" = build ]; then commit=$6; parent=null; else commit='@COMMIT@'; parent="\"$6\""; fi
+tree='@TREE@'
+if [ "$tree" = from-clone ]; then tree=$(git -C "$clone" rev-parse "$commit^{tree}"); fi
 if [ -n "${CODEGRAPH_TRACE_SHARED_PHASES:-}" ]; then
   printf '%s\n' '{"event":"start","phase":"parse","wallMs":0}' '{"phase":"parse","wallMs":5}' >> "$CODEGRAPH_TRACE_SHARED_PHASES"
 fi
@@ -501,7 +544,7 @@ mkdir -p "$dir"
 printf 'sealed data\n' > "$dir/codegraph.db"
 chmod 400 "$dir/codegraph.db"
 : > "$dir/lease"
-printf '{"repo":"%s","repositoryId":@ID@,"generation":"%s","parent":%s,"commit":"%s","tree":"%s","engine":@ENGINE@,"extractionInputs":[],"resolutionInputs":[],"files":[]}\n' "$repo" "$gen" "$parent" "$commit" '@TREE@' > "$dir/manifest.json"
+printf '{"repo":"%s","repositoryId":@ID@,"generation":"%s","parent":%s,"commit":"%s","tree":"%s","engine":@ENGINE@,"extractionInputs":[],"resolutionInputs":[],"files":[]}\n' "$repo" "$gen" "$parent" "$commit" "$tree" > "$dir/manifest.json"
 cat "$dir/manifest.json"
 if [ -n '@WRITEBYTES@' ]; then printf '{"write_bytes":%s}\n' '@WRITEBYTES@' >&2; fi
 exit 0
@@ -511,6 +554,7 @@ exit 0
 		"@REC@", h.rec, "@BSTDERR@", h.bstderr, "@HASH@", h.engine.Hash, "@MODE@", p.mode,
 		"@STDERR@", stderrFormat, "@INVARIANT@", p.invariant, "@COMMIT@", h.commit, "@EMPTY@", emptyDigest,
 		"@ID@", strconv.FormatInt(repoID, 10), "@ENGINE@", engineJSON, "@TREE@", p.tree, "@WRITEBYTES@", p.writeBytes,
+		"@EVENTS@", h.events, "@FAILMARK@", h.failMark,
 	).Replace(script)
 }
 
@@ -602,8 +646,11 @@ func (h *harness) runBinary(args ...string) (int, error) {
 	cmd := exec.Command(h.bin, args...)
 	cmd.Env = append(os.Environ(),
 		"STORAGE_EMULATOR_HOST="+h.server.URL, "GCE_METADATA_HOST="+strings.TrimPrefix(h.server.URL, "http://"),
-		"POD_JOB_NAME="+h.job, "POD_NAMESPACE=builds", "POD_SERVICE_ACCOUNT=example-builder", "POD_UID="+podUID,
+		"POD_JOB_NAME="+h.job, "POD_NAMESPACE=builds", "POD_SERVICE_ACCOUNT=example-builder", "POD_UID="+h.pod,
 		"CODEGRAPH_BASES_FAULT=")
+	// Surface 10's transport seams (the Git wrapper's PATH, the GitHub proxy and its CA); a later
+	// duplicate key wins in os/exec.
+	cmd.Env = append(cmd.Env, h.extraEnv...)
 	cmd.Dir = h.work
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	fmt.Printf("S4T RUN %s\n", strings.Join(args[:min(len(args), 2)], " "))
@@ -651,7 +698,8 @@ func (h *harness) report(requestsAt, writesAt int) {
 		fmt.Printf("S4T ENGINE-RECORD BEGIN planted=%v\n", containsPlanted(rec))
 		for line := range strings.SplitSeq(strings.TrimSpace(string(rec)), "\n") {
 			if strings.HasPrefix(line, "invocation ") || strings.HasPrefix(line, "args") || strings.HasPrefix(line, "bound-line") ||
-				strings.HasPrefix(line, "NODE_OPTIONS=") || strings.HasPrefix(line, "CODEGRAPH_") || strings.HasPrefix(line, "PATH=") || line == "end" {
+				strings.HasPrefix(line, "NODE_OPTIONS=") || strings.HasPrefix(line, "CODEGRAPH_") || strings.HasPrefix(line, "PATH=") || line == "end" ||
+				strings.HasPrefix(line, "target-build ") {
 				fmt.Println("S4T REC " + line)
 			}
 		}
@@ -681,13 +729,14 @@ func (h *harness) report(requestsAt, writesAt int) {
 		if strings.HasPrefix(key.name, "runs/") || strings.HasSuffix(key.name, "/index.json") || strings.Contains(key.name, "/seed-receipts/") {
 			fmt.Printf("S4T B64 %s/%s %s\n", key.bucket, key.name, base64.StdEncoding.EncodeToString(obj.body))
 		}
-		if strings.HasPrefix(key.name, "runs/") && strings.HasSuffix(key.name, "/"+podUID+".json") {
+		if strings.HasPrefix(key.name, "runs/") && strings.HasSuffix(key.name, "/"+h.pod+".json") {
 			var result struct {
-				Outcome    string                                 `json:"outcome"`
-				Reason     string                                 `json:"reason"`
-				Generation string                                 `json:"generation"`
-				Parent     *codegraphbases.RunParent              `json:"parent"`
-				Buckets    map[string]codegraphbases.BucketResult `json:"buckets"`
+				Outcome      string                                 `json:"outcome"`
+				Reason       string                                 `json:"reason"`
+				Generation   string                                 `json:"generation"`
+				Parent       *codegraphbases.RunParent              `json:"parent"`
+				Buckets      map[string]codegraphbases.BucketResult `json:"buckets"`
+				TargetCommit string                                 `json:"targetCommit"`
 			}
 			if err := json.Unmarshal(obj.body, &result); err != nil {
 				fmt.Printf("S4T RESULT %s undecodable\n", key.bucket)
@@ -698,8 +747,9 @@ func (h *harness) report(requestsAt, writesAt int) {
 				parent = result.Parent.Generation + "@" + result.Parent.Bucket
 			}
 			buckets, _ := json.Marshal(result.Buckets)
-			fmt.Printf("S4T RESULT %s outcome=%q parent=%s generation=%s buckets=%s reason_b64=%s reason_planted=%v\n", key.bucket,
-				result.Outcome, parent, result.Generation, buckets, base64.StdEncoding.EncodeToString([]byte(result.Reason)), containsPlanted([]byte(result.Reason)))
+			fmt.Printf("S4T RESULT %s outcome=%q parent=%s generation=%s target=%s buckets=%s reason_b64=%s reason_planted=%v\n", key.bucket,
+				result.Outcome, parent, result.Generation, cmp.Or(result.TargetCommit, "none"), buckets,
+				base64.StdEncoding.EncodeToString([]byte(result.Reason)), containsPlanted([]byte(result.Reason)))
 		}
 		if strings.HasSuffix(key.name, "/index.json") {
 			var index struct {
@@ -1138,6 +1188,10 @@ func runScenario(name, bin string) error {
 		return h.buildScenario("full", engineParams{mode: "ok", tree: h.tree}, nil, false)
 	case "s9-mixed", "s9-fresh":
 		return h.fixtureScenario(name)
+	case "s10-target":
+		return h.targetScenario(false)
+	case "s10-supplied":
+		return h.targetScenario(true)
 	}
 	return fmt.Errorf("unknown scenario %q", name)
 }
