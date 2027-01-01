@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Where no session takes an event's copy that Envoy kept for a role, the comment about it says again when the
+  copy was first tried, and whether an earlier try may have arrived. Dispatch deleted that record a day after
+  the event was sent, and Envoy keeps a copy for three days.
+
+  Where a person's Retry of a comment or a message to a role ends undelivered, and a session had answered an
+  earlier attempt with an error, the comment says that an earlier try may have arrived. It said that Dispatch
+  did not deliver the message.
+time: 2027-01-01T11:20:00Z
+custom:
+  Issue: INFRA-9354

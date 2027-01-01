@@ -4,9 +4,14 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const unlistedRecipientsBatch = 1000
+
+// roleCopyKept is how long the role service keeps a copy that nobody takes (rolelease.CopyAge).
+const roleCopyKept = contracts.DeliveryDuplicateWindow
 
 // newestEventBeforeSQL is the newest event created before $1, through events_created_at, at which
 // each statement of DeleteUnlistedRecipients stops, so a pass with nothing to delete reads no row
@@ -31,15 +36,19 @@ const newestEventBeforeSQL = `select id from events where created_at < $1 order 
 // issue is in progress: after the pass its answer looks the recipients up, as for an event with no
 // mark.
 // An event still unpublished keeps its rows and its mark, which its publish reads. A role's row also
-// waits until its event was published before before: it holds when the copy was first tried, which the
-// outbox reads when no session took the kept copy, an hour or more after the publish. So after a long
-// outage each pass reads the role rows of the outage's events again until that time is over. Each
+// waits until roleCopyKept and before have both passed since its event was published: it holds when the
+// copy was first tried and whether it may have arrived, which the outbox reads at the first expiry notice
+// of a copy that no session took. So each pass reads the role rows of that time again. Each
 // statement reads events no newer than newestEventBeforeSQL's, and the pass goes on until a statement
 // deletes fewer than its batch or stop answers true before the next one. The next pass goes on from
 // there.
 func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time, stop func() bool) (deleted int64, err error) {
-	for _, step := range []struct{ what, statement string }{
-		{"the marks", `
+	for _, step := range []struct {
+		what      string
+		before    time.Time
+		statement string
+	}{
+		{"the marks", before, `
 			with doomed as (
 				select w.event_id
 				  from event_recipients_written w
@@ -49,25 +58,13 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 				 limit $2
 			)
 			delete from event_recipients_written w using doomed d where w.event_id = d.event_id`},
-		{"the rows no answers read lists", `
-			with doomed as (
-				select r.event_id, r.addressee_kind, r.addressee
-				  from event_recipients r
-				  join event_delivery e on e.id = r.event_id
-				 where (r.addressee_kind = 'role' or not r.person_words)
-				   and r.event_id <= (` + newestEventBeforeSQL + `)
-				   and e.created_at < $1
-				   and case when r.addressee_kind = 'role' then e.published_at < $1 else e.published_at is not null end
-				   and not exists (select from event_recipients_written w where w.event_id = r.event_id)
-				 limit $2
-			)
-			delete from event_recipients r using doomed d
-			 where r.event_id = d.event_id and r.addressee_kind = d.addressee_kind and r.addressee = d.addressee`},
+		{"the rows no answers read lists", before, unlistedRowsDeletion(`r.addressee_kind <> 'role' and not r.person_words and e.published_at is not null`)},
+		{"the roles' rows", before.Add(-roleCopyKept), unlistedRowsDeletion(`r.addressee_kind = 'role' and e.published_at < $1`)},
 	} {
 		for !stop() {
-			tag, err := pool.Exec(ctx, step.statement, before, unlistedRecipientsBatch)
+			tag, err := pool.Exec(ctx, step.statement, step.before, unlistedRecipientsBatch)
 			if err != nil {
-				return deleted, fmt.Errorf("delete %s of the events created before %s: %w", step.what, before.Format(time.RFC3339), err)
+				return deleted, fmt.Errorf("delete %s of the events created before %s: %w", step.what, step.before.Format(time.RFC3339), err)
 			}
 			deleted += tag.RowsAffected()
 			if tag.RowsAffected() < unlistedRecipientsBatch {
@@ -76,4 +73,20 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 		}
 	}
 	return deleted, nil
+}
+
+func unlistedRowsDeletion(which string) string {
+	return `
+		with doomed as (
+			select r.event_id, r.addressee_kind, r.addressee
+			  from event_recipients r
+			  join event_delivery e on e.id = r.event_id
+			 where ` + which + `
+			   and r.event_id <= (` + newestEventBeforeSQL + `)
+			   and e.created_at < $1
+			   and not exists (select from event_recipients_written w where w.event_id = r.event_id)
+			 limit $2
+		)
+		delete from event_recipients r using doomed d
+		 where r.event_id = d.event_id and r.addressee_kind = d.addressee_kind and r.addressee = d.addressee`
 }

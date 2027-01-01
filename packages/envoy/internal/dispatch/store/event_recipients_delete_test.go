@@ -29,7 +29,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 	before := now.Add(-25 * time.Hour)
-	old, inside := now.Add(-48*time.Hour), now.Add(-time.Hour)
+	longAgo, old, inside := now.Add(-98*time.Hour), now.Add(-96*time.Hour), now.Add(-time.Hour)
 	const person, agent = `{"kind":"user","id":"alice"}`, `{"kind":"session","id":"session-writer"}`
 	ids := map[int64]string{}
 	event := func(name, actor string, createdAt time.Time, publishedAt *time.Time) int64 {
@@ -45,6 +45,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		return id
 	}
 	const (
+		keptOver    = "an agent's event published before the window and the role service's keep"
 		personsOld  = "a person's event published before the window"
 		agentsOld   = "an agent's event published before the window"
 		unpublished = "an agent's event still unpublished, created before the window"
@@ -54,6 +55,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	)
 	soon := func(createdAt time.Time) *time.Time { return new(createdAt.Add(time.Second)) }
 	events := map[string]int64{
+		keptOver:    event(keptOver, agent, longAgo, soon(longAgo)),
 		personsOld:  event(personsOld, person, old, soon(old)),
 		agentsOld:   event(agentsOld, agent, old, soon(old)),
 		unpublished: event(unpublished, agent, old, nil),
@@ -62,6 +64,8 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		recent:      event(recent, agent, inside, soon(inside)),
 	}
 	written := []deletionRow{
+		{keptOver, "role", "reviewer"},
+		{keptOver, "session", "session-reader"},
 		{personsOld, "role", "reviewer"},
 		{personsOld, "session", "session-reader"},
 		{agentsOld, "role", "reviewer"},
@@ -121,7 +125,9 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	t.Logf("the deletion pass answered %d rows deleted", deleted)
 
 	want := map[deletionRow]bool{
+		{personsOld, "role", "reviewer"}:           true,
 		{personsOld, "session", "session-reader"}:  true,
+		{agentsOld, "role", "reviewer"}:            true,
 		{late, "role", "reviewer"}:                 true,
 		{unpublished, "role", "reviewer"}:          true,
 		{unpublished, "session", "session-reader"}: true,

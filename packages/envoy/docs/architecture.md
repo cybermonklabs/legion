@@ -5266,7 +5266,7 @@ A reason of `maybe_stored` stays whatever a later try hears, since a session tha
 At `listener` only a forward leaves that reason, a kept copy's handover among them: no session reads the outbox's own keep.
 The first expiry notice takes the first try and the doubt over into `outbox_role_copy_expiries`, and each keep-again leaves its reason on its own row there.
 The statement that claims a row to keep its copy again opens that try (`expiryClaimQuery`), and `recordExpiredCopies` closes it.
-The deletion pass keeps a role's row until a day after the event was published, so that the first notice finds it (`store.DeleteUnlistedRecipients`).
+The deletion pass keeps a role's row for the 72 hours that the role service keeps a copy, and a day more, after the event was published, so that the first notice finds it (`store.DeleteUnlistedRecipients`).
 The comment gives the first try, or the first keep where none is recorded before it, and says that the time is not known where an older build may have tried the copy (`first_try_unknown`).
 The commit's recipient writer sets `first_try_unknown` to false.
 With recipient recording at commit off, the outbox sets it when it inserts the role's row, from the event as its batch read it: a counted attempt or any reached or refused destination means an older build may have tried.

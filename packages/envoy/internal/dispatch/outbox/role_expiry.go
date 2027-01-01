@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -333,7 +334,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 		case held.pastRoleLimit(deps.now()):
-			cannot = append(cannot, cannotKeep{held: held, tell: rolesend.TellCopyPastLimit})
+			cannot = append(cannot, cannotKeep{held: held, tell: rolesend.TellCopyPastLimit, logged: errPastRoleLimit.Error()})
 		case forward.err != nil:
 			deps.countRoleForwardHeld(forward.heldState)
 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
@@ -394,7 +395,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				return rolesend.TellCopyAnswer(doubt, answer)
 			}})
 		case sendPastLimit:
-			cannot = append(cannot, cannotKeep{held: item.held, tell: rolesend.TellCopyPastLimit})
+			cannot = append(cannot, cannotKeep{held: item.held, tell: rolesend.TellCopyPastLimit, logged: errPastRoleLimit.Error()})
 		case sendReleased:
 			release(item.held, verdict.delay, item.forward.failedTry(err))
 		default:
@@ -407,9 +408,11 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 type cannotKeep struct {
 	held expiredCopy
 	tell tellCopy
+	// logged is the log's reason where tell takes its own from the tries, which the database alone holds.
+	logged string
 }
 
-func (c cannotKeep) why() string { return c.tell(false, "").Why }
+func (c cannotKeep) why() string { return cmp.Or(c.logged, c.tell(false, "").Why) }
 
 func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder string) (event *batchEvent, taken bool, err error) {
 	read, err := readEvents(ctx, deps, []int64{held.eventID})
