@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestOpenCallsOfAnEndedPodClose(t *testing.T) {
