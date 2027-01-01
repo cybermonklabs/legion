@@ -73,9 +73,11 @@ body: |-
     only. That holds on a NATS server with neither leaf nodes nor gateways enabled, as every hub
     envoy-infra deploys is: with either on, the server goes on handing messages to a pull request
     it took less than 2 s before, and such a message comes to the next holder at its restart of
-    the consumer or after the ack wait. The next holder's first restart of the consumer after it
-    gains the term makes the consumer again where a request still waits, which ends the old
-    request. Each pull request still waits 30 s, as before. The pod sends no
+    the consumer or after the ack wait. Where the next holder took the lease from an expired
+    record, its first restart of the consumer after it gains the term makes the consumer again
+    where a request still waits, which ends the old request; after a release, that restart
+    updates the consumer in place where no message awaits an ack, and the old request stays. Each
+    pull request still waits 30 s, as before. The pod sends no
     pull request after its term ends, and it does not start a pull. A message that reaches the
     pod after its term ended and before the unsubscribe lands is not forwarded and gets no answer:
     no `done`, no NAK and no progress. The next holder's restart of the session's consumer at its

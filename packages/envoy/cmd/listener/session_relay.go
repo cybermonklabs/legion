@@ -276,6 +276,7 @@ type sessionRelays struct {
 	ownershipChanged     bool
 	ownershipLost        bool
 	ownedBind            *bindEvidence
+	ownedExpired         bool
 	term                 *relayTerm
 	cleared              *relayTerm
 	fence                *relayFence
@@ -291,6 +292,7 @@ type sessionRelays struct {
 	listAsked         time.Time
 	gain              *bindEvidence
 	gaining           bool
+	gainExpired       bool
 	passOwned         bool
 	registering       map[string]struct{}
 	listRefusedLogged bool
@@ -1160,13 +1162,14 @@ func (m *sessionRelays) loop() {
 		m.registering = registrations.take()
 		var owned bool
 		var gain *bindEvidence
+		var expired bool
 		for {
 			if lost {
 				ownershipChanged = true
 				m.stopAll(relayCancelTermEnded)
 			}
 			var changed bool
-			changed, lost, owned, gain = m.takeOwnershipState()
+			changed, lost, owned, gain, expired = m.takeOwnershipState()
 			ownershipChanged = ownershipChanged || changed
 			if !lost {
 				break
@@ -1178,7 +1181,7 @@ func (m *sessionRelays) loop() {
 				observeLoopPass(false)
 				continue
 			}
-			m.gain, m.gaining = gain, true
+			m.gain, m.gaining, m.gainExpired = gain, true, expired
 			entries, err := m.sessions.List()
 			if err != nil {
 				m.logger.Warn("session relays could not list the session cache", slog.String("error", err.Error()))
@@ -1205,7 +1208,7 @@ func (m *sessionRelays) loop() {
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
 		}
-		m.listed, m.gain, m.gaining = nil, nil, false
+		m.listed, m.gain, m.gaining, m.gainExpired = nil, nil, false, false
 		observeLoopPass(m.passOwned && m.owned.Load())
 	}
 }
@@ -1337,12 +1340,12 @@ func (m *sessionRelays) mayMeetOwnRequest(run *relayRun) bool {
 	return m.clk().Now().Before(run.requestLeft)
 }
 
-func (m *sessionRelays) takeOwnershipState() (changed, lost, owned bool, evidence *bindEvidence) {
+func (m *sessionRelays) takeOwnershipState() (changed, lost, owned bool, evidence *bindEvidence, expired bool) {
 	m.eventsMu.Lock()
 	defer m.eventsMu.Unlock()
 	changed, lost = m.ownershipChanged, m.ownershipLost
 	m.ownershipChanged, m.ownershipLost = false, false
-	return changed, lost, m.owned.Load(), m.ownedBind
+	return changed, lost, m.owned.Load(), m.ownedBind, m.ownedExpired
 }
 
 func (m *sessionRelays) wantedInPass(sessionID string) (bool, relayCancelReason, uint64) {
@@ -1493,7 +1496,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, gained: m.gaining, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, gained: m.gainExpired, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1685,14 +1688,14 @@ func (m *sessionRelays) restartWaitLeft() time.Duration {
 // the session takes the lock at once.
 //
 // The restart that follows a pull of the run that itself ended (relayRun.lost), a pull that an
-// earlier run of the session could not take back (mayMeetOwnRequest), or the gain of the receive
-// term (relayRun.gained, until a restart works), keeps the consumer only when the server reports no
-// waiting pull request for it (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise
-// creates it again at its floor: a pull lost with its connection, this pod's or a lost node's, can
-// leave the server a request that the old connection's subscription reaches until the server reads
-// that connection's close, which nothing on the client can take away, and a consumer kept with that
-// request waiting would hand it the next message stored, which the session would then be sent only
-// once the consumer's ack wait had passed. So the gain's list keeps no consumer a request waited on.
+// earlier run of the session could not take back (mayMeetOwnRequest), or the gain of a receive
+// term whose lease was taken from an expired record (relayRun.gained, until a restart works), keeps
+// the consumer only when the server reports no waiting pull request for it
+// (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
+// floor: a pull lost with its connection, this pod's or a lost node's, can leave the server a
+// request that the old connection's subscription reaches until the server reads that connection's
+// close, which nothing on the client can take away, and a consumer kept with that request waiting
+// would hand it the next message stored. So that gain's list keeps no consumer a request waited on.
 //
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds

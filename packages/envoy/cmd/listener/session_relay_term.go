@@ -15,6 +15,7 @@ type relayTerm struct {
 	ctx        context.Context
 	untilLoss  func() time.Duration
 	handedOver func() time.Duration
+	expired    bool
 }
 
 func (t *relayTerm) handOverLeft() time.Duration {
@@ -91,12 +92,12 @@ func (m *sessionRelays) followLocked(term *relayTerm) bool {
 	m.ownershipChanged = true
 	if owned {
 		m.sweep.termGained()
-		m.ownedBind = m.bindings.evidence()
+		m.ownedBind, m.ownedExpired = m.bindings.evidence(), term.expired
 	} else {
 		m.delivery.registrations.clear()
 		m.sweep.termLost()
 		m.ownershipLost = true
-		m.ownedBind = nil
+		m.ownedBind, m.ownedExpired = nil, false
 	}
 	return true
 }

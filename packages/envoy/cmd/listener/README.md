@@ -261,8 +261,9 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   One lost answer then costs the take-over about a second, not the bound and a `durablePoll`.
   An error answer and a lost connection end the read at once; `/healthz` reads the durable with one request.
   The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`), and while it lasts the request would take the session's next message, which would come back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), late and behind later ones.
-  So a relay that the gain of a receive term starts makes its session's consumer again at its ack floor, before it pulls, where the server reports a pull request waiting on it, until a restart of that relay works (`relayRun.gained`, `bus.SessionConsumers.RestartAtFloorDroppingRequests`): no request of its own waits then, and the delete ends the lost pod's.
-  A consumer that the gain's list read with a waiting request is not kept as listed (`KeepListed`).
+  So a relay that the gain of a receive term starts, where the pod took the lease from an expired record as the take-over after a node loss does, makes its session's consumer again at its ack floor, before it pulls, where the server reports a pull request waiting on it, until a restart of that relay works (`relayRun.gained`, `bus.SessionConsumers.RestartAtFloorDroppingRequests`): no request of its own waits then, and the delete ends the lost pod's.
+  A consumer that such a gain's list read with a waiting request is not kept as listed (`KeepListed`).
+  A term taken from a released record or an absent one, or held with no lease, keeps a consumer that a request waits on where nothing awaits an ack: a holder that released its term unsubscribed its pull's inbox as the term ended, which ends its request, so a request that waits then is another listener's.
   A pod that is killed or stops closes its connection, which ends its requests.
   A pod that takes its own lease back after such a loss drops the requests that its earlier term left on the consumers, before it pulls (`sessionRelays.mayMeetOwnRequest`).
   A consumer list read while an old request could still take a message is not used to restart that session, even if the request ended before the restart.

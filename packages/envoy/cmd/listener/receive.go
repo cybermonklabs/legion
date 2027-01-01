@@ -685,9 +685,11 @@ func (r *durableReceiver) joinTerm(ctx context.Context) {
 }
 
 func leaseRelayTerm(ctx context.Context, l *lease, term uint64) *relayTerm {
+	status := l.Status()
 	return &relayTerm{ctx: ctx,
 		untilLoss:  func() time.Duration { return l.UntilLoss(term) },
-		handedOver: func() time.Duration { return l.UntilHandedOver(term) }}
+		handedOver: func() time.Duration { return l.UntilHandedOver(term) },
+		expired:    status.Term == term && status.How == leaseTakenExpired}
 }
 
 const (
