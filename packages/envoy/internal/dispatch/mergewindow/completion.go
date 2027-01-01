@@ -22,6 +22,7 @@ const (
 	replayOffer
 	replayStack
 	replayConflict
+	replayRules
 )
 
 type replayKey struct {
@@ -264,7 +265,11 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayRank, name: UnreadRankFact(*p)}, "", i)
 		}
 		if w.stackFact(i) {
-			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
+			name, cause, _ := w.stackFactOf(i)
+			add(replayKey{kind: replayStack, name: name}, cause, w.stackOwner(i))
+			if w.handWait[i] >= 0 && !w.queued(i) {
+				add(replayKey{kind: replayRules, name: fmt.Sprintf("the effective rules for #%d", p.Number)}, "", i)
+			}
 		}
 		offer := w.botUnread(i)
 		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
@@ -380,7 +385,6 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	}
 	var copiedQueue, copiedOffers, copiedAnswers bool
 	var byHeadRef map[string]int
-	var stacked []int
 	for k, fact := range facts {
 		if fact.key.kind != replayQueue {
 			continue
@@ -408,6 +412,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			}
 		}
 	}
+	var rules map[int]int
 	for k, fact := range facts {
 		value := values[k]
 		if fact.key.kind == replayConflict {
@@ -460,6 +465,11 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					v.s.Bot, copiedOffers = &bot, true
 				}
 				v.s.Bot.Takes[v.prs[i].Number] = BotTake{Take: value != 0, Running: value != 0}
+			case replayRules:
+				if rules == nil {
+					rules = map[int]int{}
+				}
+				rules[i] = value
 			case replayStack:
 				if byHeadRef == nil {
 					byHeadRef = layersByHeadRef(v.prs)
@@ -474,27 +484,21 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadStack })
 				if w.readinessNeedsStack(i) && !v.queued(i) {
 					v.readiness[i] = WindowReadiness(*p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission)
-					stacked = append(stacked, i)
 				}
 			}
 		}
 	}
 	if byHeadRef != nil {
-		// A stack read in this world can move where a chain made by hand above it lands
-		// (setHandTrunks), so each pull request's trunk and chain are read again, and a pull
-		// request judged above on its stack is judged again where its chain's trunk moved.
-		before := make([]string, len(stacked))
-		for k, i := range stacked {
-			before[k] = v.prs[i].HandTrunk
-		}
-		setHandTrunks(v.prs, v.s.DefaultBranch)
+		v.handWait = setHandTrunks(v.prs, v.s.DefaultBranch)
 		for i := range v.prs {
-			v.trunk[i], v.trunkKnown[i] = trunkOf(v.prs[i], v.s.DefaultBranch)
+			p := &v.prs[i]
+			v.trunk[i], v.trunkKnown[i] = v.trunkRead(i)
 			v.chain[i], v.reach[i] = v.walk(i, byHeadRef)
-		}
-		for k, i := range stacked {
-			if p := &v.prs[i]; p.HandTrunk != before[k] {
+			if p.HandTrunk != w.prs[i].HandTrunk && !v.queued(i) {
 				v.readiness[i] = WindowReadiness(*p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission)
+				if value, ok := rules[i]; ok && v.readiness[i].Fact == UnreadReviewRules {
+					v.readiness[i] = Readiness{Ready: value != 0}
+				}
 			}
 		}
 	}
@@ -895,8 +899,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				}
 			}
 			if w.stackFact(i) && (!w.trunkKnown[i] || w.stackUnread(i)) && !followsTops {
-				p := &w.prs[i]
-				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack], p.Number)
+				subjectFacts.add(w.stackFactOf(i))
 			}
 			n := w.prs[i].Number
 			var classes [maxCompletionWorlds]VerdictKind

@@ -465,7 +465,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
 	// the intake keeps every status, as it does where no rules are known.
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
-			proof.verified,
+			proof.verified, proof.hand,
 			case when proof.bootstrap and w.reviews_read then w.required_checks end,
 			case when proof.bootstrap and w.reviews_read then w.required_check_apps end
 		from pull_request_window_facts f
@@ -479,6 +479,10 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		cross join lateral (
 			select coalesce(v.observation->'rules'->>'ref' =
 				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref), false) as verified,
+				coalesce(v.observation->'rules'->>'ref' is not null and f.stack_head = seen.head
+					and f.stack_base = v.observation->>'base_ref' and f.stack_number is null and f.stack_base_ref is null
+					and v.observation->>'base_ref' is distinct from
+						(select d.default_branch from merge_window_repositories d where d.repo = f.repo), false) as hand,
 				(f.github_readiness is null and w.merge_queue is not null and exists (
 					select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
 					and h.head_sha = f.head_sha and h.base_ref = w.default_branch and h.state = 'open'
@@ -488,7 +492,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		and ($3 = '' or f.github_readiness->>'base_ref' = $3)
 		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
 		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
-			case when proof.verified then v.observation->'rules'->'required' ? $5
+			case when proof.verified and not proof.hand then v.observation->'rules'->'required' ? $5
 				when proof.bootstrap then not w.reviews_read or $5 = any(w.required_checks)
 				else true end))
 		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
@@ -496,21 +500,42 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		return err
 	}
 	type held struct {
-		number   int
-		head     string
-		o        *mergewindow.GitHubReadiness
-		f        *windowReadinessFence
-		verified bool
-		required []string
-		apps     map[string][]int64
+		number         int
+		head           string
+		o              *mergewindow.GitHubReadiness
+		f              *windowReadinessFence
+		verified, hand bool
+		required       []string
+		apps           map[string][]int64
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
 		var h held
-		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.verified, &h.required, &h.apps)
+		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.verified, &h.hand, &h.required, &h.apps)
 		return h, err
 	})
 	if err != nil {
 		return err
+	}
+	if kind == "status" {
+		var hands *mergewindow.HandTopology
+		for i := range found {
+			h := &found[i]
+			if !h.hand {
+				continue
+			}
+			if hands == nil {
+				topology, err := mergewindow.ReadHandTopology(ctx, tx, source.repo)
+				if err != nil {
+					return err
+				}
+				hands = &topology
+			}
+			trunk := hands.TrunkOf(mergewindow.PullRequest{Number: h.number, BaseRef: h.o.BaseRef, StackKnown: true})
+			if trunk == "" {
+				trunk = h.o.BaseRef
+			}
+			h.verified = h.o.Rules.Ref == trunk
+		}
 	}
 	if kind == "push" {
 		after := p["after"]

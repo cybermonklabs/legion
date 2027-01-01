@@ -476,6 +476,8 @@ func TestQueueCapReplaysAnUnreadContendingStack(t *testing.T) {
 	s.PullRequests[2].StackKnown = true
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
 	s.PullRequests[2].Stack = nil
+	requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
+	s.PullRequests[2].BaseRef, s.PullRequests[2].GitHubReadiness.BaseRef = "feature", "feature"
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.Free, freeTitle(1))
 
 	s.PullRequests = s.PullRequests[:2]

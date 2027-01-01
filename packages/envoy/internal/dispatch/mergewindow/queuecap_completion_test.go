@@ -547,6 +547,7 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 		}
 		return snapshot(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), []mergewindow.Snapshot{
 			snapshot(capReady.apply), snapshot(func(p *mergewindow.PullRequest) { p.Stack = nil }),
+			snapshot(func(p *mergewindow.PullRequest) { p.Stack = &mergewindow.StackPlace{Number: 8, Trunk: "b12"} }),
 		}
 	case "unread places of others":
 		limit := 1 + c.intN(3)

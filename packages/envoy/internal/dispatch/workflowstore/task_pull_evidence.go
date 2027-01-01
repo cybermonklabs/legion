@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -312,41 +313,72 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		return err
 	}
 	defer rows.Close()
+	type taskPullRow struct {
+		p                     TaskPull
+		facts                 taskPullState
+		readiness             *taskPullWindowReadiness
+		conflictInvalidatedAt *time.Time
+		rulesRef              string
+
+		configured, baseCurrent, rulesRefCurrent, hand, latestIdentity bool
+	}
+	var read []taskPullRow
 	for rows.Next() {
-		var p TaskPull
-		var facts taskPullState
-		var readiness *taskPullWindowReadiness
-		var conflictInvalidatedAt *time.Time
-		var configured, baseCurrent, rulesRefCurrent, latestIdentity bool
+		var r taskPullRow
+		p, facts := &r.p, &r.facts
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
 			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts, &facts.unprovedReceipts,
-			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &latestIdentity,
+			&r.readiness, &r.conflictInvalidatedAt, &r.configured, &r.baseCurrent, &r.rulesRefCurrent, &r.hand, &r.rulesRef, &r.latestIdentity,
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest, &facts.namedObservationOnly); err != nil {
 			return err
 		}
-		if facts.namedObservationOnly {
-			w.addPull(p, facts)
-			continue
-		}
-		sameReadinessSubject := facts.latest && configured && readiness != nil &&
-			readiness.Head == p.Head && readiness.BaseRef == p.Base && !readiness.ReadAt.IsZero() &&
-			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
-			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
-		p.GitHubReadiness = readiness.forPull(p, configured, sameReadinessSubject, baseCurrent, rulesRefCurrent)
-		facts.currentConflict = sameReadinessSubject && latestIdentity && baseCurrent &&
-			(conflictInvalidatedAt == nil || readiness.ReadAt.After(*conflictInvalidatedAt)) && readiness.Conflict == "CONFLICTING"
-		if sameReadinessSubject && rulesRefCurrent &&
-			readiness.Rules != nil && readiness.Rules.Checks.Read {
-			facts.reviewCheckPolicy = readiness
-		}
-		w.addPull(p, facts)
+		read = append(read, r)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	rows.Close()
+	hands := map[string]mergewindow.HandTopology{}
+	for i := range read {
+		r := &read[i]
+		if r.facts.namedObservationOnly || !r.hand || r.rulesRef == "" {
+			continue
+		}
+		repo := strings.ToLower(r.p.Repository)
+		topology, ok := hands[repo]
+		if !ok {
+			if topology, err = mergewindow.ReadHandTopology(ctx, q, repo); err != nil {
+				return err
+			}
+			hands[repo] = topology
+		}
+		want := topology.TrunkOf(mergewindow.PullRequest{Number: r.p.Number, BaseRef: r.p.Base, StackKnown: true})
+		if want == "" {
+			want = r.p.Base
+		}
+		r.rulesRefCurrent = r.rulesRef == want
+	}
+	for _, r := range read {
+		p, facts, readiness := r.p, r.facts, r.readiness
+		if facts.namedObservationOnly {
+			w.addPull(p, facts)
+			continue
+		}
+		sameReadinessSubject := facts.latest && r.configured && readiness != nil &&
+			readiness.Head == p.Head && readiness.BaseRef == p.Base && !readiness.ReadAt.IsZero() &&
+			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
+			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
+		p.GitHubReadiness = readiness.forPull(p, r.configured, sameReadinessSubject, r.baseCurrent, r.rulesRefCurrent)
+		facts.currentConflict = sameReadinessSubject && r.latestIdentity && r.baseCurrent &&
+			(r.conflictInvalidatedAt == nil || readiness.ReadAt.After(*r.conflictInvalidatedAt)) && readiness.Conflict == "CONFLICTING"
+		if sameReadinessSubject && r.rulesRefCurrent &&
+			readiness.Rules != nil && readiness.Rules.Checks.Read {
+			facts.reviewCheckPolicy = readiness
+		}
+		w.addPull(p, facts)
+	}
 	return w.readOtherPullObservations(ctx, q)
 }
 
@@ -703,6 +735,9 @@ var taskPullEvidenceQuery = `
 	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
 	       coalesce(w.github_readiness#>>'{rules,ref}' =
 	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref), false),
+	       coalesce(h.state = 'open' and w.stack_head = h.head_sha and w.stack_base = h.base_ref
+	          and w.stack_number is null and w.stack_base_ref is null and h.base_ref is distinct from r.default_branch, false),
+	       coalesce(w.github_readiness#>>'{rules,ref}', ''),
 	       coalesce(case when w.github_readiness->>'conflict' = 'CONFLICTING' then
 	           h.repo = (select p.repo from pull_request_heads p
 	                     where p.number = h.number and p.pull_repository_id = h.pull_repository_id
