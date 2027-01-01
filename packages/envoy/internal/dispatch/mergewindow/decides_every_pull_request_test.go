@@ -257,10 +257,10 @@ func TestAHeldLineNamesItsHolderThenAtMostFiveConflictsAsInformation(t *testing.
 	r := newVerdictRig(t)
 	for n := 1; n <= 7; n++ {
 		key := fmt.Sprintf("ACME-%d", n)
-		r.issue(key, "ACME", n, string(rune('A'+n-1)))
+		r.issue(key, "ACME", 1, string(rune('A'+n-1)))
 		r.open(n, key, n == 7, "s.txt")
 	}
-	r.issue("ACME-8", "ACME", 8, "M")
+	r.issue("ACME-8", "ACME", 1, "M")
 	held := r.open(8, "ACME-8", true, "s.txt")
 	r.pass(true)
 	requireHeldCheck(t, r, "the pass", 8, held, 7, "s.txt")
