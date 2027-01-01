@@ -487,9 +487,10 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       }
     }
     const route = document ?? text;
-    if (route === undefined) continue;
+    const sent = new URLSearchParams(write.query);
+    if (route === undefined || (document !== undefined && sent.get("dry_run") === "true")) continue;
     const scope = route.route[2];
-    const key = route.params.key;
+    const key = route.params.key ?? sent.get("issue");
     const id = route.params.id;
     const onX =
       (scope === "issue" && key === x.key) ||

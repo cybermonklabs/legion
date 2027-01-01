@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `POST /api/v2/artifacts` is one address for the upload of a document, a file or an image. The query names
+  the one owner: `issue=`, `project=` or `agent=`. `dry_run=true` writes nothing and answers what the upload
+  would store. It needs no owner, and then `new_document=true` judges the text as that of a new document.
+
+  It takes the place of the uploads under `/api/v2/issues/{key}/artifacts`, `/api/v2/projects/{key}/artifacts`
+  and `/api/v2/agents/{session_id}/artifacts`, and of `POST /api/v2/markdown-round-trips` and
+  `POST /api/v2/markdown-file-round-trips`, which still answer as before.
+time: 2027-01-01T10:45:00Z
+custom:
+  Issue: INFRA-10464

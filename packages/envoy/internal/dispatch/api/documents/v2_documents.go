@@ -689,7 +689,6 @@ func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
-// body was read (RefuseUploadToAClosedIssue, the row's RefusesClosedOwner).
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	s.UploadArtifactV2(w, r, core.ArtifactTarget{IssueKey: &key})
@@ -953,6 +952,15 @@ func (list ArtifactList) read(ctx context.Context, q core.Queryer, query core.Pa
 }
 
 func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget) {
+	input, err := uploadInputV2(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+}
+
+func uploadInputV2(r *http.Request) (documentkit.ArtifactUploadInput, error) {
 	var body documentkit.JsonArtifactUpload
 	if agent, ok := core.V2BodyArm(r).(JsonAgentArtifactUpload); ok {
 		body = agent.upload()
@@ -960,18 +968,10 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		body = core.V2Body[documentkit.JsonArtifactUpload](r)
 	}
 	apiform.WarnLoneCR(r.Context(), "name", body.Name)
-	var input documentkit.ArtifactUploadInput
-	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {
-		input, err = FormUploadInput(body, v2Upload(r))
-	} else {
-		input, err = documentkit.JsonUploadInput(body)
+		return FormUploadInput(body, v2Upload(r))
 	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+	return documentkit.JsonUploadInput(body)
 }
 
 func (s *Server) answerUploadV2(r *http.Request) uploadAnswer {

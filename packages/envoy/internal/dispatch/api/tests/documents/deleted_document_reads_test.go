@@ -398,6 +398,7 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":         bySlug(deletedProjectDocument, "/versions", fixed(walkVersion)),
 
 	"GET /api/v2/artifacts":                 sentAt(bothDocuments, artifactsOfItsOwner, nil),
+	"POST /api/v2/artifacts":                sentAt(bothDocuments, artifactsOfItsOwner, upload),
 	"GET /api/v1/issues/{key}/artifacts":    sentAt(issueDocument, issueTarget("v1", "/artifacts"), nil),
 	"GET /api/v2/issues/{key}/artifacts":    sentAt(issueDocument, issueTarget("v2", "/artifacts"), nil),
 	"GET /api/v1/projects/{key}/artifacts":  sentAt(bothDocuments, projectTarget("v1", "/artifacts"), nil),
