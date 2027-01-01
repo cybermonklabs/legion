@@ -2019,7 +2019,7 @@ async function seedType(type: CardType): Promise<Seeded> {
   if (type === "thread") {
     await setLiveSessions([THREAD_SESSION]);
     const issue = await createIssue({ project: "HOLD", title: "Lease handover" });
-    const root = await createComment(issue.key, { body: `Root. ${LONG_REPLY}` });
+    const root = await createComment(issue.key, { body: `Root.\n\n${LONG_SPEC}` });
     for (let n = 1; n <= 6; n++) {
       await createComment(
         issue.key,
@@ -2072,7 +2072,11 @@ async function seedType(type: CardType): Promise<Seeded> {
     return { card: "article[data-ask-card]", row: ask.id };
   }
   const issue = await createIssue({ project: "HOLD", title: "Lease mirror" });
-  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  const ask = await createAsk(
+    issue.key,
+    { options: OPTIONS, question: `${QUESTION}\n\n${LONG_SPEC}` },
+    agent
+  );
   await seedReplies(issue.key, ask.id);
   return { card: "article[data-ask-card]", row: ask.id };
 }
@@ -2138,10 +2142,12 @@ for (const type of CARD_TYPES) {
         const seeded = await seedType(type);
         await readInOrder(page, order);
         const card = await openType(page, width, seeded);
-        const overflow = await scroller(page).evaluate(
-          (column) => column.scrollHeight - column.clientHeight
-        );
-        expect(overflow, "the card is longer than the column").toBeGreaterThan(200);
+        await expect
+          .poll(
+            () => scroller(page).evaluate((column) => column.scrollHeight - column.clientHeight),
+            { message: "the card is longer than the column" }
+          )
+          .toBeGreaterThan(200);
         const footTops: number[] = [];
         for (const [where, part] of [
           ["start", 0],
@@ -2521,7 +2527,7 @@ for (const type of CARD_TYPES) {
       await readInOrder(page, order);
       const card = await openType(page, width, seeded);
       const foot = heldFoot(card);
-      const replies = "li[data-reply], [data-inbox-thread] > div > [data-inbox-reply]";
+      const replies = "[data-foot-replies] li[data-reply], [data-foot-replies] [data-inbox-reply]";
       if (inDocument) {
         await expect(
           card
@@ -2533,13 +2539,18 @@ for (const type of CARD_TYPES) {
         await page.waitForLoadState("networkidle");
         await placeAt(page, "[data-ask-documents]", -300);
       } else if (listFirst) {
+        await openFootConversation(foot);
         await card.locator(replies).nth(1).waitFor();
         await card.evaluate((frame, all) => {
           const [newest, next] = frame.querySelectorAll(all);
           newest?.setAttribute("data-test-newest", "");
           next?.setAttribute("data-test-next", "");
         }, replies);
-        await placeAt(page, "[data-test-newest]", 160);
+        await expect(
+          card.locator("[data-test-newest]"),
+          "the newest reply in view"
+        ).toBeInViewport();
+        await scrollTo(page, 0.5);
       } else {
         await scrollTo(page, 0.5);
       }
