@@ -146,6 +146,13 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if e.now().Before(run.Wait.WakeAt) {
 		return intake.Result{}, fmt.Errorf("wait %s is not due until %s", fact.ID, run.Wait.WakeAt)
 	}
+	stopped, err := store.ClaimStopHolds(ctx, tx, run.Claim)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if stopped {
+		return intake.Result{}, wait.Errorf("the time of wait %s came, and the wait stands while the stop of %s holds", fact.ID, run.Claim)
+	}
 	ended, err := endRunWait(ctx, tx, e.store, run, record.WaitTimeCame, "wait-due:"+fact.ID, e.now())
 	if err != nil || !ended {
 		return intake.Result{}, err
@@ -205,6 +212,14 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		return err
 	}
 	for _, wait := range finished {
+		stopped, err := store.ClaimStopHolds(ctx, tx, wait.run.Claim)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			// The wait stands. Each fact that is stored after the stop is lifted comes here again (SettleFact).
+			continue
+		}
 		ended, err := endRunWait(ctx, tx, e.store, wait.run, record.WaitBlockersFinished, "blockers:"+wait.run.Wait.ID, e.now())
 		if err != nil {
 			return err
