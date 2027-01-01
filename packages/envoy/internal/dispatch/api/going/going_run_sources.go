@@ -838,7 +838,7 @@ func (s *Server) HiddenSources(ctx context.Context, reader model.Actor, wanted g
 	if len(sessions) == 0 {
 		return hidden, nil
 	}
-	roster, err := s.AgentRosterVisibility(core.WithHeldViewer(ctx, viewer), sessions, false)
+	roster, err := s.AgentRosterVisibility(core.WithHeldViewer(ctx, viewer), nil, sessions, false)
 	if err != nil {
 		return nil, err
 	}
@@ -942,7 +942,7 @@ var (
 	goingEveryProjectReads = []string{"/api/v2/agents", "/api/v2/priorities"}
 )
 
-func goingSources(request agentwire.CallRequest, asked string, answer agentwire.CallAnswer, refusal *apirefusal.AgentRefusal) goingrun.Sources {
+func notedSources(request agentwire.CallRequest, asked string, answer agentwire.CallAnswer, refusal *apirefusal.AgentRefusal) goingrun.Sources {
 	noted := sourcesShownIn(answer.Body)
 	noted.Named = append(noted.Named, projectsNamedIn([]byte(asked))...)
 	if refusal != nil {

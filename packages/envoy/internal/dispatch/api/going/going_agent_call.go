@@ -134,7 +134,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	if refusal != nil {
 		answer = agentwire.CallAnswer{}
 	}
-	noted := goingSources(request, asked, answer, refusal)
+	noted := notedSources(request, asked, answer, refusal)
 	noted.Named = append(noted.Named, mapped...)
 	if lease := a.leases.of(request.Run, request.LeaseToken); lease != nil {
 		noted.Named = append(noted.Named, lease.sources.all().projects()...)

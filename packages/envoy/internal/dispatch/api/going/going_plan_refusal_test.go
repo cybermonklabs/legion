@@ -40,7 +40,7 @@ func TestARowThatItsRouteRefusedNotesEachProject(t *testing.T) {
 	t.Parallel()
 	row := agentwire.CallRequest{Kind: agentwire.KindRoute, Row: &agentwire.PlanRow{}}
 	for status, every := range map[int]bool{http.StatusConflict: true, http.StatusOK: false} {
-		if noted := goingSources(row, "", agentwire.CallAnswer{Status: status}, nil); noted.Every != every {
+		if noted := notedSources(row, "", agentwire.CallAnswer{Status: status}, nil); noted.Every != every {
 			t.Errorf("a row whose route answered %d notes %+v, want each project that the caller sees: %t", status, noted, every)
 		}
 	}
