@@ -34,7 +34,7 @@ function draw(node: ReactNode) {
     kind: "user",
     login: "alice",
   });
-  queryClient.setQueryData(["subscribers", "CORE-1"], []);
+  queryClient.setQueryData(["subscribers", "CORE-1"], { rows: [] });
   seedChunk(queryClient, namesValues({ sessions: ["session-1"] }), []);
   return renderCard(node, queryClient).view;
 }
