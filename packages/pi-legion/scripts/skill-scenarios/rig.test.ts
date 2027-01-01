@@ -2665,6 +2665,7 @@ sleep() { open_gate; command sleep 0.05; }`;
             ["127.0.0.1", "dispatch"],
             ["127.0.0.3", "other-host"],
             ["127.0.0.1", "other-run"],
+            ["127.0.0.1", "nats"],
           ].map(([hostname, text]) =>
             Bun.serve({ hostname, port: 0, fetch: () => new Response(text) }).url.href);
           console.log(JSON.stringify(routes));`,
@@ -2686,6 +2687,7 @@ sleep() { open_gate; command sleep 0.05; }`;
           "dispatch",
           "other-host",
           "other-run",
+          "nats",
         ]);
         const { code, stdout, stderr, read } = launchRun(
           "",
@@ -2696,7 +2698,10 @@ sleep() { open_gate; command sleep 0.05; }`;
             mkdirSync(path.dirname(path.join(profile, relative)), { recursive: true });
             writeFileSync(path.join(profile, relative), JSON.stringify(model));
             writeFileSync(path.join(run, relative), JSON.stringify(model));
-            appendFileSync(path.join(run, "pane.env"), `DISPATCH_URL=${routes[1]}\n`);
+            appendFileSync(
+              path.join(run, "pane.env"),
+              `DISPATCH_URL=${routes[1]}\nENVOY_NATS_URL=${new URL(routes[4]).host}\n`
+            );
             rmSync(path.join(bin, "bwrap"));
             symlinkSync(realBwrap, path.join(bin, "bwrap"));
             writeFileSync(
@@ -2708,6 +2713,7 @@ sleep() { open_gate; command sleep 0.05; }`;
               path.join(bin, "pin", "bin", "omp"),
               `#!/usr/bin/python3\nimport json, os, urllib.request\nroutes = ${JSON.stringify(routes)}
 routes[1] = os.environ["DISPATCH_URL"]
+routes[4] = "http://" + os.environ["ENVOY_NATS_URL"]
 results = []
 for url in routes:
     try:
@@ -2729,6 +2735,7 @@ print(json.dumps(results))\n`,
           "dispatch",
           "refused",
           "refused",
+          "nats",
         ]);
       } finally {
         reader.releaseLock();

@@ -563,6 +563,7 @@ bun_test(
         "requires-userns",
         "x86_64",
     ],
+    tools = ["loopback_libpq"],
 )
 
 bun_test(

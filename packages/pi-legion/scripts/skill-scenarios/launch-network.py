@@ -1,11 +1,16 @@
 import asyncio
 import ctypes
+import fcntl
 import ipaddress
 import json
 import os
 import re
+import select
+import signal
 import socket
+import struct
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,6 +34,8 @@ def prepare(pane, command_log, manifest):
     aliases = {}
     routes = {}
     for name, url in local_urls + [("model", url) for url in json.load(sys.stdin)]:
+        if name == "ENVOY_NATS_URL" and "://" not in url:
+            url = "nats://" + url.strip()
         endpoint = urlsplit(url)
         host = endpoint.hostname
         if host is None or endpoint.scheme not in DEFAULT_PORT:
@@ -49,7 +56,9 @@ def prepare(pane, command_log, manifest):
             else:
                 if not address.is_loopback:
                     raise ValueError(
-                        f"{name} must use a hostname or a loopback address"
+                        f"{name} uses a non-loopback IP address; configure the model gateway by hostname"
+                        if name == "model"
+                        else f"{name} must use a loopback address"
                     )
                 addresses = (host,)
         if port == 1 and name == "ENVOY_URL":
@@ -61,6 +70,18 @@ def prepare(pane, command_log, manifest):
                 )
     manifest_data = [aliases, [[ip, port, host] for (ip, port), host in routes.items()]]
     Path(manifest).write_text(json.dumps(manifest_data))
+
+
+def wait_for_loopback():
+    deadline = time.monotonic() + 2
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        while True:
+            flags = fcntl.ioctl(probe, 0x8913, struct.pack("40s", b"lo"))
+            if struct.unpack_from("H", flags, 16)[0] & 1:
+                return
+            if time.monotonic() >= deadline:
+                raise OSError("the sandbox's loopback interface did not come up")
+            time.sleep(0.01)
 
 
 def namespace_listeners(pid, routes):
@@ -83,6 +104,7 @@ def namespace_listeners(pid, routes):
                             error,
                             f"cannot enter {namespace.name}: {os.strerror(error)}",
                         )
+                wait_for_loopback()
                 listeners = []
                 for address, port, _ in routes:
                     family = socket.AF_INET6 if ":" in address else socket.AF_INET
@@ -168,9 +190,11 @@ async def run(manifest, bwrap, options):
             os.close(fd)
     listeners = []
     servers = []
+    sandbox_child = None
     try:
         with os.fdopen(info) as report:
             pid = json.load(report)["child-pid"]
+        sandbox_child = os.pidfd_open(pid)
         listeners = namespace_listeners(pid, routes)
         for listener, (_, port, host) in zip(listeners, routes):
             servers.append(await asyncio.start_server(relay(host, port), sock=listener))
@@ -178,14 +202,25 @@ async def run(manifest, bwrap, options):
         status = await sandbox.wait()
         return status if status >= 0 else 128 - status
     finally:
-        os.close(gate)
-        if sandbox.returncode is None:
-            sandbox.kill()
-            await sandbox.wait()
-        for server in servers:
-            server.close()
-        for listener in listeners:
-            listener.close()
+        try:
+            if sandbox.returncode is None:
+                if sandbox_child is not None:
+                    try:
+                        signal.pidfd_send_signal(sandbox_child, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    gone = select.poll()
+                    gone.register(sandbox_child, select.POLLIN)
+                    gone.poll()
+                await sandbox.wait()
+        finally:
+            os.close(gate)
+            if sandbox_child is not None:
+                os.close(sandbox_child)
+            for server in servers:
+                server.close()
+            for listener in listeners:
+                listener.close()
 
 
 if __name__ == "__main__":
