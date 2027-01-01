@@ -1,6 +1,7 @@
 package duty
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -113,7 +114,7 @@ const readGeneration = `
 // whose check fails rolls tx back.
 func CheckFence(ctx context.Context, tx pgx.Tx) error {
 	locker, locks := tx.(rowLocker)
-	for _, fence := range fencesOf(ctx) {
+	for _, fence := range slices.SortedFunc(slices.Values(fencesOf(ctx)), func(a, b heldFence) int { return cmp.Compare(a.name, b.name) }) {
 		var generation int64
 		args := []any{fence.name, strconv.FormatInt(fence.idle.Milliseconds(), 10)}
 		var err error

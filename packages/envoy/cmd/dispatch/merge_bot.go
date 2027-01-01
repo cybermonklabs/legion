@@ -163,7 +163,7 @@ func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot
 					go bot.BuildTester.Watch(ctx, bot.Wake)
 				}
 				go bot.RunMainFailureRecords(ctx)
-				bot.Run(ctx)
+				<-ctx.Done()
 			}), nil
 		}
 	}
