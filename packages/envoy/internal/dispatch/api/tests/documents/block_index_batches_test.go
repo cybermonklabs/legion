@@ -723,4 +723,51 @@ func TestAReaderOfLaterMentionsMissesNoLink(t *testing.T) {
 			t.Errorf("the citers of %s are %v, want one block of each of %v", target, citers, want)
 		}
 	})
+
+	for _, indexed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a second version before the pass cites the issue in one more block, with an index before: %t", indexed), func(t *testing.T) {
+			target := createIssue(t, "Cited by two versions")
+			reader := newMentionReader(t, handler, holder)
+			name := fmt.Sprintf("cites-twice-%t.md", indexed)
+			items := numberedItems(0, itemsOfAFirstIndex, "stands")
+			first := reader.upload(name, items)
+			document := first.Artifact.ID
+			if indexed {
+				passUntilIndexed(t, document, func() int { return first.Version.Number }, func() {})
+			}
+			once := items + "\nThe older citation of dispatch://" + target + ".\n"
+			reader.upload(name, once)
+			reader.start(target)
+			newest := reader.upload(name, once+"\nThe newer citation of dispatch://"+target+".\n").Version.Number
+			if stands := apitest.BlockIndexVersion(t, database, document); stands != nil {
+				t.Fatalf("the two versions left the document indexed at %d, want the index of both owed to one pass", *stands)
+			}
+			if indexed {
+				if _, err := service.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil); err != nil {
+					t.Fatalf("the pass over both versions: %v", err)
+				}
+				apitest.RequireIndexedAt(t, database, document, newest)
+			} else {
+				passUntilIndexed(t, document, func() int { return newest }, func() {})
+			}
+			reader.ask()
+
+			linkOf := func(start string) string {
+				t.Helper()
+				for text, id := range testserver.BlockIDsByText(t, handler, document) {
+					if strings.HasPrefix(text, start) {
+						return target + " from " + reader.refKeys[document] + "#" + id
+					}
+				}
+				t.Fatalf("no block starts with %q", start)
+				return ""
+			}
+			if newer := linkOf("The newer citation"); !reader.given[newer] {
+				t.Errorf("the reader of later mentions was never given %s, a citation newer than the one that it knows; since the pass it was given %v", newer, reader.given)
+			}
+			if older := linkOf("The older citation"); reader.given[older] {
+				t.Errorf("the reader of later mentions was given %s again, want it at the position of the document's reference, which the reader knows", older)
+			}
+		})
+	}
 }
