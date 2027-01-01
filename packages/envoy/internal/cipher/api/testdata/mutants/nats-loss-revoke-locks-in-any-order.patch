@@ -1,0 +1,14 @@
+# nats-loss-revoke-locks-in-any-order: a revoke locks the tokens in the order in which it finds them, so it and a loss can wait for each other.
+# package: ./internal/cipher/api/
+# must fail: TestLossesAndSignInsNeverBlockEachOther
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -82,7 +82,7 @@
+ // end the same tokens never wait for each other.
+ func EndTokensSQL(where string) string {
+ 	return `with named as materialized (select signature from oauth_access_tokens
+-			where active and ` + where + ` order by signature for no key update)
++			where active and ` + where + ` for no key update)
+ 		update oauth_access_tokens t set active = false from named where t.signature = named.signature`
+ }
+ 

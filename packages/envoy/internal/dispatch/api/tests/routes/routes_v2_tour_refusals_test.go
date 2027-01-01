@@ -321,9 +321,11 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
-	"POST /api/v2/agents/{session_id}/settings": {
+	"PATCH /api/v2/agents/{session_id}": {
 		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
-		{Name: "a setting that no agent has", Change: refusalBody("setting", "mode"), Code: apicode.SettingInput},
+		{Name: "both model and thinking", Change: refusalBody("thinking", "high"), Code: apicode.SettingInput},
+		{Name: "an empty model", Change: refusalBody("model", ""), Code: apicode.SettingInput},
+		{Name: "a member that is no setting", Change: refusalBody("effort", "high"), Code: apicode.SettingInput},
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
@@ -405,10 +407,8 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a run of another repository", Change: refusalRunOfAnotherRepository, Code: apicode.RepositoryNotTheProjects},
 		{Name: "a check the spec files do not hold", Change: refusalBody("check", "no-such-check"), Code: apicode.CheckNotInFiles},
 		{Name: "a check of another job", Change: refusalBody("check", "second-probe-passes"), Code: apicode.CheckNotThisJobs},
-		{Name: "a check run at another commit", Change: refusalSpecRun(func(github *apitest.SpecGitHub) {
-			github.CheckRuns[apitest.SpecResultsCheckRun] = apitest.SpecCheckRunAnswer{Name: "go-checks", HeadSHA: apitest.ShaOne}
-		}), Code: apicode.CheckRunNotTheRuns},
-		{Name: "a check run GitHub does not show", Change: refusalSpecRun(func(github *apitest.SpecGitHub) { github.CheckRunStatus = http.StatusNotFound }), Code: apicode.CheckRunNotShown},
+		{Name: "a check run recorded at another commit", Change: refusalSpecRunRecordedAt(apitest.ShaOne), Code: apicode.CheckRunNotTheRuns},
+		{Name: "a check run with no record", Change: refusalSpecRunRecordedAt(""), Code: apicode.CheckRunUnreadable},
 		{Name: "spec files GitHub does not answer", Change: refusalSpecRun(func(github *apitest.SpecGitHub) { github.FilesStatus = http.StatusBadGateway }), Code: apicode.GitHubUnreadable},
 		{Name: "spec files with a problem", Change: refusalSpecRun(func(github *apitest.SpecGitHub) {
 			github.Files[apitest.SpecResultsCommit] = map[string]string{"broken.yaml": "---\ntype: requirement\n"}
@@ -633,7 +633,14 @@ func refusalSpecRun(change func(*apitest.SpecGitHub)) func(*testing.T, *testserv
 		t.Helper()
 		github := apitest.NewSpecGitHub()
 		change(github)
-		return tour.SpecRun(t, github)
+		return tour.SpecRun(t, github, apitest.SpecResultsCommit)
+	}
+}
+
+func refusalSpecRunRecordedAt(commit string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(t *testing.T, tour *testserver.RouteTour, _ testserver.TourRequest) testserver.TourRequest {
+		t.Helper()
+		return tour.SpecRun(t, apitest.NewSpecGitHub(), commit)
 	}
 }
 

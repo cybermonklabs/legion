@@ -505,6 +505,11 @@
       "name": "claims_end_cause",
       "sha256": "cb7c4126f8a51692de30d4aa149930d2604632f9bee830e5f54d80c5af4dfda5",
       "effect": "adds"
+    },
+    {
+      "name": "task_launch_settled",
+      "sha256": "2d71033eb8e2740d56a77dd9a75aa56429f0365bb01505c4cf7eac4b5444802b",
+      "effect": "adds"
     }
   ],
   "maps": {

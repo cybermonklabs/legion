@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -11,10 +12,9 @@ import (
 
 const InterruptTestPath = "/agents/" + InterruptTestSession + "/interrupts"
 
-const (
-	SettingsTestPath = "/agents/" + InterruptTestSession + "/settings"
-	RewindsTestPath  = "/agents/" + InterruptTestSession + "/rewinds"
-)
+const AgentTestPath = "/agents/" + InterruptTestSession
+
+const RewindsTestPath = "/agents/" + InterruptTestSession + "/rewinds"
 
 func SetStopped(t *testing.T, stream *agentstream.Memory, session string, ids ...string) {
 	t.Helper()
@@ -26,4 +26,13 @@ func SetStopped(t *testing.T, stream *agentstream.Memory, session string, ids ..
 		t.Fatal(err)
 	}
 	stream.SetInterrupt(session, body)
+}
+
+type InterruptSource struct {
+	agentstream.Source
+	Answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)
+}
+
+func (s InterruptSource) Interrupt(send, reply context.Context, session, turn, _ string) (agentstream.Frame, error) {
+	return s.Answer(send, reply, session, turn)
 }

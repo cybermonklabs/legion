@@ -57,7 +57,7 @@ func (s *Server) createAgentRewind(w http.ResponseWriter, r *http.Request) {
 	gone, err := s.Deps.AgentStream.TakeBack(wait, sessionID, input.Cursor, input.Seq, agentWriter(actor))
 	elapsed := clock.Now().Sub(started)
 	recorded, recordErr := s.recordTakenBack(ctx, actor, sessionID, gone, press)
-	outcome, cause := writeAgentAnswer(w, r, err, "taken_back", func(outcome, reason string) any {
+	outcome, cause := s.writeAgentAnswer(ctx, w, r, sessionID, err, "taken_back", func(outcome, reason string) any {
 		if recordErr != nil {
 			reason = "Dispatch could not mark the messages that left the conversation as withdrawn."
 		}

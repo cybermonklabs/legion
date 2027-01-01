@@ -253,6 +253,12 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // of rows would miss a version applied twice. The target's store holds the versions older than its
 // cutoff, so the runners race over the newer ones, at least two, so that a runner that holds the key
 // for its first version only and applies the next without it shows too.
+//
+// The tests of the migration runner start from clickhouse_before_public_views_events_quota, one test
+// to a target, and apply the migrations that its store lacks, the two newest when it was set. Each
+// new migration adds its own time to theirs: when they apply more than about five, move their cutoff
+// forward, and leave at least two to apply, so that the two runners race over more than one version
+// and the runner that loses its key after its first version leaves at least one to the other.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")

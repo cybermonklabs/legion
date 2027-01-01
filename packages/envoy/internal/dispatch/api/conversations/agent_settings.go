@@ -2,18 +2,80 @@ package conversations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
+
+	"github.com/swaggest/jsonschema-go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
+// agentSettingInput changes one setting of an agent: it holds exactly one of model and thinking, with the new value.
 type agentSettingInput struct {
-	Setting string `json:"setting" required:"true" enum:"model,thinking"`
-	Value   string `json:"value" required:"true"`
+	Model    string `json:"model,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
+}
+
+var _ routing.JSONBodyValidator = (*agentSettingInput)(nil)
+
+func (input *agentSettingInput) ValidateJSONBody(body []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(body, &members); err != nil {
+		return core.InvalidJSONBody(err)
+	}
+	names := slices.Sorted(maps.Keys(members))
+	for _, name := range names {
+		if name != agentstream.Model && name != agentstream.Thinking {
+			return core.Errorf(apicode.SettingInput, "The body names %q. It takes model or thinking, with the new value.", name)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return core.Errorf(apicode.SettingInput, "The body names no setting. Give model or thinking, with the new value.")
+	case 2:
+		return core.Errorf(apicode.SettingInput, "The body names both model and thinking. Give one of them in each request.")
+	}
+	// The raw member, not the decoded field: the decoder keeps a string under a repeated name that is null.
+	var value *string
+	if err := json.Unmarshal(members[names[0]], &value); err != nil || value == nil || *value == "" {
+		return core.Errorf(apicode.SettingInput, "The new value of %s is empty or null.", names[0])
+	}
+	*input = agentSettingInput{}
+	if names[0] == agentstream.Thinking {
+		input.Thinking = *value
+	} else {
+		input.Model = *value
+	}
+	return nil
+}
+
+func (agentSettingInput) PrepareJSONSchema(schema *jsonschema.Schema) error {
+	for _, name := range []string{agentstream.Model, agentstream.Thinking} {
+		schema.Properties[name].TypeObject.WithMinLength(1)
+	}
+	closed := false
+	schema.WithAdditionalProperties(jsonschema.SchemaOrBool{TypeBoolean: &closed})
+	schema.WithOneOf(
+		jsonschema.SchemaOrBool{TypeObject: &jsonschema.Schema{Required: []string{agentstream.Model}}},
+		jsonschema.SchemaOrBool{TypeObject: &jsonschema.Schema{Required: []string{agentstream.Thinking}}},
+	)
+	return nil
+}
+
+// setting names the setting that a valid input changes, and its new value.
+func (input agentSettingInput) setting() (setting, value string) {
+	if input.Thinking != "" {
+		return agentstream.Thinking, input.Thinking
+	}
+	return agentstream.Model, input.Model
 }
 
 type agentSettingResponse struct {
@@ -37,7 +99,7 @@ func (s *Server) showsAgent(w http.ResponseWriter, r *http.Request, sessionID, u
 	return seen
 }
 
-func (s *Server) createAgentSetting(w http.ResponseWriter, r *http.Request) {
+func (s *Server) changeAgentSetting(w http.ResponseWriter, r *http.Request) {
 	clock := s.Clock()
 	started := clock.Now()
 	actor, ok := s.ActingPerson(w, r)
@@ -48,11 +110,7 @@ func (s *Server) createAgentSetting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	input := core.V2Body[agentSettingInput](r)
-	if input.Setting != agentstream.Model && input.Setting != agentstream.Thinking || input.Value == "" {
-		core.WriteError(w, r, apicode.SettingInput, "setting must be model or thinking, and value must not be empty")
-		return
-	}
+	setting, value := core.V2Body[agentSettingInput](r).setting()
 	if s.Deps.AgentStream == nil {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
@@ -64,19 +122,21 @@ func (s *Server) createAgentSetting(w http.ResponseWriter, r *http.Request) {
 	ctx := core.OutlivingTheClient(r)
 	wait, cancel := clock.WithTimeout(ctx, stopAnswerWait)
 	defer cancel()
-	err := s.Deps.AgentStream.Set(wait, sessionID, input.Setting, input.Value, agentWriter(actor))
+	err := s.Deps.AgentStream.Set(wait, sessionID, setting, value, agentWriter(actor))
 	elapsed := clock.Now().Sub(started)
-	outcome, cause := writeAgentAnswer(w, r, err, "set", func(outcome, reason string) any {
-		return agentSettingResponse{Setting: input.Setting, Value: input.Value, Outcome: outcome, Reason: reason}
+	outcome, cause := s.writeAgentAnswer(ctx, w, r, sessionID, err, "set", func(outcome, reason string) any {
+		return agentSettingResponse{Setting: setting, Value: value, Outcome: outcome, Reason: reason}
 	}, "the session did not answer the change in time. The setting may still change.")
 	logCtx := core.DetachedFrom(ctx)
 	s.Detached.Go(func() {
 		s.logAgentRequest(logCtx, "dispatch: agent setting", actor, sessionID, outcome, cause, elapsed,
-			slog.String("setting", input.Setting))
+			slog.String("setting", setting))
 	})
 }
 
-func writeAgentAnswer(w http.ResponseWriter, r *http.Request, err error, done string, answer func(outcome, reason string) any, late string) (outcome, cause string) {
+// writeAgentAnswer answers the agent's answer to a change, and gives the outcome and the cause for the log. After
+// the wait, the caller must still see the agent.
+func (s *Server) writeAgentAnswer(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, err error, done string, answer func(outcome, reason string) any, late string) (outcome, cause string) {
 	var refused *agentstream.Refused
 	switch {
 	case err == nil, errors.As(err, &refused):
@@ -84,15 +144,15 @@ func writeAgentAnswer(w http.ResponseWriter, r *http.Request, err error, done st
 		if refused != nil {
 			outcome, reason = "refused", refused.Reason
 		}
-		core.PartialWriteRecipients(r.Context())
-		core.WriteJSON(w, http.StatusOK, answer(outcome, reason))
+		conversationkit.PartialWriteRecipients(r.Context())
+		s.answerIfSeen(ctx, w, r, sessionID, noSettingResponder, func() { core.WriteJSON(w, http.StatusOK, answer(outcome, reason)) })
 		return outcome, ""
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
 		writeAgentInterruptNoAnswer(w, r, noSettingResponder, cause)
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
-		writeAgentInterruptNoAnswer(w, r, late, cause)
+		s.answerIfSeen(ctx, w, r, sessionID, noSettingResponder, func() { writeAgentInterruptNoAnswer(w, r, late, cause) })
 	case errors.Is(err, agentstream.ErrTooManyViews):
 		cause = "too_many_views"
 		core.WriteError(w, r, apicode.StreamUnavailable, core.TooManyAgentViews)

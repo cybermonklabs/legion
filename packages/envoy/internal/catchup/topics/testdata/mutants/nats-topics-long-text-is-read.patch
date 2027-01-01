@@ -1,0 +1,18 @@
+# nats-topics-long-text-is-read: the projects of a text are read before its length is known.
+# package: ./internal/catchup/topics/
+# must fail: TestATextLongerThanASubjectIsNotRead
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -31,11 +31,7 @@
+ func Judge(session string, scope native.CanonicalScope, allowed []string, private visible.PrivateList, named []string) []mailrules.TopicVerdict {
+ 	verdicts := make([]mailrules.TopicVerdict, len(named))
+ 	for i, topic := range named {
+-		var facts mailrules.TopicFacts
+-		if len(topic) <= native.SubjectMaxBytes {
+-			facts = factsOf(topic, session, scope, allowed, private)
+-		}
+-		verdicts[i] = mailrules.JudgeTopic(topic, facts)
++		verdicts[i] = mailrules.JudgeTopic(topic, factsOf(topic, session, scope, allowed, private))
+ 	}
+ 	return verdicts
+ }

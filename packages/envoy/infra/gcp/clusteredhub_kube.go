@@ -234,7 +234,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		return nil
 	}
 	if s.bucketProvisioning == nil {
-		_, err := newClusteredHubListener(ctx, s, classRead, child...)
+		_, err := newClusteredHubListener(ctx, comp, s, classRead, child...)
 		return err
 	}
 	jobWaits := append([]pulumi.Resource{chart, policy}, classRead...)
@@ -242,7 +242,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if err != nil {
 		return err
 	}
-	listener, err := newClusteredHubListener(ctx, s, append(classRead, job), child...)
+	listener, err := newClusteredHubListener(ctx, comp, s, append(classRead, job), child...)
 	if err != nil {
 		return err
 	}
@@ -598,7 +598,7 @@ func clusteredHubCluster(s clusteredHubSettings) pulumi.Map {
 	cluster := pulumi.Map{"enabled": pulumi.Bool(true), "replicas": pulumi.Int(clusteredHubServers), "noAdvertise": pulumi.Bool(true)}
 	merge := pulumi.Map{}
 	if s.podAnnotations[core.AuthCalloutAnnotation] != "" {
-		merge["ping_interval"], merge["ping_max"] = pulumi.String("30s"), pulumi.Int(2)
+		merge["ping_interval"], merge["ping_max"] = pulumi.String(core.RoutePingInterval), pulumi.Int(core.RoutePingMax)
 	}
 	if s.route != nil {
 		s.route.merge(merge)

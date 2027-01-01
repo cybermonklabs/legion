@@ -114,7 +114,7 @@ func TestARetainedEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnc
 	first := newDelivery(t, "legion-tt-wakes", legionWakeSubject, nil, 1, spec.Clock.Now())
 	returned := deliverUntilReconciled(t, &spec, first, func(delivery *fakeDelivery) {
 		run.spec = spec
-		run.acknowledgeTaskSource(t.Context(), delivery, &delivery.metadata, decodedMessage{Fact: wake}, false)
+		run.acknowledgeTaskSource(t.Context(), delivery, &delivery.metadata, decodedMessage{Fact: wake}, run.position(&delivery.metadata, false))
 	})
 	if !slices.Equal(returned, returnedDelays) {
 		t.Fatalf("the event came back after %v, want %v", returned, returnedDelays)

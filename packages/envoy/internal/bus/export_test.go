@@ -6,15 +6,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const ReconnectRecheck = reconnectRecheck
+const (
+	ReconnectRecheck       = reconnectRecheck
+	StreamConfigGeneration = streamConfigGeneration
+)
 
-const LeaderReadTry = leaderReadTry
+var LeaderReadTry = leaderReadTry.again
 
 func AsPublished(items []contracts.Envelope) []BatchItem {
 	batch := make([]BatchItem, len(items))
@@ -93,10 +94,6 @@ var UnreadableCount = unreadableCount
 const UnreadableSubjectLine = unreadableSubjectLine
 
 const ListedDeletedMax = listedDeletedMax
-
-func BeforeReportEndsLife(conn *nats.Conn, before func()) {
-	lifeOf(conn).reportTaken.Store(&before)
-}
 
 var (
 	SkipAsRoot         = skipAsRoot

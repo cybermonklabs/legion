@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -98,7 +99,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	for agent, word := range map[string]string{privateAgent: plantedWord, publicAgent: openWord} {
 		uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+agent+"/artifacts",
 			map[string]string{"name": word + ".txt"}, word+".txt", "text/plain", []byte(word+" text"), "alice")
-		f.files[agent] = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "upload a file to "+agent, uploaded, http.StatusCreated)).Artifact.ID
+		f.files[agent] = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "upload a file to "+agent, uploaded, http.StatusCreated)).Artifact.ID
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": word + " message", "delivery": "btw"}, "alice")
 		direct := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "send "+agent+" a message", sent, http.StatusCreated)).ID
 		if agent == privateAgent {
@@ -193,6 +194,11 @@ func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.Res
 func (f *agentRoutesFixture) post(t *testing.T, path, login, key string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, body, login, key)
+}
+
+func (f *agentRoutesFixture) patch(t *testing.T, path, login, key string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPatch, path, body, login, key)
 }
 
 func keyFor(parts ...string) string {
@@ -510,9 +516,24 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		})
 	}
 
+	t.Run("PATCH /api/v2/agents/{session_id}", func(t *testing.T) {
+		set := func(agent, login string) *httptest.ResponseRecorder {
+			t.Helper()
+			return f.patch(t, "/api/v2/agents/"+agent, login, uuid.NewString(), map[string]any{"model": "opus"})
+		}
+		private := set(privateAgent, apitest.SightOutsider)
+		requireAnswersAsUnknown(t, "a setting", private, set(unknownAgent, apitest.SightOutsider))
+		if private.Code != http.StatusConflict || len(f.stream.Sets(privateAgent)) != 0 {
+			t.Errorf("the outsider's setting answers %d %s and the agent was asked %v, want 409 and nothing", private.Code, private.Body, f.stream.Sets(privateAgent))
+		}
+		member := apitest.WantStatus(t, "a member's setting", set(privateAgent, apitest.SightControl), http.StatusOK)
+		if !strings.Contains(member.Body.String(), plantedWord+" reason") {
+			t.Errorf("a member's setting answers %s, want the agent's reason", member.Body)
+		}
+	})
+
 	for route, body := range map[string]map[string]any{
-		"settings": {"setting": "model", "value": "opus"},
-		"rewinds":  {"cursor": "c1", "seq": 1},
+		"rewinds": {"cursor": "c1", "seq": 1},
 	} {
 		t.Run("POST /api/v2/agents/{session_id}/"+route, func(t *testing.T) {
 			ask := func(agent, login string) *httptest.ResponseRecorder {
@@ -600,23 +621,23 @@ func TestARepeatToAnAgentThatTurnedPrivateHoldsBackWhatTheAgentSaid(t *testing.T
 	f := newAgentRoutesFixture(t)
 	f.stream.SetAnswer(publicAgent, &agentstream.Refused{Reason: plantedWord + " reason"})
 	f.stream.SetInterrupt(publicAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+plantedWord+` reason"}`))
-	stop, setting := map[string]any{"turn_id": "t1"}, map[string]any{"setting": "model", "value": "opus"}
+	stop, setting := map[string]any{"turn_id": "t1"}, map[string]any{"model": "opus"}
 	asked := func() int { return len(f.stream.Interrupts(publicAgent)) + len(f.stream.Sets(publicAgent)) }
 	type request struct {
-		name, agent, path string
-		body              map[string]any
-		status            int
+		name, method, agent, path string
+		body                      map[string]any
+		status                    int
 	}
 	send := func(q request) *httptest.ResponseRecorder {
 		t.Helper()
-		return f.post(t, fmt.Sprintf(q.path, q.agent), apitest.SightOutsider, keyFor(strings.ReplaceAll(q.name, " ", "."), q.agent), q.body)
+		return apitest.KeyedRequest(t, f.Rig.Handler, q.method, fmt.Sprintf(q.path, q.agent), q.body, apitest.SightOutsider, keyFor(strings.ReplaceAll(q.name, " ", "."), q.agent))
 	}
 	requests := []request{
-		{"a stop on v1", publicAgent, "/api/v1/agents/%s/interrupts", stop, http.StatusOK},
-		{"a stop on v2", publicAgent, "/api/v2/agents/%s/interrupts", stop, http.StatusOK},
-		{"a setting", publicAgent, "/api/v2/agents/%s/settings", setting, http.StatusOK},
-		{"taking back", publicAgent, "/api/v2/agents/%s/rewinds", map[string]any{"cursor": "c1", "seq": 1}, http.StatusOK},
-		{"a stop without a turn", publicAgent, "/api/v2/agents/%s/interrupts", map[string]any{"turn_id": ""}, http.StatusBadRequest},
+		{"a stop on v1", http.MethodPost, publicAgent, "/api/v1/agents/%s/interrupts", stop, http.StatusOK},
+		{"a stop on v2", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", stop, http.StatusOK},
+		{"a setting", http.MethodPatch, publicAgent, "/api/v2/agents/%s", setting, http.StatusOK},
+		{"taking back", http.MethodPost, publicAgent, "/api/v2/agents/%s/rewinds", map[string]any{"cursor": "c1", "seq": 1}, http.StatusOK},
+		{"a stop without a turn", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", map[string]any{"turn_id": ""}, http.StatusBadRequest},
 	}
 	first := map[string]string{}
 	for _, q := range requests {

@@ -25,7 +25,7 @@ var (
 var (
 	SessionIDInput = both("SESSION_ID_INPUT", http.StatusBadRequest, "The session_id the request names is missing or is not a session's UUID.")
 	RewindInput    = v2Only("REWIND_INPUT", http.StatusBadRequest, "The message to take back has no valid cursor, or the caller's seq is missing.")
-	SettingInput   = v2Only("SETTING_INPUT", http.StatusBadRequest, "The setting to change is neither model nor thinking, or its value is empty.")
+	SettingInput   = v2Only("SETTING_INPUT", http.StatusBadRequest, "The body of a change of an agent names neither model nor thinking, names both, names another member, or gives an empty value.")
 )
 
 var (

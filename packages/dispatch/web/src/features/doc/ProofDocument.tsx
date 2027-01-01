@@ -28,6 +28,8 @@ import { Link, useLocation } from "react-router-dom";
 import {
   api,
   isArtifactDeleted,
+  isDocumentLive,
+  isDocumentLoads,
   isDocumentNewerContent,
   isDocumentRemoved,
   isDocumentSchemaError,
@@ -41,7 +43,14 @@ import {
 } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Artifact, Ask, AskWithTrees, RequirementCoverage, Version } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactText,
+  Ask,
+  AskWithTrees,
+  RequirementCoverage,
+  Version,
+} from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -65,6 +74,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { editorPlacement, markAnchor } from "../conversation/composer-model";
 import { AskCard } from "../inbox/AskCard";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
@@ -495,6 +505,10 @@ export function ProofDocument({
       ),
       press
     );
+  const readRebuilt = (press: WritePress | undefined) =>
+    press === undefined
+      ? queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] })
+      : recoverAfterWrite(press);
   const repairUpload = useArtifactUpload(uploadOwner, {
     name: artifact.name,
     refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
@@ -600,10 +614,9 @@ export function ProofDocument({
     method: "POST",
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
     onMutate: tooltips ? pressOfWrite : undefined,
-    onSuccess: (_result, _variables, press) =>
-      tooltips
-        ? recoverAfterWrite(press)
-        : queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] }),
+    onError: (error, _variables, press) =>
+      isDocumentLoads(error) || isDocumentLive(error) ? readRebuilt(press) : undefined,
+    onSuccess: (_result, _variables, press) => readRebuilt(press),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
   const versionMarkdown =
@@ -966,7 +979,7 @@ export function ProofDocument({
         marginRef.current.registerDocument({
           artifactId: artifact.id,
           focusComment: (anchor) => {
-            if (bound) handle.focusComment(anchor);
+            if (bound) handle.focusComment({ ...anchor, placement: editorPlacement(anchor) });
           },
           focusBlock: (blockId) => {
             requestAnimationFrame(() => {
@@ -1060,11 +1073,10 @@ export function ProofDocument({
       );
       refusals += 1;
     };
+    let openedText: ArtifactText | undefined;
     const admit = (reopening = false) => {
       let deleteCount: number | undefined;
-      let anotherText = false;
-      const textQueryKey = liveTextQueryOptions(artifact.id).queryKey;
-      const shownToken = queryClient.getQueryData(textQueryKey)?.token;
+      let cachedText: ArtifactText | undefined;
       const textRead = (
         reopening
           ? readLiveTextAnew(queryClient, artifact.id)
@@ -1072,7 +1084,7 @@ export function ProofDocument({
       ).then(
         (text) => {
           deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-          anotherText = text.token !== shownToken;
+          cachedText = queryClient.getQueryData(liveTextQueryOptions(artifact.id).queryKey);
           return undefined;
         },
         (error: unknown) => admissionBlock(error)
@@ -1107,9 +1119,10 @@ export function ProofDocument({
           newerReads = 0;
           setAdmission(undefined);
           setBusy(false);
-          if (reopening && anotherText) {
+          if (reopening && cachedText !== openedText) {
             refreshReadsBesideText(queryClient, artifactRef.current);
           }
+          openedText = cachedText;
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);
@@ -1212,12 +1225,7 @@ export function ProofDocument({
                     case "suggest":
                     case "ask":
                       return marginRef.current.composeForMark({
-                        anchor: {
-                          artifact: artifact.id,
-                          mark_id: action.markId,
-                          placement: action.placement ?? undefined,
-                          quote: action.quote,
-                        },
+                        anchor: markAnchor(artifact.id, action),
                         kind: composerKindFor(action.kind),
                       });
                     case "quote-comment": {
