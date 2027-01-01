@@ -27,7 +27,12 @@
     "TestAnActorsRunningRoleIsSentFreshGitHubFiles",
     "TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation",
     "TestADrainIsTakenInItsLinksActivationOnlyOnceItsAlertIsDelivered",
-    "TestAnEnrolledActorAgentIsReachedAgainAfterADaemonRestart"
+    "TestAnEnrolledActorAgentIsReachedAgainAfterADaemonRestart",
+    "TestATaskStartInAnActorGetsOnlyItsRepositoryCredential",
+    "TestAnOutsideTasksRunningRoleIsRefreshedFromItsOriginalTask",
+    "TestAnActorsRoleReplacesItsLiveGenerationOnlyAfterStoppingIt",
+    "TestAnIssueActorAddsAPlanAgentsSlotToItsLiveLauncher",
+    "TestAnActorsAdoptionKeepsEachSlotItsLauncherNamesInItsHello"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

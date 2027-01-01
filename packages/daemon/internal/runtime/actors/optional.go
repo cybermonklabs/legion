@@ -127,15 +127,20 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	return runtime.Locator{}, false, nil
 }
 
-// TaskPodPlacement is the issue's live actor, and what it lacks: a slot its launcher does not serve
-// and a role none of its slots runs, since an actor's launcher serves the slots of its first
-// adoption for its whole life.
+// TaskPodPlacement is the issue's live actor, and what it lacks: a slot its launcher neither serves
+// nor can add (actorSlots), and a role none of those slots names, as a pod lacks a role none of its
+// launchers runs.
 func (r *Runtime) TaskPodPlacement(ctx context.Context, issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack, error) {
 	owner, ok, err := r.owners.Live(ctx, OwnerIssue, issue)
 	if err != nil || !ok || owner.Deleting() {
 		return "", runtime.PodLack{}, err
 	}
-	return owner.UID, runtime.PodLack{Slot: !slices.Contains(r.slots(OwnerIssue), slot), Role: !slices.Contains(r.issueRoles, role)}, nil
+	var served []string
+	if link := r.links.Link(owner.UID, owner.UID); link != nil && !link.Closed() {
+		served = link.Roles()
+	}
+	slots := withServed(r.actorSlots(ctx, OwnerIssue, issue, slot, role), served)
+	return owner.UID, runtime.PodLack{Slot: !slices.Contains(slots, slot), Role: !slices.Contains(slots, claim.Agent(role))}, nil
 }
 
 // NativeIssuePod is the UID of the issue's live actor, or empty for none.

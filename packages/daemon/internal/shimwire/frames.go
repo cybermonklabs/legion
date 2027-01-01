@@ -163,9 +163,10 @@ type LauncherHello struct {
 	// AgentPrograms too, but it gives each report to the daemon in a LauncherSavedReport, which the daemon no
 	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
 	// through ACP (LauncherStart.Agent).
-	SendsReports  bool   `json:"sendsReports,omitempty"`
-	ActivationUID string `json:"activationUid,omitempty"`
-	AdoptedIssue  string `json:"adoptedIssue,omitempty"`
+	SendsReports  bool     `json:"sendsReports,omitempty"`
+	ActivationUID string   `json:"activationUid,omitempty"`
+	AdoptedIssue  string   `json:"adoptedIssue,omitempty"`
+	AdoptedRoles  []string `json:"adoptedRoles,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -1357,6 +1358,13 @@ func (f LauncherHello) Validate() error {
 		return fmt.Errorf("%w: launcher_hello activation %q is not one path name", ErrMalformedFrame, redact.Runes(f.ActivationUID, 80))
 	case f.AdoptedIssue != "" && !f.Actor:
 		return fmt.Errorf("%w: a launcher_hello that is not an actor's names adopted issue %q", ErrMalformedFrame, redact.Runes(f.AdoptedIssue, 80))
+	case len(f.AdoptedRoles) != 0 && !f.Actor:
+		return fmt.Errorf("%w: a launcher_hello that is not an actor's names adopted roles", ErrMalformedFrame)
+	}
+	for _, role := range f.AdoptedRoles {
+		if !plainName(role) {
+			return fmt.Errorf("%w: launcher_hello adopted role %q is not one path name", ErrMalformedFrame, redact.Runes(role, 80))
+		}
 	}
 	return nil
 }

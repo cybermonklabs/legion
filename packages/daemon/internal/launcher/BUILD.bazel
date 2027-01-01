@@ -60,6 +60,7 @@ go_library(
         "roleinit.go",
         "roleinit_linux.go",
         "roleinit_other.go",
+        "roster.go",
         "savedholds.go",
         "sessionpeer.go",
         "testpg.go",

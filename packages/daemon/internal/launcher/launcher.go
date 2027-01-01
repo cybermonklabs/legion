@@ -222,8 +222,8 @@ func Run(ctx context.Context, cfg Config) error {
 	// stays served for the pod's life, so the daemon's later adoptions rewrite the secrets it
 	// refreshes; it is stopped and waited for when Run returns.
 	var drain *drainer
+	var link *poolLink
 	if cfg.Pool || cfg.Actor {
-		var link *poolLink
 		if cfg.Actor {
 			link = newActorLink(cfg, pids)
 		} else if link, err = newPoolLink(cfg, pids); err != nil {
@@ -258,6 +258,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	roles := newRoster(managers)
 	probe.managers.Store(&managers)
 	if drain != nil {
 		drain.setManagers(managers)
@@ -273,13 +274,13 @@ func Run(ctx context.Context, cfg Config) error {
 		exits := make(chan os.Signal, 1)
 		signal.Notify(exits, syscall.SIGCHLD)
 		defer signal.Stop(exits)
-		go reapOrphans(ctx, exits, managers, pids)
+		go reapOrphans(ctx, exits, roles, pids)
 	}
 	if cfg.RolesDir == "" {
 		return managers[0].serveUntil(ctx, address, dial)
 	}
 	locks := serveGitLockSweep(ctx, managers)
-	memory := serveMemoryGuard(ctx, cfg, managers, pids)
+	memory := serveRosterMemoryGuard(ctx, cfg, roles, pids)
 	metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].log.linef)
 	if err != nil {
 		return err
@@ -302,7 +303,17 @@ func Run(ctx context.Context, cfg Config) error {
 			_ = m.serveUntil(ctx, address, dial)
 		}()
 	}
+	if cfg.Actor {
+		addRoles(cfg, link, roles, managers[0], func(m *manager, all []*manager) {
+			probe.managers.Store(&all)
+			if drain != nil {
+				drain.setManagers(all)
+			}
+			roles.spawn(func() { _ = m.serveUntil(ctx, address, dial) })
+		})
+	}
 	running.Wait()
+	roles.close()
 	if testPG != nil {
 		<-testPG
 	}
@@ -377,27 +388,35 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	log := &roleLog{stdout: redact.Writer(cfg.Stdout), stderr: redact.Writer(cfg.Stderr)}
 	managers := make([]*manager, 0, len(cfg.Roles))
 	for _, role := range cfg.Roles {
-		token := ""
-		if !cfg.Actor {
-			var err error
-			if token, err = roleLauncherToken(cfg.RolesDir, role); err != nil {
-				return nil, err
-			}
-		}
-		_, own := log.writers(role)
-		m := &manager{
-			cfg: cfg, role: role, token: token, namespaced: true,
-			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
-			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
-			acknowledged: make(chan struct{}),
-			clock:        cfg.redialClock,
-		}
-		if cfg.Actor {
-			m.tokens = cfg.actorTokens.get
+		m, err := newRoleManager(cfg, role, log, check, guard)
+		if err != nil {
+			return nil, err
 		}
 		managers = append(managers, m)
 	}
 	return managers, nil
+}
+
+func newRoleManager(cfg Config, role string, log *roleLog, check *checkInstall, guard *pidGuard) (*manager, error) {
+	token := ""
+	if !cfg.Actor {
+		var err error
+		if token, err = roleLauncherToken(cfg.RolesDir, role); err != nil {
+			return nil, err
+		}
+	}
+	_, own := log.writers(role)
+	m := &manager{
+		cfg: cfg, role: role, token: token, namespaced: true,
+		private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
+		log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
+		acknowledged: make(chan struct{}),
+		clock:        cfg.redialClock,
+	}
+	if cfg.Actor {
+		m.tokens = cfg.actorTokens.get
+	}
+	return m, nil
 }
 
 func roleLauncherToken(rolesDir, role string) (string, error) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -61,8 +62,8 @@ type Options struct {
 	Start actorstart.Input
 	// StopGrace is config worker_stop_timeout_seconds: each start's and each stop's grace.
 	StopGrace time.Duration
-	// IssueRoles are the slots of each issue actor, which its first adoption names: claim.Roles
-	// when empty. An actor's launcher serves the slots of its first adoption for its whole life.
+	// IssueRoles are the slots every issue actor serves: claim.Roles when empty. Its launcher also
+	// serves each slot a later adoption adds (actorSlots), for the actor's whole life.
 	IssueRoles []claim.Role
 	// AgentRuns records the agent runs of each start; nil for none.
 	AgentRuns launcherconn.AgentRuns
@@ -86,6 +87,9 @@ type Options struct {
 	LeakCheck         LeakCheckReader
 	GitHub            GitHubCredentials
 	RepositoryRenames ghrepo.Renames
+	PlanAgents        func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
+	HeldSlots         func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
+	RoleApps          appauth.RoleApps
 	Log               *slog.Logger
 	Now               func() time.Time
 }
@@ -122,6 +126,9 @@ type Runtime struct {
 	leakCheck      LeakCheckReader
 	github         GitHubCredentials
 	renames        ghrepo.Renames
+	planAgents     func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
+	heldSlots      func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
+	roleApps       appauth.RoleApps
 	adoptionWait   time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -180,7 +187,8 @@ func New(opts Options) (*Runtime, error) {
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, github: opts.GitHub,
-		renames: opts.RepositoryRenames, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
+		renames: opts.RepositoryRenames, planAgents: opts.PlanAgents, heldSlots: opts.HeldSlots, roleApps: opts.RoleApps,
+		rescue: opts.Rescue, log: opts.Log, now: opts.Now,
 		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		gitHub:  map[gitHubSlot]slotGitHub{},

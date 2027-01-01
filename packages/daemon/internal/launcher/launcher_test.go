@@ -1292,7 +1292,7 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	done := make(chan struct{})
 	reaping = true
-	go func() { reapOrphans(ctx, signals, managers, guard); close(done) }()
+	go func() { reapOrphans(ctx, signals, newRoster(managers), guard); close(done) }()
 	t.Cleanup(func() {
 		cancel()
 		select {

@@ -49,7 +49,8 @@ func testActorsBlock() *config.Actors {
 // actor token, and a start that dials the worker stream over WSS at the stream's DNS name. A Codex
 // start reads the Responses gateway's base URL and model from the block's env, as a pod's Codex
 // start reads them from the pod's env. The plan builds the runtime when the supervision opens, or
-// takes an override.
+// takes an override. The runtime reads the issue's plan agents, the slots of its claims that are
+// not over and name a role, and the Apps of its roles, which an actor's slots come from.
 func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
@@ -115,6 +116,30 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	prepareActors(cfg, overrides{runtime: override}, reads, quietLogger(), overridden)
 	if _, _ = overridden.newRuntime(context.Background(), nil, "", nil, appauth.RoleApps{}, nil, nil, nil, nil); !called {
 		t.Fatal("the plan did not take the runtime override")
+	}
+	projectToken, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slotToken := func(slot claim.Agent) claim.Token {
+		token, err := claim.AgentToken(projectToken, "LEGION-7", slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	held := heldSlots([]supervise.Claim{
+		{Token: slotToken("reviewer-2"), Role: claim.RoleReviewer},
+		{Token: slotToken("auditor-1"), Role: "auditor", State: supervise.StateQueued, Over: true},
+		{Token: slotToken("tester-3")},
+	})
+	if len(held) != 1 || held["reviewer-2"] != claim.RoleReviewer {
+		t.Errorf("the held slots are %v, want only reviewer-2's: a claim that is over, or names no role, holds no slot", held)
+	}
+	factory := prepareActors(cfg, overrides{}, reads, quietLogger(), &plan{project: "legion"})
+	factory.roleApps = appauth.RoleApps{Plan: func(context.Context, string, claim.Role) (appauth.Planned, error) { return appauth.Planned{}, nil }}
+	if opts := factory.options(substrate.New(nil), nil, nil); opts.PlanAgents == nil || opts.HeldSlots == nil || opts.RoleApps.Plan == nil {
+		t.Errorf("the runtime reads plan agents %t, held slots %t, role Apps %t; want each", opts.PlanAgents != nil, opts.HeldSlots != nil, opts.RoleApps.Plan != nil)
 	}
 }
 

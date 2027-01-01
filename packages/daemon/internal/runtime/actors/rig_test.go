@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -164,6 +166,7 @@ type rig struct {
 	// its first adoption has said hello.
 	rolesUp      map[string]chan struct{}
 	activation   string
+	adoptedRoles []string
 	options      Options
 	tokens       *fakeTokens
 	leakCheckTag string
@@ -348,14 +351,14 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.mu.Unlock()
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
-		ActivationUID: g.activation})
+		ActivationUID: g.activation, AdoptedRoles: g.adoptedRoles})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
 	}
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
-		adopted := false
+		adopted, started := false, map[string]bool{}
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
@@ -371,11 +374,14 @@ func (g *rig) launch(actor substrate.Actor) {
 				g.adoptions[actor.UID] = append(g.adoptions[actor.UID], frame)
 				g.mu.Unlock()
 				_ = writer.WriteFrame(shimwire.LauncherAdoptResult{ID: frame.ID, Issue: frame.Issue, OK: true})
-				if !adopted {
-					adopted = true
-					for slot := range frame.Roles {
+				for _, slot := range slices.Sorted(maps.Keys(frame.Roles)) {
+					if !started[slot] {
+						started[slot] = true
 						g.role(actor, token, frame.Issue, claim.Agent(slot))
 					}
+				}
+				if !adopted {
+					adopted = true
 					close(rolesUp)
 				}
 			case shimwire.LauncherSavedList:

@@ -14,12 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -600,9 +602,61 @@ func TestTheActorLauncherSaysHelloWithTheActorTokenAndTakesItsRolesFromTheAdopti
 	}
 }
 
+// An actor's launcher serves each role a later adoption adds, for the actor's whole life: it
+// answers the adoption OK and writes the added role's gh files, then the added role says hello with
+// the actor token. An adoption that leaves out a role it serves is refused. The control is a
+// launcher that takes only the roles of its first adoption: it refuses the adoption that adds the
+// implementer.
+func TestAnActorsLauncherServesTheRolesALaterAdoptionAdds(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, nil)
+	actor := received(ctx, t, r.daemon.hellos, r.done, "the actor hello")
+	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
+	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the first adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the first adoption's answer is %+v, want OK", answer)
+	}
+	if role := received(ctx, t, r.daemon.hellos, r.done, "the controller's hello"); role.Role != "controller" {
+		t.Fatalf("the first role hello is %+v, want the controller's", role)
+	}
+	more := r.daemon.adoption
+	more.ID, more.Roles = "adopt-more", maps.Clone(more.Roles)
+	more.Roles["implementer"] = shimwire.LauncherAdoptRole{GH: map[string]string{"acme/hosts.yml": "gh-implementer"}}
+	if err := link.writer.WriteFrame(more); err != nil {
+		t.Fatal(err)
+	}
+	answer, ok := received(ctx, t, r.daemon.actor, r.done, "the answer to the adoption that adds the implementer").(shimwire.LauncherAdoptResult)
+	if !ok || !answer.OK || answer.ID != "adopt-more" {
+		t.Fatalf("the answer to the adoption that adds the implementer is %+v, want OK", answer)
+	}
+	role := received(ctx, t, r.daemon.hellos, r.done, "the implementer's hello")
+	if role.Actor || role.Role != "implementer" || role.Token != actor.Token {
+		t.Fatalf("the hello after the adoption that adds the implementer is %+v, want the implementer's with the actor token", role)
+	}
+	if body, err := os.ReadFile(filepath.Join(r.dir, "implementer", RoleGHDir, "acme", "hosts.yml")); err != nil || string(body) != "gh-implementer" {
+		t.Errorf("the implementer's gh file is %q, %v; want the adoption's", body, err)
+	}
+	less := r.daemon.adoption
+	less.ID = "adopt-less"
+	if err := link.writer.WriteFrame(less); err != nil {
+		t.Fatal(err)
+	}
+	refused, ok := received(ctx, t, r.daemon.actor, r.done, "the answer to the adoption that leaves out the implementer").(shimwire.LauncherAdoptResult)
+	if !ok || refused.OK || !strings.Contains(refused.Error, "implementer") {
+		t.Errorf("the answer to the adoption that leaves out the implementer is %+v, want a refusal naming it", refused)
+	}
+	cancel()
+	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v", err)
+	}
+}
+
 // Each reconnect says hello with a token fetched for it: when the daemon drops the actor link, its
 // next hello carries the token route's second token, and when it drops the role's connection, the
-// role's next hello carries the third. The first hellos share the first token.
+// role's next hello carries the third. The first hellos share the first token. The actor link's
+// hello names the roles it serves: none before its first adoption, and the controller after it,
+// so that a daemon that restarted keeps each of them. The control is a hello that names no roles.
 func TestTheActorLauncherSaysHelloWithAFreshTokenAfterEachReconnect(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -623,6 +677,9 @@ func TestTheActorLauncherSaysHelloWithAFreshTokenAfterEachReconnect(t *testing.T
 	again := received(ctx, t, r.daemon.hellos, r.done, "the actor link's hello after the daemon dropped it")
 	if !again.Actor || tokenFetch(t, again.Token) != 2 {
 		t.Fatalf("the hello after the actor link dropped is %+v with the token of fetch %d, want the actor link's with fetch 2's", again, tokenFetch(t, again.Token))
+	}
+	if len(first.AdoptedRoles) != 0 || !slices.Equal(again.AdoptedRoles, []string{"controller"}) {
+		t.Errorf("the actor hellos name the roles %v and then %v, want none before the first adoption and then the controller it serves", first.AdoptedRoles, again.AdoptedRoles)
 	}
 	_ = roleConn.conn.Close()
 	roleAgain := received(ctx, t, r.daemon.hellos, r.done, "the controller's hello after the daemon dropped it")

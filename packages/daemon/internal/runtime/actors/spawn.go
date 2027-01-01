@@ -93,8 +93,10 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("find its actor", fmt.Errorf("its spec names the issue %s, and its claim the issue %s", spec.Issue, key))
 	case kind == OwnerController && spec.Role != claim.RoleController:
 		return fail("find its actor", fmt.Errorf("the controller's claim runs the %s role, not the %s", claim.RoleController, spec.Role))
-	case !slices.Contains(r.slots(kind), slot):
-		return fail("find its actor", fmt.Errorf("its slot %s is none of the slots its actor's launcher serves (%v): a launcher serves the slots of its first adoption", slot, r.slots(kind)))
+	}
+	slots := r.actorSlots(ctx, kind, key, slot, spec.Role)
+	if !slices.Contains(slots, slot) {
+		return fail("find its actor", fmt.Errorf("its slot %s is none of the slots its actor serves (%v): an issue actor's slots are its issue's roles and each plan agent, claim or start whose role names a GitHub App", slot, slots))
 	}
 	defer r.lock(key)()
 
@@ -120,7 +122,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if err != nil {
 		return fail("run its actor", err)
 	}
-	if err := r.adopt(provisioning, link, owner, spec); err != nil {
+	if err := r.adopt(provisioning, link, owner, spec, slots); err != nil {
 		return fail("adopt its actor for "+key, err)
 	}
 
@@ -366,13 +368,13 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 	return link, nil
 }
 
-// adoption is the launcher_adopt of the owner's actor for spec: every slot of the actor, no
-// launcher token (each role says hello with the actor token), the cipher token route, from which
+// adoption is the launcher_adopt of the owner's actor for spec: each of slots, no launcher token
+// (each role says hello with the actor token), the cipher token route, from which
 // the launcher keeps the actor token for Cipher's audience where each role's login reads a pod's
 // projected token, and the issue's workspace and its provision, or the controller's tree root.
-func (r *Runtime) adoption(ctx context.Context, owner Owner, spec runtime.SpawnSpec) (shimwire.LauncherAdopt, error) {
+func (r *Runtime) adoption(ctx context.Context, owner Owner, spec runtime.SpawnSpec, slots []claim.Agent) (shimwire.LauncherAdopt, error) {
 	roles := map[string]shimwire.LauncherAdoptRole{}
-	for _, slot := range r.slots(owner.Kind) {
+	for _, slot := range slots {
 		roles[string(slot)] = shimwire.LauncherAdoptRole{GH: r.adoptedGitHub(owner, slot)}
 	}
 	frame := shimwire.LauncherAdopt{Issue: owner.Key, Workspace: rolestart.TreeRoot, Roles: roles, Actor: true,
@@ -399,10 +401,11 @@ func (r *Runtime) adoption(ctx context.Context, owner Owner, spec runtime.SpawnS
 	return frame, nil
 }
 
-// adopt sends the actor its adoption for spec, unless its launcher took the same one on this
-// connection, and waits for the provision of its workspace.
-func (r *Runtime) adopt(ctx context.Context, link *launcherconn.Link, owner Owner, spec runtime.SpawnSpec) error {
-	frame, err := r.adoption(ctx, owner, spec)
+// adopt sends the actor its adoption for spec, naming slots and each slot its launcher serves,
+// unless its launcher took the same one on this connection, and waits for the provision of its
+// workspace.
+func (r *Runtime) adopt(ctx context.Context, link *launcherconn.Link, owner Owner, spec runtime.SpawnSpec, slots []claim.Agent) error {
+	frame, err := r.adoption(ctx, owner, spec, withServed(slots, link.Roles()))
 	if err != nil {
 		return err
 	}

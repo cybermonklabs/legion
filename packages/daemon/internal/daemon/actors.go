@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
@@ -134,6 +135,7 @@ type actorFactory struct {
 	left        *appauth.LeftOut
 	launchReads *appauth.LaunchReads
 	github      actors.GitHubCredentials
+	roleApps    appauth.RoleApps
 }
 
 type actorGitHub struct {
@@ -173,6 +175,7 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		<-ctx.Done()
 		_ = conn.Close()
 	}()
+	f.roleApps = roleApps
 	if apps != nil {
 		f.tokens = newImplementTokens(apps, f.serving)
 		f.leakCheck = leakCheckSource(apps, f.githubAPI, f.cfg.LeakCheck)
@@ -221,6 +224,17 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		LeakCheck:         f.leakCheck,
 		GitHub:            f.github,
 		RepositoryRenames: f.cfg.RepositoryRenames,
+		PlanAgents: func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error) {
+			return st.PlanAgents(ctx, f.project, issue)
+		},
+		HeldSlots: func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error) {
+			claims, err := st.IssueClaims(ctx, f.project, issue)
+			if err != nil {
+				return nil, err
+			}
+			return heldSlots(claims), nil
+		},
+		RoleApps: f.roleApps,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns
@@ -229,6 +243,16 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		opts.Rescue = f.reads.operators.rescue
 	}
 	return opts
+}
+
+func heldSlots(claims []supervise.Claim) map[claim.Agent]claim.Role {
+	held := map[claim.Agent]claim.Role{}
+	for _, c := range claims {
+		if slot, ok := c.Token.Slot(); ok && c.Role != "" && !supervise.ClaimOver(&c) {
+			held[slot] = c.Role
+		}
+	}
+	return held
 }
 
 // actorOwners is the actor runtime's owner store over the daemon's store: the records of the

@@ -58,6 +58,7 @@ type Link struct {
 	waiters map[string]chan shimwire.Frame
 	closed  bool
 	served  chan struct{}
+	roles   []string
 	// took is the digest of the last adoption the launcher answered OK on this connection.
 	took [sha256.Size]byte
 	// sending serializes adoptions on the connection: the launcher answers them one at a time.
@@ -70,7 +71,7 @@ type Link struct {
 // does the link take launcher_saved_list_result and launcher_drain.
 func (l *Links) Accept(key string, hello shimwire.LauncherHello, actorFrames bool) *Link {
 	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, ActivationUID: hello.ActivationUID,
-		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames,
+		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames, roles: slices.Clone(hello.AdoptedRoles),
 		waiters: map[string]chan shimwire.Frame{}, served: make(chan struct{}), adopted: make(chan struct{}), done: make(chan struct{})}
 	l.mu.Lock()
 	old := l.links[key]
@@ -250,7 +251,8 @@ func FrameDigest(frame shimwire.LauncherAdopt) ([sha256.Size]byte, error) {
 }
 
 // Adopt sends frame under a fresh id and waits for the launcher's answer, until ctx ends or the
-// connection does.
+// connection does. The link's Roles take frame's roles before it is sent, since the launcher
+// starts a role it adds once it has answered, and the role's hello may come before the answer.
 func (k *Link) Adopt(ctx context.Context, frame shimwire.LauncherAdopt) (shimwire.LauncherAdoptResult, error) {
 	k.sending.Lock()
 	defer k.sending.Unlock()
@@ -259,6 +261,13 @@ func (k *Link) Adopt(ctx context.Context, frame shimwire.LauncherAdopt) (shimwir
 	if err != nil {
 		return shimwire.LauncherAdoptResult{}, err
 	}
+	k.mu.Lock()
+	for role := range frame.Roles {
+		if !slices.Contains(k.roles, role) {
+			k.roles = append(k.roles, role)
+		}
+	}
+	k.mu.Unlock()
 	answer, err := k.request(ctx, frame, frame.ID)
 	if err != nil {
 		return shimwire.LauncherAdoptResult{}, fmt.Errorf("launcher_adopt: %w", err)
@@ -296,6 +305,14 @@ func (k *Link) AwaitAdopted(ctx context.Context) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// Roles are the roles the launcher serves: those its hello named, and those of every adoption sent
+// on this connection. A launcher serves each role it adds for its actor's whole life.
+func (k *Link) Roles() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.roles)
 }
 
 // ErrNoActorFrames is SavedList's refusal on a link whose acknowledgement carried no actor frames:

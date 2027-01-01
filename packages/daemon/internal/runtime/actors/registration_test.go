@@ -324,11 +324,13 @@ func TestTheActorRuntimeRefusesToReadPodDriftOrReplaceAPod(t *testing.T) {
 }
 
 // A task's start in an issue's actor keeps the actor the daemon selected. The runtime places a task
-// in the issue's live actor and reports each slot or role that actor's launcher does not serve. A
+// in the issue's live actor and reports each slot that actor's launcher neither serves nor can add,
+// and each role none of its slots names: a slot whose role names a GitHub App is added live. A
 // start that names that actor runs the daemon's preparation hook with its locator before the start
 // frame goes out. A start that names another actor is refused with runtime.ErrTaskPodHeld, a hook
 // that refuses stops the start with runtime.ErrTaskPreparation, and neither sends a start. The
-// control is a runtime that places every slot and skips the hook: the test fails at the lacking slot.
+// controls are a runtime that places every slot and skips the hook, which fails at the lacking
+// slot, and one that places only the issue's roles, which fails at the slots it can add.
 func TestATaskStartInAnActorKeepsItsSelectedActorAndCustody(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, func(o *Options) {
@@ -347,8 +349,9 @@ func TestATaskStartInAnActorKeepsItsSelectedActorAndCustody(t *testing.T) {
 		want runtime.PodLack
 	}{
 		{claim.Agent(claim.RoleTester), claim.RoleTester, runtime.PodLack{}},
-		{"implementer-2", claim.RoleImplementer, runtime.PodLack{Slot: true}},
-		{claim.Agent(claim.RoleReviewer), claim.RoleReviewer, runtime.PodLack{Slot: true, Role: true}},
+		{"implementer-2", claim.RoleImplementer, runtime.PodLack{}},
+		{claim.Agent(claim.RoleReviewer), claim.RoleReviewer, runtime.PodLack{}},
+		{"stranger-1", "stranger", runtime.PodLack{Slot: true, Role: true}},
 	} {
 		uid, lack, err := g.r.TaskPodPlacement(g.ctx, testIssue, tc.slot, tc.role)
 		if err != nil || uid != owner.UID || lack != tc.want {

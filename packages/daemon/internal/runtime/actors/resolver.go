@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -70,7 +71,14 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			r.keep(owner)
 			return r.links.Accept(owner.UID, hello, true), ack, ""
 		}
-		token, issue, err := r.roleClaim(owner, claim.Agent(hello.Role))
+		slot := claim.Agent(hello.Role)
+		var served []string
+		if !slices.Contains(r.slots(owner.Kind), slot) {
+			if link, err := r.links.Await(ctx, owner.UID, owner.UID); err == nil {
+				served = link.Roles()
+			}
+		}
+		token, issue, err := r.roleClaim(owner, slot, served)
 		if err != nil {
 			r.log.Info("actor runtime: a launcher hello is refused: its role is none of its actor's", "actor", actor.Name, "role", hello.Role, "error", err)
 			return nil, shimwire.LauncherHelloAck{}, refuseRole
@@ -97,14 +105,11 @@ func (r *Runtime) awaitAdopted(ctx context.Context, link *launcherconn.Link) boo
 }
 
 // roleClaim is the claim of the slot in the owner's actor, and its issue: a slot the daemon adopts
-// into an actor of the owner's kind, or an error.
-func (r *Runtime) roleClaim(owner Owner, slot claim.Agent) (claim.Token, string, error) {
-	adopted := false
-	for _, s := range r.slots(owner.Kind) {
-		adopted = adopted || s == slot
-	}
-	if !adopted {
-		return "", "", fmt.Errorf("slot %q is not adopted into an actor of kind %s", slot, owner.Kind)
+// into every actor of the owner's kind, or one of served, the slots an issue actor's launcher
+// serves; or an error.
+func (r *Runtime) roleClaim(owner Owner, slot claim.Agent, served []string) (claim.Token, string, error) {
+	if !slices.Contains(r.slots(owner.Kind), slot) && (owner.Kind != OwnerIssue || !slices.Contains(served, string(slot))) {
+		return "", "", fmt.Errorf("slot %q is not adopted into its actor of kind %s", slot, owner.Kind)
 	}
 	if owner.Kind == OwnerController {
 		if owner.Key != r.project {
