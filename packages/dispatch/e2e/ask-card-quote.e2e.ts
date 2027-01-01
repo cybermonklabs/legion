@@ -1397,7 +1397,7 @@ test("on the new issue page's opened thread record a comment and a message quote
   await quoteMessage(page, openedThread(page, seeded.messageReply.id), threadReplyBox(page));
 
   await page.goto(`/issues/${seeded.issueKey}/threads/${seeded.ask}`);
-  await quoteQuestion(page, openedThread(page, seeded.ask).locator("[data-ask-body]"));
+  await quoteQuestion(page, openedThread(page, seeded.ask));
 });
 
 // SLOW(>=2s): three surfaces read, each with a fixed wait past the bar's own.

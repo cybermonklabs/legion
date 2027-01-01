@@ -51,6 +51,8 @@ const ALL_SURFACES: readonly Surface[] = [...SURFACES, ...ISSUE_PAGE_SURFACES];
 
 const INBOX_SURFACES: readonly Surface[] = ["inbox row", "reading pane", "reply thread"];
 
+const PANE_SURFACES: readonly Surface[] = [...INBOX_SURFACES, "thread record"];
+
 async function expectOneSplitButton(
   card: Locator,
   framed: boolean,
@@ -119,7 +121,7 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 1_000 })]);
   const hand = await openSurface(page, surface, seeded);
   const { card } = hand;
-  await expectOneSplitButton(card, INBOX_SURFACES.includes(surface));
+  await expectOneSplitButton(card, PANE_SURFACES.includes(surface));
   await expect(card.locator("[data-ask-action]")).toBeDisabled();
   await hand.grab();
   await expectMenu(page, card, GROUPS);
@@ -258,7 +260,7 @@ async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded
   } else {
     await hand.question.click({ position: { x: 2, y: 2 } });
   }
-  if (surface === "reply thread") {
+  if (surface === "reply thread" || surface === "thread record") {
     const scroller = hand.card.locator("[data-inbox-pane-scroller]");
     await expect(scroller).toHaveCount(1);
     await expect(scroller).toBeFocused();
