@@ -12,6 +12,9 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for the shared modules, layout and page 
 
 - Truncate inside a flex control with `components/TruncatedText.tsx`.
 
+- A route is a row of `ROUTES` in `route-data.ts`.
+  Its review for the axe scan and the visual review is a `*.review.ts` file beside the module that the route loads; `bun run contributions` renders `e2e/review.generated.ts` from them.
+
 - Lint misses a namespace import (`import * as`) that shows an agent outside `features/refs/AgentName.tsx` (`ARCHITECTURE.md`), so review for it.
 
 - Bumping a package that a file in the root `patches/` patches means redoing its patch: Bun skips a stale patch silently.
