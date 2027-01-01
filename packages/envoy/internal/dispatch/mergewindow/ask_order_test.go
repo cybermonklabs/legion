@@ -1218,3 +1218,65 @@ func TestAnOutOfOrderPassSetsThePaceByItsAnswers(t *testing.T) {
 		})
 	}
 }
+
+// A draft whose state is read holds nothing and takes no place under the queue cap, so its unread
+// rank is no fact of the replay of another head's verdict: #3, stacked on #2, is held by #1 at #2
+// whether or not the rank of the draft #5 at #2's head is read.
+func TestAnUnreadDraftRankDoesNotEraseAConfirmedHold(t *testing.T) {
+	t.Parallel()
+	for _, draftRank := range []mergewindow.DeliveryRank{issueAt("ACME", 5), rankOwed(5)} {
+		s := capped(5, inQueue(),
+			pull(1, issueAt("ACME", 1)),
+			pull(2, issueAt("ACME", 4)),
+			pull(3, issueAt("ACME", 2), layerOf(1, "b2")),
+			pull(4, issueAt("ACME", 3), atHead(headOf(3))),
+			pull(5, draftRank, atHead(headOf(2)), func(p *mergewindow.PullRequest) { p.Draft = true }))
+		a := answer(s, edge{headOf(2), headOf(1)})
+		for k, v := range a {
+			if k.Head == headOf(3) {
+				v.Verdict = conflicts.VerdictChangeConflictsBase
+				a[k] = v
+			}
+		}
+		_, got := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 3)
+		if got.Kind != mergewindow.Held || !slices.ContainsFunc(got.Holders, func(h mergewindow.Holder) bool { return h.Number == 1 && h.Layer == 2 }) {
+			t.Fatalf("draft rank known %t: #3 = %+v, want held by #1 at #2", draftRank.Known, got)
+		}
+	}
+}
+
+// Under the queue cap the replay of unread facts walks from a head to the heads of the layers below
+// its pull requests, and on to theirs. It visits no head from which it reaches no unread fact, so
+// an unread fact elsewhere in the window does not make each head of a ladder of stacks walk every
+// head below it. Where an unread fact is at the bottom, the walk reaches it.
+func TestTheWalkBelowAHeadSkipsHeadsWithNoUnreadFactBelowThem(t *testing.T) {
+	t.Parallel()
+	const n = 6
+	ladder := func(bottom ...func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+		var prs []mergewindow.PullRequest
+		for k := range n {
+			number := 10 * (k + 1)
+			var changes []func(*mergewindow.PullRequest)
+			if k == 0 {
+				changes = bottom
+			}
+			prs = append(prs, pull(number, issueAt("ACME", 1), changes...))
+			if k > 0 {
+				prs = append(prs, pull(number+1, issueAt("ACME", 1), atHead(headOf(number)), layerOf(number+1, fmt.Sprintf("b%d", number-10))))
+			}
+		}
+		prs = append(prs, pull(999, issueAt("ACME", 1), unreadChecks))
+		return capped(4*n, inQueue(), prs...)
+	}
+	top := 10 * n
+	s := ladder()
+	facts, read := mergewindow.ReplayWalk(s, answer(s), top)
+	if len(facts) != 0 || slices.Contains(read, 10) {
+		t.Fatalf("with no unread fact below #%d: the replay tries %q and reads %v, want no fact and not #10 at the bottom", top, facts, read)
+	}
+	s = ladder(unreadChecks)
+	facts, read = mergewindow.ReplayWalk(s, answer(s), top)
+	if len(facts) == 0 || !slices.Contains(read, 10) {
+		t.Fatalf("with the checks of #10 at the bottom unread: the replay tries %q and reads %v, want a fact of #10", facts, read)
+	}
+}

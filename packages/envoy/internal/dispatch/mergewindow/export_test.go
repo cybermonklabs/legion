@@ -243,3 +243,24 @@ func ReplayedFacts(s Snapshot, a Answers, number int) []string {
 	}
 	return names
 }
+
+// ReplayWalk is the name of each fact the replay of unread facts tries for the pull requests at
+// the head of pull request number of s, read with answers a, and the number of each pull request
+// whose facts the replay reads (relevantFacts), for those tests.
+func ReplayWalk(s Snapshot, a Answers, number int) (facts []string, read []int) {
+	w := newWindow(s)
+	x := w.indexCompletions()
+	for i, qs := range x.questions {
+		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
+	}
+	inputs, relevant := w.relevantFacts(x, w.atHead[w.prs[w.byNumber(number)].Head], a, false)
+	for _, f := range inputs {
+		facts = append(facts, f.key.name)
+	}
+	for i, r := range relevant {
+		if r {
+			read = append(read, w.prs[i].Number)
+		}
+	}
+	return facts, read
+}
