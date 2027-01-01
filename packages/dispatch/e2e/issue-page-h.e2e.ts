@@ -520,6 +520,58 @@ test("every property with a value is visible in Details at every width @phone", 
         await expectInsideSideways(page, at, `${what} at ${width} px`);
       }
       await expect(
+        detailsRow(page, PROPERTY_LABELS.assignee).locator("[data-person-avatar]"),
+        `the Assignee row draws no avatar at ${width} px`
+      ).toBeVisible();
+      const room = await detailsRow(page, PROPERTY_LABELS.assignee).evaluate((row) => {
+        const avatar = row.querySelector("[data-person-avatar]")?.getBoundingClientRect();
+        const button = row.querySelector("button");
+        if (avatar === undefined || button === null) return null;
+        const words = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        for (let text = words.nextNode(); text !== null; text = words.nextNode()) {
+          if ((text.textContent ?? "").trim() === "") continue;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          return range.getBoundingClientRect().left - avatar.right;
+        }
+        return null;
+      });
+      expect(room, `the Assignee row draws no avatar beside a name at ${width} px`).not.toBeNull();
+      expect(
+        room ?? 0,
+        `the Assignee's avatar touches the person's name at ${width} px`
+      ).toBeGreaterThanOrEqual(4);
+      const controlSizes = await page.evaluate(() => {
+        const controls = 'a[href], button, input, select, textarea, [role="button"]';
+        const rows = [...document.querySelectorAll("aside[data-details] [data-details-property]")];
+        let read = 0;
+        const mixed: string[] = [];
+        for (const row of rows) {
+          const sizes = new Set<string>();
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            const parent = node.parentElement;
+            if ((node.textContent ?? "").trim() === "" || parent === null) continue;
+            if (parent.closest(controls) === null || parent.closest(".sr-only") !== null) continue;
+            if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+            read += 1;
+            sizes.add(getComputedStyle(parent).fontSize);
+          }
+          if (sizes.size > 1) {
+            mixed.push(`${row.getAttribute("data-details-property")}: ${[...sizes].join(", ")}`);
+          }
+        }
+        return { mixed, read };
+      });
+      expect(
+        controlSizes.read,
+        `no control's words were read in Details at ${width} px`
+      ).toBeGreaterThan(0);
+      expect(
+        controlSizes.mixed,
+        `a row of Details draws its controls' words in two sizes at ${width} px`
+      ).toEqual([]);
+      await expect(
         repository,
         `the Repository row does not draw ${REPOSITORY} at ${width} px`
       ).toHaveText(REPOSITORY);
