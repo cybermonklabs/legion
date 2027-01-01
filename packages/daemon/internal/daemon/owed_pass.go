@@ -245,7 +245,7 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 	if err != nil {
 		return intake.Result{}, err
 	}
-	w.readOrderForPass(ctx, owedPassOrderLimit)
+	w.readOrderForPass(ctx, listingOrderLimit)
 	if work.PromoteMember {
 		return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
 	}
