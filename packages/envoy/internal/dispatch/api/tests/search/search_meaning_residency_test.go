@@ -19,23 +19,29 @@ import (
 // TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly holds the issue, ask and message
 // arms to reading exactly a project whose partition may not be walked, however many copies of a
 // kind it holds: the meaning vector fill is done, BIG's partition is attached with no graph built,
-// and it holds more copies of message windows, the windows of one long message, than its kind's
+// and it holds more copies of message windows, the windows of one long message, than the server's
 // bound of an exact read, so its message slice's reach is store.MeaningReachMissing. A search of
 // every project and one of BIG run the arms over meaning_vectors, answer that message by its meaning
 // alone and are not marked degraded. Its control is an arm that leaves such a project out, as the
 // document and comment arms do: it misses the message.
 //
-// The test copies the windows in one statement, since the trigger that copies each as it is written
-// takes 40 s for so many.
+// The server's bound is the 1,000 copies that a search of one project takes from the message arm, so
+// BIG holds more copies than one read returns. At the product's bound of 11,669 copies the test
+// writes ten times the rows, and proves no more. The test copies the windows in one statement, since
+// the trigger that copies each as it is written is slow for so many, and gathers the statistics of
+// embeddings, without which the planner reads every window of the message for each copy.
 func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) {
 	t.Parallel()
 	const query = "brontalwick"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	graph := searchkit.MeaningGraphKindForTest("message")
+	graph.ExactBound = graph.OneProjectDepth
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Embedder: embedder, MeaningVectorArms: true, MeaningVectorExactWindows: int64(graph.ExactBound),
+	})
 	issue := apitest.CreateInteractionIssue(t, handler, "BIG", "A thread of one long message", "Body text.")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A long message."}, "alice")
 	apitest.ProcessAllPending(t, database, embedder)
-	graph := searchkit.MeaningGraphKindForTest("message")
 	apitest.SeedExec(t, database, "drop the graph of embeddings that no arm over meaning_vectors reads", `drop index public.embeddings_cosine_message_block`)
 	setEmbeddingsTriggers(t, t.Context(), database, "disable", "meaning_vectors_insert")
 	apitest.SeedExec(t, database, "the long message's windows", `insert into embeddings
@@ -50,6 +56,7 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
+	apitest.SeedExec(t, database, "count the windows in the statistics of embeddings", `analyze embeddings`)
 	apitest.SeedExec(t, database, "count BIG's copies in its partition's statistics", `analyze `+meaningVectorPartitionOf(t, database, "BIG"))
 	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	reach, err := store.ReadMeaningReach(t.Context(), database.Pool, []string{"BIG"}, []store.MeaningGraphKind{graph})
