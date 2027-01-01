@@ -127,6 +127,7 @@ export interface RequestShown {
 }
 
 export interface RequestHold {
+  readonly otherVersion?: true;
   readonly quiet: boolean;
   readonly words: string;
 }
@@ -145,6 +146,7 @@ export function requestHold(
   const named = shown?.document.version;
   if (version !== undefined && named !== undefined && named !== version) {
     return {
+      otherVersion: true,
       quiet: false,
       words: `You are reading version ${version} of ${name}. This request is for version ${named}.`,
     };

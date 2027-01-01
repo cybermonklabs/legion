@@ -526,6 +526,10 @@ function ApprovalBody({
     text,
     version: drawnHere?.version,
   });
+  const [versionHeldFor, setVersionHeldFor] = useState<string>();
+  const versionHeld = held !== null && (held.otherVersion === true || versionHeldFor === ask.id);
+  const nowHeldFor = versionHeld ? ask.id : undefined;
+  if (versionHeldFor !== nowHeldFor) setVersionHeldFor(nowHeldFor);
   const mayBeOld = [versionRead, ...documents.map(({ read }) => read)].some(
     ({ kind }) => kind === "old" || kind === "failed"
   );
@@ -569,13 +573,14 @@ function ApprovalBody({
                   hold={held?.words ?? null}
                   onAnswered={onAnswered}
                   textRead={textRead}
-                  versionHeld={held !== null}
+                  versionHeld={versionHeld}
                   {...press}
                 />
               )
         }
         approvalHold={held?.words ?? null}
         approvalHoldQuiet={held?.quiet}
+        approvalVersionHeld={versionHeld}
         changesHold={mayBeOld ? DOCUMENT_MAY_BE_OLD : null}
         approvalState={
           <ApprovalLines

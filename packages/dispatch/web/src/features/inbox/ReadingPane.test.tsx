@@ -3151,17 +3151,20 @@ async function pressAt(
 async function approvalFootOnTheClock({
   opened = false,
   read,
+  text,
 }: {
   opened?: boolean;
   read: "held" | "seeded";
+  text?: Promise<void>;
 }) {
   await warmMarkdownRenderer();
   jest.useFakeTimers();
   const landing = Promise.withResolvers<Artifact>();
   if (read === "held") getArtifact.mockImplementation(() => landing.promise);
-  defaultGetArtifactVersion.mockImplementation(async (_artifactId: string, number: number) =>
-    versionText(number, "# Spec\n")
-  );
+  defaultGetArtifactVersion.mockImplementation(async (_artifactId: string, number: number) => {
+    await text;
+    return versionText(number, "# Spec\n");
+  });
   const ask = approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS);
   const away = issueAsk({ id: "ask-z" });
   const getAsk = mockAskReads([ask, away]);
@@ -3351,6 +3354,37 @@ test("a click on Approve while an edited request's new document is read waits it
 
 const MOVED_AT = "2026-10-09T00:00:00Z";
 const CHANGES_REASON = "Name the step.";
+
+test.each(["Approve", "Send request for changes"] as const)(
+  "%s, pressed as soon as the first text of a request is drawn, sends at once",
+  async (control) => {
+    const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+    const text = Promise.withResolvers<void>();
+    const { close } = await approvalFootOnTheClock({ read: "seeded", text: text.promise });
+    const user = userOnFakeClock();
+    try {
+      expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+      await tick(3_000);
+      await act(async () => text.resolve());
+      await tick(FRAME_WAIT_MS);
+      const drawnAt = performance.now();
+      expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+      if (control !== "Approve") {
+        await pressAt(footButton("Request changes"), 420);
+        const reason = within(heldFoot()).getByRole("textbox", { name: "Reason (required)" });
+        act(() => reason.focus());
+        await user.clear(reason);
+        await user.keyboard(CHANGES_REASON);
+      }
+      await pressAt(footButton(control), control === "Approve" ? 300 : 500);
+      expect(performance.now() - drawnAt).toBeLessThan(1_000);
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      close();
+      answerAsk.mockRestore();
+    }
+  }
+);
 
 function movedTo5(ask: InboxRow): InboxRow {
   const approval = ask.approval;
@@ -5535,7 +5569,6 @@ const CHANGES_READS = [
   },
 ];
 
-const CHANGES_REASON = "Name the rollback step.";
 const SEND_CHANGES = "Send request for changes";
 
 function reasonOf(control: HTMLElement): string | undefined {

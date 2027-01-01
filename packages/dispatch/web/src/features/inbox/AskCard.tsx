@@ -66,6 +66,7 @@ interface AskCardParts {
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
   approvalHold?: string | null;
   approvalHoldQuiet?: boolean;
+  approvalVersionHeld?: boolean;
   changesHold?: string | null;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -108,6 +109,7 @@ export const AskCard = memo(function AskCard({
   approvalFoot,
   approvalHold = null,
   approvalHoldQuiet = false,
+  approvalVersionHeld = false,
   changesHold = null,
   getAskThread: getThread = getAskThread,
   initialThread,
@@ -140,7 +142,7 @@ export const AskCard = memo(function AskCard({
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
     takeInitialChangeFocus,
-    versionHeld: approvalFoot !== undefined && approvalHold !== null,
+    versionHeld: approvalVersionHeld,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
