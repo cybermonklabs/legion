@@ -63,6 +63,9 @@ func TestATakeWhoseCallerStopsKeepsNobodyFromTheName(t *testing.T) {
 			if ctx.Err() == nil {
 				t.Fatalf("control: the take ended (%v) before its caller stopped", err)
 			}
+			if answered := hold != nil; answered != answers {
+				t.Fatalf("a take that got its answer after the stop: %t; it returned a hold: %t, error %v", answers, answered, err)
+			}
 			if hold != nil {
 				if err := hold.Lapse(context.Background()); err != nil {
 					t.Fatalf("lapse the hold as its caller's stop does: %v", err)

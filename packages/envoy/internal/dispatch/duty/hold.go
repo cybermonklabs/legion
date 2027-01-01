@@ -290,16 +290,21 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 // long the statement that lapses the row of a take without an answer may run.
 const takeAnswerBound = time.Second
 
-// untilAnswered is ctx, ended takeAnswerBound later than ctx is.
+// untilAnswered is ctx, ended takeAnswerBound later than ctx is, with its deadline that much later and
+// with its cause.
 func untilAnswered(ctx context.Context) (context.Context, context.CancelFunc) {
-	answering, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	answering, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, func() {
-		bound := time.AfterFunc(takeAnswerBound, cancel)
-		context.AfterFunc(answering, func() { bound.Stop() })
+		time.AfterFunc(takeAnswerBound, func() { cancel(context.Cause(ctx)) })
 	})
+	endDeadline := func() {}
+	if deadline, bounded := ctx.Deadline(); bounded {
+		answering, endDeadline = context.WithDeadline(answering, deadline.Add(takeAnswerBound))
+	}
 	return answering, func() {
 		stop()
-		cancel()
+		endDeadline()
+		cancel(nil)
 	}
 }
 
