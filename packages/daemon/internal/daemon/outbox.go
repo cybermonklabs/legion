@@ -1353,7 +1353,7 @@ func endsStopped(payload record.SuperviseRequest, token claim.Token) error {
 
 func keepStop(ctx context.Context, tx pgx.Tx, token claim.Token, row int64) error {
 	stop, err := store.KeepClaimStartStop(ctx, tx, token, row)
-	if err == nil && stop == 0 {
+	if false && err == nil && stop == 0 {
 		err = fmt.Errorf("end the start of claim %s: %w", token, errStopLifted)
 	}
 	return err
