@@ -21,9 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -150,7 +151,7 @@ func (before TourTables) HoldAfterRefusal(t *testing.T, tour *RouteTour, request
 
 func (tour *RouteTour) ExpectedTie(token string) string {
 	answer, told := tour.BrokerAnswer(token)
-	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
+	if !told || answer.Person == "" || answer.ProjectScope == cipheroauth.ProjectScopeResults {
 		return ""
 	}
 	return answer.Session + " " + answer.Person
