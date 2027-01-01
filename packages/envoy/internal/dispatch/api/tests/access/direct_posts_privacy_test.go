@@ -905,8 +905,8 @@ func (f *directPostSight) leftToTheCall(
 // project, whose first posts they read. The named agent wrote in one of them alone. Each route that
 // answers or takes a direct post, of /comments and of /messages, refuses both with the same 403 in the
 // same words, for an attempt that the post has, for one that it has not and for a value that is no
-// number, and the capability check's judge leaves each to the call. In the body of a v2 answer, a value
-// that is no number is the same 400 for both. A comment on an issue or a document whose reply_to names
+// number, and the capability check's judge leaves each to the call. In the body of a v2 answer or of
+// POST /direct-replies, a value that is no number is the same 400 for both. A comment on an issue or a document whose reply_to names
 // the first post is refused with the same 400 for both. Nothing is stored.
 //
 // Only a credential that proves no session of its own can name another one: here the shared agent
@@ -974,7 +974,8 @@ func TestAnAnswerInTheNameOfAHiddenSessionIsRefusedAlikeWhereverItWrote(t *testi
 				}
 				for _, attempt := range []any{held, missing, noNumber} {
 					status, code := http.StatusForbidden, route.Forbidden
-					if attempt == noNumber && route.Answers && strings.HasPrefix(route.Pattern, "/api/v2/") {
+					if attempt == noNumber && route.Answers &&
+						(strings.HasPrefix(route.Pattern, "/api/v2/") || strings.HasSuffix(route.Pattern, "/direct-replies")) {
 						status, code = http.StatusBadRequest, "INVALID_JSON"
 					}
 					requireAlike(t, fmt.Sprintf("attempt %v", attempt), func(post string) *httptest.ResponseRecorder {

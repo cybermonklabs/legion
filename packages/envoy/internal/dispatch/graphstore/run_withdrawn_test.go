@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // Every stored message is a comment with the same id, and the bridge names a going request's moved
@@ -34,12 +35,9 @@ func TestARunReadsItsMovedPostsCommentsWithTheMessageTablesGone(t *testing.T) {
 		`, body).Scan(&message); err != nil {
 			t.Fatalf("write the message %q: %v", body, err)
 		}
-		if err := database.Pool.QueryRow(ctx, `
+		facts.Row(t, database.Pool, &request, `
 			insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"alice"}', 'CORE', 'what was said', now() + interval '1 hour') returning id::text
-		`).Scan(&request); err != nil {
-			t.Fatalf("write the run that read %q: %v", body, err)
-		}
+			values ('{"kind":"user","id":"alice"}', 'CORE', 'what was said', now() + interval '1 hour') returning id::text`)
 		exec("record the message the run read", `
 			insert into going_request_posts (request_id, message_id) values ($1::uuid, $2::uuid)`, request, message)
 		return request, message

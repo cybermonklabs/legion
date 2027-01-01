@@ -182,7 +182,8 @@ func membershipListed(t *testing.T, database *store.Store, id string) (kinds []s
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
 // the window writer put into embeddings before, and it must leave each window with its vector or in
-// the queue. The migrations after the one that stops the triggers run once that call has ended: one that
+// the queue. The windows of a comment that a message was moved to are none of the repair's: only the
+// current writer makes them, so they hold the right blocks from the start. The migrations after the one that stops the triggers run once that call has ended: one that
 // builds an index concurrently would wait for it.
 func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
@@ -195,7 +196,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	waiting := createOwedDocument(t, database, service, "CORE-2", "", "waiting", "Third paragraph.\n\nFourth paragraph.\n", "")
 	settle(t, database, stored)
 	settle(t, database, waiting)
-	comment, _, ask := seedItemsWithBlocks(t, database)
+	comment, message, ask := seedItemsWithBlocks(t, database)
 	reconcileBlockIndex(t, service, "")
 	returned := []string{"comment/" + comment}
 	membershipExec(t, database, `with stored as (
@@ -212,8 +213,9 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	membershipExec(t, database, `select embedding_windows_enqueue(kind, split_part(id, '#', 1), jsonb_agg(jsonb_build_object(
 			'suffix', split_part(id, '#', 2), 'text', 'The text between.', 'covers', covers)))
 		from embeddings where split_part(id, '#', 1) = any($1) group by kind, split_part(id, '#', 1)`, returned)
-	membershipExec(t, database, `update embeddings set covers = array['obsolete'] where kind <> 'issue'`)
-	membershipExec(t, database, `update embedding_queue set covers = array['obsolete'] where kind <> 'issue'`)
+	for _, table := range []string{"embeddings", "embedding_queue"} {
+		membershipExec(t, database, `update `+table+` set covers = array['obsolete'] where kind <> 'issue' and split_part(id, '#', 1) <> $1`, "comment/"+message)
+	}
 	var between int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e join embedding_queue q using (kind, id)
 		where e.text_snapshot = 'The text between.' and q.text_snapshot = e.text_snapshot
