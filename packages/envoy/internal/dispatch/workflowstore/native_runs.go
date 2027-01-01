@@ -114,7 +114,7 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 	runs := make([]NativeRun, 0, len(w.Attempts))
 	for index := range w.Attempts {
 		attempt := &w.Attempts[index]
-		if !w.attemptVisible(attempt, visible) {
+		if !w.attemptVisible(attempt, visible) || cut != nil && continued[attempt.ID] {
 			continue
 		}
 		if attempt.Task == "" || attempt.Definition.Role == "" {
