@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -166,6 +167,25 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 			t.Errorf("after the reopen the person kind reads %d rows, want alice, who asked, and bob, whose answer the reopen took off", kind.Rows)
 		case kind.Kind == "ask_answer" && (kind.Rows != 0 || kind.Nodes != 0):
 			t.Errorf("after the reopen ask_answer reads %d rows and %d nodes, want none: the reopen took the answer off both", kind.Rows, kind.Nodes)
+		}
+	}
+}
+
+func TestTheCensusReadsAFollowWhoseRowNamesNoNode(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "FOLLOW", "An issue", "# Spec\n").Key
+	ask := testserver.OpenAskAs(t, handler, issue, "ses_follows", "Who follows?")
+	if tag, err := database.Pool.Exec(t.Context(), `update ask_followers set node_kind = null, node_address = null where ask_id = $1::uuid`, ask); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("take the node from the follower's row: %d rows, %v", tag.RowsAffected(), err)
+	}
+	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range report.Kinds {
+		if kind.Kind == graphstore.TupleFollowedBy+"_edge" && (kind.Rows != 1 || kind.RowDifferences != 0 || kind.NodeDifferences != 0) {
+			t.Errorf("the census reads %d followed_by edges with %d and %d differences, want the one of the fact and none", kind.Rows, kind.RowDifferences, kind.NodeDifferences)
 		}
 	}
 }

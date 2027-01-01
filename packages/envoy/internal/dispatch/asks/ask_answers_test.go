@@ -39,7 +39,6 @@ func requireAnswerOfGraph(t *testing.T, database *store.Store, id string) {
 }
 
 func TestOneSourceFactsAskAnswersKeepEachMemberOfTheRow(t *testing.T) {
-	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssues(t, database)
 	at := time.Date(2026, 12, 30, 10, 11, 12, 123456789, time.UTC)

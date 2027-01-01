@@ -2670,6 +2670,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "a file that ships may not import test support"}
