@@ -161,7 +161,6 @@ func TestAListenerProcessForwardsNothingToAHolderThatItReadBeforeTheRoleWentToTh
 
 	release := make(chan struct{})
 	relay.HoldNext(release)
-	time.Sleep(600 * time.Millisecond) // CONTROL, to revert: the send comes after the session relay's late claim read
 	answered := make(chan answer, 1)
 	go func() { answered <- send("during-the-move") }()
 	testwait.Eventually(t, "the listener to ask who holds the role", func() bool { return relay.Sent() > 0 })
