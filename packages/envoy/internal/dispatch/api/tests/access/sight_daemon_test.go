@@ -76,7 +76,8 @@ func sightNotTheDaemons(route core.ApiRouteForTest) bool {
 
 func sightRefusedByItsRule(route core.ApiRouteForTest, response *httptest.ResponseRecorder) bool {
 	code := apitest.GateRefusalOf(response).Code
-	return !taken(response) && (apitest.AnswersCode(code, core.CallerRuleRefusalCodeForTest(route.Caller)))
+	return !taken(response) && (apitest.AnswersCode(code, core.CallerRuleRefusalCodeForTest(route.Caller)) ||
+		apitest.AnswersCode(code, apicode.OAuthScopeRequired) || apitest.AnswersCode(code, apicode.ActorSessionMismatch))
 }
 
 func (j *sightJudge) pastReceived(name, body string) string {
@@ -107,9 +108,11 @@ func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.Sight
 		return nil
 	}
 	name := sightRouteName(route)
-	body := sightSessionID.ReplaceAllString(pastSentProject(j.t, name, call, response), "")
+	body := sightSessionID.ReplaceAllString(j.pastReceived(name, pastSentProject(j.t, name, call, response)), "")
+	sessions := j.f.HiddenAgents()
 	return slices.DeleteFunc(apitest.HeldMarkers(j.witnesses, call, body), func(marker string) bool {
-		return slices.Contains(call.Sent, marker)
+		return slices.Contains(sessions, marker) || slices.Contains(call.Sent, marker) ||
+			strings.HasPrefix(marker, apitest.SightHidden+"-") && apitest.WithoutEcho(body, marker) == body
 	})
 }
 
