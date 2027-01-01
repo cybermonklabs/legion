@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -209,9 +210,9 @@ type unreadableRights struct {
 	session string
 }
 
-func (v unreadableRights) Judge(j route.Judgement) (route.Answer, route.Shown, error) {
+func (v unreadableRights) Judge(j route.Judgement) visible.Verdict {
 	if j.Session == v.session {
-		return route.NotNow, route.Shown{}, nil
+		return visible.Verdict{Answer: visible.NotNow}
 	}
 	return v.Visibility.Judge(j)
 }

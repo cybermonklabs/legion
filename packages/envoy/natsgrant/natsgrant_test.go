@@ -1343,11 +1343,14 @@ func operatorHeld() []string {
 // If this test fails because it is brittle, delete it.
 func TestOperatorIsExactly(t *testing.T) {
 	inbox := []string{"_INBOX_envoy._operator.>"}
+	withoutSigns := func(publish []string) []string {
+		return slices.DeleteFunc(publish, func(call string) bool { return call == "$KV.envoy_fanout.sign.*" })
+	}
 	for phase, want := range map[natsgrant.OperatorPhase][]string{
 		natsgrant.OperatorPhaseReleased: append(operatorReleased(), roleServiceStoreDeletes()...),
 		natsgrant.OperatorPhasePrepare:  append(operatorPrepare(), roleServiceStoreDeletes()...),
 		natsgrant.OperatorPhaseHeld:     operatorHeld(),
-		"paused":                        operatorReleased(),
+		"paused":                        withoutSigns(operatorReleased()),
 	} {
 		got := natsgrant.Operator(phase)
 		for _, entry := range got.Publish {
@@ -1358,8 +1361,7 @@ func TestOperatorIsExactly(t *testing.T) {
 		}
 		require.Equal(t, natsgrant.Permissions{Publish: want, Subscribe: inbox}, got, "Operator(%s)", phase)
 	}
-	heldClients := slices.DeleteFunc(operatorPrepare(), func(call string) bool { return call == "$KV.envoy_fanout.sign.*" })
-	require.Equal(t, natsgrant.Permissions{Publish: heldClients, Subscribe: inbox}, natsgrant.HeldClientsOperator())
+	require.Equal(t, natsgrant.Permissions{Publish: withoutSigns(operatorPrepare()), Subscribe: inbox}, natsgrant.HeldClientsOperator())
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_ENVOY_HOLD_PROBE.none"},
 		Subscribe: []string{"_ENVOY_HOLD_PROBE.none"},
