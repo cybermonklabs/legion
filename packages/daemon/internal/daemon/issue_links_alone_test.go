@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -467,4 +468,50 @@ func TestABootRefillKeepsAnIssueWhoseLinkReadFails(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type afterIssueRecords struct {
+	record.Store
+	after func([]record.Issue)
+}
+
+func (h *afterIssueRecords) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+	rows, err := h.Store.Issues(ctx, tx)
+	if err == nil && h.after != nil {
+		after := h.after
+		h.after = nil
+		after(rows)
+	}
+	return rows, err
+}
+
+func TestAGapListingTakesLinksWhenTheRecordAppearsDuringItsRead(t *testing.T) {
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	unrecordedRoot(t, rig)
+	const key = reconcileUnrecorded
+	earlier := rig.client.move(t, key, "status", func(issue *dispatch.IssueSummary) { issue.Status = "todo" })
+	latest := rig.client.linkPullRequest(t, key, aloneLinkURL)
+	original := rig.w.records
+	hook := &afterIssueRecords{Store: original, after: func(rows []record.Issue) {
+		for _, row := range rows {
+			if row.Key == key {
+				t.Fatal("the first record read already saw the issue, so this case decides nothing")
+			}
+		}
+		putOutboxIssue(t, rig.w.pool, original, record.Issue{
+			Key: key, Tree: key, Project: "CAPTURE", Title: key, Rank: "D", HandedOver: true,
+			Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: earlier.Seq,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		})
+	}}
+	rig.w.records = hook
+	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	if hook.after != nil {
+		t.Fatal("the writer did not run between the record snapshots, so this case decides nothing")
+	}
+	if got := readIssue(t, rig.w.pool, key); got == nil || got.LastDispatchSeq != latest.Seq {
+		t.Errorf("the gap left %s at %+v, want Dispatch revision %d (owed %+v)", key, got, latest.Seq, left)
+	}
+	linked(t, rig, key, "the gap whose initial record snapshot missed the issue", linkedPull{Repo: "acme/widgets", Number: 8})
 }

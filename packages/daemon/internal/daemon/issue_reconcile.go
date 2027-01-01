@@ -420,10 +420,11 @@ func (w *workflowRuntime) readListedMoves(ctx context.Context, cause string, iss
 	var moves []string
 	for _, summary := range issues {
 		recorded := records[summary.Key]
-		if recorded == nil || !recorded.Behind(summary.LastSeq) {
+		if recorded != nil && !recorded.Behind(summary.LastSeq) {
 			continue
 		}
-		if intake.ListedIssue(summary).AdmissionBound() || issueStale(*recorded, summary) {
+		// Admission can record a new issue or advance one another writer records after this read.
+		if intake.ListedIssue(summary).AdmissionBound() || recorded != nil && issueStale(*recorded, summary) {
 			moves = append(moves, summary.Key)
 		}
 	}
