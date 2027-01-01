@@ -228,7 +228,7 @@ func TestABatchIsRefusedAtTheRowThatReadsBackOtherwiseThoughALaterOperationDelet
 				start.rendered = func() (*pmdoc.RenderedDocument, error) { return renderingThatReadsBack(t, valid) }
 			}
 
-			_, err := runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
+			_, err := runBatch(start, ops, nil, newBlockReadBacks(), notInTransaction)
 
 			var invalid *ErrInvalidOp
 			if !errors.As(err, &invalid) || invalid.operation == nil || *invalid.operation != 1 || invalid.Field != "markdown" || !strings.Contains(invalid.Reason, pmdoc.ErrMisreadRendering.Error()) {
