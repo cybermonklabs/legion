@@ -102,11 +102,17 @@ for (const width of WIDTHS) {
       await expect(form.getByRole("textbox", { name: "Title" })).toBeFocused();
       const opened = await drawnBox(form);
       expect(opened.width, "the form fills its row").toBeCloseTo(panel.width, 0);
-      expect(opened.y, "the form under the tabs").toBeGreaterThanOrEqual(tabs.bottom);
+      expect(opened.y, "the form under the button").toBeGreaterThanOrEqual(button.bottom);
       expect(await drawnBox(blocked), "Blocked on you, the form open").toEqual(pill);
+      expect(await drawnBox(create), "New document, the form open").toEqual(button);
+      await expectOneClearPress(create, width);
       await form.getByRole("button", { exact: true, name: "Cancel" }).tap();
       await expect(create).toBeFocused();
-      expect(await drawnBox(create), "New document, the form closed").toEqual(button);
+      expect(await drawnBox(documents), "the panel, the form closed").toEqual(panel);
+      await create.tap();
+      await expect(form).toBeVisible();
+      await create.tap();
+      await expect(form).toHaveCount(0);
     } finally {
       await context.close();
     }

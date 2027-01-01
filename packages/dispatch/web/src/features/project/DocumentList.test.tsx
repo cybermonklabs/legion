@@ -410,7 +410,7 @@ test("New document makes an empty document and opens its document page", async (
   }
 });
 
-test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
+test("New document by the keyboard: Enter puts the focus in Title, Cancel gives it back, and Enter on the button closes the open form", async () => {
   const user = userEvent.setup();
   const { listProjectArtifacts, view } = renderList([]);
   try {
@@ -418,11 +418,17 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
     act(() => opener.focus());
     expect(await pressArms(() => user.keyboard("{Enter}"))).toBe(true);
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
-    expect(opener).not.toBeInTheDocument();
     act(() => screen.getByRole("button", { name: "Cancel" }).focus());
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
-    expect(screen.getByRole("button", { name: "New document" })).toHaveFocus();
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
   } finally {
     disarm();
     view.unmount();

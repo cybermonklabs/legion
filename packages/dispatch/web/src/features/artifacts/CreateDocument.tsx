@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
@@ -64,11 +64,7 @@ interface DocumentFormProps {
   readonly unanswered: string | undefined;
 }
 
-export function DocumentForm({
-  children,
-  unanswered,
-  ...form
-}: DocumentFormProps & { readonly children?: ReactNode }): ReactNode {
+export function DocumentForm({ unanswered, ...form }: DocumentFormProps): ReactNode {
   return (
     <TitleForm
       {...form}
@@ -76,9 +72,7 @@ export function DocumentForm({
       formLabel={NEW_DOCUMENT_LABEL}
       submitLabel="Create"
       unanswered={unanswered === undefined ? undefined : `Document ${unanswered}`}
-    >
-      {children}
-    </TitleForm>
+    />
   );
 }
 
@@ -92,7 +86,7 @@ function useDocumentCreate({
   readonly owner: DocumentOwner;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
-}): { readonly form: DocumentFormProps; readonly start: () => void } {
+}): { readonly form: DocumentFormProps; readonly press: () => void } {
   const [creating, setCreating] = useState(false);
   const titleCheck = useMutation(
     useStableMutationOptions({ mutationFn: check, networkMode: "always" })
@@ -153,7 +147,11 @@ function useDocumentCreate({
       refusalShownBy,
       unanswered: create.unanswered?.variables,
     },
-    start: () => {
+    press: () => {
+      if (creating) {
+        close();
+        return;
+      }
       setCreating(true);
       create.forgetUnanswered();
     },
@@ -169,7 +167,7 @@ export function useNewDocument({
   readonly owner: DocumentOwner;
   readonly refusal: BarActionRefusal | undefined;
 }): { action: BarActionProps; form: DocumentFormProps } {
-  const { form, start } = useDocumentCreate({
+  const { form, press } = useDocumentCreate({
     check: loadedTitleCheck(documents),
     owner,
     refusal: refusal?.words ?? null,
@@ -179,7 +177,7 @@ export function useNewDocument({
     action: {
       icon: PLUS_GLYPH,
       label: NEW_DOCUMENT_LABEL,
-      onPress: form.open ? form.onCancel : start,
+      onPress: press,
       refusal,
     },
     form,
@@ -187,26 +185,32 @@ export function useNewDocument({
 }
 
 export function CreateProjectDocument({ project }: { readonly project: string }): ReactNode {
-  const { form, start } = useDocumentCreate({
+  const opener = useRef<HTMLButtonElement>(null);
+  const { form, press } = useDocumentCreate({
     check: (title) => projectDocumentHolding(project, title),
     owner: { project },
     refusal: null,
     refusalShownBy: undefined,
   });
-  const fillsRow = form.open || form.unanswered !== undefined;
   return (
-    <div className={fillsRow ? "w-full md:order-last" : "w-full md:ml-auto md:w-auto"}>
-      <DocumentForm {...form}>
+    <>
+      <div className="flex w-full items-center md:ml-auto md:min-h-12 md:w-auto">
         <Button
           onClick={(event) => {
             armHeldClick(event);
-            start();
+            press();
           }}
+          ref={opener}
           variant="secondary-compact"
         >
           {NEW_DOCUMENT_LABEL}
         </Button>
-      </DocumentForm>
-    </div>
+      </div>
+      <div
+        className={form.open || form.unanswered !== undefined ? "w-full md:order-last" : "hidden"}
+      >
+        <DocumentForm {...form} opener={() => opener.current} />
+      </div>
+    </>
   );
 }
