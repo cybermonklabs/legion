@@ -474,7 +474,7 @@ const kept: Readonly<Record<string, Kept>> = {
   duty_holds: {
     class: "server",
     reason:
-      "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+      "a live process's leases: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go), and the claim on a read of GitHub, which the read deletes when it ends, and which lapses after 35 seconds if its process dies first",
   },
   duty_lease_generations: {
     class: "server",
@@ -558,7 +558,7 @@ const kept: Readonly<Record<string, Kept>> = {
   task_run_starts_fill_unreadable: {
     class: "server",
     reason:
-      "the versions the task run starts fill could not read, which only that fill and the load-card-corpus command write and the owed read leaves out; a reset empties the versions they name, so they name nothing a scenario writes",
+      "the versions an earlier release's task run starts fill could not read, which this release neither reads nor writes; a reset empties the versions they name, so they name nothing a scenario writes",
   },
   text_tree_rebuild: {
     class: "server",

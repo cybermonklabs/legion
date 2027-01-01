@@ -223,8 +223,16 @@ func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
-	defer core.AuthTimeOf(r.Context()).Span()()
-	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, what, statement, missing, viewer...)
+	stop := core.AuthTimeOf(r.Context()).Span()
+	held, err := conversationkit.HeldV2(r.Context(), s.Database(), id, what, statement, viewer...)
+	stop()
+	if err == nil && !held {
+		err = missing
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err == nil
 }
 
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
