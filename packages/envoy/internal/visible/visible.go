@@ -79,7 +79,10 @@ const (
 // Reader is the session that a copy is for, with its rights of this moment.
 type Reader struct {
 	Session string
-	// Replaced holds the sessions whose direct mail comes to this one.
+	// Addressed holds the sessions whose direct mail comes to this one. No session can follow the direct name of another,
+	// so a host's word for a name is enough: a copy for that session lies here only since it was replaced.
+	Addressed []string
+	// Replaced holds the sessions of which an event shows this one what it shows them. A host's word is no proof for that.
 	Replaced []string
 	// Projects are the projects that the rights name. They count only where RightsKnown is true.
 	Projects    []string
@@ -164,7 +167,7 @@ type Copy struct {
 	origin string
 	text   frameprojects.Text
 	// OriginUnknown is true for a message that was handed over and whose first subject nobody can tell.
-	// Its origin is then its own subject. Only a session that may see every project gets such a copy.
+	// Its origin is then the frame's own subject. Only a session that may see every project gets it.
 	OriginUnknown bool
 	// Projects are those that the message belongs to and that neither its subjects nor its text show:
 	// the projects that name a Slack channel, a team or a meeting, public ones too, and the project of an
@@ -183,8 +186,9 @@ type Copy struct {
 // CopyOf returns the copy that an admitted frame is. A frame that was not admitted makes a copy that is
 // withheld from every session.
 //
-// The origin is the first subject of the message, as bus.KeepOf reads it from the headers. On a subject
-// where a sender could name another one, it is the frame's own.
+// The origin is the first subject of the message. The listener reads it with bus.KeepOf, which gives the
+// frame's own subject where a sender could name another one. The read service reads it from the header
+// Envoy-First-Subject of the copy in the mailbox.
 func CopyOf(frame copyrules.StoredFrame, origin string) Copy {
 	return Copy{frame: frame, origin: origin, text: frame.Text()}
 }
@@ -282,7 +286,7 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	if name != nil && name.Err != nil {
 		return Verdict{Answer: Withheld, Err: name.Err}
 	}
-	if copied.isInputTo(reader.Replaced) {
+	if copied.isInputTo(reader.Addressed) {
 		return Verdict{Answer: AnotherSession}
 	}
 	if copied.TopicClosed {
@@ -297,7 +301,7 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	if name != nil {
 		worst = max(worst, reader.seesPrivate(name.Project, private))
 	}
-	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.frame.Subject())) {
+	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.IsAddressedBy(copied.frame.Subject())) {
 		worst = max(worst, reader.seesBeyondRights())
 	}
 	if !copied.ProjectsKnown {
@@ -591,8 +595,8 @@ func (c Copy) isInputTo(sessions []string) bool {
 		return false
 	}
 	return slices.ContainsFunc([]string{c.frame.Subject(), c.origin}, func(subject string) bool {
-		input := native.ParseAgentInputSubject(subject)
-		return input.Class == native.AgentInputInFamily && slices.Contains(sessions, input.Input.Session)
+		to := InputSession(subject)
+		return to != "" && slices.Contains(sessions, to)
 	})
 }
 
@@ -606,10 +610,19 @@ func Addressee(subject string) string {
 	return contracts.SubjectSession(subject)
 }
 
-func (r Reader) isAddressedBy(subject string) bool {
-	return r.is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+// InputSession returns the session that an instruction of the daemon on subject is for. It is empty for
+// every other subject.
+func InputSession(subject string) string {
+	return native.ParseAgentInputSubject(subject).Input.Session
 }
 
-func (r Reader) is(session string) bool {
-	return session != "" && (session == r.Session || slices.Contains(r.Replaced, session))
+// IsAddressedBy reports whether a message on subject is mail for the reader: to its session, to one whose
+// direct mail comes to it, to a subagent of either, or to a role. An instruction of the daemon is none.
+func (r Reader) IsAddressedBy(subject string) bool {
+	return r.Is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+}
+
+// Is reports whether mail to session is mail to r.
+func (r Reader) Is(session string) bool {
+	return session != "" && (session == r.Session || slices.Contains(r.Addressed, session))
 }

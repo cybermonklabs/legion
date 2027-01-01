@@ -7,7 +7,7 @@ import { citedReferences } from "../issue-page/row-references";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
 import { addAskedReference } from "../refs/asked-references";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 
 export interface DashboardNameSources {
   readonly texts: readonly string[];

@@ -52,6 +52,8 @@ export const AssistantEntry = z.object({
   message: z.object({ role: z.literal("assistant"), stopReason: z.string().optional() }),
 });
 
+export const ConversationLine = z.object({ type: z.enum(["message", "custom_message"]) });
+
 export const UserEntry = z.object({
   type: z.literal("message"),
   message: z.object({
