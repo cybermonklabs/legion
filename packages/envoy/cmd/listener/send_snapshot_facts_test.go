@@ -878,7 +878,7 @@ func TestAListJudgesALegionAgentByWhatHoldsOnceItHasProbed(t *testing.T) {
 		rig.deps.handoff.agents = newLegionAgentRegistry(nil)
 	}
 	for _, row := range []struct {
-		name      string
+		name, ids string
 		agent     legionagents.Entry
 		private   string
 		namesPRIV bool
@@ -894,8 +894,9 @@ func TestAListJudgesALegionAgentByWhatHoldsOnceItHasProbed(t *testing.T) {
 			t.Helper()
 			putLegionAgent(t, agents, onPRIV)
 		}, status: http.StatusOK},
-		{name: "its_entry_cannot_be_read", agent: onPUB, private: "PRIV", meanwhile: readFails, status: http.StatusServiceUnavailable},
-		{name: "its_entry_cannot_be_read_and_the_probe_fails", agent: onPUB, private: "PRIV", probe: bus.ErrReconnecting, meanwhile: readFails, status: http.StatusServiceUnavailable},
+		{name: "its_entry_cannot_be_read", agent: onPUB, private: "PRIV", meanwhile: readFails, status: http.StatusOK},
+		{name: "its_entry_cannot_be_read_and_the_probe_fails", agent: onPUB, private: "PRIV", probe: bus.ErrReconnecting, meanwhile: readFails, status: http.StatusOK},
+		{name: "its_entry_cannot_be_read_and_ids_name_it", ids: "&ids=" + privIntruder + "," + target, agent: onPUB, private: "PRIV", meanwhile: readFails, status: http.StatusServiceUnavailable},
 		{name: "control_its_project_stays_public", agent: onPUB, private: "PRIV", status: http.StatusOK, named: true},
 		{name: "control_the_token_names_its_project", agent: onPRIV, namesPRIV: true, meanwhile: turnsPrivate, status: http.StatusOK, named: true},
 	} {
@@ -915,7 +916,7 @@ func TestAListJudgesALegionAgentByWhatHoldsOnceItHasProbed(t *testing.T) {
 			probing, release := holdSnapshotProbeFor(t, rig, func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
 				return &natsgo.Msg{}, row.probe
 			})
-			const path = "/v1/sessions?include=unresponsive"
+			path := "/v1/sessions?include=unresponsive" + row.ids
 			answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, path, token, ""))
 			testwait.Receive(t, "the list to probe "+target+" once it judged its agent", probing)
 			if row.meanwhile != nil {
@@ -926,6 +927,9 @@ func TestAListJudgesALegionAgentByWhatHoldsOnceItHasProbed(t *testing.T) {
 			requireStatus(t, answer, row.status, "GET "+path)
 			if named := strings.Contains(answer.Body.String(), target); named != row.named {
 				t.Errorf("GET %s names %s %t, want %t: %s", path, target, named, row.named, answer.Body.String())
+			}
+			if row.status == http.StatusOK && !strings.Contains(answer.Body.String(), privIntruder) {
+				t.Errorf("GET %s leaves out the caller's own session, want it listed: %s", path, answer.Body.String())
 			}
 		})
 	}
