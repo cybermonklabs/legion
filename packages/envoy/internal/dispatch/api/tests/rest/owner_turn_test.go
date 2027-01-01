@@ -319,6 +319,9 @@ func TestTheWritersOfManyBusyIssuesHoldAtMostEightConnections(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	process := newTurnProcess(t, database, "turn-one", turnPoolSize)
+	limits := process.store.Pool.TurnLimits()
+	limits.Places = turnPlaces + 1
+	process.store.Pool.SetTurnLimitsForTest(limits)
 	turnProject(t, process.handler, "TEST")
 	turnProject(t, process.handler, "FREE")
 	free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n")
@@ -351,7 +354,7 @@ func TestTheWritersOfManyBusyIssuesHoldAtMostEightConnections(t *testing.T) {
 	t.Logf("busy issue writers admitted by owner: %v", admitted)
 	standing := testwait.Until(t, "the process to stand at the busy issues' locks", func() (int, bool) {
 		standing := lockWaitersOf(t, other, process)
-		return standing, standing >= turnPlaces
+		return standing, standing >= limits.Places
 	})
 	if standing != turnPlaces {
 		t.Errorf("%d connections of the process wait at a lock for %d busy issues, want %d", standing, turnBusyIssues, turnPlaces)
