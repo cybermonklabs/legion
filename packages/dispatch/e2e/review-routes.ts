@@ -181,6 +181,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "issue-spec",
+    phoneCapture: "scroll",
     path: (seed) => `/issues/${seed.issue}/spec`,
     pattern: "/issues/:key/*",
     ready: (page) => {

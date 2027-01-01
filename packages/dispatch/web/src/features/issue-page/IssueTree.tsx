@@ -27,10 +27,10 @@ import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
 import {
   bringOnScreen,
-  FOOT_BOX,
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
   inRoom,
+  KEEPS_FACTS,
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
@@ -1213,7 +1213,7 @@ export function useReleaseFocus({
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
       if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
-      const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
+      const box = to instanceof Element ? to.closest<HTMLElement>(KEEPS_FACTS) : null;
       if (box === null) {
         setFocusedNode(undefined);
         return;

@@ -527,8 +527,7 @@ export const ConversationTab = memo(function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
-          // biome-ignore lint/plugin/literal-style: room for the composer and the button that stay over the end of the list
-          className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
+          className="flex min-h-[calc(60dvh-14rem)] flex-col gap-3 sm:min-h-[calc(60dvh-4rem)] xl:min-h-[60dvh]"
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"
