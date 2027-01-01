@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -327,7 +326,7 @@ func TestAWriteBehindAnOpenTransactionThatNamesItsPullRequestEnds(t *testing.T) 
 			if _, err := open.Exec(r.ctx, storesHead.between); err != nil {
 				t.Fatal(err)
 			}
-			if err := write.run(r.ctx, r, r.pool); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || (write.name == storesHead.name) != errors.Is(err, ErrHeadNotStored) {
+			if err := write.run(r.ctx, r, r.pool); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("%s behind an open transaction ends with %v, want the end of its lock wait, which its caller tries again", write.name, err)
 			}
 			if err := open.Rollback(r.ctx); err != nil {

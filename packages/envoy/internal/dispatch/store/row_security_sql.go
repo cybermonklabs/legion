@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -25,9 +24,6 @@ type RowSecurityColumn struct {
 // FewRows is set for a statement that finds its rows by their ids. It compares each with the list itself, since what
 // PostgreSQL would make of the list to compare many rows would serve that one call.
 //
-// ClosedRepositories and HiddenNamedRepositories yield, as text[], the repositories that the source rule closes to this
-// viewer and those that a project hidden from it names. A table that takes the source rule needs both.
-//
 // Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
 type RowSecurityViewer struct {
 	Projects  string
@@ -39,10 +35,8 @@ type RowSecurityViewer struct {
 	FewRows   bool
 	// Unfinished yields whether the reader reads a row that lacks a key which the key fill still owes it. Empty means every
 	// full member, as Open says.
-	Unfinished              string
-	ClosedRepositories      string
-	HiddenNamedRepositories string
-	Anonymous               bool
+	Unfinished string
+	Anonymous  bool
 }
 
 var requestRowViewer = RowSecurityViewer{
@@ -50,9 +44,6 @@ var requestRowViewer = RowSecurityViewer{
 	Open:      "(select public.dispatch_viewer_open())",
 	Parties:   "(select public.dispatch_viewer_parties())",
 	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
-
-	ClosedRepositories:      "(select public." + viewerClosedRepositories + "())",
-	HiddenNamedRepositories: "(select public." + viewerHiddenNamedRepositories + "())",
 }
 
 func (v RowSecurityViewer) forFewRows() RowSecurityViewer {
@@ -109,7 +100,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	if !found {
 		return "", fmt.Errorf("row security: unknown table %q", name)
 	}
-	if table.TargetOnly && !table.sourceRuled() {
+	if table.TargetOnly {
 		return "", fmt.Errorf("row security: %s has no installed home protection", name)
 	}
 	if len(table.CustomKeyColumns) != 0 && name != "search_records" && name != "search_opened_hits" {
@@ -136,15 +127,6 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		}
 		return pgx.Identifier{alias, name}.Sanitize()
 	}
-	if table.Class == RowSecurityBeside {
-		return besidePredicate(name, alias, table.Beside, viewer), nil
-	}
-	if table.sourceRuled() {
-		if viewer.ClosedRepositories == "" || viewer.HiddenNamedRepositories == "" {
-			return "", fmt.Errorf("row security: %s takes the source rule of its repository: supply the viewer's closed and hidden-named repositories", name)
-		}
-		return sourceRulePredicate(table, name, column, viewer), nil
-	}
 	key := column(table.KeyColumn())
 	home := viewer.seesProject(key)
 	if classes.HoldsOwner(name) {
@@ -157,16 +139,6 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		return "(" + home + ")", nil
 	}
 	return "(" + home + ") and " + rowSecurityTargetPredicate(table, column, viewer), nil
-}
-
-func besidePredicate(name, alias string, beside RowSecurityParent, viewer RowSecurityViewer) string {
-	outer := cmp.Or(alias, name)
-	column := func(column string) string { return pgx.Identifier{outer, column}.Sanitize() }
-	everything := "(" + viewer.Open + ") and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))"
-	if viewer.AllPublic != "" {
-		everything = viewer.AllPublic + " or " + everything
-	}
-	return "(" + everything + " or exists (select from public." + beside.Table + " p where " + ofRow(beside.On, column) + "))"
 }
 
 func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) string, viewer RowSecurityViewer) string {

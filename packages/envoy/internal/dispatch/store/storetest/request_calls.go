@@ -20,7 +20,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storedrowstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -218,9 +217,7 @@ var (
 	nameLiteral = regexp.MustCompile(`'[a-z_][a-z0-9_]*(?:\([a-z0-9_, \[\]]*\))?'`)
 )
 
-var viewerFunctions = []string{
-	"dispatch_privacy_active", "dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "dispatch_viewer_projects",
-}
+var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
 
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
 	if tables, dynamic = c.namedFrom(function, false); !dynamic {
@@ -485,19 +482,6 @@ var (
 	catalogueSearchedTables = []string{
 		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "file_text", "issues", "messages", "projects", "search_items",
 	}
-	cataloguePullRequestCalls = func(admission string) []OwnerFunctionCall {
-		const (
-			listed = `create temp table listed on commit drop as select repo, number from public.pull_request_items`
-			asked  = `grant select on listed to dispatch_app`
-		)
-		const marked = `insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value
-			select -row_number() over (), repo, number from listed`
-		return []OwnerFunctionCall{
-			{Setup: []string{catalogueHushUnseen, listed, asked}, SQL: admission},
-			{Setup: []string{catalogueHushUnseen, listed, asked, marked}, SQL: admission},
-			{Setup: []string{catalogueHushUnseen, `create temp table listed on commit drop as select distinct repo, 999999 as number from public.deploys`, asked}, SQL: admission},
-		}
-	}
 )
 
 // cataloguePullRequests gives the pull request 2 of acme/catalogue a stored item with a mark, a head, a delivery, a link and
@@ -695,7 +679,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			array_fill(''::text, array[8]),
 			array['issue'], array['CAT-1'], array['delivered_to'], array['session'], array['cat-session'],
 			null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null)`),
-	}, "dispatch_read_issue_rank_revision": {
+	},
+	"dispatch_read_issue_rank_revision": {
 		Rows:  []string{catalogueProject, catalogueIssues},
 		Calls: ownerCalls(`select public.dispatch_read_issue_rank_revision('CAT-1')`),
 	},
@@ -875,11 +860,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_title_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
 	},
-	"dispatch_viewer_closed_repositories": {
-		Calls: []OwnerFunctionCall{{Setup: []string{catalogueHushUnseen}, SQL: `select public.dispatch_viewer_closed_repositories()`}},
-	}, "dispatch_viewer_hidden_named_repositories": {
-		Calls: []OwnerFunctionCall{{Setup: []string{catalogueHushUnseen}, SQL: `select public.dispatch_viewer_hidden_named_repositories()`}},
-	}, "dispatch_viewer_projects": {
+	"dispatch_viewer_projects": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
 			{SQL: `select public.dispatch_viewer_projects()`},
@@ -989,15 +970,11 @@ func unionSorted(a, b []string) []string {
 // in every reached protected table without reading any protected table or index whole. A whole read
 // that indexExceptions names by its table and its function is no fault.
 //
-// The viewerFunctions, by which every policy, or every policy of the source rule, asks what the viewer sees, are judged
-// by their own calls, and a function that asks them by its other reads. A table named only in a string literal counts as
-// reached where the function builds SQL.
+// The two functions by which every policy asks what the viewer sees are judged by their own calls, and a function that
+// asks them by its other reads. A table named only in a string literal counts as reached where the function builds SQL.
 func ProveOwnerFunctionIndexes(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	if _, err := storedrowstest.Seed(ctx, database.Pool, storedrowstest.ClosedRepositories); err != nil {
-		t.Fatalf("storetest: seed the rows of repositories: %v", err)
-	}
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("storetest: acquire connection for owner-function index proof: %v", err)

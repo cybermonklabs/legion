@@ -100,14 +100,14 @@ const itemValueLocks = "20270101114005_item_value_locks"
 // ItemValueLockMigration renders the triggers by which a new item, a new commit of one, and a new document, component or
 // project wait for each row that looked for it (stampValueSteps). The trigger of a new issue comes with the item claims.
 func ItemValueLockMigration() RowSecurityMigration {
-	triggers := ValueLockTriggerSQL("pull_request_items", "new.repo || '#' || new.number", 0, "repo", "number") +
-		ValueLockTriggerSQL("pull_request_item_heads", "new.head_sha", 0, "repo", "number", "head_sha", "head_ref", "read_via")
+	triggers := ValueLockTriggerSQL("pull_request_items", "new.repo || '#' || new.number", "repo", "number") +
+		ValueLockTriggerSQL("pull_request_item_heads", "new.head_sha", "repo", "number", "head_sha", "head_ref", "read_via")
 	parents := []string{"pull_request_item_heads", "pull_request_items"}
 	for _, parent := range slices.Sorted(maps.Keys(parentsNamedInText)) {
 		if parent == "issues" {
 			continue
 		}
-		triggers += ValueLockTriggerSQL(parent, parentsNamedInText[parent].created, 0, parentsNamedInText[parent].key...)
+		triggers += ValueLockTriggerSQL(parent, parentsNamedInText[parent].created, parentsNamedInText[parent].key...)
 		parents = append(parents, parent)
 	}
 	var down strings.Builder

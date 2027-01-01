@@ -368,7 +368,7 @@ func TestADatabaseThatRanTheFirstQuestionMapTextHoldsTheHeadsTriggers(t *testing
 			t.Errorf("the head's database holds the trigger %s on %q, want it on %s", name, got.table, wanted[name].table)
 		}
 	}
-	split := questionMapStoredTriggers(t, ctx, openMigratedTestStore(t, lastTriggerVersion), names)
+	split := questionMapStoredTriggers(t, ctx, openMigratedTestStore(t, questionMapTriggerVersion(len(questionMapTriggerTables)-1)), names)
 	requireTheTriggersOf(t, "a database that ran e46dcf5c's text", questionMapStoredTriggers(t, ctx, firstText, names), "a database that ran the nine migrations", split)
 	if err := firstText.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database that ran e46dcf5c's text as the next release's boot does: %v", err)
