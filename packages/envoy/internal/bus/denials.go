@@ -635,6 +635,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 	if owner == nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, errNoDefiniteDial)
 	}
+	defer owner.definiteEndForTest(ctx)
 	if _, bounded := ctx.Deadline(); !bounded {
 		wait, _ := ctx.Value(definiteWaitKey{}).(time.Duration)
 		var cancel context.CancelFunc

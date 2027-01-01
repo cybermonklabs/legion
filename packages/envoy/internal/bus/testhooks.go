@@ -105,6 +105,7 @@ type clientTestHooks struct {
 	definiteDialIn         atomic.Pointer[func(context.Context)]
 	definiteClose          atomic.Pointer[func(*nats.Conn)]
 	definiteFlush          atomic.Pointer[func(*nats.Conn)]
+	definiteEnd            atomic.Pointer[func(context.Context)]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -245,6 +246,12 @@ func (h *clientTestHooks) beforeDefiniteDialForTest(ctx context.Context) {
 		(*hook)()
 	}
 	if hook := h.definiteDialIn.Load(); hook != nil {
+		(*hook)(ctx)
+	}
+}
+
+func (h *clientTestHooks) definiteEndForTest(ctx context.Context) {
+	if hook := h.definiteEnd.Load(); hook != nil {
 		(*hook)(ctx)
 	}
 }

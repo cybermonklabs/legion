@@ -22,6 +22,7 @@ const (
 	writtenMark          = "written-by-the-probed-write"
 	probedAnsweredWait   = 5 * time.Second
 	probedUnansweredWait = 2 * time.Second
+	probedHold           = 200 * time.Millisecond
 )
 
 type probedWriteServer struct {
@@ -250,6 +251,12 @@ func TestEachCallerPathSendsAnUncertainWriteOnceAndItsProbeAloneOnAConnectionOfI
 						}
 					}
 					r.client.definiteDialIn.Store(&hook)
+					heldPast := func(caller context.Context) {
+						if caller.Err() != nil {
+							<-time.After(probedHold)
+						}
+					}
+					r.client.definiteEnd.Store(&heldPast)
 					before, answeredBefore := len(s.proxy.Traffic().APIRequests), apiErrors(t, s.admin)
 					ctx, cancel := context.WithTimeout(t.Context(), outcome.wait)
 					defer cancel()
@@ -300,6 +307,7 @@ func TestARefusalReadWhoseRepeatGivesNoVerdictBeforeTheCallersDeadlineStaysUncer
 	stalled := func(ctx context.Context) {
 		dials.Add(1)
 		<-ctx.Done()
+		<-time.After(probedHold)
 	}
 	r.client.definiteDialIn.Store(&stalled)
 	ctx, cancel := context.WithTimeout(t.Context(), probedUnansweredWait)
