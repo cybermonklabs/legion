@@ -241,24 +241,3 @@ After a repository gives no answer, the pass asks nothing more for it, so that o
 A pull request's turn ends at the first deploy that GitHub gives no answer for, because a later deploy must not be taken for the first one that holds the merge.
 The attribution needs both `recorded_at` and `deployed_at` at or after the merge, because a sender can report a `deployed_at` that is too late, and a deploy can be recorded long after it ran.
 `attributionTurnCalls` allows more deploys than the one or two that a merge into the default branch usually needs, to leave room for rollbacks and several programs.
-
-### The App coverage check
-
-About once an hour (`delivery.AppCheckInterval`), a pass of the delivery reconcile compares the repositories that projects default to with the repositories that the App's installations cover (`delivery.AppCoverage`).
-The check runs before the pass reads the delivery settings, so it also runs where none are saved.
-It ends after one minute, so that a GitHub that does not answer does not hold up the rest of the pass.
-GitHub gives Dispatch no token for a repository that no live installation covers.
-A person mends that by installing the App on the repository, by ending the suspension of its installation, or by changing the project's default repository.
-The check leaves out a repository that only an issue names, because a person or an agent can write any `owner/name` there.
-
-It writes these lines at WARNING:
-
-- `dispatch: delivery reconcile skipped a repository it holds no token for`, with `repositories_without_app` and `count`: one line for all default repositories that no installation covers.
-
-- `dispatch: delivery reconcile skipped a repository whose App installation is suspended`, with `account` and `defaults_unchecked`: one line for each suspended account that owns a default repository.
-
-- `dispatch: delivery reconcile did not read the repositories of an App installation`, with `installation`, `account`, `defaults_unchecked` and `error`: the check goes on with the other installations.
-
-- `dispatch: delivery reconcile did not read the App's installations`, or `… the repositories projects default to`, with `error`: the next pass checks again.
-
-The repositories of the first two lines are noted together, as one failure, on the delivery reconcile's attempt, which a `worker` process's `/healthz` reports as `delivery_reconcile` ([GitHub reads](/legion/dispatch/running-dispatch/#github-reads)).

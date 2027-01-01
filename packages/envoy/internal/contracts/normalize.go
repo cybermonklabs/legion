@@ -147,8 +147,8 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 // review comment, a sub-issue change) carry the whole projection, or its marker (BodyOmitted), on
 // each of their own envelopes, which ctx-memory reads: they have no copy, which would repeat them.
 //
-// Check settlements carry runs of pull requests. A run on the repository's own default branch also
-// needs the workflow envelope, even when GitHub associates an open pull request with the run.
+// Check settlements carry runs of pull requests. Runs on the repository's own default branch
+// also need the workflow envelope, even when GitHub associates an open pull request with the run.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	var defaultBranchEvent string
 	if input.Event == "workflow_run" {

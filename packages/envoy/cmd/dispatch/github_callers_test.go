@@ -476,6 +476,25 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 					Run(ctx, reconcileLeases)
 			})
 		}},
+		{"app_coverage", "the App coverage check of the delivery reconcile's leased pass, with no delivery settings row (delivery.ProjectAppCoverage)", delivery.AppCoverageCaller, func(t *testing.T) {
+			coverageDatabase := storetest.Open(t)
+			if _, err := coverageDatabase.Pool.Exec(t.Context(), `
+				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
+				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
+			}
+			coverageCallers, err := coverageDatabase.Pool.Leases()
+			if err != nil {
+				t.Fatalf("open the lease pool of the row's database: %v", err)
+			}
+			coverageLeases, err := coverageCallers.For("delivery reconcile")
+			if err != nil {
+				t.Fatalf("reserve the lease pool for the delivery reconcile: %v", err)
+			}
+			leasedPass(t, "the delivery reconcile with the App coverage check", func(ctx context.Context, record githubreads.Recorder) {
+				delivery.NewReconcile(coverageDatabase.Pool, appCtx.GitHub(), broker, attributor).
+					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, coverageLeases)
+			})
+		}},
 		{"parent_pull_requests", "the delivery reconcile's read of a fork's parent's pull request (delivery.Reconcile.ReadParentPullRequests)", "parent_pull_requests", func(t *testing.T) {
 			const fork, parent = "acme/parent-pull-requests-fork", "acme-upstream/widgets"
 			readAt := time.Now().Add(-2 * time.Hour)
@@ -498,26 +517,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if sentTo("/repos/"+fork+"/installation") == lookups || sentTo("/repos/"+parent+"/pulls/7") == reads {
 				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
 			}
-		}},
-		{"app_coverage", "the App coverage check of the delivery reconcile's leased pass with no delivery settings row (delivery.Reconcile.WithAppCoverage)", delivery.AppCoverageCaller, func(t *testing.T) {
-			coverageDatabase := storetest.Open(t)
-			if _, err := coverageDatabase.Pool.Exec(t.Context(), `
-				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
-				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
-			}
-			coverageCallers, err := coverageDatabase.Pool.Leases()
-			if err != nil {
-				t.Fatalf("open the lease pool of the row's database: %v", err)
-			}
-			coverageLeases, err := coverageCallers.For("delivery reconcile")
-			if err != nil {
-				t.Fatalf("reserve the lease pool for the delivery reconcile: %v", err)
-			}
-			leasedPass(t, "the delivery reconcile with the App coverage check", func(ctx context.Context, record githubreads.Recorder) {
-				delivery.NewReconcile(coverageDatabase.Pool, appCtx.GitHub(), broker, attributor).
-					WithAppCoverage(delivery.NewAppCoverage(coverageDatabase.Pool, appCtx.GitHub(), slog.Default())).
-					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, coverageLeases)
-			})
 		}},
 		{"ci_repair", "the CI repair step's pass (cievents.RepairStep.Run), built as startup_delivery.go builds it (ciRepairStep)", cievents.RepairCaller, func(t *testing.T) {
 			repair.drive(t, natsClient, database, app, server.URL, counter)

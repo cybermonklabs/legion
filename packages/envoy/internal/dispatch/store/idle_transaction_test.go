@@ -63,7 +63,7 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: begin: %v", end.name, err)
 		}
-		want := EndedSession{Pool: end.name, PID: tx.Conn().PgConn().PID()}
+		want := EndedSession{Pool: end.name, PID: BackendPID(tx)}
 		end.stop(t, tx, want.PID)
 		testwait.Until(t, "the session of "+end.name+" to end", func() (int, bool) {
 			var live int

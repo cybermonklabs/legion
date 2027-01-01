@@ -46,7 +46,7 @@ func (r *statesProof) appStartLand() time.Time {
 	)
 	started := time.Now()
 	r.dispatch.start()
-	r.awaitReconcilePass(statesWait)
+	r.awaitDeliveryPass()
 	r.appWait("land-rules-read", func() (bool, string) {
 		reads := r.land.rulesReads.Load()
 		return reads > 0, fmt.Sprintf("the window read the land rules %d times since the restart", reads)

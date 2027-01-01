@@ -733,9 +733,8 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries. About once an hour a pass
-  also makes the [App coverage check](/legion/dispatch/server/background-loops/#the-app-coverage-check),
-  which looks for a project's default repository that the App does not cover.
+  nowhere, which no event reaches.
+  The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, in passes every 5 minutes, checks of open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
@@ -818,7 +817,6 @@ The second kind is a part of its read that a loop gives up:
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
 - The legacy CI reconcile: a project's default repository without a live App installation (looked for about once an hour, so an attempt between two looks can read `succeeded`), an unreadable head, workflow-run or commit-status read, or a rate limit that ends the pass.
-- The App coverage check, in the delivery reconcile's pass: a project's default repository is one the App is not installed on or whose App installation is suspended (looked for about once an hour, so an attempt between two looks can read `succeeded`).
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -831,6 +829,8 @@ The second kind is a part of its read that a loop gives up:
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
+  The hourly App coverage check also reports default repositories with a missing or suspended installation.
+  Its warnings name missing repositories in `repositories_without_app` and defaults on suspended accounts in `defaults_unchecked`.
 
 A database error that ends a step can count too. The architecture import's refusal of a
 source's files for their size does not: a note too large, or more notes or bytes than a source may hold
@@ -847,8 +847,6 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the App coverage
-  check leaves it out);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;

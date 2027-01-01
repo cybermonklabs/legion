@@ -78,6 +78,14 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		if evaluator, _ := windowLoops(t, process); evaluator {
 			t.Fatal("the merge-window evaluator ran with no repository named")
 		}
+		testwait.Eventually(t, "the delivery reconcile to complete a pass", func() bool {
+			return strings.Contains(process.Output.String(), "dispatch delivery: delivery is not configured")
+		})
+		for _, request := range github.requests(false) {
+			if strings.Contains(request, "/actions/workflows/.github/workflows/ci-results") && strings.HasSuffix(request, "/runs") {
+				t.Errorf("delivery reconcile listed a retired CI-results workflow: %s", request)
+			}
+		}
 		testwait.Until(t, "the metadata read to record the default branch", func() (withOutput[string], bool) {
 			var branch string
 			err := database.Pool.QueryRow(t.Context(), `select coalesce((
@@ -326,8 +334,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		"DISPATCH_GITHUB_API_BASE":                  githubtest.Server(t, githubtest.Spec{Handle: handler}),
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
-		"DISPATCH_TEST_RECONCILE_AT_START":          "1",
-		"DISPATCH_PPROF_PORT":                       "0",
+		// Run the delivery reconcile at startup to include its requests in the probe.
+		"DISPATCH_TEST_RECONCILE_AT_START": "1",
+		"DISPATCH_PPROF_PORT":              "0",
 	}
 	if brokerRead {
 		podToken := comparisonPodToken("window-reader")
@@ -609,6 +618,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		token := "ghs_window_read"
 		repositories := []map[string]any{}
+		// The merge window mints a token scoped to the repository.
 		window = len(grant.RepositoryIDs) != 0
 		if window {
 			token = "ghs_window_" + grant.Permissions["checks"] + grant.Permissions["contents"]

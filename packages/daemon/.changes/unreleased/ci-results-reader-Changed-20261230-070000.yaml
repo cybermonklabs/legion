@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The roles' prompt no longer names `.github/workflows/ci-results.yaml` and
-  `.github/workflows/ci-results-push.yaml` as workflows whose runs of a pull request bring a
-  workflow event, because Envoy treats their runs as those of any other workflow.
-time: 2026-12-30T07:00:00Z
-custom:
-  Issue: ci-results-reader

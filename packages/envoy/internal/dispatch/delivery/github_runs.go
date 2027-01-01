@@ -56,9 +56,6 @@ var (
 // Conclusion carries GitHub's raw conclusion verbatim. A run stores it only where delivery_runs'
 // check constraint accepts it (mapRunConclusionPtr), so a conclusion GitHub adds is stored as none
 // rather than refused.
-//
-// Path is GitHub's path of the workflow file the run is of (.github/workflows/<file>), Status its
-// status (queued, in_progress, completed, ...) and Repository its repository.full_name.
 type FetchedRun struct {
 	RunID        int64
 	RunAttempt   *int

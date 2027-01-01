@@ -14,7 +14,6 @@ export const liveTextQueryOptions = (artifactId: string) =>
     queryFn: () => api.getArtifactText(artifactId),
   });
 
-/** Reads the text with a request that starts after this call, never with the answer of an earlier one. */
 export async function readLiveTextAnew(
   queryClient: QueryClient,
   artifactId: string
@@ -24,7 +23,6 @@ export async function readLiveTextAnew(
   return queryClient.fetchQuery({ ...options, staleTime: 0 });
 }
 
-/** Refreshes what a new version of the document refreshes, except its text. */
 export function refreshReadsBesideText(queryClient: QueryClient, artifact: Artifact): void {
   const text = hashKey(liveTextQueryOptions(artifact.id).queryKey);
   const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
@@ -40,10 +38,6 @@ export function refreshReadsBesideText(queryClient: QueryClient, artifact: Artif
   );
 }
 
-/**
- * Keeps a place that shows the document able to come back from a failed read of its text: a window
- * focus reads the text again, and once the place has text, the document's other reads follow it.
- */
 export function useTextAgainOnFocus({
   artifact,
   artifactId,

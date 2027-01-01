@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var unconfiguredReconcileLine = logLineStarting("dispatch delivery: delivery is not configured")
@@ -63,8 +62,8 @@ func TestAStartedServerNamesEachDefaultRepositoryTheAppDoesNotCover(t *testing.T
 	failed := logLine("dispatch: a GitHub read failed", "read", string(githubreads.DeliveryReconcile), "kind", string(githubreads.Refused))
 	for _, want := range []lineWant{
 		failed.holding("cause", "acme/gone").holding("cause", "the App installation on Frozen is suspended").holding("cause", "frozen/tools"),
-		logLine("dispatch: delivery reconcile skipped a repository it holds no token for", "repositories_without_app", "acme/gone", "count", "1"),
-		logLine("dispatch: delivery reconcile skipped a repository whose App installation is suspended", "account", "Frozen", "defaults_unchecked", "frozen/tools"),
+		logLine("dispatch delivery skipped a repository it holds no token for", "repositories_without_app", "acme/gone", "count", "1"),
+		logLine("dispatch delivery skipped a repository whose App installation is suspended", "account", "Frozen", "defaults_unchecked", "frozen/tools"),
 	} {
 		if lines := process.linesMatching(want.at("WARNING")); len(lines) != 1 {
 			t.Errorf("the first pass logged %d warnings of %s, want one:\n%s", len(lines), want, process.Output.String())
@@ -158,11 +157,4 @@ func serveInstalledApp(t *testing.T, installations ...appInstallation) *githubte
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	})
 	return githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
-}
-
-func awaitReconcilePass(t *testing.T, process *dispatchProcess) {
-	t.Helper()
-	testwait.Until(t, "the delivery reconcile's first pass", func() (string, bool) {
-		return "no line of " + unconfiguredReconcileLine.String(), process.loggedLine(unconfiguredReconcileLine)
-	})
 }

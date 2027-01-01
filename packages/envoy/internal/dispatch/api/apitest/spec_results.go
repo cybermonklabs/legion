@@ -15,8 +15,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -117,9 +117,9 @@ failing_example:
 `,
 }
 
-const SpecResultsWorkflowPath = ".github/workflows/spec-results.yaml"
+const SpecResultsWorkflowPath = ".github/workflows/ci-results.yaml"
 
-const SpecResultsWorkflow = `name: spec-results
+const SpecResultsWorkflow = `name: ci-results
 on: push
 jobs:
   go-checks:
@@ -151,17 +151,10 @@ jobs:
       - run: go test ./...
 `
 
-type SpecCheckRunAnswer struct {
-	Name, HeadSHA string
-}
-
 type SpecGitHub struct {
 	Mu             sync.Mutex
-	CheckRuns      map[int64]SpecCheckRunAnswer
 	Files          map[string]map[string]string
 	Workflows      map[string]map[string]string
-	CheckRunStatus int
-	CheckRunAnswer http.HandlerFunc
 	TokenAnswer    http.HandlerFunc
 	TokenExpires   string
 	FilesStatus    int
@@ -169,7 +162,6 @@ type SpecGitHub struct {
 	Truncated      bool
 	Padding        int
 	ListedSize     int
-	CheckRunReads  int
 	TreeReads      int
 	BlobReads      int
 	WorkflowsAsked []string
@@ -178,7 +170,6 @@ type SpecGitHub struct {
 
 func NewSpecGitHub() *SpecGitHub {
 	return &SpecGitHub{
-		CheckRuns: map[int64]SpecCheckRunAnswer{SpecResultsCheckRun: {Name: "go-checks", HeadSHA: SpecResultsCommit}},
 		Files:     map[string]map[string]string{SpecResultsCommit: SpecResultsFiles},
 		Workflows: map[string]map[string]string{SpecResultsCommit: {SpecResultsWorkflowPath: SpecResultsWorkflow}},
 	}
@@ -186,10 +177,11 @@ func NewSpecGitHub() *SpecGitHub {
 
 func (g *SpecGitHub) Serve(t *testing.T) string {
 	t.Helper()
-	return githubtest.Server(t, githubtest.Spec{Handle: g.Handler().ServeHTTP})
+	return githubtest.Server(t, githubtest.Spec{Handle: g.Handler(t).ServeHTTP})
 }
 
-func (g *SpecGitHub) Handler() http.Handler {
+func (g *SpecGitHub) Handler(t *testing.T) http.Handler {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","checks":"read"}}`)
@@ -202,28 +194,11 @@ func (g *SpecGitHub) Handler() http.Handler {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, cmp.Or(g.TokenExpires, "2099-01-01T00:00:00Z"))
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		githubtest.Unexpected(t, w, r)
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		g.Mu.Lock()
-		defer g.Mu.Unlock()
-		g.CheckRunReads++
-		if g.CheckRunAnswer != nil {
-			g.CheckRunAnswer(w, r)
-			return
-		}
-		if g.CheckRunStatus != 0 {
-			w.WriteHeader(g.CheckRunStatus)
-			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
-			return
-		}
-		var id int64
-		fmt.Sscan(r.PathValue("id"), &id)
-		run, ok := g.CheckRuns[id]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"message":"Not Found"}`)
-			return
-		}
-		fmt.Fprintf(w, `{"id":%d,"name":%q,"head_sha":%q,"status":"in_progress"}`, id, run.Name, run.HeadSHA)
+		githubtest.Unexpected(t, w, r)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		g.Mu.Lock()
@@ -288,6 +263,12 @@ func (g *SpecGitHub) Handler() http.Handler {
 	return mux
 }
 
+func SpecResultCheckRun(id int64, name, headSHA string) cieventstest.Run {
+	return cieventstest.Run{
+		Repo: SpecResultsRepository, SHA: headSHA, ID: id, SuiteID: 7, Name: name, Status: "in_progress",
+	}
+}
+
 func PassOf(check string) map[string]any {
 	return map[string]any{"commit": SpecResultsCommit, "check": check, "verdict": "pass", "observed": "ok  \texample.com/m/p\t0.01s"}
 }
@@ -311,27 +292,4 @@ type WireRunRead struct {
 	Reason       string `json:"reason"`
 	Results      int    `json:"results"`
 	ReadAt       string `json:"read_at"`
-}
-
-type SpecRunRead struct {
-	Project, Repository, Commit string
-	Run, Attempt                int64
-	Code, Reason                string
-	Results                     int
-}
-
-func (r SpecRunRead) Outcome() string {
-	if r.Code == "" {
-		return "recorded"
-	}
-	return "refused"
-}
-
-func StoreSpecRunRead(t testing.TB, database *store.Store, read SpecRunRead) {
-	t.Helper()
-	SeedExec(t, database, fmt.Sprintf("the read of run %d attempt %d", read.Run, read.Attempt), `
-		insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha,
-			outcome, reason_code, reason, results)
-		values ($1, $2, $3, $4, '.github/workflows/ci-results-push.yaml', 'push', $5, $6, nullif($7, ''), nullif($8, ''), $9)`,
-		read.Repository, read.Run, read.Attempt, read.Project, read.Commit, read.Outcome(), read.Code, read.Reason, read.Results)
 }

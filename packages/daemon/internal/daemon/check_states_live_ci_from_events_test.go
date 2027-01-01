@@ -182,7 +182,7 @@ func (g *ciEventsRows) lateSuite() {
 	if state, reason, ciCase, held := g.publishedState(issue.key, "k3", head); !held || state == "yes" {
 		g.fail("unread-without-suite", "Dispatch's check_states holds k3 at %.12s as %q (%s/%s, held %t) while the record lacks its run's suite", head, state, reason, ciCase, held)
 	}
-	if reads := g.github.readsOf(head, from); len(reads) > 0 {
+	if reads := g.feedingReads(head, from); len(reads) > 0 {
 		g.fail("unread-without-suite", "UNKNOWN: %.12s was read from GitHub before its suite's delivery, so the row cannot show what the delivery marks: %s", head, requestLines(reads))
 	}
 
@@ -359,7 +359,7 @@ func (g *ciEventsRows) statusFromAppHook() {
 		g.fail("status-proves-no-check", "k3 at %.12s changed after the App webhook's status: %s", head, eventLines(events))
 	}
 	g.requireNeverYes(issue, head, from, "status-proves-no-check")
-	for _, read := range g.github.readsOf(head, from) {
+	for _, read := range g.feedingReads(head, from) {
 		g.fail("lane-only", "%.12s was read from GitHub (%s), so the state does not show the deliveries alone: %s", head, read, requestLines(g.github.readsOf(head, from)))
 	}
 	g.requireReads(g.reads(issue, "routes-read-status"), head, "routes-read-status", ciEventsWant{
@@ -421,7 +421,7 @@ func inWorkflow(hook map[string]any, path string) map[string]any {
 	return hook
 }
 
-func (g *ciEventsRows) listenerCheck(number int, head, name string) (id, conclusion string, found bool) {
+func (g *statesProof) listenerCheck(number int, head, name string) (id, conclusion string, found bool) {
 	g.t.Helper()
 	owner, repo, _ := strings.Cut(liveRepo, "/")
 	entry, err := g.ciRecords.Get(fmt.Sprintf("%s.%s.pr%d.%s", owner, repo, number, head))

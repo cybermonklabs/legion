@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -150,13 +152,14 @@ func TestAV2ResultWriteStoresWhatTheV1WriteStores(t *testing.T) {
 func TestAV2ResultWriteIsRefusedAsTheV1WriteIs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		setUp   func(t *testing.T, rig *testserver.SpecResultsRig)
-		project string
-		body    map[string]any
-		person  bool
-		status  int
-		code    apicode.Code
+		name     string
+		setUp    func(t *testing.T, rig *testserver.SpecResultsRig)
+		project  string
+		checkRun int64
+		body     map[string]any
+		person   bool
+		status   int
+		code     apicode.Code
 	}{
 		{name: "a credential that is no results token", person: true, status: http.StatusForbidden, code: apicode.ResultsScopeRequired},
 		{name: "another project's path", project: "OTHER", status: http.StatusForbidden, code: apicode.ProjectScope},
@@ -182,12 +185,10 @@ func TestAV2ResultWriteIsRefusedAsTheV1WriteIs(t *testing.T) {
 			t.Helper()
 			testserver.SetDefaultRepository(t, rig.Handler, apitest.SpecResultsProject, "example-org/another-repo")
 		}, status: http.StatusForbidden, code: apicode.RepositoryNotTheProjects},
-		{name: "a check run of another commit", setUp: func(_ *testing.T, rig *testserver.SpecResultsRig) {
-			rig.Github.CheckRuns[apitest.SpecResultsCheckRun] = apitest.SpecCheckRunAnswer{Name: "go-checks", HeadSHA: specResultsOtherCommit}
+		{name: "a check run of another commit", checkRun: 98, setUp: func(_ *testing.T, rig *testserver.SpecResultsRig) {
+			rig.CI.Runs(apitest.SpecResultCheckRun(98, "go-checks", specResultsOtherCommit))
 		}, status: http.StatusForbidden, code: apicode.CheckRunNotTheRuns},
-		{name: "a check run GitHub does not show", setUp: func(_ *testing.T, rig *testserver.SpecResultsRig) {
-			rig.Github.CheckRunStatus = http.StatusNotFound
-		}, status: http.StatusForbidden, code: apicode.CheckRunNotShown},
+		{name: "a check run with no record", checkRun: 98, status: http.StatusServiceUnavailable, code: apicode.CheckRunUnreadable},
 		{name: "spec files the graph logic refuses", setUp: func(_ *testing.T, rig *testserver.SpecResultsRig) {
 			files := maps.Clone(apitest.SpecResultsFiles)
 			files["broken.yaml"] = "---\ntype: requirement\nid: broken\nkind: behavior\ntext:\n  - No check serves this statement.\n"
@@ -226,7 +227,12 @@ func TestAV2ResultWriteIsRefusedAsTheV1WriteIs(t *testing.T) {
 				if row.person {
 					rig.RefusedWith(t, rig.AsPerson(t, http.MethodPost, path, body), row.status, code)
 				} else {
-					rig.RefusedWith(t, rig.Serve(rig.Caller.Presenting(t, http.MethodPost, path, rig.Token(nil), body)), row.status, code)
+					token := rig.Token(func(answer *ciphertoken.Introspection) {
+						if row.checkRun != 0 {
+							answer.CI.CheckRunID = strconv.FormatInt(row.checkRun, 10)
+						}
+					})
+					rig.RefusedWith(t, rig.Serve(rig.Caller.Presenting(t, http.MethodPost, path, token, body)), row.status, code)
 				}
 			}
 		})
@@ -236,7 +242,6 @@ func TestAV2ResultWriteIsRefusedAsTheV1WriteIs(t *testing.T) {
 func TestAV2ResultWriteAnswersOneCodeForAGitHubReadThatFailed(t *testing.T) {
 	t.Parallel()
 	for name, setUp := range map[string]func(*apitest.SpecGitHub){
-		"the check run":     func(g *apitest.SpecGitHub) { g.CheckRunStatus = http.StatusBadGateway },
 		"the spec files":    func(g *apitest.SpecGitHub) { g.FilesStatus = http.StatusBadGateway },
 		"the workflow file": func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusInternalServerError },
 	} {
@@ -310,28 +315,38 @@ func TestTheV2RunReadsAreTheV1RunReadsPageByPage(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
 	early, late := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC)
-	for _, seed := range []struct {
-		project, repository, commit string
-		run, attempt                int64
-		at                          time.Time
-		results                     int
-	}{
-		{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 9, attempt: 1, at: early, results: 1},
-		{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 3, attempt: 1, at: late},
-		{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 8, attempt: 1, at: late},
-		{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 8, attempt: 2, at: late},
-		{project: apitest.SpecResultsProject, repository: "example-org/another-repo", commit: apitest.SpecResultsCommit, run: 8, attempt: 2, at: late},
-		{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: specResultsOtherCommit, run: 6, attempt: 1, at: late},
-		{project: "OTHER", repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 5, attempt: 1, at: late},
-	} {
-		read := apitest.SpecRunRead{Project: seed.project, Repository: seed.repository, Commit: seed.commit, Run: seed.run, Attempt: seed.attempt, Results: seed.results}
-		if seed.results == 0 {
-			read.Code, read.Reason = "CALLER_NOT_THE_SHAPE", "the caller holds one job, ci-results"
+	seedSpecRows(t, rig, func(ctx context.Context, tx pgx.Tx) error {
+		for _, seed := range []struct {
+			project, repository, commit string
+			run, attempt                int64
+			at                          time.Time
+			row                         *specresults.Row
+		}{
+			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 9, attempt: 1, at: early,
+				row: new(specRowOf(t, apitest.SpecResultsProject, apitest.ProbeCheck, apitest.SpecResultsCommit))},
+			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 3, attempt: 1, at: late},
+			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 8, attempt: 1, at: late},
+			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 8, attempt: 2, at: late},
+			{project: apitest.SpecResultsProject, repository: "example-org/another-repo", commit: apitest.SpecResultsCommit, run: 8, attempt: 2, at: late},
+			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: specResultsOtherCommit, run: 6, attempt: 1, at: late},
+			{project: "OTHER", repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 5, attempt: 1, at: late},
+		} {
+			read := specresults.RunRead{
+				RunKey:  specresults.RunKey{Repository: seed.repository, RunID: seed.run, Attempt: seed.attempt},
+				Project: seed.project, WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: seed.commit,
+			}
+			if seed.row != nil {
+				seedHistoricalSpecResult(t, ctx, tx, read, *seed.row)
+			} else {
+				seedHistoricalRunRead(t, ctx, tx, read, "refused", "CALLER_NOT_THE_SHAPE", "the caller holds one job, ci-results", 0)
+			}
+			if _, err := tx.Exec(ctx, `update spec_check_run_reads set read_at = $1 where repository = $2 and run_id = $3 and attempt = $4`,
+				seed.at, seed.repository, seed.run, seed.attempt); err != nil {
+				return err
+			}
 		}
-		apitest.StoreSpecRunRead(t, rig.Database, read)
-		apitest.SeedExec(t, rig.Database, "the time of a read", `update spec_check_run_reads set read_at = $1 where repository = $2 and run_id = $3 and attempt = $4`,
-			seed.at, seed.repository, seed.run, seed.attempt)
-	}
+		return nil
+	})
 	for _, read := range []struct {
 		project, commit string
 		reads           int
