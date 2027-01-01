@@ -632,13 +632,16 @@ func statementsOnANewProcess(t *testing.T, database *store.Store, route closeRou
 	return accesslogtest.Timings(t, apitest.OneAccessLogLine(t, logged, 0))[1]
 }
 
-func closeStatements(t *testing.T, route closeRoute) {
+const (
+	noQuestion   = "no question"
+	noBlock      = "a question with no block"
+	blockAndCopy = "a question with a block and a copy"
+	copies       = "a copy of the question in every document"
+)
+
+func closeStatements(t *testing.T, route closeRoute, questions ...string) {
 	t.Helper()
 	const (
-		noQuestion    = "no question"
-		noBlock       = "a question with no block"
-		blockAndCopy  = "a question with a block and a copy"
-		copies        = "a copy of the question in every document"
 		small, larger = 10, 100
 
 		kinds                                       = 5
@@ -659,7 +662,7 @@ func closeStatements(t *testing.T, route closeRoute) {
 		})
 	}
 	statements := map[string]map[int]int64{}
-	for _, name := range []string{noQuestion, noBlock, blockAndCopy, copies} {
+	for _, name := range questions {
 		statements["the close with "+name] = map[int]int64{}
 		if name != copies {
 			statements["the reopen with "+name] = map[int]int64{}
@@ -688,7 +691,13 @@ func closeStatements(t *testing.T, route closeRoute) {
 		for index := range size {
 			apitest.UploadImage(t, handler, issue.Key, fmt.Sprintf("image-%d.png", index), fmt.Sprintf("pixels-%d", index))
 		}
-		settle(issue.Key)
+		askIn := func(documents ...string) {
+			t.Helper()
+			for _, document := range documents {
+				apitest.RequireTaken(t, "ask in document "+document, insertAtTheEnd(t, handler, document, question(mainQuestion, "Ship it?")), http.StatusOK)
+			}
+			settle(issue.Key)
+		}
 		for _, stage := range []struct {
 			name string
 			ask  func()
@@ -696,18 +705,18 @@ func closeStatements(t *testing.T, route closeRoute) {
 			{noQuestion, func() {}},
 			{noBlock, func() { apitest.CreateSessionAsk(t, handler, issue.Key, "Which region?") }},
 			{blockAndCopy, func() {
-				for _, document := range []string{issue.PrimaryArtifactID, copied} {
-					apitest.RequireTaken(t, "ask in the document", insertAtTheEnd(t, handler, document, question(mainQuestion, "Ship it?")), http.StatusOK)
-					settle(issue.Key)
-				}
+				askIn(issue.PrimaryArtifactID)
+				askIn(copied)
 			}},
 			{copies, func() {
-				for _, document := range others {
-					apitest.RequireTaken(t, "copy the question into "+document, insertAtTheEnd(t, handler, document, question(mainQuestion, "Ship it?")), http.StatusOK)
-				}
-				settle(issue.Key)
+				askIn(issue.PrimaryArtifactID)
+				askIn(append(others, copied)...)
 			}},
 		} {
+			if !slices.Contains(questions, stage.name) {
+				continue
+			}
+			settle(issue.Key)
 			stage.ask()
 			clearIndexVersions(t, database, cleared)
 			for _, move := range []struct{ name, status string }{{"the close with " + stage.name, "done"}, {"the reopen with " + stage.name, "in_progress"}} {
@@ -715,11 +724,13 @@ func closeStatements(t *testing.T, route closeRoute) {
 				if !compared {
 					continue
 				}
+				if move.status != "done" {
+					settle(issue.Key)
+				}
 				t.Run(fmt.Sprintf("%s of %d documents", move.name, size), func(t *testing.T) {
 					counted[size] = statementsOnANewProcess(t, database, route, issue.Key, move.status)
 					t.Logf("statements: %d", counted[size])
 				})
-				settle(issue.Key)
 			}
 		}
 	}
@@ -734,10 +745,20 @@ func closeStatements(t *testing.T, route closeRoute) {
 
 func TestAClosesStatementsDoNotGrowWithTheIssuesDocuments(t *testing.T) {
 	t.Parallel()
-	closeStatements(t, patchRoute)
+	closeStatements(t, patchRoute, noQuestion, noBlock, blockAndCopy)
+}
+
+func TestAClosesStatementsDoNotGrowWithTheIssuesDocumentsThatCopyItsQuestion(t *testing.T) {
+	t.Parallel()
+	closeStatements(t, patchRoute, copies)
 }
 
 func TestAClosesStatementsDoNotGrowWithTheIssuesDocumentsThroughTheStateRoute(t *testing.T) {
 	t.Parallel()
-	closeStatements(t, stateRoute)
+	closeStatements(t, stateRoute, noQuestion, noBlock, blockAndCopy)
+}
+
+func TestAClosesStatementsDoNotGrowWithTheIssuesDocumentsThatCopyItsQuestionThroughTheStateRoute(t *testing.T) {
+	t.Parallel()
+	closeStatements(t, stateRoute, copies)
 }
