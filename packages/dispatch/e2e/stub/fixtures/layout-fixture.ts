@@ -51,10 +51,12 @@ function commentRecord(given: LayoutInput, issueKey: string, world: World) {
     ask_id: null,
     author: author(world),
     body,
+    broadcast_id: null,
     created_at: commentPostedAt(world),
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     edited_at: null,
     id,
     issue_key: issueKey,
@@ -146,7 +148,7 @@ function openedIssue(given: LayoutInput, issueKey: string, world: World) {
     title: given.issue.title,
     updated_at: world.at,
     verification_artifact_id: "",
-  } satisfies IssueEventPayload;
+  } satisfies IssueEventPayload & Result<"/api/v2/issues/{key}", "get">;
 }
 
 function issueRecord(given: LayoutInput, issueKey: string, world: World): IssueDetails {
@@ -322,6 +324,20 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
     },
     fixedRead(`${issuePath}/handoffs`, [] satisfies Result<"/api/v1/issues/{key}/handoffs", "get">),
     fixedRead(`${issuePath}/messages`, [] satisfies Result<"/api/v1/issues/{key}/messages", "get">),
+    {
+      answer: (world, ask) => {
+        if (!matchesQuery(ask, { exclude: "artifacts", include: "check_in" })) {
+          throw new UnmodelledQuery("expected the issue's check-in part without artifacts");
+        }
+        return answers({
+          ...openedIssue(given, issueKey, world),
+          check_in: null,
+        } satisfies Result<"/api/v2/issues/{key}", "get">);
+      },
+      method: "GET",
+      path: `/api/v2/issues/${encodeURIComponent(issueKey)}`,
+      queries: ["exclude", "include"],
+    },
     {
       answer: () =>
         answers({ items: [], limit: 200, offset: 0, total: 0 } satisfies Result<

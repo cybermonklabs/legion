@@ -317,13 +317,14 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 	t.Run("the reply holds the root first", func(t *testing.T) {
 		seed := testserver.SeedHeldInboxRead(t)
 		body := testserver.DismissBodyV2(t, seed.Database, "alice", apitest.MessageV2(seed.Agent))
-		held := apitest.HoldGateRow(t, seed.Database, "the session reply alice answers",
-			`select 1 from messages where id = $1 for update`, seed.AgentReply)
+		held := apitest.HoldGateRow(t, seed.Database, "a read mark of the session reply alice answers", `
+			insert into user_agent_reply_read (login, session_id, reply_id)
+			select 'alice', direct_session_id, id from comments where id = $1`, seed.AgentReply)
 		reply := apitest.StartOwnAgentReply(t, seed.Handler, seed.AgentReply)
-		apitest.AwaitWaitersBehind(t, held.Tx, 1, "the own reply", "its parent", notAnswered(t, nil, reply))
+		apitest.AwaitWaitersBehind(t, held.Tx, 1, "the own reply", "the read mark", notAnswered(t, nil, reply))
 		dismiss := make(chan *httptest.ResponseRecorder, 1)
 		go func() { dismiss <- apitest.PatchMarksV2(t, seed.Handler, "alice", body) }()
-		apitest.AwaitWaitersBehind(t, held.Tx, 2, "the own reply and Dismiss", "the reply's parent", notAnswered(t, dismiss, reply))
+		apitest.AwaitWaitersBehind(t, held.Tx, 2, "the own reply and Dismiss", "the read mark", notAnswered(t, dismiss, reply))
 		held.Release()
 
 		response := testwait.Receive(t, "the own reply to answer", reply)

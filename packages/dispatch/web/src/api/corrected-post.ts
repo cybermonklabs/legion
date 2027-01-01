@@ -9,8 +9,6 @@ import type {
   GraphReferences,
   IssueDetails,
   IssueReferencesAnswer,
-  MessageRead,
-  MessageThreadPage,
   MyAnswersResponse,
   MyRepliesResponse,
 } from "@legion/contracts";
@@ -27,9 +25,7 @@ import {
   type QueryKey,
   replaceEqualDeep,
 } from "@tanstack/react-query";
-
 import { postDeletion } from "../features/refs/post-marks";
-
 import { ApiError, ambiguousItems } from "./client";
 import {
   type CorrectedPost,
@@ -37,6 +33,7 @@ import {
   isPages,
   isThreadPage,
   markEach,
+  markedAgentRows,
   markedAnswerPage,
   markedAskRows,
   markedAskThread,
@@ -47,9 +44,6 @@ import {
   markedEvent,
   markedGraphRead,
   markedIssueReferences,
-  markedMessageRead,
-  markedMessageReads,
-  markedMessageThreadPage,
   markedNamesRead,
   markedPages,
   markedPersonPage,
@@ -57,7 +51,6 @@ import {
   markedRefusal,
   markedSearch,
   markedThreadPage,
-  ofKind,
   type PostMark,
   renamedVersionInIssue,
   renamedVersionRead,
@@ -70,18 +63,15 @@ import { byViewer } from "./write-events";
 
 type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undefined;
 
-const askThreadWrite = ofKind("comment", (answer, post) =>
-  markedAskThread(answer as AskThread, post)
-);
+const askThreadWrite: FamilyWrite = (answer, post) => markedAskThread(answer as AskThread, post);
 
 const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   ask: askThreadWrite,
   "ask-thread": askThreadWrite,
-  asks: ofKind("comment", markedAskRows),
-  agents: ofKind("message", (answer, post, queryKey) =>
-    queryKey[2] === "messages" ? markedMessageReads(answer, post) : undefined
-  ),
-  artifact: ofKind("comment", (answer, post, queryKey) => {
+  asks: markedAskRows,
+  agents: (answer, post, queryKey) =>
+    queryKey[2] === "comments" ? markedAgentRows(answer, post) : undefined,
+  artifact: (answer, post, queryKey) => {
     if (queryKey.length === 2) {
       return withRenamedVersion(answer as Artifact, post);
     }
@@ -93,17 +83,17 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       default:
         return renamedVersionRead(answer as ArtifactVersionContent, post, queryKey);
     }
-  }),
-  "artifact-ref": ofKind("comment", (answer, post) => withRenamedVersion(answer as Artifact, post)),
-  comment: ofKind("comment", (answer, post) => markedCommentRead(answer as CommentRead, post)),
-  comments: ofKind("comment", markedComments),
+  },
+  "artifact-ref": (answer, post) => withRenamedVersion(answer as Artifact, post),
+  comment: (answer, post) => markedCommentRead(answer as CommentRead, post),
+  comments: markedComments,
   events: (answer, post) => {
     const marked = (event: DispatchEvent) => markedEvent(event, post);
     return isPages<DispatchEvent[]>(answer)
       ? markedPages(answer, (page) => markEach(page, marked))
       : markEach(rowsOf<DispatchEvent>(answer), marked);
   },
-  inbox: ofKind("comment", markedAskRows),
+  inbox: markedAskRows,
   issue: (answer, post, queryKey) => {
     if (queryKey.length === 2) {
       return post.renamedVersion === undefined
@@ -114,15 +104,10 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       ? markedIssueReferences(answer as IssueReferencesAnswer, post)
       : undefined;
   },
-  "issue-message": ofKind("message", (answer, post) =>
-    markedMessageRead(answer as MessageRead, post)
-  ),
-  "issue-messages": ofKind("message", markedMessageReads),
-  "me answers": ofKind("comment", (answer, post) =>
+  "me answers": (answer, post) =>
     isPages<MyAnswersResponse>(answer)
       ? markedPages(answer, (page) => markedAnswerPage(page, post))
-      : undefined
-  ),
+      : undefined,
   "me replies": (answer, post) =>
     isPages<MyRepliesResponse>(answer)
       ? markedPages(answer, (page) => markedThreadPage(page, post))
@@ -146,21 +131,14 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
 };
 
 const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
-  asks: ofKind("comment", (answer, post, queryKey) =>
+  asks: (answer, post, queryKey) =>
     isPages<AskThreadPage>(answer)
       ? markedPages(answer, (page) => markedAskThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey)
-  ),
-  comments: ofKind("comment", (answer, post, queryKey) =>
+      : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey),
+  comments: (answer, post, queryKey) =>
     isPages<CommentThreadPage>(answer)
       ? markedPages(answer, (page) => markedCommentThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey)
-  ),
-  "issue-messages": ofKind("message", (answer, post, queryKey) =>
-    isPages<MessageThreadPage>(answer)
-      ? markedPages(answer, (page) => markedMessageThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES["issue-messages"](answer, post, queryKey)
-  ),
+      : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey),
 };
 
 const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
@@ -524,7 +502,6 @@ function keptCorrectionsOf(queryClient: QueryClient): KeptCorrection[] {
 }
 
 function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
-  let kind: CorrectedPost["kind"];
   let mark: PostMark;
   switch (event.type) {
     case "comment.deleted":
@@ -533,7 +510,6 @@ function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
       if (deletion === null) {
         return undefined;
       }
-      kind = event.type === "comment.deleted" ? "comment" : "message";
       const anchor = event.type === "comment.deleted" ? event.payload.anchor : undefined;
       mark = { deletion, kind: "deleted", quoteCleared: anchor?.quote === "" };
       break;
@@ -544,7 +520,6 @@ function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
       if (at === undefined || at === null) {
         return undefined;
       }
-      kind = event.type === "comment.edited" ? "comment" : "message";
       mark = { at, kind: "edited" };
       break;
     }
@@ -555,9 +530,7 @@ function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
   const renamedVersion =
     event.type === "comment.deleted" ? event.payload.renamed_version : undefined;
   return {
-    blockNodes: `${kind}/${id}#`,
     id,
-    kind,
     mark,
     names: correctedPostAddresses(event),
     renamedVersion,

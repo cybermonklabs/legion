@@ -3,6 +3,7 @@ package routing
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"net/url"
 	"reflect"
@@ -31,6 +32,7 @@ const (
 	DelegationIssueComment    DelegationWrite = "issue-comment"
 	DelegationDocumentComment DelegationWrite = "document-comment"
 	DelegationCommentReply    DelegationWrite = "comment-reply"
+	DelegationDirectReply     DelegationWrite = "direct-reply"
 	DelegationIssueMessage    DelegationWrite = "issue-message"
 	DelegationMessageReply    DelegationWrite = "message-reply"
 	DelegationResolve         DelegationWrite = "resolve"
@@ -71,6 +73,7 @@ type Policy struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
+	FullMembersOnly         bool
 	Read                    Read
 	Scope                   WriteScope
 	ProjectOf               ProjectPath
@@ -89,7 +92,6 @@ type Policy struct {
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
 	TargetsPathIssue        bool
-	SendsOnLaterPost        bool
 	OutsideTeam             OutsideTeam
 	CallerIntrospection     bool
 	CreatesCredential       bool
@@ -97,6 +99,7 @@ type Policy struct {
 	VariesOnAsks            bool
 	BodyLimit               BodyLimit
 	NoRequestKey            bool
+	SessionOwnsKey          bool
 	RequiresRequestKey      bool
 	NoWriteRecipients       bool
 	Resumes                 bool
@@ -113,6 +116,8 @@ type Policy struct {
 	OwnProjectOnly          bool
 	CacheControl            string
 	List                    ListBounds
+	Orders                  []keyset.Order
+	OwnPage                 OwnPage
 	Refusals                []apicode.Refusal
 	RefusalForm             RefusalForm
 	CLI                     []CLIBinding
@@ -231,7 +236,6 @@ type StatusBody struct {
 
 type IDRoute struct {
 	Kind            string
-	OrDefinition    bool
 	WithinIssue     bool
 	Blocks          bool
 	NotFound        apicode.Code

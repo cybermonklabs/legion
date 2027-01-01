@@ -47,6 +47,8 @@ var leftOut = []string{
 	"GET /api/v2/broadcasts/{id}",
 	"GET /api/v2/messages/{id}: a direct conversation read as its session, with the blocks",
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
+	"POST /api/v2/comments/{id}/direct-replies",
 }
 
 type absentTwin map[string]string

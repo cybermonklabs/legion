@@ -25,7 +25,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
-  A change in `packages/envoy/cmd/dispatch`, or in `api`, `routes`, `app` or `platform/routing` of `packages/envoy/internal/dispatch`, or in a package below one of them, also selects `//packages/envoy/internal/dispatch/api/tests/routes:no_database_test`, which holds the routes that Dispatch serves to their lists and judges the address of each route that `/api/v2` is meant to have.
+  A change in `packages/envoy/cmd/dispatch`, or in `api`, `routes`, `app` or `platform/routing` of `packages/envoy/internal/dispatch`, or in a package below one of them, also selects `//packages/envoy/internal/dispatch/api/tests/routes:no_database_test`, which holds the routes that Dispatch serves to their lists.
 
 - A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds` and `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
@@ -64,6 +64,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To rename or move one, add the new label beside the old one, then change the selector on `main`, then remove the old label.
   A change of the first part of a split Go test between the names `<name>` and `<name>_shard_1` needs none of these steps: the selector takes either name for the same test.
   `EXACT_TESTS` names the tests that must keep their name.
+
+- The selector takes a package of `dispatch/internal`, the Go module that Dispatch's packages move to, for the package of the same path below `packages/envoy/internal/dispatch`.
+  So what these rules say of one place holds for the other, and a package that moves between them takes its tests along in one change.
+  A change in `packages/envoy` outside `packages/envoy/infra`, or in `dispatch/internal`, runs the vets of both modules where both exist, since each imports packages of the other.
 
 - On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
   `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.

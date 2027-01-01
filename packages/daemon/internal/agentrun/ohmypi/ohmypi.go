@@ -170,6 +170,9 @@ func (o *OhMyPi) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
 
+// Asks is false: Oh My Pi does not say when it asks the model, so each of its turns counts as asking it.
+func (o *OhMyPi) Asks() bool { return false }
+
 // Takes leaves out a link, of which Oh My Pi gives the model only the title, and each file that is no text.
 func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 	return block.Text != nil || block.Image != nil || block.Resource != nil && block.Resource.Resource.TextResourceContents != nil

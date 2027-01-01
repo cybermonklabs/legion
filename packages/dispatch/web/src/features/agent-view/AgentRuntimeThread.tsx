@@ -3,12 +3,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type {
-  AgentConversationMessage,
-  AgentConversationRead,
-  AgentStreamCommand,
-  MessageDeliveryMode,
-} from "@legion/contracts";
+import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { completedShellOutput, shellCommandFrom } from "@legion/contracts/agent-stream";
 import {
   type ReactNode,
@@ -21,7 +16,7 @@ import {
 } from "react";
 
 import { dispatchNow, subscribeDispatchClock } from "../../api/dispatch-clock";
-import type { Message } from "../../api/types";
+import type { AgentComment, AgentCommentRow } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
   dispatchId,
@@ -31,6 +26,7 @@ import {
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
+import { answeredId, rowPosts } from "../agents/exchange-delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -58,7 +54,6 @@ import { type SessionHeld, sendStatusMarks, sendStatusTimes } from "./send-statu
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
 import { shellCommandContent } from "./shell-output-part";
-import { storedMessages } from "./stored-messages";
 import { RememberedSubagents } from "./subagent-memory";
 import type { LineHold } from "./use-live-follow";
 import {
@@ -75,14 +70,14 @@ import {
 } from "./use-send-rows";
 import type { AgentHistoryView, AgentStreamStatus, GapControl } from "./useAgentStream";
 
-function otherAuthor(message: Message, viewer: string | undefined): DispatchAuthor | undefined {
-  return isViewer(message.author, viewer)
+function otherAuthor(post: AgentComment, viewer: string | undefined): DispatchAuthor | undefined {
+  return isViewer(post.author, viewer)
     ? undefined
-    : { actor: message.author, issue: message.issue_key ?? undefined };
+    : { actor: post.author, issue: post.issue_key ?? undefined };
 }
 
-function correctionMarks(message: Message): DispatchMarks {
-  return { deleted: postDeletion(message) ?? undefined, edited: message.edited_at ?? undefined };
+function correctionMarks(post: AgentComment): DispatchMarks {
+  return { deleted: postDeletion(post) ?? undefined, edited: post.edited_at ?? undefined };
 }
 
 function localSendContent(
@@ -137,21 +132,18 @@ interface ShellEcho {
 }
 
 function collectStoredShellReports(
-  stored: readonly AgentConversationMessage[],
+  stored: readonly AgentComment[],
   storedById: ReconciledRows["storedById"],
   sessionId: string
 ): StoredShellReports {
   const byCommand = new Map<string, StoredShellReport>();
   const replies = new Set<string>();
   for (const reply of stored) {
-    if (
-      reply.author.kind !== "session" ||
-      reply.author.id !== sessionId ||
-      reply.in_reply_to === null
-    ) {
+    const answered = answeredId(reply);
+    if (reply.author.kind !== "session" || reply.author.id !== sessionId || answered === null) {
       continue;
     }
-    const command = storedById.get(reply.in_reply_to);
+    const command = storedById.get(answered);
     if (command?.author.kind !== "user") continue;
     const output = completedShellOutput(reply.body, command.body);
     if (output === undefined) continue;
@@ -225,7 +217,7 @@ function borrowStreamIds(
 function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
-  stored: readonly AgentConversationMessage[],
+  stored: readonly AgentComment[],
   knownTakes: ReadonlyMap<string, SendTake>,
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
@@ -259,12 +251,12 @@ function mergeTranscript(
     return streamIds.has(id);
   }
 
-  function storedRowKey(source: Message): string {
+  function storedRowKey(source: AgentComment): string {
     const slot = byMessage.get(source.id);
     return slot === undefined ? dispatchId(source.id) : sendRowId(slot.rowKey);
   }
 
-  function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
+  function addUser(message: TranscriptMessage, marks: DispatchMarks, source: AgentComment): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
     const slot = byMessage.get(source.id);
     const shown = !withdrawn && message.stream === undefined && !carried.has(source.id);
@@ -307,13 +299,13 @@ function mergeTranscript(
     );
   }
 
-  function storedTime(message: Message): string {
+  function storedTime(message: AgentComment): string {
     const report = shellReports.byCommand.get(message.id);
     if (report === undefined || byMessage.has(message.id)) return message.created_at;
     return priorRows?.drawn.get(dispatchId(message.id))?.storedAt ?? report.firstAt;
   }
 
-  function addStored(message: Message, stream?: StreamPosition): void {
+  function addStored(message: AgentComment, stream?: StreamPosition): void {
     const storedAt = storedTime(message);
     const id = dispatchId(message.id);
     const corrected = correctionMarks(message);
@@ -409,6 +401,7 @@ function mergeTranscript(
     const outputs = shellReports.byCommand.get(source.id)?.outputs;
     if (
       slot === undefined &&
+      turn.via !== "event" &&
       source.author.kind === "user" &&
       shellCommandFrom(source.body) !== undefined
     ) {
@@ -458,7 +451,7 @@ function mergeTranscript(
         : localSendContent(
             message.content,
             source.body,
-            turn.via === "card" || turn.text === source.body,
+            turn.via !== "turn" || turn.text === source.body,
             report
           );
     addUser(
@@ -562,13 +555,13 @@ export function AgentRuntimeThread({
   sessionId: string;
   sessionListed: boolean | undefined;
   stop: StopPresentation;
-  stored: readonly AgentConversationRead[] | undefined;
+  stored: readonly AgentCommentRow[] | undefined;
   storedPending: boolean;
   streamStatus: AgentStreamStatus;
   viewer: string | undefined;
 }): ReactNode {
   const { messages: streamedMessages, rememberedSubagents, results } = conversation;
-  const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
+  const storedRows = useMemo(() => (stored ?? []).flatMap(rowPosts), [stored]);
   const stream = useMemo(
     () => toThreadMessages({ messages: streamedMessages, results }),
     [results, streamedMessages]

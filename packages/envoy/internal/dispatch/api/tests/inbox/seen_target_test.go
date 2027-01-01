@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -123,7 +122,7 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
-	for _, route := range api.ServerRoutesForTest(s) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(s)) {
 		ran := 0
 		resolve, hidden := api.ServerSeenTargetOfForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -254,11 +253,11 @@ func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
-	for _, route := range api.ServerRoutesForTest(s) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(s)) {
 		if route.Method != http.MethodPost || !strings.Contains(route.Pattern, "/issues/{key}/") {
 			continue
 		}
-		if _, comment := route.Shape.Response.(conversationkit.CommentWriteResponseForTest); !comment {
+		if _, comment := route.Shape.Response.(core.CommentWriteResponseForTest); !comment {
 			continue
 		}
 		walked++

@@ -10,13 +10,18 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentCommentsQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
-import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
+import type {
+  ComposerOwner,
+  ListedReplies,
+  ReplyParent,
+  ReplyTarget,
+} from "../conversation/composer-model";
 import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
@@ -26,8 +31,8 @@ import type { AgentRow } from "../refs/agent-registry";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { ofKind } from "../writes/write-kind";
 import { isLive, type Write } from "../writes/write-rows";
-import { ofKind } from "../writes/write-store";
 import {
   AGENT_ROW_SELECTOR,
   ISSUE_LIST_MARKS,
@@ -37,7 +42,7 @@ import {
 } from "./keyboard";
 
 export interface AgentReply {
-  readonly issueKey: string | null;
+  readonly owner: ComposerOwner;
   readonly target: ReplyTarget;
 }
 
@@ -127,12 +132,12 @@ export function AgentMessageComposer({
     setCommits((count) => count + 1);
   };
 
-  const replyIssueKey = replyTo?.issueKey;
-  const useDirectChannel =
-    replyIssueKey === null || (replyIssueKey === undefined && issueKey === "");
-  const composerOwner = useDirectChannel
-    ? { kind: "session" as const, sessionId: agent.session_id }
-    : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
+  const composerOwner: ComposerOwner =
+    replyTo?.owner ??
+    (issueKey === ""
+      ? { kind: "session", sessionId: agent.session_id }
+      : { issueKey, kind: "issue" });
+  const useDirectChannel = composerOwner.kind === "session";
 
   return (
     <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
@@ -159,7 +164,7 @@ export function AgentMessageComposer({
         <MentionComposer
           box="agents-row-composer"
           seedMentions={
-            useDirectChannel
+            useDirectChannel || replyTo !== null
               ? undefined
               : [{ target: `session:${agent.session_id}`, title: agent.title || agent.session_id }]
           }
@@ -175,7 +180,7 @@ export function AgentMessageComposer({
             onCancelReply();
             if (!useDirectChannel) {
               void queryClient.invalidateQueries({
-                queryKey: agentMessagesQuery(agent.session_id).queryKey,
+                queryKey: agentCommentsQuery(agent.session_id).queryKey,
               });
             }
             if (inboxThreadSentBy(sendKey) === undefined) refocusComposer();

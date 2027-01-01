@@ -15,11 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// RowDrive is a request to a read. Address is the method and the pattern that serve the read where
+// it is the entry of a case, and is empty for one at an address of its own.
 type RowDrive struct {
+	Address          string
 	Target           string
 	StepReportTarget string
 	Statement        *regexp.Regexp
-	AlsoStatement    *regexp.Regexp
+	AlsoStatements   []*regexp.Regexp
 	FromMemory       string
 	Status           int
 	ReadOnlyRefused  bool
@@ -62,6 +65,10 @@ func AccessorVersionRead(last, number string) *regexp.Regexp {
 var VersionRead = AccessorVersionRead(`v\.sha256`, `\$2\b`)
 
 var InboxCountsStatement = StatementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
+
+var IssueMessageRootsStatement = StatementOf(`\bfrom\s+comments\s+where\s+issue_key\s*=\s*\$1\s+and\s+reply_to\s+is\s+null\s+and\s+ask_id\s+is\s+null\s+and\s+anchor\s+is\s+null\b`)
+
+var MessageThreadStatement = StatementOf(`\bwith\s+recursive\s+head\s+as\b.*?\breplies\s+as\b.*?\bfrom\s+comments\s+c\s+where\s+c\.reply_to\s*=\s*\$1\b`)
 
 var AskRewriteDraftRead = StatementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
 

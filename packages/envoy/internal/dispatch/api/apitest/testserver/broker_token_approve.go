@@ -17,7 +17,7 @@ import (
 
 func ApproveRows(served *api.ServerForTest) []core.ApiRouteForTest {
 	var rows []core.ApiRouteForTest
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
 		if slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool {
 			return slices.Contains(rule.Scopes, model.ScopeApprove)
 		}) {

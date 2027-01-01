@@ -19,6 +19,7 @@ import {
   reviewArtifact,
   rewriteAsk,
   snoozeAsk,
+  uploadIssueFile,
   withOpenedAsk,
 } from "./api";
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
@@ -26,6 +27,7 @@ import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } 
 import { recordClipboard } from "./clipboard";
 import { readsDocument } from "./document-reads";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import { versionPath } from "./file-kinds";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { attachShot, drawer } from "./inbox-drawer";
@@ -1357,6 +1359,11 @@ test("at 1440 px nothing under a picture in the question moves when the picture 
     project: "CARD",
     title: "Lease mirror: hand a refused lease back",
   });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new TextEncoder().encode(LEASE_MAP),
+    contentType: "image/svg+xml",
+    name: "lease-map",
+  });
   const ask = await createAsk(
     issue.key,
     {
@@ -1367,11 +1374,14 @@ test("at 1440 px nothing under a picture in the question moves when the picture 
   );
   const gate = Promise.withResolvers<void>();
   let asked = 0;
-  await page.route(/\/artifacts\/lease-map\/versions\/1/u, async (route) => {
-    asked += 1;
-    await gate.promise;
-    await route.fulfill({ body: LEASE_MAP, contentType: "image/svg+xml" });
-  });
+  await page.route(
+    ({ pathname }) => pathname === versionPath(artifact),
+    async (route) => {
+      asked += 1;
+      await gate.promise;
+      await route.fulfill({ body: LEASE_MAP, contentType: "image/svg+xml" });
+    }
+  );
   const card = await openCard(page, 1440, ask.id);
   const picture = card.locator("[data-ask-question]").getByRole("img", { name: "Lease map" });
   await expect(picture, "the picture in the question").toHaveCount(1);
@@ -2206,7 +2216,7 @@ const SUBJECT = "Which server should be restarted?";
 const SPARE_FIRST = "Restart the spare first.";
 const LONG_SUBJECT = `${SUBJECT}\n\n${REPLY_WORDS}\n\n1. The primary, which holds the lease.\n2. The spare.`;
 
-type ThreadKind = "agent" | "ask" | "comment" | "message";
+type ThreadKind = "agent" | "ask" | "comment";
 
 interface SeededThread {
   readonly failure: string;
@@ -2226,21 +2236,16 @@ async function seedThread(
   const failure = `Could not load this ${kind === "agent" ? "conversation" : "thread"}.`;
   if (kind === "agent") {
     const id = await seedAgentThread({ body: first, replies });
-    const read = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+    const read = `/api/v2/agents/${THREAD_SESSION.session_id}/comments`;
     return { failure, id, read, row: agentRowId(id) };
   }
   if (kind === "ask") {
     const id = await seedAskThread(key, first, replies.join("\n\n"));
     return { failure, id, read: `/api/v1/asks/${id}`, row: replyRowId(id) };
   }
-  if (kind === "comment") {
-    const { id } = await createComment(key, { body: first });
-    for (const body of replies) await createComment(key, { body, reply_to: id }, asSession());
-    return { failure, id, read: `/api/v1/comments/${id}`, row: replyRowId(id) };
-  }
-  const { id } = await createMessage(key, { body: first });
-  for (const body of replies) await createMessage(key, { body, in_reply_to: id }, asSession());
-  return { failure, id, read: `/api/v1/issues/${key}/messages/${id}`, row: replyRowId(id) };
+  const { id } = await createComment(key, { body: first });
+  for (const body of replies) await createComment(key, { body, reply_to: id }, asSession());
+  return { failure, id, read: `/api/v1/comments/${id}`, row: replyRowId(id) };
 }
 
 async function openHeldThread(
@@ -2270,7 +2275,7 @@ async function expectSubjectOnce(pane: Locator, at: string): Promise<void> {
   ).toHaveCount(1);
 }
 
-for (const kind of ["comment", "message", "agent", "ask"] as const) {
+for (const kind of ["comment", "agent", "ask"] as const) {
   for (const width of [1440, 390]) {
     // SLOW(>=2s): one thread seeded, its read refused through the client's own retries, then let through.
     test(`at ${width} px ${kind === "ask" ? "an answered question's thread" : `the thread of ${kind === "agent" ? "an agent message" : `a ${kind}`}`} that cannot be read shows its subject over the error, and Retry brings the conversation${width < 1024 ? " @phone" : ""}`, async ({
@@ -2330,7 +2335,6 @@ const TWO_REPLIES = [SPARE_FIRST, "Then restart the primary."];
 for (const { kind, replies } of [
   { kind: "comment", replies: TWO_REPLIES },
   { kind: "comment", replies: [SPARE_FIRST] },
-  { kind: "message", replies: TWO_REPLIES },
   { kind: "agent", replies: TWO_REPLIES },
 ] as const) {
   for (const width of [1440, 1024, 390]) {

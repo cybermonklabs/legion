@@ -63,7 +63,7 @@ var (
 	keptNewestEnd = keptNewest.Add(10 * time.Minute)
 )
 
-var keptKinds = []string{"issue", "ask", "message"}
+var keptKinds = []string{"issue", "ask"}
 
 var keptReader = model.Viewer{Person: keptAuthor, Open: true, AnyPrivate: true, Sees: []string{keptHome, keptSide}}
 
@@ -122,7 +122,7 @@ func keptBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
 	requireEagerUser(t, keptBaseUsers)
 	return storetest.Filled{
-		Key: "issues, asks and messages of which a rare author, a rare status and a short span of dates each keep a few, and a hidden project",
+		Key: "issues and asks of which a rare author, a rare status and a short span of dates each keep a few, and a hidden project",
 		Fill: func(_ context.Context, database *store.Store) error {
 			started := time.Now()
 			options := filteredServerOptions(t, database)
@@ -160,7 +160,7 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 	t.Helper()
 	type thread struct{ triage, backlog string }
 	threads := map[string]thread{}
-	written := map[string]map[string]time.Time{"issue": {}, "ask": {}, "message": {}}
+	written := map[string]map[string]time.Time{"issue": {}, "ask": {}}
 	projects := []string{keptHome, keptSide, keptHidden}
 	for _, project := range projects {
 		triage, backlog := keptSeed{number: 0}, keptSeed{number: -1}
@@ -189,15 +189,14 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 		if seed.inStatus {
 			apitest.SetIssueStatus(t, handler, key, keptStatus)
 		}
-		ask := createKeptAsk(t, handler, issue, seed.text("question")+"?", login)
-		body := seed.text("message") + "."
+		question := seed.text("question") + "?"
 		if project == keptHome && seed.number == 1 {
-			body += " Run " + keptRunID + " passed."
+			question += " Run " + keptRunID + " passed."
 		}
-		message := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": body}, login).ID
+		ask := createKeptAsk(t, handler, issue, question, login)
 		mu.Lock()
 		defer mu.Unlock()
-		written["issue"][key], written["ask"][ask], written["message"][message] = seed.written(), seed.written(), seed.written()
+		written["issue"][key], written["ask"][ask] = seed.written(), seed.written()
 	}
 	var writers sync.WaitGroup
 	for _, project := range projects {
@@ -219,7 +218,6 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 		"ask": `with dated as (select w.id, greatest($3, w.at) as at from unnest($1::text[], $2::timestamptz[]) as w(id, at)),
 			made as (update graph_nodes node set made_at = dated.at from dated where node.kind = 'ask' and node.id = dated.id)
 			update asks set created_at = dated.at, edited_at = null from dated where asks.id = dated.id::uuid`,
-		"message": `update messages set created_at = greatest($3, w.at), edited_at = null from unnest($1::text[], $2::timestamptz[]) as w(id, at) where messages.id = w.id::uuid`,
 	} {
 		var ids []string
 		var at []time.Time
@@ -273,7 +271,7 @@ type keptWorld struct {
 
 	mu       sync.Mutex
 	items    map[string][]string
-	hold     func(core.MeaningItemSeenForTest) []string
+	hold     func(core.MeaningItemSeen) []string
 	searches int
 }
 
@@ -290,11 +288,11 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	options.Clock, options.MeaningVectorExactWindows = w.clock, 1<<30
 	_, _, _, w.whole = testserver.NewRegisteredTestServer(t, options)
 	(*api.ServerSearchBoundForTest(w.served)), (*api.ServerSearchBoundForTest(w.whole)) = apitest.SharedWaitBound(t), apitest.SharedWaitBound(t)
-	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		kind.L, kind.OneProjectDepth = int(w.depth.Load()), int(w.depth.Load())
 		return kind
 	}
-	w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+	w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		for _, project := range core.MeaningItemSeenProjectsForTest(&seen) {
@@ -315,10 +313,7 @@ func (w *keptWorld) readRows(t *testing.T) {
 		select 'issue', i.key, i.project_key, i.created_by ->> 'id', i.status, i.updated_at from issues i where i.title not like 'Kept thread%'
 		union all
 		select 'ask', k.id::text, i.project_key, k.author ->> 'id', i.status, coalesce(k.edited_at, k.created_at)
-		  from asks k join issues i on i.key = k.issue_key
-		union all
-		select 'message', m.id::text, i.project_key, m.author ->> 'id', i.status, coalesce(m.edited_at, m.created_at)
-		  from messages m join issues i on i.key = m.issue_key where m.deleted_at is null`)
+		  from asks k join issues i on i.key = k.issue_key`)
 	if err != nil {
 		t.Fatalf("read the fixture's rows: %v", err)
 	}
@@ -486,16 +481,15 @@ func (w *keptWorld) mostVectors(t *testing.T, kind, project string) int {
 	if err != nil {
 		t.Fatalf("read the reach of %s's %s vectors: %v", project, kind, err)
 	}
-	return int(searchkit.MeaningWalkBreakEvenVectorsForTest(int(w.depth.Load()), reach[kind][project].Copies))
+	return int(searchkit.MeaningWalkBreakEvenVectors(int(w.depth.Load()), reach[kind][project].Copies))
 }
 
-// An issue, ask or message search whose filter keeps few items of a project reads those items'
+// An issue or ask search whose filter keeps few items of a project reads those items'
 // vectors alone: it answers, unmarked, what a server that reads every vector answers, and starts no
 // walk, no count of a walk that ended short and no full read, for an author, a status, a span of
-// dates and, for issues and asks, all of them together. So does a filter by an author and a status,
-// or by an author and dates of issues, where the author has more items than the list may hold. Each
-// issue was made long before the dates its last change lies in. A deleted message whose item and
-// vector are still there is left out. The control is a search of each kind with an index of the
+// dates and all of them together. So does a filter by an author and a status, or by an author and
+// dates of issues, where the author has more items than the list may hold. Each issue was made long
+// before the dates its last change lies in. The control is a search of each kind with an index of the
 // listing gone: it walks the project's graph, ends short, reads every vector of the project and
 // answers the same.
 func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
@@ -534,13 +528,6 @@ func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a deleted message", func(t *testing.T) {
-		ids := w.readWhole(t, "message", keptHome, keptFilters[0])
-		apitest.SeedExec(t, w.database, "leave a deleted message's vector and item in place", `alter table messages disable trigger user`)
-		apitest.SeedExec(t, w.database, "delete a message", `update messages set deleted_at = now() where id = $1::uuid`, ids[0])
-		w.readRows(t)
-		w.search(t, w.served, keptReader, "message", keptHome, keptFilters[0]).require(t, ids[1:], "message "+core.SearchOutcomeOK, []string{keptHome}, "kept")
-	})
 	for _, changed := range []struct {
 		name, kind, table, change string
 		filter                    keptFilter
@@ -562,17 +549,17 @@ func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 		for at, kind := range keptKinds {
 			each(t, kind, keptHome, keptFilters[at:at+1], func(t *testing.T, filter keptFilter) {
 				w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, w.readWhole(t, kind, keptHome, filter),
-					kind+" "+core.MeaningFilteredIndexesMissingForTest.String(), []string{keptHome}, "kept", "walk", "short")
+					kind+" "+core.MeaningFilteredIndexesMissing.String(), []string{keptHome}, "kept", "walk", "short")
 			})
 		}
 	})
 }
 
 // A search for a bare number of ten digits or more, such as a run's id, with no kind named reads its
-// page by a statement of its own. With a filter that keeps few items it reads its issues, asks and
-// messages from the filter's lists, as a search for words does, and answers all of them. The message
-// that holds the number leads, though its vector is the farthest from the query of the messages that
-// the filter keeps. The control is the same search with an index of the listing gone: it answers the
+// page by a statement of its own. With a filter that keeps few items it reads its issues and asks
+// from the filter's lists, as a search for words does, and answers all of them. The ask that holds
+// the number leads, though its vector is the farthest from the query of the asks that the filter
+// keeps. The control is the same search with an index of the listing gone: it answers the
 // same items by walks that end short, and is marked, as its comments cannot be counted either.
 func TestASearchForABareNumberReadsAFiltersItemsAlone(t *testing.T) {
 	t.Parallel()
@@ -675,7 +662,7 @@ func (w *keptWorld) traced(t *testing.T) (*api.ServerForTest, *forcedWalkTracer)
 	options := filteredServerOptions(t, w.database)
 	options.Clock, options.Tracer = w.clock, tracer
 	_, _, _, served := testserver.NewRegisteredTestServer(t, options)
-	served.MeaningGraphTuning = w.served.MeaningGraphTuning
+	served.Hooks.MeaningGraphTuning = w.served.Hooks.MeaningGraphTuning
 	return served, tracer
 }
 
@@ -943,7 +930,7 @@ func TestTheReadOfAFiltersItemsVisitsNoItemOfAnotherProject(t *testing.T) {
 // and a deeper one past the greater. Each walk explores the whole graph here, because one that
 // explores as many vectors as its depth is approximate and can miss a near one. The fixture's
 // vectors have one order by their first dimensions, which the graphs hold in half precision, and by
-// all of them, and lie further apart than that rounds. The bound counts vectors: a message whose
+// all of them, and lie further apart than that rounds. The bound counts vectors: an ask whose
 // text takes several windows counts once for each.
 func TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven(t *testing.T) {
 	t.Parallel()
@@ -952,12 +939,12 @@ func TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven(t *testing.T) {
 		copies int64
 		most   int64
 	}{{1000, 53_000, 4203}, {1000, 400_000, 20_000}, {1000, 525_642, 26_282}, {150, 27_496, 1172}} {
-		if most := searchkit.MeaningWalkBreakEvenVectorsForTest(row.depth, row.copies); most != row.most {
+		if most := searchkit.MeaningWalkBreakEvenVectors(row.depth, row.copies); most != row.most {
 			t.Errorf("a walk of depth %d over %d vectors breaks even at %d, want %d", row.depth, row.copies, most, row.most)
 		}
 	}
 	w := newKeptWorld(t)
-	w.hold = func(seen core.MeaningItemSeenForTest) []string {
+	w.hold = func(seen core.MeaningItemSeen) []string {
 		if core.MeaningItemSeenKindForTest(&seen) != searchkit.MeaningWalkItemForTest {
 			return nil
 		}
@@ -977,27 +964,27 @@ func TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven(t *testing.T) {
 				w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, ids, kind+" "+core.SearchOutcomeOK, []string{keptHome}, "kept")
 				w.depth.Store(int64(side.walkAt))
 				w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, ids[:side.walkAt],
-					kind+" "+core.MeaningFilteredRowBoundForTest.String(), []string{keptHome}, "kept", "walk")
+					kind+" "+core.MeaningFilteredRowBound.String(), []string{keptHome}, "kept", "walk")
 			}
 		})
 	}
-	t.Run("a message of several vectors", func(t *testing.T) {
-		few := w.sinceTheNewest(t, "message", w.mostVectors(t, "message", keptHome))
-		ids := w.readWhole(t, "message", keptHome, few)
-		w.search(t, w.served, keptReader, "message", keptHome, few).require(t, ids, "message "+core.SearchOutcomeOK, []string{keptHome}, "kept")
-		added := w.mostVectors(t, "message", keptHome)
-		apitest.SeedExec(t, w.database, "more windows of one message", `
+	t.Run("an ask of several vectors", func(t *testing.T) {
+		few := w.sinceTheNewest(t, "ask", w.mostVectors(t, "ask", keptHome))
+		ids := w.readWhole(t, "ask", keptHome, few)
+		w.search(t, w.served, keptReader, "ask", keptHome, few).require(t, ids, "ask "+core.SearchOutcomeOK, []string{keptHome}, "kept")
+		added := w.mostVectors(t, "ask", keptHome)
+		apitest.SeedExec(t, w.database, "more windows of one ask", `
 			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-			select e.kind, split_part(e.id, '#', 1) || '#k' || n, 'another window of the message', md5(n::text), md5(n::text), e.model, e.embedding, now(), e.covers, e.project_key
+			select e.kind, split_part(e.id, '#', 1) || '#k' || n, 'another window of the ask', md5(n::text), md5(n::text), e.model, e.embedding, now(), e.covers, e.project_key
 			  from embeddings e cross join generate_series(1, $2::int) n
-			 where e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $1`, ids[0], added)
+			 where e.kind = 'ask_part' and split_part(e.id, '#', 1) = 'ask/' || $1`, ids[0], added)
 		apitest.SeedExec(t, w.database, "analyze the added windows", `analyze meaning_vectors`)
-		if most := w.mostVectors(t, "message", keptHome); most < len(ids) || most >= len(ids)+added {
-			t.Fatalf("the bound is %d with %d messages of %d vectors, want it between them", most, len(ids), len(ids)+added)
+		if most := w.mostVectors(t, "ask", keptHome); most < len(ids) || most >= len(ids)+added {
+			t.Fatalf("the bound is %d with %d asks of %d vectors, want it between them", most, len(ids), len(ids)+added)
 		}
-		got := w.search(t, w.served, keptReader, "message", keptHome, few)
-		if got.degraded != "" || !slices.Equal(got.passes, []string{"message " + core.MeaningFilteredRowBoundForTest.String()}) || !slices.Contains(got.items[keptHome], "walk") {
-			t.Errorf("%s with %d vectors of %d messages read %v, recorded %v and is marked %q, want the walk, past the bound and unmarked",
+		got := w.search(t, w.served, keptReader, "ask", keptHome, few)
+		if got.degraded != "" || !slices.Equal(got.passes, []string{"ask " + core.MeaningFilteredRowBound.String()}) || !slices.Contains(got.items[keptHome], "walk") {
+			t.Errorf("%s with %d vectors of %d asks read %v, recorded %v and is marked %q, want the walk, past the bound and unmarked",
 				got.what, len(ids)+added, len(ids), got.items, got.passes, got.degraded)
 		}
 	})
@@ -1009,7 +996,7 @@ func TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven(t *testing.T) {
 func TestTheRecordNamesOneListWithItsOwnTime(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.served.MeaningQueueHelpers = -1
+	w.served.Hooks.MeaningQueueHelpers = -1
 	const slow, fast = 800 * time.Millisecond, 5 * time.Millisecond
 	author, status := keptFilters[0], keptFilters[1]
 	for _, row := range []struct {
@@ -1020,12 +1007,12 @@ func TestTheRecordNamesOneListWithItsOwnTime(t *testing.T) {
 		outcome    string
 		took       time.Duration
 	}{
-		{"a fast list past its bound beside a slow whole one", status, slow, fast, []string{"kept", "walk", "short"}, core.MeaningFilteredRowBoundForTest.String(), fast},
+		{"a fast list past its bound beside a slow whole one", status, slow, fast, []string{"kept", "walk", "short"}, core.MeaningFilteredRowBound.String(), fast},
 		{"two whole lists, the first slower", author, slow, fast, []string{"kept"}, core.SearchOutcomeOK, slow},
 		{"two whole lists, the second slower", author, fast, slow, []string{"kept"}, core.SearchOutcomeOK, slow},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			w.hold = func(seen core.MeaningItemSeenForTest) []string {
+			w.hold = func(seen core.MeaningItemSeen) []string {
 				if core.MeaningItemSeenKindForTest(&seen) == searchkit.MeaningKeptItemForTest {
 					w.clock.Advance(map[string]time.Duration{keptHome: row.home, keptSide: row.side}[core.MeaningItemSeenProjectsForTest(&seen)[0]])
 				}
@@ -1049,7 +1036,7 @@ func TestTheRecordNamesOneListWithItsOwnTime(t *testing.T) {
 func TestAListThatPassesItsBoundLeavesAColdGraphItsWalk(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.hold = func(seen core.MeaningItemSeenForTest) []string {
+	w.hold = func(seen core.MeaningItemSeen) []string {
 		if core.MeaningItemSeenKindForTest(&seen) == searchkit.MeaningKeptItemForTest {
 			w.clock.Advance(searchkit.MeaningColdBudgetForTest + 100*time.Millisecond)
 			return nil
@@ -1063,7 +1050,7 @@ func TestAListThatPassesItsBoundLeavesAColdGraphItsWalk(t *testing.T) {
 			graph, _ := store.MeaningGraphKindOf(kind)
 			apitest.SeedExec(t, w.database, "forget that the graph was read", `delete from public.meaning_vectors_residency where graph_oid = to_regclass('public.' || $1)`,
 				store.MeaningGraphName("meaning_vectors_p_"+strings.ToLower(keptHome), graph.Key))
-			pass := kind + " " + core.MeaningFilteredRowBoundForTest.String()
+			pass := kind + " " + core.MeaningFilteredRowBound.String()
 			w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, ids, pass, []string{keptHome}, "kept", "walk")
 			w.served.MeaningColdBudget = time.Nanosecond
 			defer func() { w.served.MeaningColdBudget = 0 }()
@@ -1081,9 +1068,9 @@ func TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime(t *testing.T) {
 	t.Parallel()
 	for _, work := range []struct {
 		name, kind string
-		item       core.MeaningItemKindForTest
+		item       core.MeaningItemKind
 	}{
-		{"a list of messages", "message", searchkit.MeaningKeptItemForTest},
+		{"a list of asks", "ask", searchkit.MeaningKeptItemForTest},
 		{"a count of comments", "comment", searchkit.MeaningPassItemForTest},
 		{"an exact read of the counted comments", "comment", searchkit.MeaningCodeItemForTest},
 	} {
@@ -1161,18 +1148,17 @@ func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	for _, table := range []string{"issues", "asks", "messages", "search_items"} {
+	for _, table := range []string{"issues", "asks", "search_items"} {
 		apitest.SeedExec(t, w.database, "write "+table+" without its triggers", `alter table `+table+` disable trigger user`)
 	}
-	apitest.SeedExec(t, w.database, "an issue that went to another project before its items did, with an ask and a message on it", `
+	apitest.SeedExec(t, w.database, "an issue that went to another project before its items did, with an ask on it", `
 		with moved as (update issues set project_key = $2, number = number + 100000 where key = (select key from issues where project_key = $1 and status = $3
 		                 and created_by ->> 'id' = 'alice' and title not like 'Kept thread%' order by updated_at limit 1) returning key),
 		     items as (update search_items s set issue_key = moved.key from moved where (s.kind, s.id) in (
 		                 select distinct on (s.kind) s.kind, s.id from search_items s join issues i on i.key = s.issue_key
-		                  where s.project_key = $1 and s.kind in ('ask', 'message') and s.author ->> 'id' = 'alice' and i.status = $3
-		                  order by s.kind, s.written_at) returning s.kind, s.id, s.issue_key),
-		     ask as (update asks a set issue_key = items.issue_key from items where items.kind = 'ask' and items.id = a.id::text)
-		update messages m set issue_key = items.issue_key from items where items.kind = 'message' and items.id = m.id::text`, keptHome, keptSide, keptStatus)
+		                  where s.project_key = $1 and s.kind = 'ask' and s.author ->> 'id' = 'alice' and i.status = $3
+		                  order by s.kind, s.written_at) returning s.kind, s.id, s.issue_key)
+		update asks a set issue_key = items.issue_key from items where items.kind = 'ask' and items.id = a.id::text`, keptHome, keptSide, keptStatus)
 	for _, kind := range keptKinds {
 		graph, _ := store.MeaningGraphKindOf(kind)
 		changed, starts := "s.written_at", []string{"dates", "issues"}
@@ -1323,7 +1309,7 @@ func TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
 	served, tracer := w.traced(t)
-	served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 		*core.MeaningFilteredBudgetPassRowsForTest(&budget) = math.MaxInt32
 		return budget
 	}
@@ -1359,7 +1345,7 @@ func TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone(t *testing.T) {
 		}
 	}
 	keepItemsWithoutWords(t, w.database)
-	kinds := append(slices.Clone(keptKinds), "comment")
+	kinds := append(slices.Clone(keptKinds), "comment", "document")
 	for _, in := range []struct {
 		project string
 		items   int
@@ -1423,10 +1409,10 @@ func TestWalksOfColdGraphsHaveOneSecondTogether(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	arm := searchkit.MeaningVectorIssueArmForTest
 	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: clock}, []*searchkit.MeaningVectorArmKindForTest{arm}, nil, clock.Now().Add(time.Minute), "")
-	queue := func(kind core.MeaningItemKindForTest, project string) {
+	queue := func(kind core.MeaningItemKind, project string) {
 		searchkit.MeaningQueueQueueForTest(q, searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project, Cold: kind == searchkit.MeaningWalkItemForTest}))
 	}
-	takes := func(want core.MeaningItemKindForTest) *searchkit.MeaningItemForTest {
+	takes := func(want core.MeaningItemKind) *searchkit.MeaningItemForTest {
 		t.Helper()
 		item, ok := searchkit.MeaningQueueNextForTest(q, searchkit.MeaningConn0ForTest)
 		if !ok || searchkit.MeaningItemKindFieldForTest(item) != want {
@@ -1484,11 +1470,11 @@ func TestWalksOfColdGraphsHaveOneSecondTogether(t *testing.T) {
 	ends(last)
 }
 
-func requireColdWalkAfter(t *testing.T, other string, slowItem core.MeaningItemKindForTest) {
+func requireColdWalkAfter(t *testing.T, other string, slowItem core.MeaningItemKind) {
 	t.Helper()
 	w := newKeptWorld(t)
-	w.served.MeaningQueueHelpers = -1
-	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+	w.served.Hooks.MeaningQueueHelpers = -1
+	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		kind.L, kind.OneProjectDepth = keptItems, keptItems
 		if kind.Key == "issue" {
 			kind.L, kind.OneProjectDepth = keptDepth, keptDepth
@@ -1497,7 +1483,7 @@ func requireColdWalkAfter(t *testing.T, other string, slowItem core.MeaningItemK
 	}
 	var slow time.Duration
 	var order []string
-	w.hold = func(seen core.MeaningItemSeenForTest) []string {
+	w.hold = func(seen core.MeaningItemSeen) []string {
 		item := core.MeaningItemSeenKindForTest(&seen)
 		order = append(order, core.MeaningItemSeenGraphForTest(&seen)+" "+searchkit.MeaningItemMarkerForTest[item])
 		if item == slowItem && core.MeaningItemSeenGraphForTest(&seen) == other {
@@ -1551,7 +1537,7 @@ func TestItemsAReaderMayNotReadMoveNoBoundOfTheirSearch(t *testing.T) {
 			items  []string
 		}{
 			{"below", most, core.SearchOutcomeOK, []string{"kept"}},
-			{"past", most + 1, core.MeaningFilteredRowBoundForTest.String(), []string{"kept", "walk"}},
+			{"past", most + 1, core.MeaningFilteredRowBound.String(), []string{"kept", "walk"}},
 		} {
 			t.Run(kind+", "+side.name+" the hidden project's bound", func(t *testing.T) {
 				filter := keptFilter{name: "an author and an end date", author: true, until: keptSeed{number: side.hidden + 1, recent: true}.written()}
@@ -1578,14 +1564,14 @@ func TestAReadOfAFiltersItemsThatTimesOutLeavesTheArmComplete(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
 	(*api.ServerSearchBoundForTest(w.served)) = 6 * time.Second
-	w.hold = func(seen core.MeaningItemSeenForTest) []string {
+	w.hold = func(seen core.MeaningItemSeen) []string {
 		if core.MeaningItemSeenKindForTest(&seen) != searchkit.MeaningKeptItemForTest {
 			return nil
 		}
 		return []string{"select pg_sleep(10)"}
 	}
 	author := keptFilters[0]
-	ids := w.readWhole(t, "message", keptHome, author)
-	w.search(t, w.served, keptReader, "message", keptHome, author).require(t, ids, "message "+core.SearchOutcomeTimedOut,
+	ids := w.readWhole(t, "ask", keptHome, author)
+	w.search(t, w.served, keptReader, "ask", keptHome, author).require(t, ids, "ask "+core.SearchOutcomeTimedOut,
 		[]string{keptHome}, "kept", "walk", "short")
 }

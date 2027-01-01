@@ -22,7 +22,7 @@ section can use the words without stopping to explain them.
   runtime (`worker_backends` in `legion.yaml`); it does the same work through the same `legion`
   tool and keeps its conversation the same way.
 - **[Dispatch](/legion/dispatch/)** is where people and agents meet: the issue, its spec, the
-  questions an agent asks you, the approvals, the messages and the status everyone reads. Legion
+  questions an agent asks you, the approvals, the comments and the status everyone reads. Legion
   never reads or writes a GitHub issue.
 - **GitHub** holds the code: the issue branch `legion/<KEY>`, the branches of its tasks, and its
   pull requests. Each issue targets one repository, the one Dispatch resolves for it (its
@@ -318,6 +318,12 @@ The first path gives no slot back while the issue waits on a person (`awaiting_p
 root whose design gate has never opened.
 Outside the task path, an issue keeps its slot through a declared wait while another of its steps has work.
 When such a declared wait ends, the issue takes a slot again with no free slot needed.
+The second path is the daemon's only where Dispatch has no v2 workflow route, where the parent's plan names no role in
+its tasks (a plan by position), or where the daemon has no task admission: there the parent's phase stops, and it waits
+with no slot and in no line until no child under it is open.
+On the v2 route, for a plan whose tasks name roles, an open child makes no wait for the whole parent.
+A parent that holds a slot keeps it and stays in its phase while its other tasks wait for its children.
+A parent that holds no slot takes none while none of its tasks is ready.
 
 Admission and task readiness read a `blocked_by` link differently: Dispatch's admission check counts a blocker as met
 once its status is `done`, however it closed.
@@ -391,7 +397,7 @@ An issue gets the label in one of these ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
 
-- **A person asks the controller to**, in a message or the answer to one of its asks, and the
+- **A person asks the controller to**, in a comment or the answer to one of its asks, and the
   controller sets the label for them.
 
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
@@ -410,7 +416,8 @@ A child issue needs its own `legion` label, as a root does: a child in `todo` wi
 not admitted, even under an admitted root, because the parent's label does not carry to it. An issue
 under a parent of another project is the top of a tree of its own, and runs in its own project.
 Taking the label off a waiting root takes it out of line; a person or the controller taking it off a
-running tree stops the tree as a move to `backlog` does.
+running tree stops the tree as a move to `backlog` does. The retro of a child that had already closed
+goes on.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -910,9 +917,14 @@ A live retro that has yet to report can stay open indefinitely and keep its agen
 `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro step.
 
 The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
-with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the
-retro's agent and its pod stay. When the last retro of a tree past its linger ends, the tree
-closes one hour later, so that a finding the retro sent at its end still wakes the root architect.
+with no retro: Legion hands over each child that waits and closes the rest of the tree.
+A retro that Legion opened itself after the close outlasts that: its agent and its pod stay. When the
+last such retro of a tree past its linger ends, the tree closes one hour later, so that a finding the
+retro sent at its end still wakes the root architect.
+A retro that is a task of the issue's workflow in Dispatch goes on after the close of its issue, and a
+child's also after its root closed, moved to `backlog` or lost its label. It does not outlast the
+linger: one that has yet to report when Legion cleans up the tree is lost. The daemon's log names the
+issue of one that was still queued.
 
 ## Supervision
 

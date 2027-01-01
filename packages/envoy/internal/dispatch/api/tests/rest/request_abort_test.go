@@ -118,7 +118,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Parallel()
 	requireInternalError := func(t *testing.T, answer *httptest.ResponseRecorder) {
 		t.Helper()
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); answer.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
 			t.Errorf("the request answered %d %s, want the 500 %s it met", answer.Code, answer.Body.String(), apicode.InternalError.V1Name())
 		}
 	}
@@ -134,7 +134,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		requireInternalError(t, answer)
 	})
 
-	for _, kind := range []string{"comment", "message"} {
+	for _, kind := range []string{"comment", "missing comment"} {
 		t.Run("a "+kind+" follower's session-owner read", func(t *testing.T) {
 			t.Parallel()
 			rig := newClientCloseRig(t, testserver.TestServerOptions{})
@@ -145,7 +145,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			if kind == "comment" {
 				id = apitest.CreateReferenceAPIComment(t, rig.handler, issue.Key, "A thread to follow.").ID
 			} else {
-				id = apitest.CreateIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "A message, not a comment thread."}, "alice").ID
+				id = "00000000-0000-4000-8000-000000000001"
 				status = http.StatusNotFound
 			}
 			token := apitest.MintPersonalToken(t, rig.handler, "alice", "thread follower", []string{model.ScopePerson})
@@ -217,7 +217,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 
 		*api.ServerReferencesBoundForTest(rig.served) = 100 * time.Millisecond
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, read, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "REFERENCES_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != "REFERENCES_TIMEOUT" {
 			t.Errorf("a live references read past its closure's bound answered %s, want REFERENCES_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -230,14 +230,14 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		if healthy := apitest.SearchResponseOn(t, rig.handler, path, query); len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
 			t.Fatalf("search before the hold = %+v, want the issue %s found by its keywords", healthy, issue.Key)
 		}
-		const lock = "lock table message_blocks in access exclusive mode"
+		const lock = "lock table comment_block_texts in access exclusive mode"
 		search := func(ctx context.Context) *http.Request { return apitest.AliceSearch(ctx, path, query) }
 		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, path, search))
 
 		const bound = time.Millisecond
 		testserver.EndSearchStatementsAt(t, rig.served, bound)
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != apicode.SearchTimeout.V1Name() {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != apicode.SearchTimeout.V1Name() {
 			t.Errorf("a live search past its statement's bound answered %s, want SEARCH_TIMEOUT", answer.Body.String())
 		}
 		apitest.RequireSearchTimedOut(t, answer, bound, issue.Key)
@@ -254,7 +254,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
 
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, coverage, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" {
 			t.Errorf("a live coverage read past its bound answered %s, want SEARCH_COVERAGE_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -355,7 +355,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 
 		live := apitest.EmptyDocument(t, rig.handler, issue.Key, "Live removal")
 		answer := rig.requireOwnBound(t, lock, http.MethodDelete, route, remove(live), http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "TRANSACTION_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != "TRANSACTION_TIMEOUT" {
 			t.Errorf("a live removal past its transaction's bound answered %s, want TRANSACTION_TIMEOUT", answer.Body.String())
 		}
 	})

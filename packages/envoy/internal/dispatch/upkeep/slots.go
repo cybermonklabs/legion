@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,7 +21,7 @@ func ItemSlot(kind, id string) Slot {
 	return Slot{Kind: kind, Owner: id}
 }
 
-const windowOwners = `with windows as materialized (
+var windowOwners = `with windows as materialized (
 	select k.n, k.kind, case when pg_input_is_valid(k.parent, 'uuid') then k.parent::uuid end as parent
 	from (
 		select n, kind, case when kind = 'document_block' then split_part(id, '#', 1)
@@ -32,18 +33,16 @@ const windowOwners = `with windows as materialized (
 select w.n, case when a.issue_key is not null then 'issue' else 'artifact' end, coalesce(a.issue_key, a.id::text)
 	from windows w join artifacts a on w.kind = 'document_block' and a.id = w.parent
 union all select w.n, case when c.issue_key is not null then 'issue' else 'artifact' end, coalesce(c.issue_key, c.artifact_id::text)
-	from windows w join comments c on w.kind = 'comment_block' and c.id = w.parent
+	from windows w join comments c on w.kind in ('comment_block', 'message_block') and c.id = w.parent
 	where c.issue_key is not null or c.artifact_id is not null
-union all select w.n, 'issue', m.issue_key
-	from windows w join messages m on w.kind = 'message_block' and m.id = w.parent
-	where m.issue_key is not null
 union all select w.n, case when a.issue_key is not null then 'issue' else 'artifact' end, coalesce(a.issue_key, a.artifact_id::text)
-	from windows w join asks a on w.kind = 'ask_part' and a.id = w.parent
+	from windows w join ` + askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on w.kind = 'ask_part' and a.id = w.parent
 	where a.issue_key is not null or a.artifact_id is not null`
 
 // ItemOwners answers, for each search item of kinds and ids in order, the owner whose lock a write
 // of that item holds: an issue's own key, and for a window the issue, or else the document, that
-// holds its document, comment, message or ask. An item with no such owner answers the zero Owner.
+// holds its document, comment or ask. A window of a message has the owner of the comment that the
+// message became, under the same id. An item with no such owner answers the zero Owner.
 func ItemOwners(ctx context.Context, q store.Queryer, kinds, ids []string) ([]store.Owner, error) {
 	owners := make([]store.Owner, len(kinds))
 	windows := false

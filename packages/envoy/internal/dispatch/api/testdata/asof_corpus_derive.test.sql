@@ -477,6 +477,14 @@ update public.messages m
  where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
+-- Every corpus message stands for a post of the base, which has a comment of its id. The copy makes
+-- it here, once each message names the one it answers, with comments' triggers off, so its search
+-- vector is written as the corpus comments' is above.
+select public.message_comments_make(array(select id from public.messages));
+update public.comments c
+   set search = public.search_vector('', public.search_text(c.body))
+ where c.moved and c.search is null;
+
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;
 alter table public.artifacts enable trigger user;

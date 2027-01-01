@@ -90,10 +90,9 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		  set read_through = excluded.read_through, replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id
 		  where user_threads.read_through is null
 	), named_people as (
-		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
+		insert into item_person_mentions (comment_id, ask_id, login, writer)
 		select case when $9::text = 'comment' then $10::uuid end,
 		       case when $9::text = 'ask' then $10::uuid end,
-		       case when $9::text = 'message' then $10::uuid end,
 		       login, $11::jsonb
 		from candidates
 		where email is not null and login <> $3::text

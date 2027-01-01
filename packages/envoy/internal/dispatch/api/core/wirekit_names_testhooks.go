@@ -19,7 +19,6 @@ type (
 	BroadcastExclusionForTest         = wirekit.BroadcastExclusionForTest
 	BroadcastRecoveryForTest          = wirekit.BroadcastRecoveryForTest
 	CommentInputForTest               = wirekit.CommentInputForTest
-	CreateMessageInputForTest         = wirekit.CreateMessageInputForTest
 	EditLostErrorForTest              = wirekit.EditLostErrorForTest
 	GoingAnswerItemsFieldsForTest     = wirekit.GoingAnswerItemsFieldsForTest
 	KeySettlementForTest              = wirekit.KeySettlementForTest
@@ -73,7 +72,7 @@ const (
 	QuestionMapETagPrefixForTest  = wirekit.QuestionMapETagPrefixForTest
 	RequestKeyAgentTokenForTest   = wirekit.RequestKeyAgentTokenForTest
 	ServerTransactionBoundForTest = wirekit.ServerTransactionBoundForTest
-	ServiceLoginPrefixForTest     = wirekit.ServiceLoginPrefixForTest
+	ServiceLoginPrefixForTest     = wirekit.ServiceLoginPrefix
 	StoredOwnRefusalForTest       = wirekit.StoredOwnRefusalForTest
 	StoredSuccessorValueForTest   = wirekit.StoredSuccessorValueForTest
 	SuccessorRelForTest           = wirekit.SuccessorRelForTest

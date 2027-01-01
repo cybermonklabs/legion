@@ -10,7 +10,6 @@ import {
   createMessage,
   createProject,
   listComments,
-  listIssueMessages,
   markThreadRead,
 } from "./api";
 import { displayChoice, displayField, displayTrigger } from "./filters";
@@ -106,8 +105,7 @@ async function seedThreads(): Promise<Seeded> {
     (await listComments(commentIssue.key)).filter((write) => write.reply_to === comment.id)
   );
   const messageReplies = byTime(
-    (await listIssueMessages(messageIssue.key)).find((read) => read.message.id === message.id)
-      ?.replies ?? []
+    (await listComments(messageIssue.key)).filter((write) => write.reply_to === message.id)
   );
   const askReplies = byTime(
     (await listComments(askIssue.key)).filter((write) => write.ask_id === ask.id)

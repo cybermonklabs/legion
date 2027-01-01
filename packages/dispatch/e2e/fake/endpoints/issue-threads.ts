@@ -13,11 +13,11 @@ import { heldIssue, issueEventsOf } from "../issue-state";
 
 const MAX_EVENT_PAGE = 200;
 const MAX_THREAD_PAGE = 100;
-const MESSAGE_PEOPLE = ["in", "none"];
+const COMMENT_PEOPLE = ["in", "none"];
 const THREAD_PAGE_VALUES: Readonly<Record<string, string>> = {
   limit: `one integer from 1 to ${MAX_THREAD_PAGE}`,
   order: "activity",
-  person: `one value: ${MESSAGE_PEOPLE.join(" or ")}`,
+  person: `one value: ${COMMENT_PEOPLE.join(" or ")}`,
 };
 
 function goTrimmed(value: string): string {
@@ -89,9 +89,9 @@ const issueEvents: Endpoint = {
   queries: ["after", "before", "limit", "order"],
 };
 
-const issueMessages: Endpoint = {
+const issueComments: Endpoint = {
   answer: (world, ask) => {
-    heldIssue(world, named(issueMessages, ask).key);
+    heldIssue(world, named(issueComments, ask).key);
     const invalid = (name: string) =>
       refusal("INVALID_QUERY", `${name} must be ${THREAD_PAGE_VALUES[name]}`, 400);
     for (const name of ["order", "limit", "person"]) {
@@ -100,7 +100,7 @@ const issueMessages: Endpoint = {
     if (!ask.query.has("order")) {
       const given = ["limit", "person"].find((name) => ask.query.has(name));
       if (given === undefined) {
-        return answers([] satisfies Result<"/api/v1/issues/{key}/messages", "get">);
+        return answers([] satisfies Result<"/api/v1/issues/{key}/comments", "get">);
       }
       return refusal(
         "INVALID_QUERY",
@@ -114,38 +114,37 @@ const issueMessages: Endpoint = {
     if (limit !== null && (size === undefined || size < 1 || size > MAX_THREAD_PAGE)) {
       return invalid("limit");
     }
-    if (ask.query.has("person") && !MESSAGE_PEOPLE.includes(ask.query.get("person") ?? "")) {
+    if (ask.query.has("person") && !COMMENT_PEOPLE.includes(ask.query.get("person") ?? "")) {
       return invalid("person");
     }
     return answers({
       before: null,
       remaining: 0,
       threads: [],
-    } satisfies Result<"/api/v1/issues/{key}/messages", "get">);
+    } satisfies Result<"/api/v1/issues/{key}/comments", "get">);
   },
   method: "GET",
-  path: "/api/v1/issues/{key}/messages",
+  path: "/api/v1/issues/{key}/comments",
   queries: ["limit", "order", "person"],
 };
 
-const issueMessage: Endpoint = {
-  answer: (world, ask) => {
-    const { id = "", key } = named(issueMessage, ask);
-    heldIssue(world, key);
+const issueComment: Endpoint = {
+  answer: (_world, ask) => {
+    const { id = "" } = named(issueComment, ask);
     if (goUuid(id) !== undefined) return refusal("NOT_FOUND", "not found", 404);
     if (Buffer.byteLength(id) < 8) {
       return refusal(
-        "MESSAGE_ID_INPUT",
-        "message id must be a whole uuid or a unique prefix of 8 characters or more",
+        "COMMENT_ID_INPUT",
+        "comment id must be a whole uuid or a unique prefix of 8 characters or more",
         400
       );
     }
     throw new UnmodelledRequest(
-      "expected a message id in a uuid form, or one shorter than 8 bytes"
+      "expected a comment id in a uuid form, or one shorter than 8 bytes"
     );
   },
   method: "GET",
-  path: "/api/v1/issues/{key}/messages/{id}",
+  path: "/api/v1/comments/{id}",
 };
 
 const handoff: Endpoint = {
@@ -162,7 +161,7 @@ const handoff: Endpoint = {
 
 export const issueThreadReads: readonly Endpoint[] = [
   issueEvents,
-  issueMessages,
-  issueMessage,
+  issueComments,
+  issueComment,
   handoff,
 ];

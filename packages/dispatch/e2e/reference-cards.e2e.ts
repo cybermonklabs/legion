@@ -168,12 +168,13 @@ async function readReplies(
   answered = settled();
   await page.goto(`/issues/${world.host.key}/conversation`);
   await answered;
-  const comments: Locator[] = [];
-  for (const id of replies.comments) {
-    comments.push(await expandedComment(page, id));
+  for (const ids of [replies.comments, replies.messages]) {
+    const opened: Locator[] = [];
+    for (const id of ids) {
+      opened.push(await expandedComment(page, id));
+    }
+    await check(opened);
   }
-  await check(comments);
-  await check(replies.messages.map((id) => conversationTurn(page, "message", id)));
 }
 
 for (const form of FORMS) {
@@ -334,7 +335,7 @@ test("a Conversation message that is only a GitHub pull request's address ending
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    const turn = conversationTurn(page, "message", message.id);
+    const turn = await expandedComment(page, message.id);
     await expectCards(turn, [{ href: SLASHED_PULL_REQUEST, title: SLASHED_PULL_TITLE }]);
     const card = turn.getByRole("region", { name: "References" }).getByRole("link");
     await expect(card).toContainText(SLASHED_PULL_BODY);
@@ -364,7 +365,7 @@ test("a reference to a message reads as its citation inline, and as its text on 
     );
     await expect(inline).toHaveText(name);
 
-    const card = conversationTurn(page, "message", only.id)
+    const card = (await expandedComment(page, only.id))
       .getByRole("region", { name: "References" })
       .getByRole("link");
     await expect(card).toHaveCount(1);

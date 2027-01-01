@@ -8,7 +8,7 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { heldSession } from "../../__tests__/held-session";
 import { api } from "../../api/client";
 import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Issue, IssueDetails, Message, Project } from "../../api/types";
+import type { CommentWithTrees, Issue, IssueDetails, Project } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture } from "../margin/margin-fixture";
 import { setSelectedIssues } from "../search/bar-scope";
@@ -643,7 +643,7 @@ test("Search: Enter before its code has come runs no action, and the next Enter 
 });
 
 test("Search: Enter before its code has come makes no issue and sends nothing to an agent, also when only those are offered", async () => {
-  const send = spyOn(api, "createAgentMessage").mockResolvedValue({} as Message);
+  const send = spyOn(api, "createDirectPost").mockResolvedValue({} as CommentWithTrees);
   const settings = spyOn(api, "getNewIssueSettings").mockResolvedValue({} as never);
   try {
     const { address, client, user } = openPage("Search", "/issues/CORE-1");

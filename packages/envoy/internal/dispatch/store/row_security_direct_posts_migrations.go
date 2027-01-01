@@ -357,7 +357,7 @@ func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
 			columns[name] = "alter table " + relation + " " + strings.Join(added, ", ") + ";\n" +
 				readerColumnGrantsSQL("    grant select ("+strings.Join(readable, ", ")+") on "+relation+" to dispatch_reader;\n")
 		}
-		if later[name].ClosedLater != "" {
+		if later[name].ClosedLater != "" || later[name].Class == RowSecurityOpen {
 			continue
 		}
 		before, err := rowSecurityPolicies(earlier, name)

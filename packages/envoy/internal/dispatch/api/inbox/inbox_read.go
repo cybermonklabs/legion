@@ -41,8 +41,12 @@ func inboxReplyMatchQuery(source, mark string) string {
 		  and owner.project_key is not null
 		  and ` + inboxsql.ThreadVisible("owner.project_key", "(select arg from reply_visibility)") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
-		  and ($8::text[] is null or case owner.kind
-			when 'ask' then (select a.type from ` + askrows.Judged(askrows.ID, askrows.Type) + ` a where a.id = m.thread_id)
+		  and ($8::text[] is null or case
+			when owner.kind = 'ask' then (select a.type from ` + askrows.Judged(askrows.ID, askrows.Type) + ` a where a.id = m.thread_id)
+			when owner.kind in ('comment', 'message') and exists (
+				select from check_ins ci where ci.thread_id = m.thread_id and ci.state <> 'removed'
+			) then '` + inboxThreadTypeCheckIn + `'
+			when owner.kind = 'message' then 'comment'
 			else owner.kind end = any($8::text[]))
 	), subjects as (
 		select distinct o.issue_key as key
@@ -83,7 +87,7 @@ func inboxSeenAgentRootsQuery(roots, replies, match string) string {
 
 func agentRootSeen(root, viewer string) string {
 	return `case when ` + access.EveryRowSeen(viewer) + ` then true else exists (
-			select from messages root where root.id = ` + root + ` and ` + access.ConversationClause("root", viewer) + ` offset 0) end`
+			select from comments root where root.id = ` + root + ` and ` + access.ConversationClause("root", viewer) + ` offset 0) end`
 }
 
 const (
@@ -122,9 +126,9 @@ const inboxReadMarkAgentReplies = `
 	select $1, wanted.session_id, wanted.reply_id
 	from unnest($2::text[], $3::uuid[]) with ordinality as wanted(session_id, reply_id, position)
 	where not exists (
-		select 1 from messages
+		select 1 from comments
 		join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = wanted.session_id
-		where messages.id = wanted.reply_id and messages.created_at <= user_agent_read.read_through
+		where comments.id = wanted.reply_id and comments.created_at <= user_agent_read.read_through
 	)
 	order by wanted.position
 	on conflict do nothing
@@ -260,7 +264,7 @@ func (s *Server) markInboxReadUnder(
 // then the caller's rows, then the agent rows it writes.
 // Mark all read takes neither step 3 nor step 5 because it writes no dismissal.
 // An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the individual reply read marks and no dismissal (conversationkit's CreateStoredMessage, api/core/own_dismiss.go).
+// writes the individual reply read marks and no dismissal (conversationkit's WriteComment, api/core/sightkit/own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks
@@ -270,14 +274,14 @@ func (s *Server) markInboxReadUnder(
 //     (lockInboxReadOwners);
 //  2. the project of every thread it marks, exclusively, in one call that takes each once in
 //     ascending lock-key order (lockInboxProjects);
-//  3. the root message of every Agent thread a dismissal writes a mark for, `for update`, in
+//  3. the root comment of every Agent thread a dismissal writes a mark for, `for update`, in
 //     ascending id order (inboxDismissLockAgentRoots, inbox_dismiss.go), which the version
 //     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
 //     writes any mark;
 //  4. the caller's user_threads rows, `for no key update`, in ascending thread_id order
 //     (inboxReadLockThreads), which the update that follows re-locks;
-//  5. the caller's own user_agent_thread_dismissed rows, `for no key update`, in ascending
-//     message_id order (inboxDismissLockAgentThreads, inbox_dismiss.go), which the insert
+//  5. the caller's own user_agent_comment_thread_dismissed rows, `for no key update`, in ascending
+//     comment_id order (inboxDismissLockAgentThreads, inbox_dismiss.go), which the insert
 //     or the delete that follows re-locks;
 //  6. the caller's dead user_agent_reply_read rows, `for no key update`, in ascending reply_id
 //     order, which the same statement deletes (pruneAgentReplies, state.go); the other
@@ -291,19 +295,19 @@ func (s *Server) markInboxReadUnder(
 // appends no event.
 //
 // Step 3 comes before the caller's rows because that is the order a session's reply takes those
-// two in. Postgres fires a table's row triggers in name order, so on messages
-// user_agent_thread_dismissed_clear (migration 20261105093507) runs before user_threads_message
-// (0095, attached by 0097) on an issue message, and on an Agent thread's reply it is the only
-// one of the two that runs at all: that other trigger returns at once for a message with no
-// issue key, and an Agent thread's messages carry none. So a session's reply takes the thread's
-// root - the row the clear trigger locks before its delete - before any row of this caller's it
-// reaches. A dismiss that took the caller's rows first and the root second would be the opposite
-// order, and the two would meet each holding what the other waits for.
+// two in. Postgres fires a table's row triggers in name order, so on comments
+// user_agent_comment_thread_dismissed_clear (migration 20261230200007) runs before
+// user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
+// the two that does anything at all: that other trigger records no row for a comment with no
+// issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the
+// thread's root - the row the clear trigger locks before its delete - before any row of this
+// caller's it reaches. A dismiss that took the caller's rows first and the root second would be
+// the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively
 // (moveThreadReadIn, replies.go). A PATCH of /api/v2/me/marks that names items and a PATCH of
 // /api/v2/me/marks/{kind}/{id} take steps 0 to 4 once for all the marks the request names
-// (writeMarksIn and lockMarkThreads, v2_me.go): step 0 exclusively (core.MarksAlone), step 1
+// (writeMarksIn and lockMarkThreads, mark_writes.go): step 0 exclusively (core.MarksAlone), step 1
 // exclusively where the request moves a thread's read mark, and step 2 with the projects of the
 // issues and the asks it marks as well.
 //

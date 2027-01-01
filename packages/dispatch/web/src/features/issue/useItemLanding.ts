@@ -5,7 +5,7 @@ import { ApiError, ambiguousItems } from "../../api/client";
 import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { useWholeRouteRead } from "../refs/reference-queries";
-import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { askQuery, commentQuery } from "../refs/reference-target";
 import {
   askInDocument,
   commentInDocument,
@@ -42,13 +42,9 @@ export function useItemLanding(
   const id = whole?.id;
   const comment = useQuery({
     ...commentQuery(id),
-    enabled: route.kind === "comment" && id !== undefined,
+    enabled: route.kind !== "ask" && id !== undefined,
   });
   const ask = useQuery({ ...askQuery(id), enabled: route.kind === "ask" && id !== undefined });
-  const message = useQuery({
-    ...messageQuery(route.key, id),
-    enabled: route.kind === "message" && id !== undefined,
-  });
 
   if (!isItemRoute(route)) {
     return undefined;
@@ -78,15 +74,17 @@ export function useItemLanding(
       : { kind: "rewrite", to: buildIssuePath(whole) };
   }
   const resolved =
-    route.kind === "comment"
+    route.kind === "ask"
       ? {
+          inDocument: askInDocument(ask.data?.ask),
+          item: ask.data?.ask,
+          query: ask,
+        }
+      : {
           inDocument: commentInDocument(comment.data?.comment),
           item: comment.data?.comment,
           query: comment,
-        }
-      : route.kind === "ask"
-        ? { inDocument: askInDocument(ask.data?.ask), item: ask.data?.ask, query: ask }
-        : { inDocument: undefined, item: message.data?.message, query: message };
+        };
   const { inDocument, item, query } = resolved;
   if (query.isPending) {
     return { kind: "pending" };
@@ -111,6 +109,7 @@ export function useItemLanding(
           to: buildIssuePath({ ...route, key: item.issue_key }),
         };
   }
+
   if (inDocument === undefined) {
     return { kind: "turn" };
   }

@@ -440,7 +440,7 @@ const server = Bun.serve({
     if (pathname === FILE_ROUND_TRIP && request.method === "POST") {
       return roundTrip(Buffer.from(body.file as string, "base64").toString("utf8"), body);
     }
-    if (pathname === "/api/v1/issues/DSP-2" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-2" && request.method === "GET") {
       return Response.json(blocksIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-2/text") {
@@ -454,7 +454,7 @@ const server = Bun.serve({
         ...(searchParams.get("blocks") === "true" ? { blocks: listed } : {}),
       });
     }
-    if (pathname === "/api/v1/issues/DSP-5" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-5" && request.method === "GET") {
       return Response.json(codeIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-5/text") {
@@ -514,16 +514,16 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-3" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-3" && request.method === "GET") {
       return Response.json(olderServerIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-6" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-6" && request.method === "GET") {
       return Response.json(beforeDueDatesIssue);
     }
     if (pathname === "/api/v1/issues/DSP-3/events" || pathname === "/api/v1/issues/DSP-6/events") {
       return Response.json([]);
     }
-    if (pathname === "/api/v1/issues/DSP-4" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-4" && request.method === "GET") {
       return Response.json({
         ...olderServerIssue,
         key: "DSP-4",
@@ -561,7 +561,7 @@ const server = Bun.serve({
     ) {
       return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
     }
     if (pathname === "/api/v2/projects" && request.method === "POST") {
@@ -1026,7 +1026,7 @@ describe("the dispatch CLI", () => {
         const slowPath =
           command === "resolve-comment"
             ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v2/issues/DSP-1/messages";
+            : "/api/v1/issues/DSP-1/comments";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1043,7 +1043,7 @@ describe("the dispatch CLI", () => {
             return Response.json(
               command === "resolve-comment"
                 ? { id: commentId, issue_key: null, artifact_id: artifactId }
-                : { id: "message-1", issue_key: "DSP-1", body: "Completed." }
+                : { id: "comment-1", issue_key: "DSP-1", body: "Completed." }
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
@@ -1062,7 +1062,7 @@ describe("the dispatch CLI", () => {
               name: "notes.md",
             });
           }
-          if (path === "/api/v1/issues/DSP-1") return Response.json(issue);
+          if (path === "/api/v2/issues/DSP-1") return Response.json(issue);
           throw new Error(`unexpected ${request.method} ${path}`);
         }) as typeof fetch;
         const argv =
@@ -2992,7 +2992,7 @@ describe("the dispatch CLI", () => {
         return Response.json({ ...((await answer.json()) as object), ...changed });
       }) as typeof fetch;
     const answering = (changed: Record<string, string>) =>
-      changing("/api/v1/issues/DSP-3", changed);
+      changing("/api/v2/issues/DSP-3", changed);
 
     test("is printed in a visible form", async () => {
       const { code, stdout, stderr } = await run(read, omp, "", {
@@ -3076,7 +3076,7 @@ describe("the dispatch CLI", () => {
             return new Response(stored, { headers: { "Content-Type": "text/plain" } });
           }
           const answer = await fetch(request);
-          if (pathname !== "/api/v1/issues/DSP-5") return answer;
+          if (pathname !== "/api/v2/issues/DSP-5") return answer;
           const issue = (await answer.json()) as { artifacts: object[] };
           const artifacts = issue.artifacts.map((artifact) => ({
             ...artifact,
@@ -3191,7 +3191,7 @@ describe("the dispatch CLI", () => {
         "Dispatch read DSP-3 without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server"
       );
       expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-        "GET /api/v1/issues/DSP-3",
+        "GET /api/v2/issues/DSP-3",
       ]);
     }
   });
@@ -3550,7 +3550,7 @@ describe("the dispatch CLI", () => {
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
     ];
 
-    const reads = ["/api/v1/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
+    const reads = ["/api/v2/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
 
     test("lists block ids, tokens, anchors, opening words, one-line attributes and table entries", async () => {
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
@@ -3602,7 +3602,7 @@ describe("the dispatch CLI", () => {
       expect(stdout).toBe(
         "chart.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
-      expect(requests.map((request) => request.path)).toEqual(["/api/v1/issues/DSP-2"]);
+      expect(requests.map((request) => request.path)).toEqual(["/api/v2/issues/DSP-2"]);
     });
 
     test("refuses a conversation's upload, naming it, as it refuses an issue's", async () => {
@@ -4717,6 +4717,87 @@ describe("the dispatch CLI's subscription note", () => {
         /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/issues\/DSP-1\/messages was made, but its answer was lost on the way back \(KEY_COMMITTED\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
       ),
     ]);
+  });
+
+  const answered = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+  test.each([
+    { argv: ["comment", "--reply-to", answered], read: "--comment" },
+    { argv: ["comment", "--issue", "DSP-1", "--reply-to", answered], read: "--comment" },
+    { argv: ["message", "--in-reply-to", answered], read: "--message" },
+    { argv: ["message", "--issue", "DSP-1", "--in-reply-to", answered], read: "--message" },
+  ])(
+    "an answer that landed with its own answer lost exits 0 and names the read: $argv",
+    async ({ argv, read }) => {
+      const fetchImpl = keyedLayer(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (!/^\/api\/v[12]\//.test(new URL(request.url).pathname)) return fetch(request);
+          return request.method === "GET"
+            ? Response.json({
+                comment: {
+                  id: answered,
+                  issue_key: null,
+                  artifact_id: null,
+                  author: { kind: "user", id: "alice" },
+                  body: "Is the dashboard still down?",
+                  reply_to: null,
+                  deliveries: [],
+                },
+                message: { id: answered, issue_key: null, deliveries: [] },
+                replies: [],
+              })
+            : Response.json(
+                { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
+                { status: 409 }
+              );
+        },
+        { judged: (response) => response.ok || response.status === 409 }
+      ) as typeof fetch;
+
+      const { code, stdout } = await run([...argv, "--body", "On it."], withListener, "", {
+        fetchImpl,
+      });
+
+      expect(code).toBe(0);
+      expect(stdout).toContain("(KEY_COMMITTED)");
+      expect(stdout.trim()).toEndWith(
+        `dispatch read ${read} ${answered} reads the conversation back.`
+      );
+      expect(ledger("ses-1").at(-1)).toMatchObject({
+        details: { landed_without_answer: "KEY_COMMITTED" },
+      });
+    }
+  );
+
+  test("an answer to a definition that landed with its own answer lost exits 0 and names the same command", async () => {
+    const fetchImpl = keyedLayer(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (!/^\/api\/v[12]\//.test(new URL(request.url).pathname)) return fetch(request);
+        return request.method === "GET"
+          ? Response.json({ code: "NOT_FOUND", error: "comment not found" }, { status: 404 })
+          : Response.json(
+              { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
+              { status: 409 }
+            );
+      },
+      { judged: (response) => response.ok || response.status === 409 }
+    ) as typeof fetch;
+
+    const { code, stdout } = await run(
+      ["comment", "--reply-to", answered, "--body", "It means a rule."],
+      withListener,
+      "",
+      { fetchImpl }
+    );
+
+    expect(code).toBe(0);
+    expect(stdout).toContain("(KEY_COMMITTED)");
+    expect(stdout).toContain("run the same command with the same text again");
+    expect(stdout).not.toContain("dispatch read");
+    expect(ledger("ses-1").at(-1)).toMatchObject({
+      details: { landed_without_answer: "KEY_COMMITTED" },
+    });
   });
 
   test("an answer Dispatch kept no copy of is a landing for a write, and for a call that writes nothing a line to run it again", async () => {

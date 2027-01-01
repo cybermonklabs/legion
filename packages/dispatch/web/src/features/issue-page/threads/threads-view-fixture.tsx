@@ -1,14 +1,17 @@
 import { spyOn } from "bun:test";
+import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
+import { compareTimestamps } from "../../../lib/timestamps";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
@@ -34,34 +37,50 @@ export function threadsAt(id?: string): string {
   return id === undefined ? `/issues/${KEY}/threads` : `/issues/${KEY}/threads/${id}`;
 }
 
-export type PageAnswers = Partial<Record<"asks" | "comments" | "messages", () => unknown>>;
+export type PageAnswers = Partial<Record<"asks" | "comments", () => unknown>>;
 
 export interface SentReads {
   agents: number;
   asks: number;
   comments: number;
-  messages: number;
   unread: number;
   limited: number;
 }
 
+export function releaseOneFirstPage(
+  commentPage: CommentThreadPage = commentsInBody as unknown as CommentThreadPage,
+  messagePage: MessageThreadPage = messagesInBody as unknown as MessageThreadPage
+): CommentThreadPage {
+  const comments = commentPage;
+  const messages = movedThreadPage(messagePage);
+  const threads = [...(comments.threads ?? []), ...(messages.threads ?? [])].sort(
+    (left, right) =>
+      compareTimestamps(right.last_activity_at, left.last_activity_at) ||
+      right.comment.id.localeCompare(left.comment.id)
+  );
+  return {
+    before: comments.before,
+    remaining: comments.remaining + messages.remaining,
+    threads,
+  };
+}
+
 export function answerThreads(pages: PageAnswers = {}): SentReads {
-  const sent: SentReads = { agents: 0, asks: 0, comments: 0, limited: 0, messages: 0, unread: 0 };
+  const sent: SentReads = { agents: 0, asks: 0, comments: 0, limited: 0, unread: 0 };
   answerRequests(
     http.get("/api/v1/issues/:key/comments", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      if (query.get("person") === "none") {
+        sent.agents += 1;
+        return Response.json(
+          movedThreadPage(messagesNoneAuthorBody as unknown as MessageThreadPage)
+        );
+      }
       sent.comments += 1;
-      if (new URL(request.url).searchParams.has("before")) {
+      if (query.has("before")) {
         return Response.json(commentsInBeforeBody);
       }
-      return Response.json(pages.comments?.() ?? commentsInBody);
-    }),
-    http.get("/api/v1/issues/:key/messages", ({ request }) => {
-      if (new URL(request.url).searchParams.get("person") === "none") {
-        sent.agents += 1;
-        return Response.json(messagesNoneAuthorBody);
-      }
-      sent.messages += 1;
-      return Response.json(pages.messages?.() ?? messagesInBody);
+      return Response.json(pages.comments?.() ?? releaseOneFirstPage());
     }),
     http.get("/api/v1/issues/:key/asks", () => {
       sent.asks += 1;
@@ -101,7 +120,11 @@ function capturedCommentBody(id: string): string | undefined {
       readonly replies?: readonly CapturedPost[];
     }[];
   }
-  const pages = [commentsInBody, commentsInBeforeBody] as unknown as readonly CapturedPage[];
+  const pages = [
+    commentsInBody,
+    commentsInBeforeBody,
+    movedThreadPage(messagesInBody as unknown as MessageThreadPage),
+  ] as unknown as readonly CapturedPage[];
   for (const page of pages) {
     for (const thread of page.threads ?? []) {
       for (const post of [thread.comment, ...(thread.replies ?? [])]) {

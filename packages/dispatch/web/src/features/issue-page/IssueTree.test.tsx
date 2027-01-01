@@ -44,6 +44,7 @@ import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
+import { movedThreads } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
@@ -511,8 +512,7 @@ function renderPageTree(
   });
   client.setQueryData(["whoami"], { kind: "user", login: reader });
   client.setQueryData(["asks", KEY], []);
-  client.setQueryData(["comments", KEY], [...comments]);
-  client.setQueryData(["issue-messages", KEY], [...messages]);
+  client.setQueryData(["comments", KEY], [...comments, ...movedThreads(messages)]);
   const held: PageHold = {};
   const draw = (drawn: TreeNode) => (
     <MemoryRouter>
@@ -8509,7 +8509,6 @@ function seedBodyReads(
   client.setQueryData(["decisions", KEY], decisionsRead([]));
   client.setQueryData(["asks", KEY], []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
-  client.setQueryData(["issue-messages", KEY], []);
 }
 
 test("the outline says the issue holds nothing only once the reads its nodes come from have answered", async () => {
@@ -10203,16 +10202,16 @@ test("the line that names no row of a block, drawn in place of the outline after
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const answer = Promise.withResolvers<never[]>();
-  const messages = spyOn(api, "listIssueMessages").mockReturnValue(answer.promise as never);
+  const asks = spyOn(api, "listIssueAsks").mockReturnValue(answer.promise as never);
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}#b-no-such-block`,
       TWO_THREADS,
       BodySlot,
       undefined,
-      [["issue-messages", KEY]]
+      [["asks", KEY]]
     );
-    await waitFor(() => expect(messages).toHaveBeenCalled());
+    await waitFor(() => expect(asks).toHaveBeenCalled());
     await user.tab();
     await moveOnFromFirstRow(user, view.container);
 
@@ -10226,7 +10225,7 @@ test("the line that names no row of a block, drawn in place of the outline after
     view.unmount();
   } finally {
     names.mockRestore();
-    messages.mockRestore();
+    asks.mockRestore();
   }
 });
 
@@ -10456,7 +10455,7 @@ test("a failed names read draws its line over the tree with every row drawn, and
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   names.mockRejectedValueOnce(serverDown());
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
+  const comments = spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS] as never);
   try {
     const { view } = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
     const { container } = view;
@@ -10481,11 +10480,11 @@ test("a failed names read draws its line over the tree with every row drawn, and
     await user.click(retry);
     await failedLinesGone(container, "names");
     expect(names.mock.calls.length, "the Retry did not ask the names again").toBe(2);
-    expect(messages.mock.calls.length, "the names' Retry asked another read again").toBe(0);
+    expect(comments.mock.calls.length, "the names' Retry asked another read again").toBe(0);
     expect(drawnRowIds(container), "the rows changed once the names answered").toEqual(drawn);
   } finally {
     names.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
   }
 });
 
@@ -10527,7 +10526,7 @@ test("a failed asks read draws its line over the tree and opens the page on its 
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   asks.mockRejectedValueOnce(serverDown());
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
+  const comments = spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS] as never);
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
@@ -10558,12 +10557,12 @@ test("a failed asks read draws its line over the tree and opens the page on its 
     await user.click(retry);
     await failedLinesGone(container, "asks");
     expect(asks.mock.calls.length, "the Retry did not ask the asks again").toBe(2);
-    expect(messages.mock.calls.length, "the asks' Retry asked another read again").toBe(0);
+    expect(comments.mock.calls.length, "the asks' Retry asked another read again").toBe(0);
     expect(rowsFor(container, WAITING_QUESTION.id).length, "the question drew no row").toBe(1);
     await focusOnTabStopRow(container, "asks");
   } finally {
     asks.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
     names.mockRestore();
   }
 });
@@ -10573,7 +10572,7 @@ test("the page's landing on a failed read's Retry gives way to a reader who took
   const { control } = controlOutside();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
+  const comments = spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS] as never);
   let frames: ReturnType<typeof framesByHand> | undefined;
   try {
     frames = framesByHand();
@@ -10602,7 +10601,7 @@ test("the page's landing on a failed read's Retry gives way to a reader who took
   } finally {
     frames?.restore();
     asks.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
     names.mockRestore();
   }
 });
@@ -10740,7 +10739,6 @@ test("a failed read's line stays drawn, busy, with the focus on its Retry while 
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   asks.mockRejectedValueOnce(serverDown());
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
@@ -10818,7 +10816,6 @@ test("a failed read's line stays drawn, busy, with the focus on its Retry while 
     await focusOnTabStopRow(container, "asks");
   } finally {
     asks.mockRestore();
-    messages.mockRestore();
     names.mockRestore();
   }
 });
@@ -10827,7 +10824,6 @@ test("a read whose refresh failed while it holds its answer draws no line, and a
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
     const body = renderAddressedBody(
       `/issues/${KEY}/conversation`,
@@ -10879,7 +10875,6 @@ test("a read whose refresh failed while it holds its answer draws no line, and a
     ).toBe(0);
   } finally {
     asks.mockRestore();
-    messages.mockRestore();
     names.mockRestore();
   }
 });
@@ -13119,9 +13114,9 @@ test("a failed read of an id written short, of an ask and of a message draws a R
       read: spyOn(api, "getAsk"),
     },
     {
-      name: "a message",
+      name: "a message, read as the comment with its id",
       path: buildIssuePath({ id: GONE_MESSAGE, key: KEY, kind: "message" }),
-      read: spyOn(api, "getMessage"),
+      read: spyOn(api, "getComment"),
     },
   ];
   try {

@@ -1,4 +1,4 @@
-import type { Message, MessageDeliveryMode } from "@legion/contracts";
+import type { CommentWithTrees, MessageDeliveryMode } from "@legion/contracts";
 import { Listbox, ListboxOption, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
@@ -24,7 +24,7 @@ export function NewMessageThread({
   onSent,
 }: {
   readonly issueKey: string;
-  readonly onSent: (message: Message) => void;
+  readonly onSent: (comment: CommentWithTrees) => void;
 }): ReactNode {
   const text = useCachedAgentText();
   const live = useAgentRows();
@@ -33,19 +33,17 @@ export function NewMessageThread({
   const [filter, setFilter] = useState("");
   const listId = useId();
   const settled = !live.isPending && !collaborators.isPending;
+  const options = useMemo(() => mentionOptions(live.agents, text), [live.agents, text]);
   const parties = useMemo((): readonly Party[] => {
     if (!settled) return [];
     const stopped = live.current
       ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
       : [];
     return [
-      ...mentionOptions(live.agents, text).map((option) => ({
-        delivery: plainDelivery([option.capabilities]),
-        option,
-      })),
+      ...options.map((option) => ({ delivery: plainDelivery([option.capabilities]), option })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
-  }, [collaborators.data, live.agents, live.current, settled, text]);
+  }, [collaborators.data, live.agents, live.current, options, settled, text]);
   const party = parties.find((one) => one.option.target === chosen);
   const needle = filter.trim().toLocaleLowerCase();
 
@@ -60,7 +58,6 @@ export function NewMessageThread({
           {MESSAGE_WORDS.agent}
         </span>
         <SearchBox
-          className="w-full"
           combobox={{ controls: listId, expanded: true }}
           label={MESSAGE_WORDS.agent_filter}
           maxLength={null}
@@ -106,10 +103,11 @@ export function NewMessageThread({
       </div>
       <div data-thread-box="new">
         <MessageBox
-          address={
+          options={live.current ? options : []}
+          party={
             party === undefined
               ? undefined
-              : { thread: { delivery: party.delivery, target: party.option.target } }
+              : { delivery: party.delivery, target: party.option.target }
           }
           autoFocus
           issueKey={issueKey}

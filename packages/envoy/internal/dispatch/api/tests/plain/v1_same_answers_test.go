@@ -346,7 +346,7 @@ func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[stri
 		apitest.DrivePerson, values["issue"])
 	for _, statement := range []string{
 		`update user_threads set login = $1 where thread_id in (select id from comments where issue_key = $2 and body like 'Comparison personal root %')`,
-		`update messages set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where body like 'Comparison direct ask %'`,
+		`update comments set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where direct_session_id is not null and body like 'Comparison direct ask %'`,
 	} {
 		args := []any{apitest.DrivePerson}
 		if strings.Contains(statement, "$2") {

@@ -23,6 +23,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance"
+import { pathGrant } from "@legion/envoy-client/test/native-modules"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -346,8 +347,15 @@ export interface PersonOptions {
   readonly attempt?: number
   readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
+  readonly stored?: string
   readonly editedAt?: string
   readonly issuedAt?: number
+}
+
+export interface TokenRequest {
+  readonly session: string | null
+  readonly paths: string | null
+  readonly token: string
 }
 
 export interface RecordedAttempt {
@@ -405,6 +413,7 @@ export function codexConversations() {
       readonly managed?: boolean
       readonly podSession?: string
       readonly signsIn?: boolean
+      readonly brokerSays?: "legacy" | "native"
       readonly roleHolder?: string
     } = {},
   ) => {
@@ -427,7 +436,7 @@ export function codexConversations() {
     const signsIn = options.managed === true || options.signsIn === true
     const hub = new FakeNatsServer(signsIn ? { nonce: crypto.randomUUID() } : {})
     const native = new NativeLink()
-    const tokenRequests: { readonly body: string; readonly token: string }[] = []
+    const tokenRequests: TokenRequest[] = []
     const dispatch = new RecordedDispatch()
     const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
     const registrations: CodexFixtureRegistration[] = []
@@ -465,7 +474,12 @@ export function codexConversations() {
         const { pathname } = url
         if (pathname === TOKEN_PATH) {
           const token = fixtureSecret("envoy")
-          tokenRequests.push({ body: await request.text(), token })
+          const form = new URLSearchParams(await request.text())
+          const paths = form.get("envoy_paths")
+          tokenRequests.push({ session: form.get("session"), paths, token })
+          if (paths !== null && options.brokerSays !== undefined) {
+            return Response.json(pathGrant(token, { envoy_path: options.brokerSays }))
+          }
           return Response.json({
             access_token: token,
             issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -755,6 +769,7 @@ exit "$(cat "$call/exit")"
         readonly env?: Readonly<Record<string, string>>
         readonly preload?: string
         readonly native?: NativeSettings
+        readonly entry?: string
       } = {},
     ): Promise<void> => {
       const privateQueue = launch.env?.["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
@@ -778,7 +793,9 @@ exit "$(cat "$call/exit")"
             : []),
           process.execPath,
           ...(launch.preload === undefined ? [] : ["--preload", launch.preload]),
-          ...(launch.native === undefined ? [channelEntry, "--host", "codex"] : [nativeEntry]),
+          ...(launch.native === undefined
+            ? [launch.entry ?? channelEntry, "--host", "codex"]
+            : [nativeEntry]),
         ],
         {
           cwd: root,
@@ -815,9 +832,7 @@ exit "$(cat "$call/exit")"
           throw new Error("the Codex Envoy server exited while starting")
         }
         if (launch.env?.["ENVOY_NATS_URL"] === "") return true
-        if (launch.native?.path === "native" && launch.env?.["ENVOY_NATIVE_NATS_URL"] === "") {
-          return true
-        }
+        if (options.brokerSays === "native") return true
         return (
           (subscribed() && registrations.length > before) ||
           takesNoMail() ||
@@ -1429,15 +1444,22 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false, mode = "steer", editedAt, issuedAt } = options
-        const payload = (body: string): string => {
+        const {
+          attempt = 1,
+          post = false,
+          mode = "steer",
+          stored = words,
+          editedAt,
+          issuedAt,
+        } = options
+        const payload = (body: string, isCut: boolean): string => {
           const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
           const eventId = `event-${copy}${editedAt === undefined ? "" : "-edited"}`
           const frame = {
             session: session(),
             eventId,
             body,
-            isCut: body !== words,
+            isCut,
             attempt,
             mode,
             ...(issuedAt === undefined ? {} : { issuedAt }),
@@ -1450,8 +1472,11 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
               })
             : personSendFrame({ ...frame, messageId })
         }
-        dispatch.stores(payload(words))
-        return { subject: legacyAgentSubject(session()), payload: payload(words.slice(0, 4_000)) }
+        dispatch.stores(payload(stored, false))
+        return {
+          subject: legacyAgentSubject(session()),
+          payload: payload(words.slice(0, 4_000), words.length > 4_000),
+        }
       },
       card: ({ payload, subject }: RelayedFrame): string =>
         renderInbound(payload, session(), subject).content,

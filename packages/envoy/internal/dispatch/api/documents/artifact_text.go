@@ -76,7 +76,7 @@ func (s *Server) WriteArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	answer, err := s.artifactTextBody(r, artifact.ID, withBlocks)
 	var outside *docs.OutsideSchemaError
 	if errors.As(err, &outside) {
-		s.writeOutsideSchemaText(w, r, artifact.ID, outside, notFound)
+		s.writeOutsideSchemaText(w, r, &core.OutsideSchemaDocument{ArtifactID: artifact.ID, Cause: outside}, notFound)
 		return
 	}
 	if err != nil {
@@ -96,16 +96,19 @@ func (s *Server) WriteArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, artifactID string, outside *docs.OutsideSchemaError, notFound func(error) error) {
-	deletes, err := s.documentDeleteCount(r.Context(), artifactID)
-	if err != nil {
-		s.WriteHandlerError(w, r, notFound(err))
-		return
+func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, outside *core.OutsideSchemaDocument, notFound func(error) error) {
+	deletes := outside.DeleteCount
+	if deletes == nil {
+		var err error
+		if deletes, err = s.documentDeleteCount(r.Context(), outside.ArtifactID); err != nil {
+			s.WriteHandlerError(w, r, notFound(err))
+			return
+		}
 	}
 	core.WriteBody(w, r, apicode.DocSchema, 0, func(name string) any {
 		return OutsideSchemaText{Code: name, DeleteCount: deletes, Error: outside.Error()}
 	})
-	s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside)
+	s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside.Cause)
 }
 
 func (s *Server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (documentkit.ArtifactText, error) {

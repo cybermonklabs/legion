@@ -85,11 +85,10 @@ export function seededDraft(
 
 export function commentReplyMentions(
   author: Actor,
-  stored: readonly { readonly target: string }[],
+  stored: readonly string[],
   authorLabel: (actor: Actor) => string
 ): NonNullable<ReplyTarget["mentions"]> {
-  const targets =
-    author.kind === "session" ? [`session:${author.id}`] : stored.map((mention) => mention.target);
+  const targets = author.kind === "session" ? [`session:${author.id}`] : stored;
   return [...new Set(targets)].map((target) => {
     const sessionId = sessionOfAddress(target);
     const session: Actor =

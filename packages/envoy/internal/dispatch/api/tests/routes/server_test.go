@@ -797,7 +797,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 		"/api/v1/issues/" + issue.Key + "/events?before=%20",
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != "INVALID_QUERY" {
+		if response.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != "INVALID_QUERY" {
 			t.Fatalf("reject invalid event query %q: status=%d body=%s", target, response.Code, response.Body.String())
 		}
 	}
@@ -1015,9 +1015,9 @@ func TestMessageMutationAppendsAndPublishesEvent(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create message: status=%d body=%s", message.Code, message.Body.String())
 	}
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if !strings.Contains(log.Body.String(), `"type":"message.created"`) || !strings.Contains(log.Body.String(), `"notify":true`) {
-		t.Fatalf("message event: status=%d body=%s", log.Code, log.Body.String())
+	messageID := apitest.DecodeBody[model.Message](t, message).ID
+	if event := apitest.CommentCreatedEventOf(t, handler, issue.Key, messageID); !event.Notify {
+		t.Fatalf("the message's comment.created = %+v, want notify true", event)
 	}
 }
 

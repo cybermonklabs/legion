@@ -348,7 +348,7 @@ describe("DispatchClient's writes", () => {
     await dispatch.updateIssue("DSP-1", { status: "testing", actor });
     await dispatch.syncArchitectureSources("DSP", "acme/infra");
     await dispatch.writeHandoff("DSP-1", "implement", { actor, body: '{"schemaVersion":1}' });
-    await dispatch.getIssue("DSP-1");
+    await dispatch.getIssue("DSP-1", []);
     await dispatch.followCommentThread("comment-1", "session-1", actor);
     await dispatch.unfollowCommentThread("comment-1", "session-1", actor);
 
@@ -398,9 +398,7 @@ describe("DispatchClient's writes", () => {
         ({ key, route }) => (key !== null) !== (route === undefined || readsKey(route))
       )
     ).toEqual([]);
-    expect(changes.filter(({ route }) => route === undefined).map(({ by }) => by)).toEqual([
-      "acceptCommentDelivery",
-    ]);
+    expect(changes.filter(({ route }) => route === undefined)).toEqual([]);
     const keys = changes.flatMap(({ key }) => (key === null ? [] : [key]));
     expect(new Set(keys).size).toBe(keys.length);
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
@@ -2318,7 +2316,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
         waitMs,
         readMs,
       });
-      if (readMs > 0) await dispatch.getIssue("DSP-1");
+      if (readMs > 0) await dispatch.getIssue("DSP-1", []);
 
       const error = await failure(dispatch.comment("DSP-1", comment));
 

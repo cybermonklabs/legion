@@ -151,6 +151,7 @@ func TestTheKeywordRelationAnswersTheContractColumns(t *testing.T) {
 		"search tsvector",
 		"deleted_at timestamp with time zone",
 		"match_search tsvector",
+		"stored_kind text",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the relation's columns:\n got %q\nwant %q", got, want)
@@ -177,6 +178,10 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 		{"comment", "c2", 2, 25},
 		{"comment", "c2", 5, 15},
 		{"ask", "c1", 4, 12},
+		{"message", "m1", 1, 40},
+		{"comment", "m1", 2, 50},
+		{"comment", "m2", 1, 45},
+		{"message", "m2", 2, 55},
 	} {
 		body := fmt.Sprintf("%s %s version %d", row.kind, row.id, row.seq)
 		if _, err := store.Pool.Exec(ctx, `
@@ -231,7 +236,11 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 		{"at c2's seq 2, with both of its pair started", start(25), map[string]int{"comment/c1": 3, "comment/c2": 5, "ask/c1": 4}},
 		{"just before c1's third version", before(30), map[string]int{"comment/c1": 3, "comment/c2": 5, "ask/c1": 4}},
 		{"at c1's third version", start(30), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4}},
-		{"a day past every version", start(30).Add(24 * time.Hour), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4}},
+		{"just before the post that was a message has a version as a comment", before(50), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 1, "comment/m2": 1}},
+		{"at that version", start(50), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 2, "comment/m2": 1}},
+		{"just before the comment has a version as a message, after a rollback", before(55), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 2, "comment/m2": 1}},
+		{"at that version of the comment", start(55), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 2, "comment/m2": 2}},
+		{"a day past every version", start(55).Add(24 * time.Hour), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 2, "comment/m2": 2}},
 	} {
 		for _, endsMissing := range []bool{false, true} {
 			if got := held(probe.cut, endsMissing); !reflect.DeepEqual(got, probe.want) {
@@ -322,8 +331,8 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 			"issue/CORE-1":               nil,
 			"comment/" + deletedComment:  &deletedAt,
 			"comment/" + standingComment: nil,
-			"message/" + deletedMessage:  &deletedAt,
-			"message/" + standingMessage: nil,
+			"comment/" + deletedMessage:  &deletedAt,
+			"comment/" + standingMessage: nil,
 			"ask/" + ask:                 nil,
 			"comment/c-no-uuid":          nil,
 		} {

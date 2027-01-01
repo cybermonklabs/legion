@@ -220,6 +220,7 @@ func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 
 	const early = "placed-first"
 	placeSession(t, database, early, "SEEDA")
@@ -294,6 +295,7 @@ func TestASessionThatNobodyKnowsLeavesAnEntryToItsWriter(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 	const waits, carols = "- - - {}", "- person:carol {person:carol} {}"
 	entries := sessionEntries[:3]
 	expect := func(when string, side int, want [3]string) {

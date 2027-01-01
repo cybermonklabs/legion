@@ -139,7 +139,10 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 ];
 
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentComment.body",
+  "AgentCommentRow.body",
   "AgentMessageV2.body",
+  "ArtifactReadV2.markdown",
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",
   "AskCreatedV2.question",
@@ -1003,7 +1006,7 @@ describe("every committed recording answers what the generated contract declares
     const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
     const page = ajv.getSchema(pointer);
     expect(page, pointer).toBeDefined();
-    expect(page?.({ items: [], limit: 50, offset: 0, total: 0 })).toBe(true);
+    expect(page?.({ items: [], limit: 50, offset: 0, total: 0, next: null })).toBe(true);
     expect(page?.({ items: [] })).toBe(false);
   });
 

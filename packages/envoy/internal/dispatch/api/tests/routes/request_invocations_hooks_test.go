@@ -33,10 +33,10 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 		var public, physical string
 		if err := database.Pool.QueryRow(t.Context(), `
 			select c.send_request_key, s.physical_key
-			from message_send_request_keys c
+			from comment_send_request_keys c
 			join request_invocation_steps s on s.login = 'alice' and s.step_key = $2
 			join request_invocations i on i.login = s.login and i.generation = s.generation
-			where c.message_id = $1 and i.invocation_id = 'send-correlation'
+			where c.comment_id = $1 and i.invocation_id = 'send-correlation'
 		`, message.ID, logical).Scan(&public, &physical); err != nil {
 			t.Fatalf("read the direct send's correlation and storage keys: %v", err)
 		}
@@ -71,7 +71,7 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 			again.Header().Get("Idempotency-Key") != logical {
 			t.Fatalf("invocation send replay: %d %s echo=%q", again.Code, again.Body, again.Header().Get("Idempotency-Key"))
 		}
-		if apitest.CountRows(t, database, `select count(*) from messages where target = 'session:s1'`) != 1 {
+		if apitest.CountRows(t, database, `select count(*) from comments where direct_session_id = 's1'`) != 1 {
 			t.Fatal("replaying the invocation send wrote another message")
 		}
 	})
@@ -94,8 +94,8 @@ func TestInvocationSendCorrelationAndReceiptUseLogicalKeys(t *testing.T) {
 		handler, database, root, _, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{AgentPublisher: seam})
 		messageID = root.ID
 		if err := database.Pool.QueryRow(t.Context(), `
-			update message_deliveries set created_at = now() - interval '61 seconds'
-			where message_id = $1 and attempt = 1 returning now(), envelope_id
+			update comment_deliveries set created_at = now() - interval '61 seconds'
+			where comment_id = $1 and attempt = 1 returning now(), envelope_id
 		`, messageID).Scan(&readAt, &envelope); err != nil {
 			t.Fatalf("age the pinned Send for its first-handling proof: %v", err)
 		}

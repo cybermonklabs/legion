@@ -31,7 +31,7 @@ func TestALimitedMembersPostForARoleNamesTheLoginsProjectAndTheHolderThatTheServ
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {
 			post := rig.seed(t, kind)
-			facts.ExecItems(t, rig.database.Pool, `update `+kind+`s set author = jsonb_build_object('kind', 'user', 'id', $2::text) where id = $1`, post.ID, limited)
+			facts.ExecItems(t, rig.database.Pool, `update comments set author = jsonb_build_object('kind', 'user', 'id', $2::text) where id = $1`, post.ID, limited)
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge},
 				rolesend.Answer{Outcome: rolesend.Delivered, EventID: "stored-first", Holder: roleHolder})
 			requireRelayed(t, rig.server, post.ID)
@@ -62,12 +62,12 @@ func TestTheListenersWayNamesTheHolderOfARoleOnlyWithALoginThatNamesTheProject(t
 		names     = "{OTHER,TEST}"
 		namesNone = "{OTHER}"
 	)
-	takes := readAsBeforeSession{title: "role holder", capabilities: []string{"steer"}}
-	lacksMode := readAsBeforeSession{title: "role holder", capabilities: []string{"btw"}}
-	refuses := readAsBeforeSession{title: "role holder", capabilities: []string{"steer"}, answer: readAsBeforeModeRefused}
+	takes := apitest.ReadAsBeforeSession{Title: "role holder", Capabilities: []string{"steer"}}
+	lacksMode := apitest.ReadAsBeforeSession{Title: "role holder", Capabilities: []string{"btw"}}
+	refuses := apitest.ReadAsBeforeSession{Title: "role holder", Capabilities: []string{"steer"}, Answer: apitest.ReadAsBeforeModeRefused}
 	for _, row := range []struct {
 		name   string
-		holder readAsBeforeSession
+		holder apitest.ReadAsBeforeSession
 		logins string
 		want   recordedAttempt
 	}{
@@ -84,18 +84,15 @@ func TestTheListenersWayNamesTheHolderOfARoleOnlyWithALoginThatNamesTheProject(t
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{roleHolder: row.holder}, map[string]string{servedRole: roleHolder})
+			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{roleHolder: row.holder}, map[string]string{servedRole: roleHolder})
 			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) {
-				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.url, nil, false
+				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.Url, nil, false
 			})
 			testserver.SeedMember(t, rig.database, *api.ServerDepsForTest(rig.server), limited, "restricted", "TEST")
 			rig.exec(t, `insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', $2::text[])`, roleHolder, row.logins)
 			for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 				post, want := rig.seed(t, kind), row.want
-				if kind == listenerwire.DispatchPostMessage {
-					want.resolveError = ""
-				}
-				facts.ExecItems(t, rig.database.Pool, `update `+kind+`s set author = jsonb_build_object('kind', 'user', 'id', $2::text) where id = $1`, post.ID, limited)
+				facts.ExecItems(t, rig.database.Pool, `update comments set author = jsonb_build_object('kind', 'user', 'id', $2::text) where id = $1`, post.ID, limited)
 				requireRelayed(t, rig.server, post.ID)
 				if got := attemptOfPost(t, rig.database, post, 1); got != want {
 					t.Errorf("the attempt of the %s is %+v, want %+v", kind, got, want)
@@ -158,7 +155,7 @@ func TestTheCommentOnAnUndeliveredDeliveryNamesThePeopleBehindTheDelivery(t *tes
 
 	comment := rig.Seed(t, listenerwire.DispatchPostComment)
 	message := rig.Seed(t, listenerwire.DispatchPostMessage)
-	rig.Exec(t, `update message_deliveries set requested_by = '{"kind":"user","id":"bob"}' where message_id = $1`, message.ID)
+	rig.Exec(t, `update comment_deliveries set requested_by = '{"kind":"user","id":"bob"}' where comment_id = $1`, message.ID)
 	dispatch := model.Actor{Kind: "system", ID: "dispatch-status"}
 	for _, row := range []struct {
 		name string

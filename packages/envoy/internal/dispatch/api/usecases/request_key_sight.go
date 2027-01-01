@@ -58,6 +58,7 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
 	"POST /issues/{key}/check-in/reminders":     keptReminder,
 
+	"POST /agents/{session_id}/comments":       keptNoProject,
 	"POST /agents/{session_id}/interrupts":     keptAgent,
 	"POST /agents/{session_id}/messages":       keptNoProject,
 	"POST /broadcasts":                         keptBroadcast,
@@ -238,7 +239,7 @@ func (s *Server) refuseUnseenAgent(w http.ResponseWriter, r *http.Request) error
 	if problem != "" {
 		return errKeptUnjudged
 	}
-	seen, err := s.SeesAgent(r.Context(), w, session)
+	_, seen, err := s.SeesAgent(r.Context(), w, session)
 	if err == nil && !seen {
 		err = errKeptUnjudged
 	}

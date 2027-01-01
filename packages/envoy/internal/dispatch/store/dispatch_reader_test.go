@@ -11,19 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	readerGrantVersion                   = 20261224052013
-	readerGrantFile                      = "20261224052013_dispatch_reader_columns.up.sql"
-	readerTaskRunStartsGrantVersion      = 20261226015608
-	readerRunReportsGrantVersion         = 20261227104800
-	readerIssueListGrantVersion          = 20261228150000
-	readerReplacedTextsGrantVersion      = 20261228183200
-	readerReplayKeyCopiesVersion         = 20261230101500
-	readerNewestOnMainAtTheCutoversMerge = 20261226082000
-	searchUpkeepFirstVersion             = 20261224030000
-	searchUpkeepLastVersion              = 20261224030651
-)
-
 var readerFormerReplayGrants = []string{
 	"dpop_proofs.htu",
 	"message_send_request_keys.send_request_key",
@@ -38,6 +25,7 @@ var readerFormerReplayGrants = []string{
 var dispatchReaderNeverRead = slices.Concat([]string{
 	"agent_read_tokens.token_hash",
 	"agent_tokens.token_hash",
+	"comment_send_request_keys.send_request_key",
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",

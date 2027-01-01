@@ -78,6 +78,7 @@
 ["TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage"]	300
 ["TestAMessageOverTheReadLimitInChromesFramesClosesTheSocket"]	300
 ["TestAMessageReplyNamesTheBlockItAnswers"]	300
+["TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent"]	300
 ["TestAMessageToARoleWhoseHolderIsGoneStillFails"]	300
 ["TestANestedReplyIsReferencedByTheCommentItAnswers"]	300
 ["TestAPIWritesStoredTimestampsInUTC"]	300
@@ -122,6 +123,7 @@
 ["TestAResumedRoleMessageKeepsItsOriginalRecipient"]	300
 ["TestARetryIsAnsweredWhileTheListenerIsDown"]	300
 ["TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt"]	300
+["TestARetryOfAMessageThatLandedIsDeliveredAgain"]	300
 ["TestARetryOfAPersonsCommandByAnyoneElseIsListedAsACommand"]	300
 ["TestARetryOfAStrandedSendResumesItsAttempt"]	300
 ["TestARetryQueuedBehindADeleteOpensNoAttemptOfTheDeletedPost"]	300
@@ -276,7 +278,6 @@
 ["TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree"]	300
 ["TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree"]	300
 ["TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing"]	300
-["TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard"]	300
 ["TestBrowserTypingDuringAHeldEditKeepsOnlyItsOwnText"]	300
 ["TestBrowserTypingNextToAHeldEditKeepsItsText"]	300
 ["TestCallbackReplyUnderAnAskJoinsTheAskThread"]	300
@@ -429,7 +430,6 @@
 ["TestMentionedCommentUsesRequestedOrDefaultDeliveryMode"]	300
 ["TestMessageBlockIndexFollowsAnEditAndADelete"]	300
 ["TestMessageReadsNameTheBroadcastThatSentThem"]	300
-["TestMessageReferencingAnotherMessageCreatesAToKindMessageRef"]	300
 ["TestMyAnswersCarriesAnEditedReplysEditTime"]	300
 ["TestMyAnswersMarksADeletedReply"]	300
 ["TestMyRepliesCarriesTheEditTimeOfAnEditedRoot"]	300
@@ -484,8 +484,6 @@
 ["TestResolveAskRejectsInvalidInputAndClosedIssues"]	300
 ["TestResolveAskRemovesItFromInboxAndKeepsTheThread"]	300
 ["TestResolveRecordsWhoAndWhen"]	300
-["TestRetryInAnotherModeSupersedesTheStrandedAttempt"]	300
-["TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry"]	300
 ["TestSendWaitReturnsWhenItsSubscriptionStops"]	300
 ["TestSessionAnswersCarriesAMessagesEditTimeAndItsDeletedMark"]	300
 ["TestSessionAnswersMarksADeletedComment"]	300
@@ -494,7 +492,6 @@
 ["TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon"]	300
 ["TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart"]	300
 ["TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked"]	300
-["TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice"]	300
 ["TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt"]	300
 ["TestSuggestionAcceptAppliesLiveDocument"]	300
 ["TestSuggestionAcceptChecksClosureBeforeApplyingReplacement"]	300
@@ -535,6 +532,7 @@
 ["TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits"]	300
 ["TestTheMarkingTriggersRunWithAnEmptySearchPath"]	300
 ["TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem"]	300
+["TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile"]	300
 ["TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn"]	300
 ["TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson"]	300
 ["TestTheStopAnswersOnlyAfterTheWithdrawalCommits"]	300

@@ -62,7 +62,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   related: (client) => client.related("DSP", { title: "A title", text: "Some text." }),
   deliveryRankAcross: (client) => client.deliveryRankAcross({ issues: ["DSP-1"] }),
   deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),
-  getIssue: (client) => client.getIssue("DSP-1", AT),
+  getIssue: (client) => client.getIssue("DSP-1", [], AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
   closeIssue: (client) =>
     client.closeIssue("DSP-1", {
@@ -77,7 +77,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   claimIssue: (client) => client.claimIssue("DSP-1", { actor }),
   releaseIssueClaim: (client) => client.releaseIssueClaim("DSP-1", { actor }),
   getIssueEvents: (client) => client.getIssueEvents("DSP-1", 0, 200, AT),
-  read: (client) => client.read("DSP-1", {}, AT),
+  read: (client) => client.read("DSP-1", [], {}, AT),
   ask: (client) => client.ask("DSP-1", { question: "Which?", actor } as never),
   openAsks: (client) => client.openAsks("session-1", undefined, AT),
   openAsksForProject: (client) => client.openAsksForProject("DSP", AT),
@@ -168,6 +168,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
   mergeBotStaging: (client) => client.mergeBotStaging("acme/widgets", "2026-12-07"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),
+  issueCheckIn: (client) => client.issueCheckIn("DSP-1"),
   sessionCheckIns: (client) => client.sessionCheckIns("session-1"),
   recordCheckInReminder: (client) =>
     client.recordCheckInReminder("session-1", "DSP-1", "check-in-1"),
@@ -184,6 +185,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   message: (client) => client.message("DSP-1", { body: "Shipped.", actor }),
   agentMessage: (client) =>
     client.agentMessage("session-1", { body: "DSP-1: please take this.", delivery: "aside" }),
+  agentComment: (client) =>
+    client.agentComment("session-1", { body: "DSP-1: please take this.", delivery: "aside" }),
   directReply: (client) =>
     client.directReply("comment-1", { body: "Done.", attempt: 1, actor }, { followUp: true }),
   messageReply: (client) => client.messageReply("message-1", { body: "Done.", actor } as never),
@@ -193,6 +196,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   editMessage: (client) => client.editMessage("message-1", { body: "Corrected.", actor }),
   deleteMessage: (client) => client.deleteMessage("message-1", actor),
   messageHistory: (client) => client.messageHistory("message-1", "session-1", AT),
+  issueLegion: (client) => client.issueLegion("DSP-1"),
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
