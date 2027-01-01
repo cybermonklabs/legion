@@ -92,6 +92,8 @@ type poolLink struct {
 	// cipher is the source of the actor token for Cipher's audience, from the cipher token route
 	// the first adoption named; nil until then, and in a warm pod.
 	cipher *actorTokenSource
+	// activation reads the actor's current activation UID at each call; nil in a warm pod.
+	activation func() (string, error)
 
 	linkMu      sync.Mutex
 	writer      *shimwire.Writer
@@ -122,7 +124,7 @@ func newPoolLink(cfg Config, guard *pidGuard) (*poolLink, error) {
 
 func newActorLink(cfg Config, guard *pidGuard) *poolLink {
 	return &poolLink{
-		cfg: cfg, actor: true, tokens: cfg.actorTokens.get, launcherID: randomID(), guard: guard,
+		cfg: cfg, actor: true, tokens: cfg.actorTokens.get, activation: cfg.actorActivation, launcherID: randomID(), guard: guard,
 		stderr: redact.Writer(cfg.Stderr), ready: make(chan struct{}), provisionBound: workspace.ProvisionBound,
 	}
 }
@@ -237,7 +239,7 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			return true, fmt.Errorf("read command: %w", err)
 		}
 		if list, ok := frame.(shimwire.LauncherSavedList); ok && p.actor {
-			result := savedListResult(list.ID, p.cfg.roleStateHomes())
+			result := p.savedList(list.ID)
 			p.logf("launcher: launcher_saved_list %s: %d holds, %d unread files", list.ID, len(result.Holds), len(result.Unread))
 			if err := writer.WriteFrame(result); err != nil {
 				return true, fmt.Errorf("answer launcher_saved_list: %w", err)
@@ -621,7 +623,7 @@ func (p *poolLink) attach(writer *shimwire.Writer, conn io.Closer, actorFrames b
 	p.linkMu.Lock()
 	defer p.linkMu.Unlock()
 	p.writer, p.conn, p.actorFrames = writer, conn, actorFrames
-	if p.drain == nil || !actorFrames {
+	if p.drain == nil || !actorFrames || p.dropStaleDrain() {
 		return
 	}
 	drain := p.counted(*p.drain)
@@ -663,8 +665,13 @@ func (p *poolLink) counted(drain shimwire.LauncherDrain) shimwire.LauncherDrain 
 func (p *poolLink) sendDrain(reason string) (drain shimwire.LauncherDrain, sent bool, err error) {
 	p.linkMu.Lock()
 	defer p.linkMu.Unlock()
+	p.dropStaleDrain()
 	if p.drain == nil {
-		p.drain = &shimwire.LauncherDrain{ID: "drain-" + randomID(), Reason: reason}
+		activation, readErr := p.currentActivation()
+		if readErr != nil {
+			p.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the drain names no activation", readErr)
+		}
+		p.drain = &shimwire.LauncherDrain{ID: "drain-" + randomID(), Reason: reason, ActivationUID: activation}
 	}
 	drain = p.counted(*p.drain)
 	if p.writer == nil || !p.actorFrames {
@@ -674,6 +681,57 @@ func (p *poolLink) sendDrain(reason string) (drain shimwire.LauncherDrain, sent 
 		return drain, false, err
 	}
 	return drain, true, nil
+}
+
+// currentActivation reads the actor's activation UID now. Agent Substrate writes a new one at each
+// resume while PID 1 runs, so the link reads it at each use and keeps only the one each drain notice
+// came in. "" with no error means the link has no reader (a warm pod).
+func (p *poolLink) currentActivation() (string, error) {
+	if p.activation == nil {
+		return "", nil
+	}
+	return p.activation()
+}
+
+// dropStaleDrain drops the kept drain notice when the actor runs another activation than the one
+// its SIGTERM came in, and answers whether it did: Agent Substrate stops only the signaled
+// activation's process, and a resume since then made a new activation, which the SIGTERM does not
+// stop. It holds linkMu. A notice that names no activation, or an activation that cannot be read
+// now, keeps the notice: the daemon only logs a drain and alerts on it.
+func (p *poolLink) dropStaleDrain() bool {
+	if p.drain == nil || p.drain.ActivationUID == "" {
+		return false
+	}
+	current, err := p.currentActivation()
+	switch {
+	case err != nil:
+		p.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the kept launcher_drain %s of activation %s is kept", err, p.drain.ID, p.drain.ActivationUID)
+		return false
+	case current == "" || current == p.drain.ActivationUID:
+		return false
+	}
+	p.logf("launcher: the kept launcher_drain %s came in activation %s, and the actor runs activation %s since a resume: the SIGTERM no longer stops it, so the notice is dropped",
+		p.drain.ID, p.drain.ActivationUID, current)
+	p.drain = nil
+	return true
+}
+
+// savedList answers launcher_saved_list with the saved reports of the actor's roles only once the
+// issue volume that holds them is mounted. Before that, a read of the state homes finds nothing, which
+// the daemon would take as no saved report and delete the actor with its volume; the answer is an
+// error in its place, which keeps them.
+func (p *poolLink) savedList(id string) shimwire.LauncherSavedListResult {
+	mounted := p.cfg.volumeMounted
+	if mounted == nil {
+		mounted = func() (bool, error) { return volumeMountedAt(VolumeRoot) }
+	}
+	switch ok, err := mounted(); {
+	case err != nil:
+		return shimwire.LauncherSavedListResult{ID: id, Error: fmt.Sprintf("launcher: cannot tell whether the issue volume %s is mounted, so the saved reports are not read: %v", VolumeRoot, err)}
+	case !ok:
+		return shimwire.LauncherSavedListResult{ID: id, Error: fmt.Sprintf("launcher: the issue volume %s is not mounted, so no saved report can be read yet", VolumeRoot)}
+	}
+	return savedListResult(id, p.cfg.roleStateHomes())
 }
 
 // drainTaken forgets the kept notice id, which the daemon says it has, and says whether it was the

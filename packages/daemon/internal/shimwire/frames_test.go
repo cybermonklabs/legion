@@ -1264,6 +1264,7 @@ func TestTheActorFramesRoundTripTheirWireLines(t *testing.T) {
 		{"empty saved list result", `{"type":"launcher_saved_list_result","id":"s2"}`, LauncherSavedListResult{ID: "s2"}},
 		{"drain", `{"type":"launcher_drain","id":"d1","reason":"sigterm","activeTurns":2}`, LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActiveTurns: 2}},
 		{"drain with no active turn", `{"type":"launcher_drain","id":"d2","reason":"sigterm","activeTurns":0}`, LauncherDrain{ID: "d2", Reason: LauncherDrainSIGTERM}},
+		{"drain of an activation", `{"type":"launcher_drain","id":"d3","reason":"sigterm","activeTurns":1,"activationUid":"act-2"}`, LauncherDrain{ID: "d3", Reason: LauncherDrainSIGTERM, ActiveTurns: 1, ActivationUID: "act-2"}},
 		{"drain taken", `{"type":"launcher_drain_taken","id":"d1"}`, LauncherDrainTaken{ID: "d1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1425,6 +1426,7 @@ func TestTheSavedListAndDrainFramesRefuseTheirMalformedForms(t *testing.T) {
 		"a drain reason in capitals":      {LauncherDrain{ID: "d1", Reason: "SIGTERM"}, "reason"},
 		"a drain reason of two words":     {LauncherDrain{ID: "d1", Reason: "sig term"}, "reason"},
 		"a drain with negative turns":     {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActiveTurns: -1}, "active turns"},
+		"a drain activation with a slash": {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActivationUID: "act/2"}, "activation"},
 		"a drain taken with no id":        {LauncherDrainTaken{}, "no id"},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), tc.want) {

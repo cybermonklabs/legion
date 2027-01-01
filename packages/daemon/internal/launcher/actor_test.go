@@ -390,6 +390,25 @@ func TestReadActorInfoReadsTheActorsNameAndUID(t *testing.T) {
 	}
 }
 
+// The activation UID is read from the SystemInfo directory at each call: a resume writes a new one
+// while PID 1 runs, and the next read names it. A missing file is refused with its name.
+func TestReadActorActivationReadsTheActivationAtEachCall(t *testing.T) {
+	t.Parallel()
+	dir := actorMetadataDir(t)
+	if _, err := ReadActorActivation(dir); err == nil || !strings.Contains(err.Error(), actorActivationFile) {
+		t.Fatalf("ReadActorActivation with no %s = %v, want a refusal naming it", actorActivationFile, err)
+	}
+	path := filepath.Join(dir, actorActivationFile)
+	for _, want := range []string{"act-1", "act-2"} {
+		if err := os.WriteFile(path, []byte(want+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReadActorActivation(dir); err != nil || got != want {
+			t.Fatalf("ReadActorActivation after the activation %s was written = %q, %v; want %s", want, got, err, want)
+		}
+	}
+}
+
 // An actor's launcher runs the roles-dir form with no roles, workspace or pool, and an https origin
 // for its token route; a launcher that is no actor names none of the actor's flags.
 func TestTheActorLauncherConfigRefusals(t *testing.T) {
@@ -647,7 +666,10 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 		t.Fatal(err)
 	}
 	stateRoot := filepath.Join(volume, RoleStateHomeRoot)
-	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) { cfg.StateHome = stateRoot })
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) {
+		cfg.StateHome = stateRoot
+		cfg.volumeMounted = func() (bool, error) { return true, nil }
+	})
 	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
 	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", answer)
@@ -682,6 +704,59 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 	cancel()
 	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Errorf("Run = %v", err)
+	}
+}
+
+// Until the issue volume is mounted at VolumeRoot, the actor link answers launcher_saved_list with
+// an error and no list, which the daemon takes as a hold on the actor and its volume: a read of the
+// state homes before the mount finds only the image's directory, and an empty list there would tell
+// the daemon the actor holds no saved report. Both the unmounted volume and a mount table that cannot
+// be read answer so, and neither lists the held report that lies under the state homes. The control
+// is TestTheActorLinkAnswersLauncherSavedList, whose mounted volume lists it; a link that reads the
+// state homes without asking whether the volume is mounted lists it here too, and this test fails.
+func TestTheActorLinkAnswersNoSavedListBeforeTheIssueVolumeIsMounted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		mounted func() (bool, error)
+		want    string
+	}{
+		{"not mounted", func() (bool, error) { return false, nil }, "is not mounted"},
+		{"mounts unreadable", func() (bool, error) { return false, errors.New("mountinfo: permission denied") }, "mountinfo: permission denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			stateRoot := t.TempDir()
+			writeSaved(t, filepath.Join(stateRoot, "controller", agentSavedDir), "held.json",
+				savedReport("held", time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)))
+			r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) {
+				cfg.StateHome, cfg.volumeMounted = stateRoot, tc.mounted
+			})
+			link := received(ctx, t, r.daemon.links, r.done, "the actor link")
+			if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+				t.Fatalf("the adoption's answer is %+v, want OK", answer)
+			}
+			if err := link.writer.WriteFrame(shimwire.LauncherSavedList{ID: "list-early"}); err != nil {
+				t.Fatal(err)
+			}
+			frame := received(ctx, t, r.daemon.actor, r.done, "the answer to launcher_saved_list")
+			result, ok := frame.(shimwire.LauncherSavedListResult)
+			if !ok {
+				t.Fatalf("the actor link answered launcher_saved_list with %#v, want launcher_saved_list_result", frame)
+			}
+			if err := result.Validate(); err != nil {
+				t.Fatalf("the result does not validate: %v", err)
+			}
+			if result.ID != "list-early" || !strings.Contains(result.Error, tc.want) || len(result.Holds) != 0 || len(result.Unread) != 0 {
+				t.Fatalf("the result is %+v, want list-early with an error naming %q and no list: the volume is not known to be mounted", result, tc.want)
+			}
+			cancel()
+			if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("Run = %v", err)
+			}
+		})
 	}
 }
 

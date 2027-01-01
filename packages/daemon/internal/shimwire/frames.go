@@ -300,6 +300,9 @@ type LauncherDrain struct {
 	ID          string `json:"id"`
 	Reason      string `json:"reason"`
 	ActiveTurns int    `json:"activeTurns"`
+	// ActivationUID is the actor's activation the SIGTERM came in, or empty when the launcher
+	// could not read it. The launcher never sends a notice in another activation.
+	ActivationUID string `json:"activationUid,omitempty"`
 }
 
 // LauncherDrainTaken is the daemon's answer to LauncherDrain of the same ID, on the same actor link:
@@ -1060,6 +1063,8 @@ func (f LauncherDrain) Validate() error {
 		return fmt.Errorf("%w: launcher_drain reason %q is not one lowercase word", ErrMalformedFrame, redact.Runes(f.Reason, 40))
 	case f.ActiveTurns < 0:
 		return fmt.Errorf("%w: launcher_drain counts %d active turns", ErrMalformedFrame, f.ActiveTurns)
+	case f.ActivationUID != "" && !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_drain activation %q is not one path name", ErrMalformedFrame, redact.Runes(f.ActivationUID, 80))
 	}
 	return nil
 }
