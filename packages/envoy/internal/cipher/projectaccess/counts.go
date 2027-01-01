@@ -83,7 +83,8 @@ func Settle[T any](ctx context.Context, decide func(ctx context.Context) (T, err
 }
 
 // AsOfNow is ctx for a list, whose rows are all judged by the counts from its start. A Settle within it
-// runs once, so that the list does not read the counts for each row.
+// runs once, so that the list does not read the counts for each row. Nobody reads them again for the list,
+// so it has to end by a clock of its own, well within the 10 seconds after which a loss shows nothing more.
 func AsOfNow(ctx context.Context) context.Context {
 	return context.WithValue(Expect(ctx, ""), settledKey{}, true)
 }

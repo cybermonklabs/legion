@@ -2207,9 +2207,6 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 	type answered struct {
 		personal bool
 		standing approverStanding
-		// kindErr is why the member kind could not be read. It admits that the record exists, so it is
-		// settled (atDecision).
-		kindErr error
 	}
 	got, err := settled(ctx, func(ctx context.Context) (answered, error) {
 		facts, err := m.hideUnseenRecord(ctx, recordID, login)
@@ -2222,14 +2219,13 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 				return answered{}, err
 			}
 		}
-		standing, err := m.dismissApproves(ctx, login, facts, personal)
-		return answered{personal, standing, err}, nil
+		return answered{personal, m.dismissApproves(ctx, login, facts, personal)}, nil
 	})
 	switch {
 	case err != nil:
 		return Dismissal{}, err
-	case got.kindErr != nil:
-		return Dismissal{}, got.kindErr
+	case got.standing.unread != nil:
+		return Dismissal{}, got.standing.unread
 	}
 	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -2307,19 +2303,19 @@ func dismissAdmits(groups record.Groups, approver, login string) bool {
 // login to, which the transaction refuses whatever it is, so a group read that comes to admit login
 // between the two reads admits nothing unasked. A machine with no client of Dispatch asks nothing,
 // and every approver stands as the record names it.
-func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFacts, personal bool) (approverStanding, error) {
+func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFacts, personal bool) approverStanding {
 	approver := deref(facts.approver)
 	switch {
 	case m.Projects == nil || !approverRow(facts.kind, approver, login, personal):
-		return approverStanding{approves: true}, nil
+		return approverStanding{approves: true}
 	case !dismissAdmits(m.Groups, approver, login):
-		return approverStanding{}, nil
+		return approverStanding{}
 	}
 	approves, err := m.approvesSecrets(ctx, login)
 	if err != nil {
-		return approverStanding{}, err
+		return approverStanding{unread: err}
 	}
-	return approvesAsReadBy(approves), nil
+	return approvesAsReadBy(approves)
 }
 
 // ExpirePending expires every pending request past its deadline, writing the state transition,

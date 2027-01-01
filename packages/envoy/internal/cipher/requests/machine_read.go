@@ -451,31 +451,28 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 		names[i] = g.name
 	}
 	r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || anyProjectTagged(set, r.granted) || anyChannelLimited(set, names) || personPodGrant(*enr)
-	type answered struct {
-		restricted bool
-		facts      projectFacts
-		requester  policy.Requester
-	}
-	got, err := settled(m.expectCredential(ctx, *enr, names, set), func(ctx context.Context) (answered, error) {
-		restricted, err := m.restrictedOperator(ctx, *enr)
-		if err != nil || restricted || !r.recheck {
-			return answered{restricted: restricted}, err
+	return settled(m.expectCredential(ctx, *enr, names, set), func(ctx context.Context) (releaseReads, error) {
+		read := r
+		var err error
+		if read.restricted, err = m.restrictedOperator(ctx, *enr); err != nil {
+			return releaseReads{}, err
+		}
+		if read.restricted || !read.recheck {
+			return read, nil
 		}
 		// The session's own rows are read before Dispatch is asked, so that nothing stands between
 		// Dispatch's answers and the rule that decides on them: projectFacts answers facts younger
 		// than projectaccess.CacheTTL as it returns (atDecision), and they are decided on then.
 		own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(*enr), *enr, projectFacts{}, set, names)
 		if err != nil {
-			return answered{}, err
+			return releaseReads{}, err
 		}
-		facts, err := m.projectFacts(ctx, *enr, names, set)
-		return answered{facts: facts, requester: facts.requester(own)}, err
+		if read.facts, err = m.projectFacts(ctx, *enr, names, set); err != nil {
+			return releaseReads{}, err
+		}
+		read.requester = read.facts.requester(own)
+		return read, nil
 	})
-	if err != nil {
-		return releaseReads{}, err
-	}
-	r.restricted, r.facts, r.requester = got.restricted, got.facts, got.requester
-	return r, nil
 }
 
 // preflight is a release's checks of grantID under set, the set the release captured:
@@ -3038,7 +3035,8 @@ const listFallbackBound = 2 * time.Second
 // to the project-access client's own 10, so without it one project Dispatch does not answer would
 // keep every row of the list from its caller on every poll. Three seconds leaves the rest of the
 // pending route's bound (wire.RelayedDeadline, 4 seconds) for the rows' own read of the database
-// before it, and Dispatch's last second for the answer's way back, and holds the densest stored
+// before it and for the stored answers after it (listStoredBound), which get less than their second
+// there, and Dispatch's last second for the answer's way back, and holds the densest stored
 // reason, 80 projects, six times over at 100 ms an answer (MaySeeAtOnce). A row
 // whose reads have not answered when it runs out is left off and logged (logRowUnanswered); a row
 // whose projects the list or the client had already answered is still listed.

@@ -5,8 +5,8 @@
 # must fail: TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss
 --- a/packages/envoy/internal/cipher/requests/revoke_approver.go
 +++ b/packages/envoy/internal/cipher/requests/revoke_approver.go
-@@ -79,14 +79,14 @@
- 		kindErr error
+@@ -76,13 +76,13 @@
+ 		standing approverStanding
  	}
  	for attempt := 1; ; attempt++ {
 -		got, err := settled(ctx, func(ctx context.Context) (answered, error) {
@@ -15,10 +15,9 @@
  			if err != nil {
  				return answered{}, err
  			}
- 			standing, err := m.revokeApproves(ctx, login, judged)
- 			return answered{judged, standing, err}, nil
+ 			return answered{judged, m.revokeApproves(ctx, login, judged)}, nil
 -		})
 +		}(ctx)
+ 		unread := got.standing.unread
  		switch {
  		case err != nil:
- 			return err

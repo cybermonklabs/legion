@@ -90,7 +90,9 @@ func (f projectFacts) requester(r policy.Requester) policy.Requester {
 //
 // A refusal that tells the caller nothing, pgx.ErrNoRows, is such an error of collect, so it stands at
 // once. One that admits that the row exists is no error of collect but its answer, and is settled as one
-// that lets the caller in is: after a loss of access the caller is told pgx.ErrNoRows in its place.
+// that lets the caller in is: after a loss of access the caller is told pgx.ErrNoRows in its place. The
+// exception is ErrProjectAccessUnavailable, an error of collect whose 503 admits the row too: it lets
+// nobody in, so it stands at once.
 func atDecision[T any](ctx context.Context, a projectaccess.Access, collect func(ctx context.Context) (T, time.Time, error)) (T, error) {
 	return settled(ctx, func(ctx context.Context) (T, error) {
 		got, asked, err := collect(ctx)

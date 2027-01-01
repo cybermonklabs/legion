@@ -434,7 +434,8 @@ func listMemo(t *testing.T, list context.Context) *accessMemo {
 }
 
 // slowKept is a store whose reads of the kept project answers end only with their time. late counts those
-// that began with time left although over was set.
+// that began with time left although over was set. A test sets over before it moves the clock: the rows
+// that the clock lets go begin at once, and while as many wait as a list reads at once no other can begin.
 type slowKept struct {
 	*store.Store
 	began chan struct{}
@@ -476,8 +477,8 @@ func TestASlowDatabaseHoldsAListForOneBoundInAll(t *testing.T) {
 			for range listRowsAtOnce {
 				testwait.Receive(t, "a row to read the answer that the broker kept", slow.began)
 			}
-			fake.Set(ends)
 			slow.over.Store(true)
+			fake.Set(ends)
 			got := testwait.Receive(t, "the list to answer once its clocks have ended", answered)
 			if got.err != nil || len(got.value) != 0 {
 				t.Errorf("the list = %v, %v; want no row, since nobody can say whether its reader may see one", got.value, got.err)

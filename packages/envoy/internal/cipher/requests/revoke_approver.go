@@ -74,9 +74,6 @@ func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor st
 	type answered struct {
 		judged   grantJudged
 		standing approverStanding
-		// kindErr is why the member kind could not be read. It admits that the grant exists, so it is
-		// settled (atDecision).
-		kindErr error
 	}
 	for attempt := 1; ; attempt++ {
 		got, err := settled(ctx, func(ctx context.Context) (answered, error) {
@@ -84,17 +81,16 @@ func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor st
 			if err != nil {
 				return answered{}, err
 			}
-			standing, err := m.revokeApproves(ctx, login, judged)
-			return answered{judged, standing, err}, nil
+			return answered{judged, m.revokeApproves(ctx, login, judged)}, nil
 		})
+		unread := got.standing.unread
 		switch {
 		case err != nil:
 			return err
-		case got.kindErr != nil:
-			return got.kindErr
-		}
-		if got.standing.unread != nil && ctx.Err() == nil {
-			m.logger().Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", got.standing.unread)
+		case unread != nil && !got.standing.approves:
+			return unread
+		case unread != nil && ctx.Err() == nil:
+			m.logger().Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", unread)
 		}
 		if m.testRevokeHook != nil {
 			m.testRevokeHook()
@@ -519,30 +515,28 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // BROKER_POD_OPERATORS no longer maps or whose role namespace's roster group no longer admits its
 // person, or a machine's own session: operatorOf) is ended through the broker by nobody until
 // Dispatch answers, and the way out meanwhile is cluster access (delete the pod). Each is the
-// *projectaccess.MemberKindUncheckable it returns. The read ends revokeReadReserve before the
-// request's deadline, or at approvesSecrets' own bound, whichever comes first, so the transaction
-// has its time after a read Dispatch did not answer.
-func (m *Machine) revokeApproves(ctx context.Context, login string, judged grantJudged) (approverStanding, error) {
+// *projectaccess.MemberKindUncheckable that unread holds, of a standing that approves nothing. The
+// read ends revokeReadReserve before the request's deadline, or at approvesSecrets' own bound,
+// whichever comes first, so the transaction has its time after a read Dispatch did not answer.
+func (m *Machine) revokeApproves(ctx context.Context, login string, judged grantJudged) approverStanding {
 	if m.Projects == nil {
-		return approverStanding{approves: true}, nil
+		return approverStanding{approves: true}
 	}
 	var approver *string
 	if judged.approver != "" {
 		approver = &judged.approver
 	}
 	if allowed, asOperator := mayRevoke(login, approver, judged.operator, m.Groups, true); !allowed || asOperator {
-		return approverStanding{}, nil
+		return approverStanding{}
 	}
 	read, cancel := projectaccess.ReadContext(projectaccess.AskedNow(ctx), 0, revokeReadReserve)
 	approves, err := m.approvesSecrets(read, login)
 	cancel()
 	if err == nil {
-		return approvesAsReadBy(approves), nil
+		return approvesAsReadBy(approves)
 	}
-	if named, _ := namedOnGrant(login, approver, judged.operator); !named || !projectaccess.Unanswered(err) {
-		return approverStanding{}, err
-	}
-	return approverStanding{approves: true, unread: err}, nil
+	named, _ := namedOnGrant(login, approver, judged.operator)
+	return approverStanding{approves: named && projectaccess.Unanswered(err), unread: err}
 }
 
 // RevokeUncheckedMessage is logged, at WARN, for each revoke that goes ahead although Dispatch did
