@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `GoingConversationTurn` gains an optional `words_tree`, the display tree of the turn's words, which
+  the read of one conversation writes only for a caller that sends `Dispatch-Trees: 1`.
+time: 2027-01-01T12:36:01Z
+custom:
+  Issue: INFRA-1588
