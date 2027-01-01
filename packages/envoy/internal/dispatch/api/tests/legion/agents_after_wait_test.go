@@ -200,11 +200,12 @@ func (reader askedPodReader) StoredReadings(sessions []podview.Session) ([]podvi
 	return reader.Reader.StoredReadings(sessions)
 }
 
-// The first request starts the read of the real reader, and the second one comes while it runs.
+// The first request starts the read of the real reader, and the second one comes while it runs. The states read no series,
+// whose wait would bring a decision of its own after the bindings.
 func TestARequestThatComesDuringAReadOfThePodsDecidesAgain(t *testing.T) {
 	t.Parallel()
-	target := "/api/v2/agents/pods?id=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, "&id=")
-	for _, held := range []string{"bindings", "series"} {
+	ids := "?id=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, "&id=")
+	for held, target := range map[string]string{"bindings": "/api/v2/agents/states" + ids, "series": "/api/v2/agents/pods" + ids} {
 		t.Run("the "+held, func(t *testing.T) {
 			t.Parallel()
 			runs, goesOn := make(chan struct{}, 100), make(chan struct{})
@@ -428,7 +429,7 @@ func TestUnreadNamesPodWhereAListedSessionWasNotAskedFor(t *testing.T) {
 		if before := list(t, read); before.Total != 2 || !slices.Equal(before.Unread, []string{"pod"}) {
 			t.Fatalf("UNKNOWN: before the session leaves, the list is %+v, want both and pod unread", before)
 		}
-		reader.atSeries = turn
+		reader.BindingsInMemory, reader.atSeries = true, turn
 		if after := list(t, read); !slices.Equal(after.sessionIDs(), []string{againStays}) || after.Unread != nil {
 			t.Errorf("the list is %+v, want %s, which runs in no pod, and nothing unread", after, againStays)
 		}
