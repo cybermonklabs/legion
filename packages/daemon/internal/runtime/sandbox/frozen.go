@@ -75,8 +75,8 @@ func (r *Runtime) DeleteIssuePod(ctx context.Context, issue, end string) (string
 	}
 	if podServes(pod) {
 		uid := string(pod.UID)
-		if held := r.toldReports(issue, uid); held.Count > 0 {
-			return failed(errors.New(held.Keeps(uid)))
+		if why := r.unsentReports(issue, uid, true).Keeps(uid); why != "" {
+			return failed(errors.New(why))
 		}
 	}
 	if _, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: end + endedByDaemon}}); err != nil {
