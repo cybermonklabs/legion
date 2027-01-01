@@ -361,6 +361,44 @@ func TestAHeadingsIDIsLeftOutOfTheReadBack(t *testing.T) {
 	}
 }
 
+func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
+	t.Parallel()
+	document := func(blocks ...*Node) *Node { return &Node{Type: "doc", Children: blocks} }
+	parsed, err := Parse("Intro.\n\n- [ ] Done\n\n## Plan\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(parsed)
+	intro, list, heading := parsed.Children[0], parsed.Children[1], parsed.Children[2]
+	core := attrsOf[HeadingAttrs](heading.Attrs.Core)
+	core.ID = Some("plan")
+	heading.Attrs.Core = core
+	front := &Node{Type: "frontmatter", Attrs: Attrs{BlockID: Some("front")}, Children: []*Node{{Type: "text", Text: "---\n## Plan\n---"}}}
+	emptied := cloneNode(list)
+	emptied.Children[0].Children[0].Children = nil
+	for _, test := range []struct {
+		name          string
+		before, after *Node
+		refused       bool
+	}{
+		{"a task item that loses its words and with them its checkbox", document(intro, front, list, heading), document(intro, front, emptied, heading), true},
+		{"a list that moves before the heading", document(intro, front, heading, list), document(intro, front, list, heading), false},
+	} {
+		previous, err := Render(test.before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markdown, err := Render(test.after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict, err := RefuseMisreadStored(test.before, previous, test.after, markdown, nil)
+		if err != nil || (verdict.Refusal != nil) != test.refused {
+			t.Errorf("%s: refused %v (%v), want refused %t", test.name, verdict.Refusal, err, test.refused)
+		}
+	}
+}
+
 func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.T) {
 	t.Parallel()
 	cellIn := func(row *Node) *Node { return row.Children[0] }

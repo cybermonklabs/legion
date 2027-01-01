@@ -619,7 +619,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A count of the document's items holds for one block schema, because a write also stores the defaults that the served schema fills in; an install after the count makes the server count again before the write, and only a later edit uses up one of its few counts.
 
 - An edit is stored only where the document's Markdown reads back as the document, or differs from it only in blocks that read back otherwise before the edit.
-  The comparison leaves a heading's id out: a page sets it from the heading's words when a person opens the document, and Markdown has no place for it.
+  The comparison leaves a heading's id out where it judges a block: a page sets it from the heading's words when a person opens the document, and Markdown has no place for it.
+  Where a text reads back as another number of blocks, the id still counts in which block is paired with which.
   The read that proves it also counts what the text makes, so a text that reads back is not parsed a second time for its size.
   The layout of a rendering remembers that its whole text read back and what the text makes (`pmdoc.TextReading`), and the next edit of the same room then reads only the blocks it changes, each with the next block that is written on both sides.
   That decides for the whole text because what the parser knows at the start of a top-level block comes from that block alone, and every block outside the read keeps its text to the byte.

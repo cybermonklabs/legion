@@ -12,14 +12,22 @@ import (
 )
 
 type skip struct {
-	names map[string]bool
-	all   bool
-	text  bool
+	names      map[string]bool
+	all        bool
+	text       bool
+	headingIDs bool
 }
 
 var shapeOnly = skip{all: true, text: true}
 
-func (s skip) has(name string) bool { return s.all || s.names[name] }
+func (s skip) has(nodeType, name string) bool {
+	return s.all || s.names[name] || s.headingIDs && nodeType == "heading" && name == "id"
+}
+
+func (s skip) judging() skip {
+	s.headingIDs = true
+	return s
+}
 
 type WrittenReadBack struct {
 	Markdown string
@@ -121,7 +129,7 @@ func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misr
 		return misread{}, err
 	}
 	written := asWritten(after)
-	if err == nil && readDifference(written, backAfter, skip{}) == "" {
+	if err == nil && readDifference(written, backAfter, skip{}.judging()) == "" {
 		return misread{}, nil
 	}
 	backBefore, beforeErr := readBack(before, spanCells, nil)
@@ -211,7 +219,7 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	add := func(id, differs, kind, reason string) {
 		*found = append(*found, misread{id: id, differs: differs, kind: kind, reason: reason})
 	}
-	own := selfDifference(want, got, ignore)
+	own := selfDifference(want, got, ignore.judging())
 	if own.kind != "" {
 		kind := want.Type + " as " + got.Type
 		add(want.ID(), kind, kind, own.kind)
@@ -585,14 +593,12 @@ func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
 	sort.Strings(keys)
 	var differ []attributeDifference
 	for _, key := range keys {
-		if !ignore.has(key) && !derivedByAPage(want.Type, key) && !sameRawAttrValue(wanted[key], read[key]) {
+		if !ignore.has(want.Type, key) && !sameRawAttrValue(wanted[key], read[key]) {
 			differ = append(differ, attributeDifference{key: key, wanted: wanted[key], read: read[key]})
 		}
 	}
 	return differ
 }
-
-func derivedByAPage(nodeType, key string) bool { return nodeType == "heading" && key == "id" }
 
 func attributesAlike(want, got *Node) bool {
 	a, b := want.Attrs, got.Attrs

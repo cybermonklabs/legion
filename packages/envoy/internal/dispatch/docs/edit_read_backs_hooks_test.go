@@ -251,10 +251,14 @@ func TestAnEditExcusesNoHeadingForAnIDThatAPageSet(t *testing.T) {
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Middle.", With: "Middle, changed."}}, editingSession, nil); err != nil {
 		t.Fatal(err)
 	}
-	tree := liveTree(t, service, artifactID)
-	if core, _ := tree.Children[0].Attrs.Core.(pmdoc.HeadingAttrs); core.ID != pmdoc.Some("a-heading") {
-		t.Fatalf("the first heading holds %+v, want the id that the page set", core)
+	requireHeadingID := func() {
+		t.Helper()
+		tree := liveTree(t, service, artifactID)
+		if core, _ := tree.Children[0].Attrs.Core.(pmdoc.HeadingAttrs); core.ID != pmdoc.Some("a-heading") {
+			t.Fatalf("the first heading holds %+v, want the id that the page set", core)
+		}
 	}
+	requireHeadingID()
 	var read []int
 	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { read = append(read, bytes) }))
 
@@ -265,6 +269,14 @@ func TestAnEditExcusesNoHeadingForAnIDThatAPageSet(t *testing.T) {
 	}
 	if got := logs.Lines(excusedBlockMessage); got != "" {
 		t.Errorf("the edits logged blocks that read back otherwise:\n%s", got)
+	}
+	requireHeadingID()
+	if _, err := namedVersion(t, service, artifactID, "The plan", editingSession); err != nil {
+		t.Fatal(err)
+	}
+	want := "## Plan\n\n" + numberedLines(10) + "The middle.\n\n## End\n\n" + strings.TrimSuffix(numberedLines(10), "\n")
+	if stored := latestVersionMarkdown(t, service, artifactID); stored != want {
+		t.Errorf("the version after the edits holds\n%s\nwant\n%s", stored, want)
 	}
 }
 
