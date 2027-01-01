@@ -157,7 +157,7 @@ func nativeConfig(rendered, callout, out string) error {
 		}
 		text = strings.ReplaceAll(text, found[0][1], public)
 	}
-	for _, account := range []string{"MAILBOXES", "STORE"} {
+	for _, account := range []string{"MAILBOXES", "STORE", "CLIENTS"} {
 		pair, err := nkeys.CreateUser()
 		if err != nil {
 			return err

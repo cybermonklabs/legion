@@ -173,39 +173,46 @@ pass
 
 begin broker
 printf '{"secrets": []}\n' >"$work/broker-secrets.json"
-start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
-  BROKER_API_ACCOUNTS="listener=$(account listener)$host_callers" \
-  BROKER_DATABASE_URL="$database_url" \
-  BROKER_DRAIN_SECONDS=0 \
-  BROKER_EXCHANGE_ACCOUNTS="$(account agent)=NAT=ada@example.com" \
-  BROKER_EXCHANGE_K8S_AUDIENCE="$exchange_audience" \
-  BROKER_K8S_OIDC_AUDIENCE="$broker_audience" \
-  BROKER_K8S_OIDC_ISSUER="$dispatch_identity_issuer_url" \
-  BROKER_LISTEN_ADDR=127.0.0.1:0 \
-  BROKER_MEMORY_SECRETS_FILE="$work/broker-secrets.json" \
-  BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0 \
-  BROKER_NATS_ISSUER_SEED_FILE="$callout/issuer.seed" \
-  BROKER_NATS_K8S_AUDIENCE="$hub_audience" \
-  BROKER_NATS_LEGION_PROJECTS=NAT \
-  BROKER_NATS_LISTENER_MACHINE_IDS="native-services${stay:+ host-records dispatch}" \
-  BROKER_NATS_NATIVE_INSTALL="native-services 1.0.0" \
-  BROKER_NATS_NEW_SESSION_PATH=native \
-  BROKER_NATS_SEED_FILE="$callout/service.seed" \
-  BROKER_NATS_SERVICES="listener/native-services/*=$(account listener) catchup-answer/-/*=$(account catchup) catchup-store/-/*=$(account catchup) topology/-/*=$(account topology) session-move/-/*=$(account session-move) fanout/-/*=$(account fanout) fanout-answer/-/*=$(account fanout)$host_services" \
-  BROKER_NATS_SESSION_PROFILES=legacy,native \
-  BROKER_NATS_URLS="$servers" \
-  BROKER_NATIVE_NATS_URLS="$native_servers" \
-  BROKER_NATS_XKEY_SEED_FILE="$callout/xkey.seed" \
-  BROKER_POD_REGISTRARS="$(account registrar)=$(account agent)" \
-  BROKER_PUBLIC_URL=http://127.0.0.1:0 \
-  BROKER_SECRETS_PREFIX=e2e/agent-secrets/ \
-  BROKER_SECRETS_STORE=memory \
-  BROKER_SERVICE_LOGINS="legion-daemon=$(account registrar)" \
-  BROKER_SIGNIN=off \
-  -- "$work/bin/broker"
-pids+=("$broker_pid")
-await_start broker "$broker_pid" 90 "the broker to answer the servers' sign-in calls" \
-  grep -q 'the NATS auth service is answering' "$evidence/logs/broker.log"
+# The broker as the operator has set it: the agents' pods have these projects.
+start_broker() {
+  local name=$1 projects=$2 listen=$3 pid
+  start_with_settings "$name" PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
+    BROKER_API_ACCOUNTS="listener=$(account listener)$host_callers" \
+    BROKER_DATABASE_URL="$database_url" \
+    BROKER_DRAIN_SECONDS=0 \
+    BROKER_EXCHANGE_ACCOUNTS="$(account agent)=$projects=ada@example.com" \
+    BROKER_EXCHANGE_K8S_AUDIENCE="$exchange_audience" \
+    BROKER_K8S_OIDC_AUDIENCE="$broker_audience" \
+    BROKER_K8S_OIDC_ISSUER="$dispatch_identity_issuer_url" \
+    BROKER_LISTEN_ADDR="$listen" \
+    BROKER_MEMORY_SECRETS_FILE="$work/broker-secrets.json" \
+    BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0 \
+    BROKER_NATS_ISSUER_SEED_FILE="$callout/issuer.seed" \
+    BROKER_NATS_K8S_AUDIENCE="$hub_audience" \
+    BROKER_NATS_LEGION_PROJECTS=NAT \
+    BROKER_NATS_LISTENER_MACHINE_IDS="native-services${stay:+ host-records dispatch}" \
+    BROKER_NATS_NATIVE_INSTALL="native-services 1.0.0" \
+    BROKER_NATS_NEW_SESSION_PATH=native \
+    BROKER_NATS_SEED_FILE="$callout/service.seed" \
+    BROKER_NATS_SERVICES="listener/native-services/*=$(account listener) catchup-answer/-/*=$(account catchup) catchup-store/-/*=$(account catchup) topology/-/*=$(account topology) session-move/-/*=$(account session-move) fanout/-/*=$(account fanout) fanout-answer/-/*=$(account fanout)$host_services" \
+    BROKER_NATS_SESSION_PROFILES=legacy,native \
+    BROKER_NATS_URLS="$servers" \
+    BROKER_NATIVE_NATS_URLS="$native_servers" \
+    BROKER_NATS_XKEY_SEED_FILE="$callout/xkey.seed" \
+    BROKER_POD_REGISTRARS="$(account registrar)=$(account agent)" \
+    BROKER_PUBLIC_URL=http://127.0.0.1:0 \
+    BROKER_SECRETS_PREFIX=e2e/agent-secrets/ \
+    BROKER_SECRETS_STORE=memory \
+    BROKER_SERVICE_LOGINS="legion-daemon=$(account registrar)" \
+    BROKER_SIGNIN=off \
+    -- "$work/bin/broker"
+  pid=${name}_pid
+  broker_pid=${!pid}
+  pids+=("$broker_pid")
+  await_start "$name" "$broker_pid" 90 "the broker to answer the servers' sign-in calls" \
+    grep -q 'the NATS auth service is answering' "$evidence/logs/$name.log"
+}
+start_broker broker "${HOST_RECORDS_AGENT_PROJECTS:-NAT}" 127.0.0.1:0
 broker_url=$(python3 -I - "$evidence/logs/broker.log" <<'PY'
 import json, sys
 for line in open(sys.argv[1]):
@@ -316,12 +323,23 @@ import json, sys
 json.dump({
     "servers": "$servers", "broker": "$broker_url", "issuer": "$dispatch_identity_issuer_url", "tokens": "$work", "bin": "$work/bin",
     "agent": "$(account agent)", "registrar": "$(account registrar)", "seedFile": "$seed",
-    "nativeServers": "$native_servers", "mailSeedFile": "$work/native/MAILBOXES.seed", "recordsSeedFile": "$work/native/STORE.seed",
+    "nativeServers": "$native_servers", "mailSeedFile": "$work/native/MAILBOXES.seed", "recordsSeedFile": "$work/native/STORE.seed", "clientsSeedFile": "$work/native/CLIENTS.seed",
     "enrolAudience": "$broker_audience", "exchangeAudience": "$exchange_audience", "hasFanout": True,
 }, open(sys.argv[1], "w"))
 PY
   mv "$stay.tmp" "$stay"
   note "the services stay up until this script is ended"
-  sleep infinity &
-  wait "$!"
+  # A case writes the projects that the agents' pods keep, and the broker starts again with that setting, as an operator's change brings it.
+  while :; do
+    if [ -s "$work/broker-projects" ]; then
+      projects=$(cat "$work/broker-projects")
+      rm -f "$work/broker-projects"
+      stop_pid "$broker_pid" || true
+      start_broker broker_again "$projects" "${broker_url#http://}"
+      printf '%s\n' "$projects" >"$work/broker-has"
+      note "the agents' pods have $projects now"
+    fi
+    sleep 1 &
+    wait "$!"
+  done
 fi
