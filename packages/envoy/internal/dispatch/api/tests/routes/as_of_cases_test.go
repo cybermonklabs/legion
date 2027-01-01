@@ -161,8 +161,9 @@ func TestACaseIsReadInTheVariantsOfItsOwnParameters(t *testing.T) {
 		}
 	}
 	if want := map[string][]string{
-		"mine":  {"as the target asks"},
-		"issue": {"as the target asks", "order=newest", "order=oldest"},
+		"mine":   {"as the target asks"},
+		"issue":  {"as the target asks", "order=newest", "order=oldest"},
+		"titled": {"as the target asks"},
 	}; !maps.EqualFunc(read, want, slices.Equal) {
 		t.Errorf("the cases are read in the variants %v, want %v", read, want)
 	}
