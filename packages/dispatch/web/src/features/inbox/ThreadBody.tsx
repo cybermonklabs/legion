@@ -260,6 +260,7 @@ export function HeadedQuestion({
 const ThreadTurnView = memo(function ThreadTurnView({
   elementTiming,
   first,
+  place = false,
   root,
   threadOn,
   turn,
@@ -268,6 +269,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
 }: {
   elementTiming: string | undefined;
   first?: boolean;
+  place?: boolean;
   root: boolean;
   threadOn: OpenAskOwner | null;
   turn: RootTurn;
@@ -330,6 +332,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
     return (
       <div
         className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
+        data-focus-place={place ? "" : undefined}
         data-inbox-thread-first-unread={first === true ? "" : undefined}
         data-inbox-thread-turn={turn.id}
         data-inbox-thread-unread={unread ? "" : undefined}
@@ -360,6 +363,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   return (
     <div
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      data-focus-place={place ? "" : undefined}
       data-inbox-thread-first-unread={first === true ? "" : undefined}
       data-inbox-thread-turn={turn.id}
       data-inbox-thread-unread={unread ? "" : undefined}
@@ -556,6 +560,7 @@ function ThreadTurns({
         <ThreadTurnView
           elementTiming={turn === root ? mark : undefined}
           first={turn.id === firstUnreadId}
+          place={held && turn === root}
           root={turn === root}
           threadOn={threadOn}
           turn={turn}
