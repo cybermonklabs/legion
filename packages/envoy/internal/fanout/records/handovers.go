@@ -109,10 +109,7 @@ func (r *Reader) ledTo(ctx context.Context, session string, floor uint64) (to []
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	list, err := decoded(newest)
+	list, err := decoded(newest, err)
 	entry, stands := stored{StoredList: list}, err == nil
 	for stands {
 		if name := entry.Entry.Successor; name != "" && !slices.Contains(to, name) {
@@ -129,12 +126,14 @@ func (r *Reader) ledTo(ctx context.Context, session string, floor uint64) (to []
 	return to, err
 }
 
+// lowestPlace is 0 where a slice has no place, since it can then start at the log's first message.
 func (r *Reader) lowestPlace(ctx context.Context) (uint64, error) {
 	lowest := uint64(math.MaxUint64)
 	for slice := range native.FanoutSlices {
 		place, _, err := r.cfg.State.ReadPlace(ctx, slice)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
+			return 0, nil
 		case err != nil:
 			return 0, err
 		default:
