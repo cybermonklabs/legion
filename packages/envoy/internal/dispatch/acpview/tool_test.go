@@ -90,17 +90,23 @@ func edited(before, after string) string {
 
 func TestADiffStaysWithinThePagesLimits(t *testing.T) {
 	t.Parallel()
-	for name, line := range map[string]string{
-		"many lines":                   "x",
-		"long lines":                   strings.Repeat("x", 3000),
-		"characters of three bytes":    strings.Repeat("界", 39),
-		"characters written as escape": strings.Repeat("\x01", 39),
+	const lines = 500
+	added := func(line string) string { return edited("", strings.Repeat(line+"\n", lines)) }
+	place := `{"path":"a.txt","line":9007199254740000}`
+	change := `{"type":"diff","path":"a.txt","oldText":"","newText":"x"}`
+	for name, edit := range map[string]string{
+		"many lines":                   added("x"),
+		"long lines":                   added(strings.Repeat("x", 3000)),
+		"characters of three bytes":    added(strings.Repeat("界", 39)),
+		"characters written as escape": added(strings.Repeat("\x01", 39)),
+		"many changes far down a file": fmt.Sprintf(
+			`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"Edit","kind":"edit","status":"completed","locations":[%s%s],"content":[%s%s]}`,
+			place, strings.Repeat(","+place, lines-1), change, strings.Repeat(","+change, lines-1)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			const lines = 500
 			l := startLauncher(t)
-			l.say(programSession, turnStarted("t1"), edited("", strings.Repeat(line+"\n", lines)), turnEnded("t1", "end_turn"))
+			l.say(programSession, turnStarted("t1"), edit, turnEnded("t1", "end_turn"))
 			var shown struct {
 				Result struct {
 					View json.RawMessage `json:"view"`
