@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -345,9 +345,10 @@ test(
     model.close();
 
     // Control: without the store naming the merge as a change, only the revision itself places.
+    // A second database in the same folder refreshes the same mirror, which needs no new clone.
     const unchecked = await productionRefresh(
       repo,
-      join(await temp(), "activity.sqlite"),
+      join(dirname(database), "unchecked.sqlite"),
       refreshAnswers(heads)
     );
     const blind = mirrorReader(unchecked.db)("example/project", merge, heads);
