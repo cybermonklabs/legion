@@ -610,8 +610,11 @@ def base_readers(base, inputs, before, changed):
     Bazel's graph of the base's own rules gives each rule's direct inputs and output files (READER_GRAPH, the graph
     that bazel/bazel_patterns.py's RuleGraph reads); asking for them loads no package of another repository. An input
     is a package and a file of it, or a package and None where the change can alter each target of the package
-    (changed_inputs). A test reads an input where a path of inputs leads from the input to the test; a path through
-    another repository's target is no path here."""
+    (changed_inputs). A test reads an input where a path of inputs leads from the input to the test and leaves the
+    changed packages once, into the test's own package: the test, or a rule of its package that it reads, reads a
+    target of a changed package that the input reaches. A test that reaches the input only through a third package is
+    left to Main cache, which runs each affected small test after the merge; a path through another repository's
+    target is no path here."""
     bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
     command = [bazel, 'query', '--package_path=%workspace%', '--nokeep_going', '--order_output=no',
                '--output=streamed_jsonproto', '--noproto:locations', '--proto:rule_inputs_and_outputs',
@@ -650,13 +653,23 @@ def base_readers(base, inputs, before, changed):
     starts = set()
     for package, name in inputs:
         starts |= members.get(package, set()) if name is None else {f'//{package}:{name}'}
-    found, walk = set(starts), list(starts)
+    # Each step holds a target and the one package outside the changed packages that the path has entered, if any.
+    seen = {(start, None) for start in starts}
+    walk = list(seen)
     while walk:
-        for reader in readers.get(walk.pop(), ()):
-            if reader not in found:
-                found.add(reader)
-                walk.append(reader)
-    found = {label for label in found & tests if label[2:].partition(':')[0] not in changed}
+        node, entered = walk.pop()
+        for reader in readers.get(node, ()):
+            package = reader[2:].partition(':')[0]
+            if entered is None:
+                step = (reader, None if package in changed else package)
+            elif package == entered:
+                step = (reader, entered)
+            else:
+                continue
+            if step not in seen:
+                seen.add(step)
+                walk.append(step)
+    found = {label for label, entered in seen if entered is not None and label in tests}
     print(f"Tests that read a changed input, in Bazel's graph of the comparison base ({rules} rules, {len(tests)} "
           f'small tests), outside the changed packages: {len(found)}', file=sys.stderr)
     for label in sorted(found):

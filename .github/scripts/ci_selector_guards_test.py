@@ -83,6 +83,12 @@ case "$*" in
         ;;
     *'attr(size,'*)
         emit results
+        if [ -f readers ]; then
+            while IFS= read -r row || [ -n "$row" ]; do
+                label=${row#*'"name": "//'}
+                case "$*" in *"//${label%%:*}:*"*) printf '%s\n' "$row" ;; esac
+            done < readers
+        fi
         case "$*" in
             *'//bazel/go:check_go_'*)
                 pattern=${*#*'attr(size, "'}
@@ -537,7 +543,8 @@ class RequiredTest(RequiredFixture):
 
     def reader_fixture(self):
         """Four packages of the comparison base: a library, tests of two other packages that build from it, directly
-        and through a generated file, and a package that does not. Each head changes the library's package."""
+        and through a generated file of their own package, and a package with a test that reads that generated file
+        from a third package and a test that reads nothing of the library. Each head changes the library's package."""
         topology, second, table, other = ('packages/envoy/topology', 'packages/envoy/internal/topology',
                                           'packages/envoy/internal/table', 'packages/envoy/internal/other')
         for package in (topology, second, table, other):
@@ -564,6 +571,7 @@ class RequiredTest(RequiredFixture):
             ('genrule', f'//{table}:table', [library], [f'//{table}:table.txt'], None, []),
             ('sh_test', f'//{table}:table_test', [f'//{table}:table.txt'], [], 'small', []),
             ('go_test', f'//{other}:other_test', [f'//{other}:other.go'], [], 'small', []),
+            ('sh_test', f'//{other}:through_table_test', [f'//{table}:table.txt'], [], 'small', []),
         ]
         return heads, (topology, second, table, other), rules
 
@@ -575,28 +583,33 @@ class RequiredTest(RequiredFixture):
         workspace = self.comparison(own)
         self.graph(workspace, (topology, second, table, other), rules)
         readers = [f'//{second}:topology_second_part_test', f'//{table}:table_test']
-        reader_rows = own + ''.join(f'source file //{package}:BUILD.bazel\n' for package in (second, table)) + ''.join(
+        # The tested commit's Bazel lists these rows only for a query that names the reader's package.
+        reader_rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (second, table)) + ''.join(
             f'{kind} rule {label}\n' for kind, label, *_ in rules if kind.endswith('_test') and
             label.startswith((f'//{second}:', f'//{table}:')))
         vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
         tested = [f'//{topology}:topology_test', *vets]
         manual = {f'//{second}:by_hand_test': ['manual']}
-        for name, rows, expected in (
-            ('changed', reader_rows, ['//:gazelle_test', *readers, *tested]),
-            ('deleted', reader_rows, ['//:gazelle_test', *readers, *tested]),
-            ('added', reader_rows, ['//:gazelle_test', *readers, *tested]),
-            ('build', reader_rows, ['//:gazelle_test', *readers, *tested]),
-            ('read by no rule', own, tested),
+        self.results(reader_rows, manual, path='readers')
+        for name, expected in (
+            ('changed', ['//:gazelle_test', *readers, *tested]),
+            ('deleted', ['//:gazelle_test', *readers, *tested]),
+            ('added', ['//:gazelle_test', *readers, *tested]),
+            ('build', ['//:gazelle_test', *readers, *tested]),
+            ('read by no rule', tested),
         ):
             with self.subTest(change=name):
                 self.git('checkout', '-q', '--detach', heads[name])
-                result = self.select(heads[name], rows, tags=manual)
+                result = self.select(heads[name], own, tags=manual)
                 self.assertEqual(sorted(expected), result.stdout.splitlines())
                 found = len(set(readers) & set(expected))
-                self.assertIn(f"in Bazel's graph of the comparison base (8 rules, 4 small tests), outside the changed "
+                self.assertIn(f"in Bazel's graph of the comparison base (9 rules, 5 small tests), outside the changed "
                               f'packages: {found}\n', result.stderr)
+                # A test that reaches the library only through a third package's generated file is Main cache's.
+                self.assertNotIn(f'//{other}:through_table_test', result.stderr)
         self.git('checkout', '-q', '--detach', heads['changed'])
-        result = self.select(heads['changed'], reader_rows, tags={**manual, readers[0]: ['manual']})
+        self.results(reader_rows, {**manual, readers[0]: ['manual']}, path='readers')
+        result = self.select(heads['changed'], own)
         self.assertEqual(sorted(['//:gazelle_test', readers[1], *tested]), result.stdout.splitlines())
         self.assertIn(f'Not a small nonmanual test in the tested commit, so not run: {readers[0]}', result.stderr)
         self.assertEqual('', self.select(heads['changed'], f'source file //{topology}:BUILD.bazel\n',
