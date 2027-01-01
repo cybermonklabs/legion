@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -187,7 +188,8 @@ func TestAChangeThatComesBetweenTwoBatchesOfWindowsIsKept(t *testing.T) {
 			make: func(t *testing.T, database *store.Store, _ *Service, document string) error {
 				return underDocumentOwner(t.Context(), database, document, `update artifacts set name = '`+renamedAgain+`' where id = $1`)
 			},
-			title: renamedAgain, windows: manyHeadings, last: fmt.Sprintf("Heading %d", manyHeadings-1),
+			goesOn: true,
+			title:  renamedAgain, windows: manyHeadings, last: fmt.Sprintf("Heading %d", manyHeadings-1),
 		},
 		{
 			name: "the same step on another server",
@@ -202,6 +204,10 @@ func TestAChangeThatComesBetweenTwoBatchesOfWindowsIsKept(t *testing.T) {
 			name: "the removal of the document",
 			make: func(t *testing.T, database *store.Store, _ *Service, document string) error {
 				return underDocumentOwner(t.Context(), database, document,
+					versions.DeleteVersionsOf,
+					`delete from doc_updates where artifact_id = $1`,
+					`delete from doc_snapshots where artifact_id = $1`,
+					`delete from doc_checkpoints where artifact_id = $1`,
 					`delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`,
 					`delete from embedding_queue where kind = 'document_block' and split_part(id, '#', 1) = $1::text`,
 					`delete from artifacts where id = $1`)

@@ -1352,20 +1352,31 @@ const documentWindowBatch = 2000
 // The document stays owed its windows until WriteDocumentWindows, which then finds most of them written.
 type DocumentWindows struct {
 	artifactID string
-	unwritten  []windowToWrite
-	kept       []string
+	markdown   string
+	blocks     []pmdoc.BlockOffset
+
+	// title is the document's name that unwritten and kept were planned with.
+	title     *string
+	unwritten []windowToWrite
+	kept      []string
 }
 
-// PlanDocumentWindows plans the windows of document artifactID, whose name is title.
-func PlanDocumentWindows(artifactID, title, markdown string, blocks []pmdoc.BlockOffset) *DocumentWindows {
-	unwritten, kept := windowsToWrite(artifactID, documentWindows(title, markdown, blocks))
-	return &DocumentWindows{artifactID: artifactID, unwritten: unwritten, kept: kept}
+func NewDocumentWindows(artifactID, markdown string, blocks []pmdoc.BlockOffset) *DocumentWindows {
+	return &DocumentWindows{artifactID: artifactID, markdown: markdown, blocks: blocks}
 }
 
 // WriteAhead writes or deletes one batch, for the caller to commit. It answers false, with nothing written, where
 // no more than a batch of each is left to WriteDocumentWindows. The deletes come last, so a search in between still
 // finds the text that stands.
 func (w *DocumentWindows) WriteAhead(ctx context.Context, tx pgx.Tx) (bool, error) {
+	title, err := documentTitle(ctx, tx, w.artifactID)
+	if err != nil {
+		return false, err
+	}
+	if w.title == nil || *w.title != title {
+		w.title = &title
+		w.unwritten, w.kept = windowsToWrite(w.artifactID, documentWindows(title, w.markdown, w.blocks))
+	}
 	if len(w.unwritten) > documentWindowBatch {
 		return true, w.writeBatch(ctx, tx)
 	}

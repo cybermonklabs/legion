@@ -191,8 +191,7 @@ func (s *Service) lockReadSource(ctx context.Context, source *windowSource, arti
 // caller to commit. It commits those before, and lets go of the document's owner after each batch. It answers false
 // where the document changed in between: what it committed stays, and the document stays owed its windows.
 func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, artifactID, settings string) (stands bool, err error) {
-	title := source.owner.Name
-	windows := refs.PlanDocumentWindows(artifactID, title, source.text.markdown, source.text.blocks)
+	windows := refs.NewDocumentWindows(artifactID, source.text.markdown, source.text.blocks)
 	for {
 		ahead, err := windows.WriteAhead(ctx, source.tx)
 		if err != nil {
@@ -210,7 +209,7 @@ func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, 
 		if err := s.lockReadSource(ctx, source, artifactID, settings); err != nil {
 			return false, err
 		}
-		if source.windowless || source.replaced || source.owner.Name != title {
+		if source.windowless || source.replaced {
 			return false, nil
 		}
 	}
