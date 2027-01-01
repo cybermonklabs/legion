@@ -359,10 +359,22 @@ sweep can be of any age. Events keep each pull request’s facts current.
 A sweep of one repository may run for 6m30s and 0.5 s more for each open pull
 request Dispatch holds of it. Where pull requests open or close while the sweep
 lists them again to confirm its full read, it lists them again, up to three
-times, and keeps the full read. Where the count still moves, it reads on its own
-each pull request only one list names and records the first complete sweep; each
-open pull request it did not read stays not judged until the readiness repair
-reads it, and such a sweep renews no later completion.
+times, and keeps the full read; a list that fails is tried again in the same
+way. It then reads on its own each pull request that any list names at another
+head or target branch, and each one only the full read names where the count
+still moves. Where a confirming list names a pull request that the full read did
+not answer at that head, and Dispatch holds no open record of it, the sweep
+records it. Each sweep that ends its full read renews the repository's
+completion: also where GitHub leaves a pull request out of its answer, where
+the count still moves, or where the sweep reaches its bound after its full
+read. Each open pull request whose
+facts are older than the sweep and that the sweep did not answer then has its
+facts made unread and its draft flag unknown, and the sweep wakes the readiness
+repair, which reads both again. Where a confirming list sees the count hold,
+only the pull requests GitHub left out are made unread. The log line
+`dispatch: merge window readiness census` names whether the sweep renewed the
+completion (`renewed`) and how many pull requests it made unread
+(`made_unread`).
 
 ## Exact groups and staging refs
 
