@@ -1579,6 +1579,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
   A write that changes stored runs or deliveries locks their heads, their items, their runs and then the stored deliveries, in that order, before the lock of the delivery change log.
   Rows of one kind go in the order of their repositories' names by their bytes (`collate "C"`), in the settlement too, since two statements in two orders deadlock over the two spellings of one pull request.
+  The credit pass holds many pull requests at once, so it waits for no row that it only checked: it notes those checks last, and the next pass takes each row that another write held (`markStoredRowsChecked`).
   The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
   All keys share 1,024 of these locks, and all addresses another 1,024, because one pull request can name any number of them and the locks of every session of the server stand in one table of a fixed size.
   So a new issue whose key an open head write names waits for that write, and now and then one waits for a write that does not concern it.

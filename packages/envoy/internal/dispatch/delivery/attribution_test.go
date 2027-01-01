@@ -426,6 +426,61 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 	}
 }
 
+// TestAPassOverStoredPullRequestsPassesByAHeldRow: a pass that changes nothing of a row does not wait for a write that
+// holds it. It notes its check of the other rows, and the next pass takes the row that it left.
+func TestAPassOverStoredPullRequestsPassesByAHeldRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAttributionIssues(t, ctx, pool, []string{"ATTR-196"}, nil)
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	for number := 196; number < 198; number++ {
+		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+			Repo: "acme/widgets", Number: number, Title: "feat: walked", URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
+		}); err != nil {
+			t.Fatalf("seed #%d: %v", number, err)
+		}
+		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
+	}
+	checked := func() (numbers []int) {
+		if err := pool.QueryRow(ctx, `select coalesce(array_agg(number order by number), '{}') from delivery_pull_requests where attribution_checked_at is not null`).Scan(&numbers); err != nil {
+			t.Fatalf("read the checked rows: %v", err)
+		}
+		return numbers
+	}
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `select from delivery_pull_requests where number = 196 for no key update`); err != nil {
+		t.Fatalf("hold the row of #196: %v", err)
+	}
+	passPool, pid := oneConnectionPool(t, pool)
+	passed := make(chan error, 1)
+	go func() {
+		_, err := NewAttributor().AttributePullRequests(ctx, passPool, nil, AttributionResolveBatch)
+		passed <- err
+	}()
+	if err, ended := storetest.WaitForQueuedBehind(t, holder, pid, passed); !ended {
+		t.Fatal("the pass waits for a row that it does not change")
+	} else if err != nil {
+		t.Fatalf("the pass beside the held row: %v", err)
+	}
+	if got := checked(); !slices.Equal(got, []int{197}) {
+		t.Errorf("the pass beside the held row checked %v, want #197 alone", got)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 1); err != nil {
+		t.Fatalf("the next pass: %v", err)
+	}
+	if got := checked(); !slices.Equal(got, []int{196, 197}) {
+		t.Errorf("after a pass of one row the rows %v are checked, want the one that the pass before left too", got)
+	}
+}
+
 func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
