@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -506,6 +508,29 @@ func TestACIIntakeThatReadsAnOldEndOfTheStreamGoesOnAtItsPositionOnceTheTrueEndI
 	}
 }
 
+type countedTries struct {
+	DurableLeases
+	tries atomic.Int64
+}
+
+func (l *countedTries) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	row := l.DurableLeases.QueryRow(ctx, sql, args...)
+	if !strings.HasPrefix(sql, holdTake) {
+		return row
+	}
+	return countedTake{row: row, tries: &l.tries}
+}
+
+type countedTake struct {
+	row   pgx.Row
+	tries *atomic.Int64
+}
+
+func (c countedTake) Scan(dest ...any) error {
+	defer c.tries.Add(1)
+	return c.row.Scan(dest...)
+}
+
 func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
@@ -519,8 +544,8 @@ func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testin
 	first, firstClient := r.newLane(cievidence.NotificationsDurable)
 	r.tuning = quick
 	second, secondClient := r.newLane(cievidence.NotificationsDurable)
-	tried := &holdReads{}
-	second.leases = tried.leasesNotingTakes(t, r.pool)
+	tried := &countedTries{DurableLeases: second.leases}
+	second.leases = tried
 	applied := calls.count()
 	r.run(first, firstClient)
 	testwait.Until(t, "the first process to read the end before its position", func() (int, bool) {
@@ -533,10 +558,7 @@ func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testin
 		last = r.publishDelivery(contracts.GithubCIRepair, fmt.Sprintf("since-%d", i), repairOfARead)
 	}
 	r.run(second, secondClient)
-	testwait.Until(t, "the second process to try for the hold", func() (int, bool) {
-		takes := len(tried.writes(t))
-		return takes, takes > 0
-	})
+	testwait.Eventually(t, "the second process to try for the hold", func() bool { return tried.tries.Load() > 0 })
 	if info := r.laneDurable(cievidence.NotificationsDurable); info != nil {
 		t.Fatalf("control: the first process created the durable %+v before the second one tried for the hold", info)
 	}

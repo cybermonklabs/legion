@@ -70,8 +70,7 @@ func WithIntakeRepository(repository string) IntakeOption {
 }
 
 // WithTakeDeadline ends each try to take the durable's hold, its read and its take, at deadline in
-// place of production's bound from the try's start (intakeTuning.takeDeadline). A take under way then
-// still has the time in which duty.TryHold gives its row back. Every process passes
+// place of production's bound from the try's start (intakeTuning.takeDeadline). Every process passes
 // it, and only a test process gives it a deadline other than the zero value
 // (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch): the moment its own waits give up.
 func WithTakeDeadline(deadline clock.Deadline) IntakeOption {

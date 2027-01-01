@@ -34,7 +34,7 @@ func LeaseCallers() []string { return []string{"search upkeep", "search upkeep h
 
 // Leases is what the search upkeep takes, renews and works under its hold through.
 type Leases interface {
-	duty.HoldPool
+	duty.Holds
 	store.Queryer
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 }

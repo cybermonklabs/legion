@@ -26,7 +26,7 @@ const holdName = "dispatch-outbox"
 
 func mustTakeHold(t *testing.T, db duty.Holds, holder uuid.UUID, opts duty.HoldOptions) *duty.Hold {
 	t.Helper()
-	hold, err := duty.TryHoldOn(context.Background(), db, holdName, holder, opts)
+	hold, err := duty.TryHold(context.Background(), db, holdName, holder, opts)
 	if err != nil {
 		t.Fatalf("take the hold: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 	standby := uuid.New()
 	standbyOpts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second}
 
-	if refused, err := duty.TryHoldOn(ctx, early, holdName, standby, standbyOpts); err != nil {
+	if refused, err := duty.TryHold(ctx, early, holdName, standby, standbyOpts); err != nil {
 		t.Fatalf("the standby's try before the lapse: %v", err)
 	} else if refused != nil {
 		t.Cleanup(func() { _ = refused.Release(context.Background()) })
@@ -234,7 +234,7 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 
 	taken := testwait.Until(t, "the standby to take the hold", func() (*duty.Hold, bool) {
 		try := &stampedHolds{pool: database.Pool}
-		hold, err := duty.TryHoldOn(ctx, try, holdName, standby, standbyOpts)
+		hold, err := duty.TryHold(ctx, try, holdName, standby, standbyOpts)
 		if err != nil {
 			t.Fatalf("the standby's try: %v", err)
 		}

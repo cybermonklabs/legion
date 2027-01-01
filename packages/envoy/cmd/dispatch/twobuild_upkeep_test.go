@@ -96,9 +96,12 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	older.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
 	before := createUpkeepIssue(t, older, "Written before the migration")
 	untouched := createUpkeepIssue(t, older, "An issue the test never writes again")
-	wakeTwoBuildBlockIndexUntil(t, db, "the earlier build to window the untouched issue's document", func() (withOutput[bool], bool) {
+	testwait.Until(t, "the earlier build to window the untouched issue's document", func() (withOutput[bool], bool) {
 		windowed := upkeepSQLBool(t, db, `select exists (select from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1)`,
 			untouched.PrimaryArtifactID)
+		if !windowed {
+			wakeTwoBuildBlockIndex(t, db)
+		}
 		return readWith(windowed, older.Output), windowed
 	})
 	testwait.Eventually(t, "the earlier build to finish its boot count pass", func() bool {

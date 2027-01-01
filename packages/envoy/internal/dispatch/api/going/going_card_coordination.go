@@ -83,7 +83,7 @@ func (s *Server) HoldShortCard(ctx context.Context, cancel context.CancelCauseFu
 				return nil
 			}
 			if hold != nil {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || acquiring.Err() != nil {
 					releaseShortCard(hold)
 					return nil
 				}

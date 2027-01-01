@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -744,73 +743,6 @@ func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	}
 	event := writeMessage(t, standby, "after the hand-over")
 	waitForPublished(t, database, counter, event)
-}
-
-func TestAStopDuringTheTakeFreesThePublisherHoldOnceTheTakeCommits(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := storetest.Open(t)
-	gate, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("open the gate's connection: %v", err)
-	}
-	t.Cleanup(gate.Release)
-	if _, err := gate.Exec(ctx, `
-		create table committed_takes (holder uuid);
-		create function wait_at_commit_despite_a_cancel() returns trigger language plpgsql as $$
-		begin
-			loop
-				begin
-					perform pg_advisory_xact_lock(1);
-					insert into committed_takes values (new.holder);
-					return null;
-				exception when query_canceled then null;
-				end;
-			end loop;
-		end $$;
-		create constraint trigger wait_at_commit_despite_a_cancel after insert on duty_holds
-			deferrable initially deferred for each row execute function wait_at_commit_despite_a_cancel();
-		select pg_advisory_lock(1)`); err != nil {
-		t.Fatalf("make the take wait at its commit: %v", err)
-	}
-	commit := sync.OnceFunc(func() {
-		if _, err := gate.Exec(context.Background(), `select pg_advisory_unlock(1)`); err != nil {
-			t.Errorf("let the take commit: %v", err)
-		}
-	})
-	defer commit()
-	take := backendMatching("insert into duty_holds")
-	outbox := New(Deps{Store: tracedStore(t, database, backendPIDTrace{take}), Broker: events.NewBroker(), Listen: database.Pool.Listener})
-	outbox.holdClock = clocktest.New(time.Time{})
-	running, stop := context.WithCancel(ctx)
-	defer stop()
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		outbox.Run(running)
-	}()
-	takeIs := func(state string) bool {
-		var is bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and `+state+`)`, take.pid.Load()).Scan(&is); err != nil {
-			t.Fatalf("read the take's backend: %v", err)
-		}
-		return is
-	}
-	waitFor(t, "the take waiting at its commit", func() bool { return takeIs(lockwaittest.Waiting) })
-
-	stop()
-	commit()
-	testwait.Receive(t, "the stopped outbox returning", stopped)
-
-	waitFor(t, "the take's backend ending its statement", func() bool { return !takeIs(`state = 'active'`) })
-	var committed bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from committed_takes)`).Scan(&committed); err != nil || !committed {
-		t.Fatalf("control: the take committed: %t, error %v", committed, err)
-	}
-	_, held, err := duty.Expiry(ctx, database.Pool, publisherHold)
-	if err != nil || held {
-		t.Fatalf("after the stop the publisher hold is held: %t, error %v; want it free", held, err)
-	}
 }
 
 // holdEndOf is why p's turn as the publisher hold's holder ended, as the line that ends the turn

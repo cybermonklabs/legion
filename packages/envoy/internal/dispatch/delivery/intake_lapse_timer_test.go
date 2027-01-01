@@ -78,9 +78,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	standby := newTakeOverProcess(t, pool, natsURL)
 	standbyTries.on(standby.intake)
 	standby.intake.bindEvery = renewsPoll
-	reads := new(holdReads)
-	atRead := &leftAtRead{DurableLeases: reads.leasesNotingTakes(t, pool), ctx: ctx}
-	reads.DurableLeases = atRead
+	atRead := &leftAtRead{DurableLeases: standby.intake.leases, ctx: ctx}
+	reads := &holdReads{DurableLeases: atRead}
 	standby.intake.leases = reads
 	var failing atomic.Bool
 	reads.failWhile(func(time.Time) bool { return failing.Load() })
@@ -113,7 +112,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 		t.Fatalf("two holders: the standby's poll, whose read the row failed, took the durable over from the holder: %s", consumerState(publisher))
 	}
 	failing.Store(false)
-	noted := reads.noted()
+	noted, _ := reads.noted()
 	if poll := noted[len(noted)-1]; len(noted) != 2 || poll.err != errCutOff {
 		t.Fatalf("the row is not arranged: the standby's poll between its first read and the lapse did not read the hold once and fail: its reads %s",
 			readsFrom(noted, noted[0].sent))
@@ -162,7 +161,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 			readHoldOwner(t, ctx, pool), holder.intake.holder, consumerState(publisher))
 	}
 	leftPost := readHold(t, ctx, pool).left
-	noted, execs := reads.noted(), reads.writes(t)
+	noted, execs := reads.noted()
 	if len(noted) != 3 {
 		t.Fatalf("the standby read the hold %d times as its lapse timer fired, want once: its reads since it started %s",
 			len(noted)-2, readsFrom(noted, noted[0].sent))
@@ -234,14 +233,14 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 	lapse := lapseArmedBy(t, tries, reads, "the standby's poll")
 	armedAt := tries.clock.Now()
 	run.stop()
-	readsAtStop := reads.noted()
+	readsAtStop, _ := reads.noted()
 	attemptsAtStop := len(run.attempts())
 	if armed := tries.clock.Armed(); len(armed) > 0 {
 		t.Fatalf("the stopped standby left %d timers armed on its hold clock, %v, its lapse timer at %s among them %t",
 			len(armed), armed, lapse, slices.Contains(armed, lapse))
 	}
 	tries.clock.Set(lapse.Add(durableBindInterval))
-	if noted := reads.noted(); len(noted) != len(readsAtStop) {
+	if noted, _ := reads.noted(); len(noted) != len(readsAtStop) {
 		t.Fatalf("the standby read the hold %d times after it stopped, once its hold clock had passed the lapse its timer was armed for", len(noted)-len(readsAtStop))
 	}
 	if attempts := len(run.attempts()); attempts != attemptsAtStop {
@@ -264,8 +263,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	standby := newTakeOverProcess(t, pool, natsURL)
 	tries.on(standby.intake)
 	ticks := watchRenewalTicks(tries, standby.intake)
-	reads := new(holdReads)
-	reads.DurableLeases = reads.leasesNotingTakes(t, pool)
+	reads := &holdReads{DurableLeases: standby.intake.leases}
 	standby.intake.leases = reads
 	letGo := holdElsewhere(t, ctx, pool, heldElsewhereFor)
 	started := tries.clock.Now()
@@ -277,7 +275,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	if tries.next(t, "the standby's poll once the other process let its hold go") {
 		t.Fatal("the row is not arranged: the standby delivers from the durable a process of the build before holds is bound to, so no attempt of its comes at a lapse either way")
 	}
-	if execs := reads.writes(t); !slices.ContainsFunc(execs, func(exec leaseExec) bool { return exec.rows == 1 }) {
+	if _, execs := reads.noted(); !slices.ContainsFunc(execs, func(exec leaseExec) bool { return exec.rows == 1 }) {
 		t.Fatalf("the row is not arranged: the standby's poll did not take the hold the other process let go: its statements %+v", execs)
 	}
 	if owner := readHoldOwner(t, ctx, pool); owner.holder != standby.intake.holder.String() {
@@ -307,7 +305,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 
 func lapseArmedBy(t *testing.T, tries *holdTries, reads *holdReads, what string) time.Time {
 	t.Helper()
-	noted := reads.noted()
+	noted, _ := reads.noted()
 	if len(noted) == 0 {
 		t.Fatalf("the row is not arranged: %s read no hold", what)
 	}

@@ -194,27 +194,9 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 
 func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {
 	t.Helper()
-	notifyTwoBuildBlockIndex(testwait.Context(t), t, database)
-}
-
-func notifyTwoBuildBlockIndex(ctx context.Context, t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `select pg_notify('dispatch_test_block_index', '')`); err != nil {
+	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_test_block_index', '')`); err != nil {
 		t.Fatalf("wake the block-index pass: %v", err)
 	}
-}
-
-func wakeTwoBuildBlockIndexUntil[T any](t *testing.T, database *store.Store, what string, read func() (T, bool)) {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	var woken time.Time
-	testwait.Until(t, what, func() (T, bool) {
-		if time.Since(woken) >= 100*time.Millisecond {
-			notifyTwoBuildBlockIndex(reading, t, database)
-			woken = time.Now()
-		}
-		return read()
-	})
 }
 
 func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {

@@ -1356,7 +1356,7 @@ func tryQueryRows(ctx context.Context, builds *twoBuilds, what, query string, ar
 func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
-	wakeTwoBuildBlockIndexUntil(t, builds.database, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
+	testwait.Until(t, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
 		var queued, indexed bool
 		var owed string
 		if err := builds.database.Pool.QueryRow(reading, `
@@ -1392,6 +1392,7 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 		}
 	}
 	waitForSettlementOwed(t, builds.database, artifactID, false)
+	wakeTwoBuildBlockIndex(t, builds.database)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
 	t.Logf("%d of the %d refs rows the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
@@ -1422,8 +1423,9 @@ func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader
 func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, rewrite documentEdgesWritten) {
 	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
 	waitForSettlementOwed(t, builds.database, artifactID, false)
+	wakeTwoBuildBlockIndex(t, builds.database)
 	reading := testwait.ReadingContext(t)
-	wakeTwoBuildBlockIndexUntil(t, builds.database, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
+	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
 		got, err := tryDocumentRefs(reading, builds, artifactID)
 		if err != nil {

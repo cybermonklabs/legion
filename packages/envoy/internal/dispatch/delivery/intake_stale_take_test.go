@@ -53,7 +53,7 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	testwait.Receive(t, "the standby's take of the hold, held back once its read found the hold free", reached)
 	var absent bool
 	if err := pool.QueryRow(ctx, "select not exists (select 1 from duty_holds where name = $1)", holdName).Scan(&absent); err != nil || !absent {
-		t.Fatalf("the hold's row as the standby's take was held back: absent %t, error %v; want none, as the read before the take found", absent, err)
+		t.Fatalf("the hold's row as the standby's take was sent: absent %t, error %v; want none, as the read before the take found", absent, err)
 	}
 
 	other, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), holdName, uuid.New(), duty.HoldOptions{

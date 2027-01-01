@@ -227,28 +227,8 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
-			endHoldsLeftByAStoppedServer(t, db)
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, step.step)
-	}
-}
-
-func endHoldsLeftByAStoppedServer(t *testing.T, db *store.Store) { //nolint:unused,nolintlint // used by the twobuild rows
-	t.Helper()
-	rows, err := db.Pool.Query(testwait.Context(t), `
-		update duty_holds held set expires_at = now()
-		from (select name, expires_at - now() as remaining from duty_holds where expires_at > now()) live
-		where held.name = live.name
-		returning live.name || ', with ' || live.remaining || ' left'`)
-	if err != nil {
-		t.Fatalf("end the holds that a stopped server left: %v", err)
-	}
-	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the holds that a stopped server left: %v", err)
-	}
-	for _, hold := range left {
-		t.Logf("ended a live hold that a stopped server left: %s", hold)
 	}
 }
 

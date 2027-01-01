@@ -69,7 +69,7 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	}}, nil
 }
 
-func mergeStateHolder(pool duty.HoldPool, logger *slog.Logger) func(context.Context) (mergestate.Hold, error) {
+func mergeStateHolder(pool duty.Holds, logger *slog.Logger) func(context.Context) (mergestate.Hold, error) {
 	holder := uuid.New()
 	options := duty.HoldOptions{TTL: 45 * time.Second, Renew: 5 * time.Second, Margin: 5 * time.Second, Logger: logger}
 	return func(ctx context.Context) (mergestate.Hold, error) {
