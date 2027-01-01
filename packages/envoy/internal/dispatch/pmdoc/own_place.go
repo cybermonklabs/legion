@@ -77,7 +77,7 @@ type PlacePart struct {
 // whose marked text does. Marked text that does not contain the quote stands for the stretch of the document that is the
 // quote, where the stretch holds it, some of the stretch has no mark and no other such stretch holds all the marked text of
 // this one.
-// No stretch holds anything of the front matter.
+// No stretch holds anything of the front matter, and marked text there is that of no row.
 // A stretch over several textblocks begins and ends in one that holds marked text of it. It takes no words of a textblock
 // without the mark between them while other marked words, which are no copy of the ones it holds, are left outside it, in
 // the named block where that holds the stretch. An end of a stretch that has no mark is white space, or nothing but closing
@@ -236,6 +236,7 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.B
 // text is a copy. All other marked text stands beside the place, also where it touches it.
 // Where two blocks have the named id and both hold marked text, the row names none.
 func (f *PlaceFinder) Find(row PlaceRow) (place OwnPlace, found bool, err error) {
+	defer func() { found = found && err == nil }()
 	defer recoverPanic(&place, &err, "finding the place of a mark")
 	runs := f.marks[row.Mark]
 	if len(runs) == 0 {

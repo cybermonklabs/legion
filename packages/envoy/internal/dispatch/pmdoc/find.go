@@ -1388,7 +1388,7 @@ func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool, also func(node *N
 	}
 	unfinished := len(wanted)
 	var open []*markSearch
-	run, block := 0, 0
+	run, block, textblocksAlone := 0, 0, also != nil
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if also != nil {
 			also(node, pos, end)
@@ -1396,7 +1396,7 @@ func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool, also func(node *N
 		if isTextblock(node.Type) {
 			block++
 		}
-		if node.Type != "text" {
+		if node.Type != "text" || textblocksAlone && block == 0 {
 			return true
 		}
 		run++

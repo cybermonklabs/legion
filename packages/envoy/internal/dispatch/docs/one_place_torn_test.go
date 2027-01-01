@@ -406,10 +406,11 @@ func TestASettlementEndsWhereAMarkOfTornWordsStandsOnFrontMatter(t *testing.T) {
 	if after := latestVersionNumber(t, d.service, d.artifactID); after <= before {
 		t.Errorf("the settlement of the deleted paragraph left the document at version %d, want one after %d", after, before)
 	}
-	d.require(t, onePlaceWant{drawn: tornWhole.drawn, quote: "blue", names: "block 1"})
-	d.peerEdits(t, changeWords(4, "Tail.", "End."), func(_ *testing.T, tree *pmdoc.Node) { tree.Children[0].Children[0].Marks = nil })
-	d.settle(t)
-	d.require(t, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. | Other. | End.", quote: "blue sky", names: "block 1"})
+	d.require(t, tornWhole)
+	if err := d.accept(tornBob); err != nil {
+		t.Fatalf("accept the replace suggestion: %v", err)
+	}
+	d.requireDrawn(t, "after the accept", tornAccepted)
 }
 
 func TestAChangeOfTheRecordAloneIsToldInNoEvent(t *testing.T) {

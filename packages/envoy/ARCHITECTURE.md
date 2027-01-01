@@ -421,6 +421,7 @@ The four share one module, which pins their dependency versions, and one image; 
   No answer of the API and no event shows it, and a change of the record alone is told in no event.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell and holds nothing of the front matter.
+  A mark on front matter counts for no comment, since no page and no write of the API puts one there.
   A stretch over several paragraphs begins and ends in one that holds marked words of the comment.
   Where its last word has no mark, nothing but closing punctuation stands between that word and the next white space, before a first word nothing but opening punctuation, and no hard line break stands between such a word and the marked ones.
   Otherwise the "sky" of "skyline" or "sky-high", or one on the next line, would be read for the deleted "sky" of a comment on "blue sky", and an accept would remove it.

@@ -11,6 +11,7 @@ import (
 const MaxTornParts = 500
 
 // TornPart is a textblock in which words of a row stood when its record was written, and those words.
+// BlockID is "" where the textblock had no id, or none that the database can store.
 // The record of words in more than MaxTornParts blocks is one TornPart without a block and without words, which no text is.
 type TornPart struct {
 	BlockID string `json:"block_id"`
@@ -65,7 +66,7 @@ func (f *PlaceFinder) tornWordsOf(row PlaceRow, parts []markedPart, others other
 		}
 	}
 	for index, part := range parts {
-		_, known := recorded[f.blockIDOf(part)]
+		_, known := recorded[f.textblocks[part.block-1]]
 		torn.own[index] = known && torn.texts[index] != ""
 	}
 	for _, part := range torn.recorded {
@@ -86,17 +87,10 @@ func (t *tornWords) read(parts []markedPart) {
 	}
 }
 
-func (f *PlaceFinder) blockIDOf(part markedPart) string {
-	if outsideTextblocks := part.block == 0; outsideTextblocks {
-		return ""
-	}
-	return f.textblocks[part.block-1]
-}
-
 func (f *PlaceFinder) wordsByBlock(parts []markedPart, texts []string) map[string]string {
 	holders := map[string]int{}
 	for index, part := range parts {
-		id := f.blockIDOf(part)
+		id := f.textblocks[part.block-1]
 		if block, held := holders[id]; held && block != part.block {
 			holders[id] = 0
 		} else if texts[index] != "" {
@@ -106,7 +100,7 @@ func (f *PlaceFinder) wordsByBlock(parts []markedPart, texts []string) map[strin
 	delete(holders, "")
 	words := make(map[string]string, len(holders))
 	for index, part := range parts {
-		if id := f.blockIDOf(part); holders[id] == part.block {
+		if id := f.textblocks[part.block-1]; holders[id] == part.block {
 			words[id] += texts[index]
 		}
 	}
@@ -175,7 +169,7 @@ func (f *PlaceFinder) recordOf(row PlaceRow, place OwnPlace, parts []markedPart,
 			apart = apart || !inside
 		}
 		if len(words) > 0 {
-			id := f.blockIDOf(parts[from])
+			id := f.textblocks[parts[from].block-1]
 			standing = append(standing, TornPart{BlockID: id, Words: strings.Join(words, " ")})
 			if now, before := strings.Join(placed, ""), torn.wordsIn(id); !strings.Contains(before, now) {
 				added.WriteString(strings.Replace(now, before, cutOut, 1) + cutOut)
