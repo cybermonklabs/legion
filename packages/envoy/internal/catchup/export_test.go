@@ -257,7 +257,7 @@ func (s *Service) BreakNow() {
 	s.apartUntil = s.clock.Now().Add(ApartFor)
 }
 
-func (s *Service) Stopping() bool { return s.stopping.Load() }
+func (s *Service) Stopping() bool { return s.running.Err() != nil }
 
 func (s *Service) Attending() bool {
 	s.attendance.mu.Lock()
