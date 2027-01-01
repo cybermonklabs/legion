@@ -13,7 +13,7 @@ export const standingDetailsControl: FocusFallback = ({ lost }) =>
 
 export function DetailsControl({ variant }: { variant: "quiet" | "secondary" }): ReactNode {
   const details = useMarginDrawer();
-  if (details === undefined) return null;
+  if (details === undefined || details.open !== undefined) return null;
   const control = (
     <Button
       {...pageChrome}
