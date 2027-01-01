@@ -61,6 +61,9 @@ func workflowFeed(t *testing.T, c *consumer) (*WorkflowSignals, func()) {
 // runs' channel lacks the signal of a run write rather than waiting for a mark it never hears.
 func delivered(t *testing.T, c *consumer, feed *WorkflowSignals) map[string]bool {
 	t.Helper()
+	feed.mu.Lock()
+	delete(feed.signals, workflowFeedMark)
+	feed.mu.Unlock()
 	c.exec(t, "notify the mark on the plans' channel", `select pg_notify($1, $2)`, workflowstore.PlansChannel, workflowFeedMark)
 	return testwait.Until(t, "the mark notified after the write to reach the workflow feed", func() (map[string]bool, bool) {
 		feed.mu.Lock()
