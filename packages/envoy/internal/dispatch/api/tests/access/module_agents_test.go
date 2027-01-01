@@ -10,6 +10,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/agents/states",
 	"GET /api/v2/agents/{session_id}/answers",
 	"GET /api/v2/agents/{session_id}/stream/history",
+	"GET /api/v2/agents/{session_id}/transcript",
 	"GET /api/v2/known-sessions",
 	"PATCH /api/v2/agents/{session_id}",
 	"POST /api/v2/agents/{session_id}/interrupts",

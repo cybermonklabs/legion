@@ -32,9 +32,9 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	viewer := testserver.PersonalSend("a person-scoped token", testserver.PersonalTokenHolding(t, world.Raw, model.ScopePerson))
 	world.Tracer.Settle(t, "before requesting history")
 
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			target := "/api/" + version + apitest.AgentHistoryPath + "?before=cursor"
+	for _, path := range []string{"/api/v1" + apitest.AgentHistoryPath, "/api/v2" + apitest.AgentHistoryPath, "/api/v2/agents/" + apitest.PlannerSessionID + "/transcript"} {
+		t.Run(path, func(t *testing.T) {
+			target := path + "?before=cursor"
 			world.Entries.Advance(identity.IdentityCacheTTL)
 			var answer *httptest.ResponseRecorder
 			statements := world.Tracer.Window(t, target, func() {
