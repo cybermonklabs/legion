@@ -4,31 +4,33 @@
 // (Tenfold), a tree of two projects, one of them private, for the access rule and the descendants
 // filter (AccessTree), and one project of any size in Production's per-issue shape for the
 // streamed listing (Scale). The api package's issue list tests and the built-server tests of
-// cmd/dispatch seed it into a database of their own, the load test's seed of the stack (`loadgen
-// seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the
-// tree of the base commit, whose tests run against it there.
+// cmd/dispatch seed it into a database of their own, and the load test's seed of the stack (`loadgen
+// seed-issue-lists`) calls the same body on its pool, beside a server of this build or of an older
+// one.
 //
 // It writes every row by COPY or by set-based SQL (insert ... select over the rows it copied), in
-// the shapes the server's own writers write those rows, and through no Go writer of the server, so
-// every value a trigger keeps from these rows is the value the trigger kept, as on a deployment: in
-// particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
-// newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
-// append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
-// progress as the boot's reconciliation leaves it (issueColumns). Production, Tenth, Scale, Sized
+// the shapes the server's own writers write those rows, so every value a trigger keeps from these
+// rows is the value the trigger kept, as on a deployment: in particular it never writes a kept
+// column that a trigger or a boot fill owns, such as an issue's newest event id, and it writes
+// last_seq, last_event_at and last_event_at_seq as the broker's append keeps them for the events it
+// writes (events.Broker.QueueAppend), and an issue's task progress as the boot's reconciliation
+// leaves it (issueColumns). Production, Tenth, Scale, Sized
 // and the access trees fill issue_resolved and priority_members through the functions their
 // triggers call, in batches, and session_titles in one statement, and the three hold the rows the
-// triggers would write. The fixture freezes the SQL and JSON shapes shared with the base server,
-// without importing its domain packages, so the same corpus builds against both versions: on a
-// schema without issue_resolved_recompute the seed leaves every trigger on, and it turns off no
-// trigger that the schema lacks.
+// triggers would write. The same corpus lands on the schema of an older server: on one without
+// issue_resolved_recompute the seed leaves every trigger on, and it turns off no trigger that the
+// schema lacks. What the graph holds of an ask the seed writes through graphstore.Write on every
+// schema, and each ask's row names its author and its time itself (writeBoardAsks): a comparison of two
+// servers reads the same rows on both, and the newer one refuses an ask that differs from the graph
+// or has no node.
 //
 // What each row holds is decided in Go first (layout.go) from the profile and each issue's key
 // alone, nothing drawn at random, so every run writes the same corpus: the same keys, statuses,
 // parents, fields and moments, and events in the same order. The rows the routes write beside
-// these that no issue list reads are left out: no issue has a document, an ask or a comment, or
-// the graph node its create writes (graphstore), no project has its project.created event, no
-// architecture import appends its events, and no priority's write appends its ownerless
-// `priority.updated` (the store's own write appends none either). No project has a controller, so
+// these that no issue list reads are left out: no issue has a document, a comment or the graph node
+// its create writes, and only the board's issues have an ask (WriteBoard), no project has its
+// project.created event, no architecture import appends its events, and no priority's write appends
+// its ownerless `priority.updated` (the store's own write appends none either). No project has a controller, so
 // the triggers that write a controller's feeds (events_controller_feed) would write nothing, and a
 // profile that fills its tables in batches turns them off too, which saves their query for each
 // create, close and change of priority. The seed analyzes embeddings once the first issues are
@@ -45,6 +47,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // DB is what Seed writes through: a store's pool (store.Pool) and a plain pgx pool are both one.
@@ -839,14 +844,56 @@ func WriteBoard(ctx context.Context, db DB, corpus Corpus) (Corpus, error) {
 	return corpus, tx.Commit(ctx)
 }
 
-func writeBoard(ctx context.Context, tx pgx.Tx, keys []string) (asks, marks int, err error) {
-	asked, err := tx.Exec(ctx, `
-		insert into asks (issue_key, author, question, state)
-		select i.key, '{"kind":"session","id":"loadtest-asker"}'::jsonb, 'Which way does ' || i.key || ' go?', 'open'
+const askBatch = 500
+
+func writeBoardAsks(ctx context.Context, tx pgx.Tx, keys []string) (int, error) {
+	type boardAsk struct {
+		ID, Issue, Project string
+		At                 time.Time
+	}
+	found, err := tx.Query(ctx, `
+		select gen_random_uuid()::text, i.key, i.project_key, now()
 		from issues i
 		where i.project_key = any($1::text[]) and i.number % 85 = 7
 		order by i.key`, keys)
 	if err != nil {
+		return 0, err
+	}
+	asks, err := pgx.CollectRows(found, pgx.RowToStructByPos[boardAsk])
+	if err != nil {
+		return 0, err
+	}
+	asker := model.Actor{Kind: "session", ID: "loadtest-asker"}
+	for batch := range slices.Chunk(asks, askBatch) {
+		ids, issues := make([]string, len(batch)), make([]string, len(batch))
+		var nodes []graphstore.Node
+		var tuples []graphstore.Tuple
+		for index, ask := range batch {
+			ids[index], issues[index] = ask.ID, ask.Issue
+			made, facts := graphstore.AskFacts(ask.ID, ask.Project, nil, asker, ask.At, graphstore.NoEvent, graphstore.AskPlaces{})
+			if index > 0 {
+				made = made[:1]
+			}
+			nodes, tuples = append(nodes, made...), append(tuples, facts...)
+		}
+		for index := range nodes {
+			nodes[index].Restates = true
+		}
+		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+			return 0, fmt.Errorf("what the graph holds of the asks: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into asks (id, issue_key, author, question, state, created_at, node_kind, node_address)
+			select a.id, a.issue, $3::jsonb, 'Which way does ' || a.issue || ' go?', 'open', $4, $5, a.id::text
+			from unnest($1::uuid[], $2::text[]) a (id, issue)`, ids, issues, asker, batch[0].At, graphstore.KindAsk); err != nil {
+			return 0, err
+		}
+	}
+	return len(asks), nil
+}
+
+func writeBoard(ctx context.Context, tx pgx.Tx, keys []string) (asks, marks int, err error) {
+	if asks, err = writeBoardAsks(ctx, tx, keys); err != nil {
 		return 0, 0, err
 	}
 	logins := make([]string, BoardReaders)
@@ -862,7 +909,7 @@ func writeBoard(ctx context.Context, tx pgx.Tx, keys []string) (asks, marks int,
 	if err != nil {
 		return 0, 0, err
 	}
-	return int(asked.RowsAffected()), int(marked.RowsAffected()), nil
+	return asks, int(marked.RowsAffected()), nil
 }
 
 const changedAfterStatement = `
