@@ -968,6 +968,8 @@ test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focus
 });
 
 test("Shift+M then Close before the issue read answers keeps the followed address from reopening Details", async () => {
+  const drawerChoice = "dispatch.issue.drawer:alice";
+  window.localStorage.setItem(drawerChoice, "shut");
   const user = userEvent.setup();
   const answer = Promise.withResolvers<IssueDetails>();
   let reads = 0;
@@ -986,7 +988,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   try {
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
-    expect(screen.queryByRole("tabpanel", { name: "Collaborators" })).toBeNull();
+    expect(screen.queryByRole("tabpanel", { name: "Dashboard" })).toBeNull();
     const drawer = screen.getByTestId("desktop-margin-shell");
     expect(drawer).toHaveAttribute("hidden");
     await user.keyboard("{Shift>}M{/Shift}");
@@ -1001,7 +1003,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     act(() => reader.focus());
     expect(reader).toHaveFocus();
     await act(async () => answer.resolve(issue));
-    await screen.findByRole("tabpanel", { name: "Collaborators" });
+    await screen.findByRole("tabpanel", { name: "Dashboard" });
     await act(nextFrame);
     await act(nextFrame);
     expect(
@@ -1013,6 +1015,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     cleanup();
     client.clear();
     for (const read of outlineReads) read.mockRestore();
+    window.localStorage.removeItem(drawerChoice);
   }
 });
 

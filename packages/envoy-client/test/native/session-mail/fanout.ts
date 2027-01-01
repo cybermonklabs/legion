@@ -26,7 +26,7 @@ import type { Delivery, Entry, FanoutRow, LogEntry, Message } from "./types";
 const bytes = new TextEncoder();
 
 /** @internal Topics are not copied for a replaced session, and its direct mail goes to the one that reads for it. */
-const DIRECT = "notifications.agent.";
+export const DIRECT = "notifications.agent.";
 
 interface FanoutLoss {
   readonly last_lost_log_seq?: bigint;
@@ -41,7 +41,8 @@ export class Fanout {
     readonly send: (session: string, entry: Entry) => void
   ) {}
 
-  store(session: string, input: StoredMessage): Entry | undefined {
+  /** @internal One entry of the log for these sessions: its copy has the same number of the log in each mailbox. */
+  store(sessions: readonly string[], input: StoredMessage): readonly (Entry | undefined)[] {
     const { state, clock } = this.ledger;
     const message: Message = {
       id: input.id,
@@ -57,10 +58,11 @@ export class Fanout {
       origin_subject:
         input.origin_subject ?? `notifications.dispatch.${input.project ?? "ACME"}-1.changed`,
       publisher: input.publisher ?? "dispatch",
+      ...(input.event === undefined ? {} : { event: input.event }),
     };
-    state.log.entries.push({ kind: "message", session, message });
+    for (const session of sessions) state.log.entries.push({ kind: "message", session, message });
     this.read();
-    return this.#copyOf(session, message.id);
+    return sessions.map((session) => this.#copyOf(session, message.id));
   }
 
   /** @internal The mailbox into which mail for this session goes: that of the session at the end of its handovers, or its own. */

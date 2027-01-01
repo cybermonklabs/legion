@@ -313,7 +313,7 @@ function askIn<K extends PageRequest>(
           around: around === null ? null : describe(around),
           description: describe(box),
           holds: control === null ? null : `${describe(control)} "${textOf(control).slice(0, 40)}"`,
-          inWords: box.closest("[data-node-words]") !== null,
+          inWords: box.closest("[data-node-words], [data-tree-words], [data-turn]") !== null,
           keptOut: box.getAttribute("tabindex") === "-1",
           name,
           role: roleOf(box, name),

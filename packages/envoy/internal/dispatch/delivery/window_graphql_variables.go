@@ -11,15 +11,6 @@ type windowPageVariables struct {
 	Owner  string  `json:"owner"`
 }
 
-type windowCodeOwnersVariables struct {
-	A     string `json:"a"`
-	B     string `json:"b"`
-	C     string `json:"c"`
-	Name  string `json:"name"`
-	Owner string `json:"owner"`
-	Root  string `json:"root"`
-}
-
 type windowQueueEventVariables struct {
 	Number int    `json:"number"`
 	Owner  string `json:"owner"`

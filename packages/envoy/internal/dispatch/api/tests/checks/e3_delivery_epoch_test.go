@@ -60,7 +60,7 @@ func TestABoardsReaderWhoIsGivenABlockersProjectIsToldTheBlocker(t *testing.T) {
 	testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
 
 	const retitled = "Held once bob sees why"
-	apitest.LogRetitle(t, database, retitled, issue)
+	apitest.ChangeIssue(t, rig.Handler, issue, map[string]any{"title": retitled}, "alice")
 	hub.PassQuiet(t)
 	for shown := ""; !strings.Contains(shown, retitled); {
 		switch frame := client.Next(t, "the board with "+issue+"'s new title").(type) {

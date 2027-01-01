@@ -93,11 +93,12 @@ import {
   wordsOf,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
+import { useTreePoint } from "./tree-point";
 import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
-import { useConversationTree } from "./useConversationTree";
+import { treeReadError, useConversationTree } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
@@ -275,9 +276,7 @@ function ReadersTree({
     () => treeMap(tree, maySettle, reader, askedBack),
     [askedBack, maySettle, reader, tree]
   );
-  const liveItem = lines.live === null ? undefined : itemOf.get(lines.live);
-  const here =
-    liveItem !== undefined ? (liveItem.parent ?? liveItem.id) : hereOf(tree, reader, maySettle);
+  const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader, maySettle);
 
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
@@ -1200,6 +1199,7 @@ function ReadersTree({
     },
     maySettle,
     mayWrite,
+    openUnder,
     select,
     selected,
     shown,
@@ -1300,7 +1300,7 @@ function ReadersTree({
   if (read.error !== null && read.first === undefined) {
     return (
       <QueryError
-        error={read.error}
+        error={treeReadError(read.error)}
         message={TREE_WORDS.failed}
         onRetry={read.retry}
         retrying={read.retrying}
@@ -1421,7 +1421,7 @@ function ReadersTree({
                     />
                   )}
                   <TreeRefreshLine
-                    failed={read.refreshFailed}
+                    error={read.refreshError}
                     onRetry={read.retry}
                     retrying={read.retrying}
                   />
@@ -1447,7 +1447,7 @@ function ReadersTree({
                             <TreeLineItem
                               depth={item.depth}
                               hands={lineHands}
-                              here={here === item.id}
+                              here={marks.get(item.id)}
                               issueKey={issueKey}
                               key={item.id}
                               kinds={kindsReachable(
@@ -1457,6 +1457,7 @@ function ReadersTree({
                               )}
                               line={line}
                               live={lines.live === item.id}
+                              maySettle={maySettle}
                               parent={parentNode}
                               pickRows={pickRows}
                               position={position}
@@ -1484,7 +1485,7 @@ function ReadersTree({
                             editing={editing}
                             folded={folded.has(item.id)}
                             hands={hands}
-                            here={here === item.id}
+                            here={marks.get(item.id)}
                             issueKey={issueKey}
                             key={item.id}
                             maySettle={maySettle}

@@ -330,7 +330,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     files: [
-      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+      "packages/dispatch/web/src/features/inbox/InboxRows.tsx",
       "packages/dispatch/web/src/features/inbox/DonePane.tsx",
     ],
     reach:
@@ -720,7 +720,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "define-agent-answer",
   },
   {
-    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    files: ["packages/dispatch/web/src/features/inbox/AskShortRow.tsx"],
     reach: "/, an ask row's one-line question",
     record: true,
     rendered: true,
@@ -765,7 +765,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     files: [
       "packages/dispatch/web/src/features/inbox/ThreadTitle.tsx",
-      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+      "packages/dispatch/web/src/features/inbox/ThreadShortRow.tsx",
       "packages/dispatch/web/src/features/inbox/DismissControl.tsx",
     ],
     proof: {

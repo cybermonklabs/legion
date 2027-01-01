@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The merge window no longer counts a head row as repaired when the row keeps its stored facts
+  against GitHub's answer (the head upsert refuses an answer older than the stored row's event). It
+  now treats the repair as failed and leaves the pull request's facts unread while the listed head
+  differs from the row's head. Before, the window held the pull request as read at the listed head
+  while the head row still held other facts, for example the parent's pull request of that number
+  stored under a fork's name.
+time: 2027-01-01T16:28:55Z
+custom:
+    Issue: INFRA-6481

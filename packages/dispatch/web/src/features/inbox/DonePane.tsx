@@ -104,6 +104,7 @@ function DoneAskCard({
               />
             </div>
             <QueryError
+              error={thread.error}
               message={`${WORDS.askFailed} ${thread.error.message}`}
               onRetry={() => void thread.refetch()}
               retrying={thread.isFetching}

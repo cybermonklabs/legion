@@ -49,7 +49,12 @@ function menu(page: Page): Locator {
 
 const ALL_SURFACES: readonly Surface[] = [...SURFACES, ...ISSUE_PAGE_SURFACES];
 
-const INBOX_SURFACES: readonly Surface[] = ["inbox row", "reading pane", "reply thread"];
+const INBOX_SURFACES: readonly Surface[] = [
+  "inbox row",
+  "reading pane",
+  "reply thread",
+  "thread record",
+];
 
 async function expectOneSplitButton(
   card: Locator,
@@ -133,7 +138,7 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
 
   if (surface === "decision block") {
     await expect(hand.frame).toContainText("High");
-  } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
+  } else if (surface === "dashboard tab") {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
   } else if (surface === "margin") {
     const high = card.getByText("High", { exact: true });
@@ -176,12 +181,12 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await page.keyboard.press("n");
   const decline = page.getByRole("dialog", { name: "Decline to answer" });
   await expect(decline).toBeVisible();
-  await closeDialog(page, decline, surface === "thread record");
+  await closeDialog(page, decline);
   await hand.grab();
   await page.keyboard.press("a");
   const picker = page.getByRole("dialog", { name: "Hand this question to" });
   await expect(picker).toBeVisible();
-  await closeDialog(page, picker, false);
+  await closeDialog(page, picker);
 
   await hand.grab();
   await page.keyboard.press("r");
@@ -227,18 +232,8 @@ for (const surface of ALL_SURFACES) {
   });
 }
 
-async function closeDialog(page: Page, dialog: Locator, caretFirst: boolean): Promise<void> {
-  if (caretFirst) {
-    await expect(dialog.getByRole("textbox")).toBeFocused();
-  }
+async function closeDialog(page: Page, dialog: Locator): Promise<void> {
   await page.keyboard.press("Escape");
-  if (caretFirst) {
-    await expect(dialog).toBeVisible();
-    await expect
-      .poll(() => dialog.evaluate((element) => element.contains(document.activeElement)))
-      .toBe(false);
-    await page.keyboard.press("Escape");
-  }
   await expect(dialog).toHaveCount(0);
 }
 
@@ -258,7 +253,7 @@ async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded
   } else {
     await hand.question.click({ position: { x: 2, y: 2 } });
   }
-  if (surface === "reply thread") {
+  if (surface === "reply thread" || surface === "thread record") {
     const scroller = hand.card.locator("[data-inbox-pane-scroller]");
     await expect(scroller).toHaveCount(1);
     await expect(scroller).toBeFocused();
@@ -371,6 +366,33 @@ test("inside the answer box the card's keys type text", async ({ browser }) => {
     await expect(menu(page)).toHaveCount(0);
     await expect(badgeOf(hand.card)).toHaveCount(0);
     await expect(hand.card.locator("[data-ask-option]").first()).not.toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a seed and an issue page with its document, then one dialog.
+test("a dialog over a document leaves the card of a decision there as it was drawn", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const { card } = await openSurface(page, "decision block", seeded);
+    await card.evaluate((drawn) => drawn.setAttribute("data-drawn-first", ""));
+    await page.getByRole("button", { name: "Name version" }).click();
+    const dialog = page.getByRole("dialog", { name: "Name this version" });
+    await expect(dialog.getByRole("textbox")).toBeFocused();
+    await expect(card.getByRole("radio"), "a screen reader reaches the dialog alone").toHaveCount(
+      0
+    );
+    await expect(card).toHaveAttribute("data-drawn-first", "");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(card.getByRole("radio")).not.toHaveCount(0);
+    await expect(card).toHaveAttribute("data-drawn-first", "");
   } finally {
     await alice.close();
   }

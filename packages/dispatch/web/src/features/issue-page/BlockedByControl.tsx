@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { IssueDetails } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { StatusMark } from "../../components/list/status";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -171,7 +170,7 @@ export function IssueLine({
   title: string | undefined;
 }): ReactNode {
   return (
-    <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
+    <span className="block w-full min-w-0 [overflow-wrap:anywhere]" data-issue-line={issueKey}>
       {status === undefined ? null : (
         <span className="mr-1 inline-flex align-[-2px]">
           <StatusMark status={status} />

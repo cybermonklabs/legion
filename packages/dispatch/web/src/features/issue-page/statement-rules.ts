@@ -1,5 +1,5 @@
+import type { DisplayTree, IssueCoverage, IssueDetails } from "@legion/contracts";
 import { primarySpec } from "../../api/issue-cache";
-import type { DisplayTree, IssueCoverage, IssueDetails } from "../../api/types";
 import { parseNodeReference } from "../refs/routes";
 
 export function blockNodeId(slug: string, blockId: string): string {

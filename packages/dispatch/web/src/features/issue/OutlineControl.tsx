@@ -1,11 +1,10 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { assembleTree, isAskedBack, treeMap } from "../conversation-tree/assemble";
 import { TreeMap } from "../conversation-tree/TreeMap";

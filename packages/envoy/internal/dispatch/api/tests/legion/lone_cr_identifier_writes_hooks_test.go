@@ -63,7 +63,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				response := rig.Send(t, "daemon-"+project, http.MethodPut, prefix+"/projects/"+project+"/controller", map[string]any{"session": sent, "revision": index + 1})
 				want := sent + "|" + sent
 				if strings.TrimSpace(sent) != sent {
-					apitest.ExpectRefusal(t, "the existing controller trim check", response, http.StatusBadRequest, "INVALID_PROJECT")
+					apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_PROJECT")
 					want = before
 					if rig.ControllerChanges(t, project) != events {
 						t.Fatal("an invalid controller appended an event")

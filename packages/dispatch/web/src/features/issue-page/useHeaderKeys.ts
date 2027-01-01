@@ -1,4 +1,4 @@
-import type { IssuePriority } from "../../api/types";
+import type { IssuePriority } from "@legion/contracts";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { STATUS_TRIGGER_SELECTOR } from "../../components/list/status-select";
 import { outsideAskCard } from "../inbox/ask-card";

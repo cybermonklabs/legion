@@ -1,9 +1,8 @@
+import type { ArtifactBlock, IssueDetails } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-
 import { roleDocument } from "../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, standingResultsQuery } from "../../api/queries";
-import type { ArtifactBlock, IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { TabCounts } from "../issue/issue-tab-list";
 import {

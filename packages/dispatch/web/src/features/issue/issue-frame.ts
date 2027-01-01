@@ -1,6 +1,5 @@
+import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
 import type { ComponentType } from "react";
-
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import type { DashboardPage } from "../dashboard/WaitingList";
 import type { IssueRoute, IssueTab } from "../refs/page-routes";
 import type { IssueTabRowProps } from "./issue-tab-list";
@@ -39,6 +38,7 @@ export interface IssuePageFrame {
   /** The tab row offers the list of the conversation as a sheet where the window is narrow. */
   readonly contentsInSheet?: boolean;
   readonly dashboard: DashboardPage;
+  readonly detailsHoldHistory?: boolean;
   readonly inset: string;
   /** What the page opens for an address, where that is not the route the address names. */
   readonly opened?: (

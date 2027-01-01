@@ -1,6 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
-import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
+import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
@@ -40,7 +41,7 @@ import {
   usePlainHeadline,
 } from "../refs/plain-text";
 import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
-import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
 import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { keptChangeNote } from "./change-anchor";
@@ -471,12 +472,17 @@ function DecisionActs({
     setChanging(false);
   };
   const { cancel, formLeft, opener } = useChangeCancel(close);
+  const acts = useRef<HTMLDivElement>(null);
+  const openBox = () => {
+    flushSync(() => setChanging(true));
+    acts.current?.querySelector<HTMLElement>("form textarea")?.focus();
+  };
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" ref={acts}>
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <CardButton
@@ -497,7 +503,7 @@ function DecisionActs({
             expanded={changing}
             look="secondary-compact"
             marks={marks}
-            onClick={() => (changing ? close() : setChanging(true))}
+            onClick={() => (changing ? close() : openBox())}
             palette={palette}
             ref={opener}
           >
@@ -508,13 +514,12 @@ function DecisionActs({
       {keep === undefined || keep.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert" {...marks?.pageChrome}>
           {}
-          {keep.error instanceof SendStoppedError
-            ? stoppedWriteNote(
-                `${stopped.keep.before}${name}${stopped.keep.after}`,
-                stopped.keep_done,
-                { anew: stopped.keep_anew }
-              )
-            : keep.error.message}
+          {doubtedNote(
+            keep.error,
+            `${stopped.keep.before}${name}${stopped.keep.after}`,
+            stopped.keep_done,
+            stopped.keep_anew
+          ) ?? keep.error.message}
         </p>
       )}
       {}
@@ -655,12 +660,8 @@ function ChangeForm({
       {change.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert">
           {}
-          {change.error instanceof SendStoppedError
-            ? stoppedWriteNote(stopped.change, stopped.change_done, {
-                anew: stopped.change_anew,
-                stopped: change.error,
-              })
-            : change.error.message}
+          {doubtedNote(change.error, stopped.change, stopped.change_done, stopped.change_anew) ??
+            change.error.message}
         </p>
       )}
       <div className={`flex flex-wrap gap-2 ${pressClearance}`}>
