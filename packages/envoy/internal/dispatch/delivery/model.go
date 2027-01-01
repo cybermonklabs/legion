@@ -148,21 +148,20 @@ func ProofOfCheckRun(conclusion string) CheckRunProof {
 }
 
 type DeliveryRun struct {
-	Repo             string                 `json:"repo"`
-	RunID            int64                  `json:"run_id"`
-	RunAttempt       *int                   `json:"run_attempt"`
-	Kind             DeliveryRunKind        `json:"kind"`
-	PRNumber         *int                   `json:"pr_number"`
-	HeadSHA          string                 `json:"head_sha"`
-	HeadCommitAt     time.Time              `json:"head_commit_at"`
-	StartedAt        time.Time              `json:"started_at"`
-	CreatedAt        *time.Time             `json:"created_at"`
-	CompletedAt      *time.Time             `json:"completed_at"`
-	Conclusion       *DeliveryRunConclusion `json:"conclusion"`
-	URL              string                 `json:"url"`
-	HeadBranch       *string                `json:"head_branch"`
-	Event            *string                `json:"event"`
-	AttemptStartedAt *time.Time             `json:"-"`
+	Repo         string                 `json:"repo"`
+	RunID        int64                  `json:"run_id"`
+	RunAttempt   *int                   `json:"run_attempt"`
+	Kind         DeliveryRunKind        `json:"kind"`
+	PRNumber     *int                   `json:"pr_number"`
+	HeadSHA      string                 `json:"head_sha"`
+	HeadCommitAt time.Time              `json:"head_commit_at"`
+	StartedAt    time.Time              `json:"started_at"`
+	CreatedAt    *time.Time             `json:"created_at"`
+	CompletedAt  *time.Time             `json:"completed_at"`
+	Conclusion   *DeliveryRunConclusion `json:"conclusion"`
+	URL          string                 `json:"url"`
+	HeadBranch   *string                `json:"head_branch"`
+	Event        *string                `json:"event"`
 }
 
 func (run DeliveryRun) Created() time.Time {
@@ -176,15 +175,11 @@ type DeliveryRunJob struct {
 	Repo                string                 `json:"repo"`
 	RunID               int64                  `json:"run_id"`
 	Name                string                 `json:"name"`
-	JobID               int64                  `json:"-"`
-	HeadSHA             string                 `json:"-"`
-	RunAttempt          *int                   `json:"-"`
 	StartedAt           *time.Time             `json:"started_at"`
 	CompletedAt         *time.Time             `json:"completed_at"`
 	Conclusion          *DeliveryJobConclusion `json:"conclusion"`
 	ApplyStep           *string                `json:"apply_step"`
 	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
-	Steps               []FetchedStep          `json:"-"`
 }
 
 type DeployedStatus string

@@ -276,7 +276,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, kindsThatUse(settingsForTimeline, settingsRequired), now, false, waiting)
 	recordRead("replay owed deliveries", errors.Join(replayErr, timelineErr))
-	recordRead("repair deploy provenance", r.repairDeployProvenance(ctx, owner, repo, settings))
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
