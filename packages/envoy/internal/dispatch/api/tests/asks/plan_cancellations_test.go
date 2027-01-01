@@ -463,7 +463,11 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 	put := func(body map[string]any) *httptest.ResponseRecorder {
 		return rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, body)
 	}
-	apitest.RequireRefused(t, put(relay(holder, 2, []any{}, nil)), http.StatusBadRequest, apicode.PlanInput.Name())
+	undisposed := put(relay(holder, 2, []any{}, nil))
+	apitest.RequireRefused(t, undisposed, http.StatusBadRequest, apicode.PlanInput.Name())
+	if _, reason := testserver.RefusalOf(t, undisposed); !strings.Contains(reason, "tasks is empty") {
+		t.Fatalf("removal without a disposition refused with %q, want the empty plan to be named", reason)
+	}
 	requireUnchanged()
 	input := relay(holder, 2, []any{}, cancellation)
 	missingArchive := put(input)
