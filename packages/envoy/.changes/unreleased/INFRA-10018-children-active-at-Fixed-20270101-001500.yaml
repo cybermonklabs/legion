@@ -1,0 +1,5 @@
+kind: Fixed
+body: An issue's `children` and its tree date and count a child's subtree (`active_at`, `subtree_done`, `subtree_total`) by the issues that the reader sees. An issue of a hidden project below the child no longer moves the time or the counts, and a visible issue below that one still does.
+time: 2027-01-01T00:15:00Z
+custom:
+  Issue: INFRA-10018
