@@ -66,6 +66,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 			case ofNobody:
 				placeAnswersSessionNowhere(t, f)
 			case nowhere:
+				placeAnswersSessionNowhere(t, f)
 				tieAnswersSession(t, f)
 			}
 			read := func(t *testing.T, path string) *httptest.ResponseRecorder {

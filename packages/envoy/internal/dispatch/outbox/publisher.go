@@ -1353,10 +1353,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var recordedWarnings, leftOpen []int64
 	var closed int64
 	batch := &pgx.Batch{}
-	if deadline, ok := ctx.Deadline(); ok {
-		left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
-		batch.Queue(`select set_config('transaction_timeout', $1, true)`, strconv.FormatInt(left, 10))
-	}
 	batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
 	batch.Queue(`
 		with event_record_hold as (
@@ -1451,7 +1447,15 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			(select array_agg(event_id) from recorded)
 		from event_record_hold
 	`, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds, &closed, &recordedWarnings, &leftOpen, &updated) })
-	if err := deps.lanes.statement(func() error { return deps.Store.Pool.SendBatch(ctx, batch).Close() }); err != nil {
+	if err := deps.lanes.statement(func() error {
+		if deadline, ok := ctx.Deadline(); ok {
+			left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
+			batch.QueuedQueries = slices.Insert(batch.QueuedQueries, 0, &pgx.QueuedQuery{
+				SQL: `select set_config('transaction_timeout', $1, true)`, Arguments: []any{strconv.FormatInt(left, 10)},
+			})
+		}
+		return deps.Store.Pool.SendBatch(ctx, batch).Close()
+	}); err != nil {
 		return false, nil, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(closed)
