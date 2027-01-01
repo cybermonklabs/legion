@@ -58,6 +58,8 @@ type RecordedTx struct {
 	Sent []Statement
 }
 
+func (r *RecordedTx) Unwrapped() pgx.Tx { return r.Tx }
+
 func (r *RecordedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	r.Sent = append(r.Sent, Statement{SQL: sql, Args: args})
 	return r.Tx.Query(ctx, sql, args...)

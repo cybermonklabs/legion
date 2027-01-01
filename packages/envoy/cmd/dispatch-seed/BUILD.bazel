@@ -100,6 +100,7 @@ go_test(
         "seeded_times_test.go",
         "stored_question_version_test.go",
         "write_deliveries_lock_steps_test.go",
+        "write_deliveries_recipients_test.go",
         "write_docs_lock_steps_test.go",
         "write_events_test.go",
         "write_follower_lock_steps_test.go",

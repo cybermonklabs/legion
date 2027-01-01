@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -23,9 +22,6 @@ func TestWorkRecordPayloadsStoreExactlyWhatTheirWritersRecorded(t *testing.T) {
 			t.Fatalf("find the recordings of %s: %d (%v)", kind, len(paths), err)
 		}
 		for _, path := range paths {
-			if strings.HasSuffix(path, "-retired-shape.json") {
-				continue
-			}
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -50,8 +46,14 @@ func TestWorkRecordPayloadsStoreExactlyWhatTheirWritersRecorded(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", path, err)
 			}
-			if !reflect.DeepEqual(recordedJSON(t, recorded.Payload), recordedJSON(t, written)) {
-				t.Errorf("%s: %T stores %s, want exactly the recorded %s", path, stored.value, written, recorded.Payload)
+			want := recordedJSON(t, recorded.Payload)
+			if members, held := want.(map[string]any); held {
+				for _, name := range retiredPayloadMembers[reflect.TypeOf(stored.value)] {
+					delete(members, name)
+				}
+			}
+			if !reflect.DeepEqual(want, recordedJSON(t, written)) {
+				t.Errorf("%s: %T stores %s, want exactly the recorded %v without its retired members", path, stored.value, written, want)
 			}
 		}
 	}
