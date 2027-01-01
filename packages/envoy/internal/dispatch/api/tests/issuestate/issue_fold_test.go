@@ -582,7 +582,7 @@ func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 	if created == "" {
 		t.Fatalf("the fold never read whether %s exists", unborn)
 	}
-	apitest.RequireRefusedNaming(t, "the fold into an issue created after its first read", response, http.StatusBadRequest, "INVALID_ISSUE", unborn)
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ISSUE", unborn)
 }
 
 func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testing.T) {
