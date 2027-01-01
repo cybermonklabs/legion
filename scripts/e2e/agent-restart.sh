@@ -24,8 +24,8 @@
 #                 for each entry of RESTARTS below, each with an issue of its own in DIR/RUN. --run RUN does that run
 #                 alone
 #
-# On pods, for hung-call and daemon-restart FILE is scripts/e2e/agent-restart-texts/RUN.md, also when --spec-file is missing.
-# They need Claude Code, whose conversation alone can be read, and AGENT_STAGING: the absolute path of
+# On pods, for hung-call and daemon-restart FILE is scripts/e2e/agent-restart-texts/RUN.md, also when --spec-file is
+# missing. They need Claude Code, whose conversation alone can be read, and AGENT_STAGING: the absolute path of
 # scripts/e2e/agent-staging.ts on staging, or of a stand-in, which causes each fault and reads what happened. Its head
 # has its calls. The runs daemon-down, daemon-stops and daemon-rollout end the daemon of the whole project, so no other
 # run may go on beside them.
@@ -60,8 +60,9 @@
 #                               conversation that the agent program keeps on disk and never asks the daemon
 # The person's own dispatch login sends the message, as in agent-stop.sh.
 #
-# Exit 0: the case holds. Exit 1: it does not. Exit 2: UNKNOWN, the run did not show the case. Exit 3: the role of the
-# run is not in the acp_roles of the project, so the project cannot show it.
+# Exit 0: the case holds. Exit 1: it does not. Exit 2: UNKNOWN, the run did not show the case. Exit 3: the project
+# cannot show the run, or any run of the case. On pods, hung-call and daemon-restart need the role of the run in its
+# acp_roles.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -698,6 +699,7 @@ hung_judge='
       (if [.limits.tool, .limits.model, .limits.wait] != [120, 240, 480] then "UNKNOWN the limits of the deployment are \(.limits), want 120, 240 and 480 seconds" else empty end),
       (if (.call.began | type) != "number" or ($name // "") == "" then "UNKNOWN the agent did not begin the call" else empty end),
       (if $long != null and .call.answered != null and .call.answered < .call.began + $long then "UNKNOWN the call took \(.call.answered - .call.began) seconds, want at least \($long)" else empty end),
+      (if ($run | IN("model-call-hangs", "slow-model")) and (.met // 0) < 1 then "UNKNOWN the fault met no call of the model" else empty end),
       (if [.prompts, .architect, .others | type] != ["array", "array", "array"] then "UNKNOWN the later turns or who was told is missing" else empty end),
       (if any(.before.task, .before.conversation; (. // "") == "") then "UNKNOWN the work of the agent before the call is missing" else empty end),
       (if $run == "daemon-down" and .call.cancelled != null and (.down == null or .up == null or .call.cancelled < .down or .call.cancelled > .up)
@@ -715,6 +717,7 @@ hung_judge='
       (if .prompts | length != 1 then "\(.prompts | length) new turns began after the call, want one: \(.prompts)" else empty end),
       (.prompts[0] // empty | if contains("was cancelled") | not then "the new turn does not say that a turn was cancelled"
         elif contains($name) | not then "the new turn does not name the call \($name)" else empty end),
+      (if .prompts != [] and (.goes_on | not) then "the agent did nothing after the cancel" else empty end),
       (if $run == "architect-hangs" then
         (if .architect != [] then "the architect was told of its own call: \(.architect[0])" else empty end)
       elif .architect | length != 1 then "the architect was told \(.architect | length) times, want once"
@@ -731,7 +734,7 @@ judge_hung() { jq -r --arg run "$1" "$hung_judge"' wrong($run)' "$2"; }
 self_test_hung() {
   jq -rn --arg runs "$calls" "$hung_judge"'
     def good($run):
-      {down: 1020, up: 1200, limits: {tool: 120, wait: 480, model: 240}, call: {name: "Bash", began: 1000, answered: null, cancelled: null}, prompts: [],
+      {down: 1020, up: 1200, limits: {tool: 120, wait: 480, model: 240}, call: {name: "Bash", began: 1000, answered: null, cancelled: null}, met: 1, goes_on: true, prompts: [],
         before: {task: "T", conversation: "C"}, after: {task: "T", conversation: "C"}, architect: [], others: []} |
       if $run == "daemon-down" or ($run | endswith("-hangs")) then
         (if $run == "model-call-hangs" then .call.name = "model" else . end) |
@@ -754,6 +757,8 @@ self_test_hung() {
     says("after 125 seconds"; "subagent-hangs"; .call.cancelled = 1125),
     says("0 new turns"; "tool-call-hangs"; .prompts = []),
     says("2 new turns"; "tool-call-hangs"; .prompts += .prompts),
+    says("the agent did nothing after the cancel"; "tool-call-hangs"; .goes_on = false),
+    (("model-call-hangs", "slow-model") | says("UNKNOWN the fault met no call of the model"; .; .met = 0 | .call.answered = 1005)),
     says("does not name the call Bash"; "tool-call-hangs"; .prompts = ["A turn of yours was cancelled"]),
     says("2 new turns"; "tool-call-hangs"; .prompts += ["Continue the task again."]),
     says("2 new turns"; "tool-call-hangs"; .prompts |= ["Continue the task again."] + .),
@@ -780,13 +785,15 @@ self_test_hung() {
 }
 
 # What the readings of AGENT_STAGING say about the call of a run and about its agent. Claude Code writes a result for a
-# call that was cancelled too, and that one is no answer.
+# call that was cancelled too, and that one is no answer. Nor is an answer that Claude Code writes by itself, when it
+# loads a conversation or when a request failed.
 # shellcheck disable=SC2016
 talk='
   def tool($run): {"tool-call-hangs": "Read", "daemon-down": "Read", "architect-hangs": "Read", "subagent-hangs": "Agent",
     "slow-subagent": "Agent", "own-deadline": "Bash"}[$run];
   def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user");
   def said: .kind == "message" and (.text | cut_off | not);
+  def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);
   def cancels: said and (.text | contains("was cancelled, because one call in it did not end"));
   # The place of the call in the conversation. A call of the model begins with the result that its request carries.
   def place($run): tool($run) as $tool | [to_entries[] | select(.value |
@@ -795,7 +802,7 @@ talk='
   def call($run): place($run) as $at | if $at == null then {name: null, began: null, answered: null, cancelled: null} else
     .[$at] as $call | .[$at + 1:] as $later | tool($run) as $tool |
     {name: ($tool // "model"), began: $call.at, cancelled: ([$later[] | select(cancels or (.text | cut_off)) | .at] | first),
-      answered: ([$later[] | select(if $tool == null then .kind == "answer" or .kind == "call"
+      answered: ([$later[] | select(if $tool == null then acts
         else .kind == "result" and .id == $call.id and (.text | cut_off | not) end) | .at] | first)} end;
   def task($work; $role; $issue): if $role != "implementer" then $issue else
     [$work.attempts[] | select(.definition.role == $role and (.launches | length) > 0 and .report == null) | .id] | first end;
@@ -803,15 +810,19 @@ talk='
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
 hung_reading() {
-  jq -n --arg run "$1" --arg role "$2" --arg issue "$3" --argjson down "${down_at:-null}" --argjson up "${up_at:-null}" \
+  jq -n --arg run "$1" --arg role "$2" --arg issue "$3" --argjson down "${down_at:-null}" --argjson up "${up_at:-null}" --argjson met "${met:-null}" \
     --slurpfile setting "$4/setting.json" --slurpfile talk "$4/conversation.json" --slurpfile published "$4/published.json" \
     --slurpfile work "$4/work.json" --slurpfile agents "$4/agents.json" --slurpfile before "$4/before.json" "$talk"'
     def receiver: . as $to | if test("-(architect|controller|implementer)$") then capture("-(?<role>[a-z]+)$").role
       else [$agents[0][] | select(.conversation == $to) | .role] | first // $to end;
     ($talk[0] | call($run)) as $call | ($talk[0] | place($run)) as $at |
-    [$published[0][] | select($call.began != null and .at >= $call.began) | {to: (.to | receiver), text}] as $told |
+    ([$talk[0] | to_entries[] | select(.value | cancels) | .key] | first) as $cancel |
+    # Envoy took a notice when it answered with a 2xx, and a notice that the daemon sends again keeps its key.
+    [[$published[0][] | select($call.began != null and .at >= $call.began and .status != null and .status >= 200 and .status < 300)] |
+      group_by([.to, .key // .at])[] | first | {to: (.to | receiver), text}] as $told |
     {limits: ($setting[0] | {tool: .tool_call_limit_seconds, wait: .wait_call_limit_seconds, model: .model_call_limit_seconds}),
-      call: $call, down: $down, up: $up, before: $before[0],
+      call: $call, down: $down, up: $up, met: $met, before: $before[0],
+      goes_on: ($cancel != null and any($talk[0][$cancel + 1:][]; acts)),
       after: {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation},
       prompts: [$talk[0][($at // 0) + 1:][] | select(said) | .text],
       architect: [$told[] | select(.to == "architect") | .text],
@@ -830,7 +841,7 @@ restart_reading() {
   jq -n --argjson from "${down_at:-null}" --argjson to "${up_at:-null}" --argjson heard "${heard_at:-null}" --argjson met "${met:-null}" \
     --slurpfile talk "$1/conversation.json" --slurpfile work "$1/work.json" --slurpfile agents "$1/agents.json" \
     --slurpfile pod "$1/pod.json" --slurpfile before "$1/before.json" "$talk$state"'
-    $talk[0] as $talk | ([$talk | to_entries[] | select(.value | .at > $from and (.kind == "answer" or .kind == "call")) | .key] | first) as $next |
+    $talk[0] as $talk | ([$talk | to_entries[] | select(.value | .at > $from and acts) | .key] | first) as $next |
     {from: $from, to: $to, heard: $heard, met: $met, before: $before[0], after: state($work[0]; $agents[0]; $pod[0]),
       calls: [$talk[] | select(.kind == "call" and .name == "Bash" and (.text | contains("agent-restart-call"))) | . as $call |
         ([$talk[] | select(.kind == "result" and .id == $call.id)] | first) as $result |
@@ -848,7 +859,7 @@ state='
 # shellcheck disable=SC2016
 pod_restart_judge='
   def open($at): .began < $at and (.ended == null or .ended > $at);
-  def still: [.ticks as $t | range(1; $t | length) | $t[.] - $t[. - 1]] | max // 0;
+  def still: ([.began] + .ticks + [.ended]) as $t | [range(1; $t | length) | $t[.] - $t[. - 1]] | max | floor;
   def wrong($run):
     . as $r | ([.calls[]? | select(open($r.from // 0))] | first) as $first | ([.calls[]? | select(open($r.to // 0))] | first) as $second |
     (if $run == "pod-ends" then ["task", "conversation"] else ["pod", "process", "launch", "task", "conversation"] end) as $kept |
@@ -904,6 +915,8 @@ self_test_pod_restart() {
       says("the pod of the agent was P and is Q"; .; .after.pod = "Q"), says("the message did not reach the agent"; .; .heard = null),
       says("began at 1000 got no result"; .; .calls[0].ended = null), says("began at 1255 got no result"; .; .calls[1].broken = true),
       says("began at 1000 stood still for 21 seconds"; .; .calls[0].ticks |= .[:160] + .[180:]),
+      says("began at 1000 stood still for 35 seconds"; .; .calls[0].ended = 1275),
+      says("began at 1255 stood still for 31 seconds"; .; .calls[1].ticks |= .[30:]),
       says("UNKNOWN the command that began at 1000 printed no time"; .; .calls[0].ticks = []),
       says("the message did not reach the agent; UNKNOWN the command"; .; .calls[0].ticks = [] | .heard = null),
       says("UNKNOWN no command of the agent ran when the fault ended"; .; .calls |= .[:1]), says("UNKNOWN the fault did not begin"; .; .to = null)),
@@ -921,30 +934,45 @@ self_test_pod_restart() {
 # The conversation of a cancelled tool call, of a call of the model that took long, and of an agent whose pod ended.
 # shellcheck disable=SC2016
 self_test_readings() {
+  says() { [[ $2 == *"$1"* ]] || printf 'want "%s", got "%s"\n' "$1" "$2"; }
   local down_at=1020 up_at=1200 heard_at='' met='' new='A turn of yours was cancelled, because one call in it did not end: the tool call `Read x` (Read)'
   printf '{"tool_call_limit_seconds":120,"wait_call_limit_seconds":480,"model_call_limit_seconds":240}' >"$work/setting.json"
   printf '{"attempts":[{"id":"T","definition":{"role":"implementer"},"launches":[{}],"report":null}]}' >"$work/work.json"
   printf '[{"role":"architect","conversation":"A"},{"role":"implementer","conversation":"C","pids":[7],"generation":1}]' >"$work/agents.json"
   printf '{"task":"T","conversation":"C"}' >"$work/before.json"
   printf '{"uid":"P"}' >"$work/pod.json"
-  jq -cn '[{at: 900, to: "A", text: "the plan"}, {at: 1205, to: "notifications.role.legion-x-x-1-architect", text: "cancelled, because a call of its tool Read"},
-    {at: 1206, to: "C", text: "a task waits"}]' >"$work/published.json"
+  jq -cn '{key: "K", to: "notifications.role.legion-x-x-1-architect", text: "cancelled, because a call of its tool Read"} as $notice |
+    [{at: 900, to: "A", key: "P", status: 200, text: "the plan"}, $notice + {at: 1203, status: null}, $notice + {at: 1204, status: 503}, $notice + {at: 1205, status: 200},
+    $notice + {at: 1206, status: 200}, {at: 1206, to: "C", key: "W", status: 200, text: "a task waits"}]' >"$work/published.json"
   jq -cn --arg new "$new" '[{at: 1, kind: "message", text: "start"}, {at: 990, kind: "call", id: "1", name: "Bash", text: "mkfifo agent-restart-call"},
     {at: 991, kind: "result", id: "1", name: "Bash", text: ""}, {at: 1000, kind: "call", id: "2", name: "Read", text: "agent-restart-call"},
     {at: 1124, kind: "result", id: "2", name: "Read", text: "The user doesn\u0027t want to proceed with this tool use."},
     {at: 1124, kind: "message", text: "[Request interrupted by user for tool use]"}, {at: 1125, kind: "message", text: $new}, {at: 1130, kind: "answer", text: "ok"}]' >"$work/conversation.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
-  jq -cn '[{at: 1000, kind: "result", id: "1", name: "Bash", text: "agent-restart-ready-42\n"}, {at: 1181, kind: "call", id: "2", name: "Bash", text: "x"}]' >"$work/conversation.json"
+  cp "$work/conversation.json" "$work/whole.json"
+  jq -c '.[:-1] + [{at: 1130, kind: "answer", text: "No response requested."}]' "$work/whole.json" >"$work/conversation.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
+  says "the agent did nothing after the cancel" "$(judge_hung daemon-down "$work/run.json")"
+  cp "$work/whole.json" "$work/conversation.json"
+  cp "$work/published.json" "$work/sent.json"
+  jq -c 'map(select(.key != "K" or .status != 200))' "$work/sent.json" >"$work/published.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
+  says "the architect was told 0 times" "$(judge_hung daemon-down "$work/run.json")"
+  jq -c '. + [.[] | select(.key == "K" and .status == 200) | .key = "L"]' "$work/sent.json" >"$work/published.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
+  says "the architect was told 2 times" "$(judge_hung daemon-down "$work/run.json")"
+  met=1
+  jq -cn '[{at: 1000, kind: "result", id: "1", name: "Bash", text: "agent-restart-ready-42\n"}, {at: 1100, kind: "answer", text: "API Error: 529"}, {at: 1181, kind: "call", id: "2", name: "Bash", text: "x"}]' >"$work/conversation.json"
   printf '[]' >"$work/published.json"
   hung_reading slow-model implementer X-1 "$work" >"$work/run.json" && judge_hung slow-model "$work/run.json"
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"}, {at: 1051, kind: "result", id: "1", name: "Bash", text: "[Request interrupted by user for tool use]"},
-    {at: 1100, kind: "message", text: "A turn of yours was interrupted\n- `: agent-restart-call; for`"}, {at: 1101, kind: "call", id: "3", name: "Bash", text: "dispatch task start"}, {at: 1102, kind: "message", text: "later"}]' >"$work/conversation.json"
+    {at: 1099, kind: "answer", text: "No response requested."}, {at: 1100, kind: "message", text: "A turn of yours was interrupted\n- `: agent-restart-call; for`"}, {at: 1101, kind: "call", id: "3", name: "Bash", text: "dispatch task start"}, {at: 1102, kind: "message", text: "later"}]' >"$work/conversation.json"
   printf '{"pod":"O","process":[5],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
   up_at='' down_at=1050
   restart_reading "$work" >"$work/run.json" && judge_pod_restart pod-ends "$work/run.json"
   jq -r 'select((.prompts | length) != 1) | "the prompts of pod-ends are \(.prompts)"' "$work/run.json"
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"}, {at: 1242, kind: "result", id: "1", name: "Bash", text: ([range(1001; 1241)] | map(tostring) | join("\n"))},
-    {at: 1250, kind: "call", id: "3", name: "Bash", text: ": agent-restart-call; for"}, {at: 1492, kind: "result", id: "3", name: "Bash", text: "1251\n1252\n"}]' >"$work/conversation.json"
+    {at: 1250, kind: "call", id: "3", name: "Bash", text: ": agent-restart-call; for"}, {at: 1492, kind: "result", id: "3", name: "Bash", text: ([range(1251; 1491)] | map(tostring) | join("\n"))}]' >"$work/conversation.json"
   printf '{"pod":"P","process":[7],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
   down_at=1150 up_at=1300 heard_at=1250 met=2
   restart_reading "$work" >"$work/run.json" && judge_pod_restart daemon-cut "$work/run.json"
@@ -1066,7 +1094,7 @@ self_test >/dev/null || unknown "the judge does not see its own faults"
 trap - EXIT
 
 if [ -n "$each" ] && [ -z "$only" ]; then
-  status=0
+  status=0 ran=''
   for run in $each; do
     said=0
     [ -n "$on_staging" ] || env "$AGENT_RESTART_FAULT" has "$run" - || said=$?
@@ -1078,8 +1106,10 @@ if [ -n "$each" ] && [ -z "$only" ]; then
       printf 'skipped %s %s: the project cannot show it\n' "$program" "$run"
       continue
     fi
+    ran=yes
     if [ "$said" = 1 ] || { [ "$said" != 0 ] && [ "$status" = 0 ]; }; then status=$said; fi
   done
+  [ -n "$ran" ] || exit 3
   exit "$status"
 fi
 what=$case
@@ -1197,6 +1227,9 @@ fault_on() {
   staging on "$@" || unknown "the fault did not start"
 }
 
+# take_met: how many requests or connections the fault met so far. It is read before the fault ends.
+take_met() { met=$(staging met | jq 'map(.requests) | add // 0') || unknown "nobody can read what the fault met"; }
+
 fault_off() {
   staging off || unknown "the fault did not end"
   faulty=''
@@ -1205,10 +1238,6 @@ fault_off() {
 # hung does the run of $what. The longest limit is 8 minutes, and each call that only takes long answers within 6.
 # shellcheck disable=SC2016
 hung() {
-  case $what in
-    model-call-hangs) fault_on model hold --from pod --body agent-restart-ready-42 ;;
-    slow-model) fault_on model delay:180 --from pod --body agent-restart-ready-42 ;;
-  esac
   talks 1800 'place($run) != null' || unknown "the agent did not begin the call"
   take work agents
   jq -n --arg role "$role" --arg issue "$issue" --slurpfile work "$dir/work.json" --slurpfile agents "$dir/agents.json" \
@@ -1218,7 +1247,10 @@ hung() {
     down_at=$(date +%s)
   fi
   talks 720 'any(.[]; cancels) or call($run).answered != null' || true
-  [ -z "$faulty" ] || fault_off
+  if [ -n "$faulty" ]; then
+    take_met
+    fault_off
+  fi
   if [ "$what" = daemon-down ]; then
     up_at=$(date +%s)
     daemon start
@@ -1266,7 +1298,7 @@ restarts_daemon() {
   case $what in
     daemon-stops) up_at=$(date +%s) && daemon start ;;
     daemon-cut)
-      met=$(staging met | jq 'map(.requests) | add // 0') || unknown "nobody can read what the cut met"
+      take_met
       up_at=$(date +%s)
       fault_off
       ;;
@@ -1320,6 +1352,12 @@ if [ -n "$on_staging" ]; then
   take setting
   jq -e --arg role "$role" '.acp_roles | index($role) != null' "$dir/setting.json" >/dev/null || exit 3
 fi
+# A fault of the model stands before the agent starts, so that no call of the model is ahead of it. Only a request that
+# holds the answer of the first command meets it.
+case $what in
+  model-call-hangs) fault_on model hold --from pod --body agent-restart-ready-42 ;;
+  slow-model) fault_on model delay:180 --from pod --body agent-restart-ready-42 ;;
+esac
 runner start || unknown "the issue was not started"
 end=$((SECONDS + 3600))
 until works; do

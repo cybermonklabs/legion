@@ -26,13 +26,15 @@ The case `hung-call` has one run for each call that never ends and one for each 
 Each run has an issue of its own, and `--run RUN` does that run alone; the head of the script lists them.
 It needs a deployment with `tool_call_limit_seconds: 120`, `model_call_limit_seconds: 240` and `wait_call_limit_seconds: 480`, and says UNKNOWN with other limits.
 A call that never ends must be cancelled within a minute after its limit.
-One new turn in the same conversation must name it, and the agent goes on with the same task.
+One new turn in the same conversation must name it, and the agent must answer or call a tool in it and go on with the same task.
 The architect of the issue must get one notice about the call of a worker, and none about its own.
+Only a notice that Envoy took counts, and one that the daemon sent again with the same key counts once.
 A call that only takes long must get its answer, and nobody may be told.
 
 The text of each run makes the agent begin the call.
 A tool call that never returns is a `Read` of a named pipe whose writer stays silent: `Bash` of Claude Code moves a command to the background at its own time limit, so it never hangs.
 A call of the model that never returns, or that takes 3 minutes, is a fault that the staging side plants.
+It stands before the agent starts, and the script says UNKNOWN when no call of the model met it.
 In the run `daemon-down` the daemon stops right after the call began and starts again after the cancel, and the architect must get the notice then.
 `architect-hangs` needs a project where the architect is in `acp_roles`; where it is not, the script exits 3.
 
@@ -55,6 +57,7 @@ It starts and ends the fault for one issue, and it reads what happened and who w
 
 The script exits 0 when the case holds and 1 when it does not.
 It exits 2 when the run did not show the case, for example because the agent wrote nothing while the store refused writes.
+It exits 3 when the project cannot show the run, or any run of the case.
 `scripts/e2e/agent-restart.sh --self-test` gives the judge a good run and one run for each fault that it must name.
 Each run starts with the same check.
 
