@@ -20,7 +20,6 @@ go_test(
     name = "checknodes_test",
     size = "small",
     srcs = ["checknodes_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/checknodes/checknodes_test.tsv",
     embed = [":checknodes"],
     deps = ["//packages/envoy/internal/dispatch/pmdoc"],
 )
