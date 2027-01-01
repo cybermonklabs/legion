@@ -124,6 +124,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				return answer.Config
 			}
 			own, lanes := bus.StreamCarriedSubjects(), []string{"notifications.envoy.list.*", "notifications.envoy.notice.>"}
+			wanted := slices.Concat(own, lanes)
 			run := func(word string, servers []string, stderrLine func(string)) result {
 				t.Helper()
 				args := []string{"topology", word, "--set", "one", "--servers", strings.Join(servers, ","), "--seed-file", h.seeds["topology"]}
@@ -133,18 +134,24 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			run("check", h.urls, nil).want(t, 1, "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[0], "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[1])
 
 			const refusal = "update stream ENVOY_NOTIFICATIONS: the stream's leader has led it for less than 1m0s; applying again until "
-			var refused atomic.Bool
-			var acceptedUpdates atomic.Int32
-			// Keep the real stream leader below the threshold until the CLI reports its refusal.
+			const infoSubject, updateSubject = jsAPI + "STREAM.INFO." + bus.Stream, jsAPI + "STREAM.UPDATE." + bus.Stream
+			var refused, youngReply, settledReply atomic.Bool
+			var updateBeforeRefusal, updateBeforeSettledReply atomic.Bool
+			var sentUpdates, acceptedUpdates atomic.Int32
+			// The real CLI decides when it has seen the young leader and can retry.
 			replies := map[string]func([]byte) []byte{
-				jsAPI + "STREAM.INFO." + bus.Stream: func(body []byte) []byte {
-					age := 59 * time.Second
+				infoSubject: func(body []byte) []byte {
+					seen, age := &youngReply, 59*time.Second
 					if refused.Load() {
-						age = time.Minute
+						seen, age = &settledReply, time.Minute
 					}
-					return streamInfoAtLeaderAge(body, age)
+					changed := streamInfoAtLeaderAge(body, age)
+					if changed != nil {
+						seen.Store(true)
+					}
+					return changed
 				},
-				jsAPI + "STREAM.UPDATE." + bus.Stream: func(body []byte) []byte {
+				updateSubject: func(body []byte) []byte {
 					var answer struct {
 						Config nats.StreamConfig `json:"config"`
 						Error  *json.RawMessage  `json:"error"`
@@ -155,28 +162,44 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 					return nil
 				},
 			}
+			beforeRequest := func(subject string) {
+				if subject == updateSubject {
+					sentUpdates.Add(1)
+					if !refused.Load() {
+						updateBeforeRefusal.Store(true)
+					}
+					if !settledReply.Load() {
+						updateBeforeSettledReply.Store(true)
+					}
+				}
+			}
 			relayed := make([]string, len(h.urls))
 			for i, target := range h.urls {
-				relayed[i] = testnats.StartReplyRewrite(t, target, replies)
+				relayed[i] = testnats.StartReplyRewrite(t, target, replies, beforeRequest)
 			}
-			var updatesAtRefusal int32
+			var youngAtRefusal bool
 			applied := run("apply", relayed, func(line string) {
 				if !refused.Load() && strings.Contains(line, refusal) {
-					updatesAtRefusal = acceptedUpdates.Load()
+					youngAtRefusal = youngReply.Load()
 					refused.Store(true)
 				}
 			})
 			require.True(t, refused.Load(), "the CLI must report its leader-age refusal before the notification lane update")
-			require.Zero(t, updatesAtRefusal, "the server accepted a notification lane update before the leader-age refusal")
-			applied.want(t, 0, fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, append(slices.Clone(own), lanes...)))
+			require.False(t, updateBeforeRefusal.Load(), "the CLI sent a notification lane update before its leader-age refusal")
+			applied.want(t, 0, fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, wanted))
+			require.EqualValues(t, 1, sentUpdates.Load(), "the CLI must send one notification lane update")
 			require.EqualValues(t, 1, acceptedUpdates.Load(), "the server must accept one notification lane update")
 			after := held()
 			require.NotEqual(t, before["subjects"], after["subjects"])
+			var subjects []string
+			require.NoError(t, json.Unmarshal(after["subjects"], &subjects))
+			require.Equal(t, wanted, subjects, "the stream must store exactly the original subjects and the two new lanes")
 			delete(before, "subjects")
 			delete(after, "subjects")
 			require.Equal(t, before, after)
 			run("apply", h.urls, nil).want(t, 0)
 			run("check", h.urls, nil).want(t, 0)
+			require.True(t, youngAtRefusal && !updateBeforeSettledReply.Load(), "the CLI must refuse after the 59-second reply and send the update after the 60-second reply")
 		})
 	})
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {

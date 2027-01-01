@@ -15,10 +15,11 @@ import (
 )
 
 type ReplyHold struct {
-	listener net.Listener
-	target   string
-	url      string
-	rewrite  map[string]func([]byte) []byte
+	listener      net.Listener
+	target        string
+	url           string
+	rewrite       map[string]func([]byte) []byte
+	beforeRequest func(string)
 
 	mu          sync.Mutex
 	prefix      string
@@ -49,17 +50,18 @@ func (r *HeldReplies) Flushed() <-chan struct{} { return r.flushed }
 
 func StartReplyHold(t testing.TB, target string) *ReplyHold {
 	t.Helper()
-	return startReplyHold(t, target, nil)
+	return startReplyHold(t, target, nil, nil)
 }
 
-// StartReplyRewrite relays real requests and applies each callback to the reply body for its exact
-// request subject. Returning nil preserves the reply. The NATS headers are passed through.
-func StartReplyRewrite(t testing.TB, target string, rewrite map[string]func([]byte) []byte) string {
+// StartReplyRewrite relays real requests. The optional beforeRequest hook runs before forwarding
+// a request with a matching subject. The matching reply callback may replace the body or return
+// nil to preserve it. NATS headers pass through unchanged.
+func StartReplyRewrite(t testing.TB, target string, rewrite map[string]func([]byte) []byte, beforeRequest func(string)) string {
 	t.Helper()
-	return startReplyHold(t, target, maps.Clone(rewrite)).URL()
+	return startReplyHold(t, target, maps.Clone(rewrite), beforeRequest).URL()
 }
 
-func startReplyHold(t testing.TB, target string, rewrite map[string]func([]byte) []byte) *ReplyHold {
+func startReplyHold(t testing.TB, target string, rewrite map[string]func([]byte) []byte, beforeRequest func(string)) *ReplyHold {
 	t.Helper()
 	server, err := url.Parse(target)
 	if err != nil || server.Host == "" {
@@ -72,11 +74,12 @@ func startReplyHold(t testing.TB, target string, rewrite map[string]func([]byte)
 	relayed := *server
 	relayed.Host = listener.Addr().String()
 	h := &ReplyHold{
-		listener: listener,
-		target:   server.Host,
-		url:      relayed.String(),
-		rewrite:  rewrite,
-		conns:    map[net.Conn]struct{}{},
+		listener:      listener,
+		target:        server.Host,
+		url:           relayed.String(),
+		rewrite:       rewrite,
+		beforeRequest: beforeRequest,
+		conns:         map[net.Conn]struct{}{},
 	}
 	t.Cleanup(h.close)
 	go h.serve()
@@ -158,9 +161,13 @@ type flushes struct {
 }
 
 func (h *ReplyHold) request(conn *flushes, subject, reply string) {
+	transform := h.rewrite[subject]
+	if transform != nil && reply != "" && h.beforeRequest != nil {
+		h.beforeRequest(subject)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if transform := h.rewrite[subject]; transform != nil && reply != "" {
+	if transform != nil && reply != "" {
 		if conn.rewrite == nil {
 			conn.rewrite = make(map[string]func([]byte) []byte)
 		}
