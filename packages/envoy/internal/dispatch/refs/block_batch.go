@@ -370,7 +370,7 @@ func droppedByBlock(index BlockIndex, types map[string]string, links linkChoice,
 }
 
 func compareLinks(a, b blockPairKey) int {
-	return cmp.Or(cmp.Compare(a.blockID, b.blockID), cmp.Compare(a.kind, b.kind),
+	return cmp.Or(cmp.Compare(a.blockID, b.blockID), cmp.Compare(a.kind.String(), b.kind.String()),
 		cmp.Compare(a.target.Kind, b.target.Kind), cmp.Compare(a.target.ID, b.target.ID))
 }
 

@@ -6,7 +6,6 @@ import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from 
 import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "../../api/types";
 import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
-import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
@@ -20,7 +19,7 @@ import {
 } from "../../theme/shell-classes";
 import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { sharedDraftKey } from "../conversation/MentionField";
-import { approvalLabel } from "../doc/ApprovalChip";
+import { ApprovalText, approvalLabel } from "../doc/ApprovalChip";
 import { approvalDocuments } from "../doc/approval-documents";
 import {
   type FormRefusalPress,
@@ -207,26 +206,21 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
     waitingCount++;
   }
   if (firstWaiting === undefined) {
-    return (
-      <span
-        aria-hidden="true"
-        className={`${approvalPillClassName("awaiting", "compact")} invisible`}
-      />
-    );
+    return <ApprovalText label={APPROVAL_REQUEST_WORDS.awaiting} room state="awaiting" />;
   }
   const only = waitingCount === 1;
   const label = only
     ? `${documentWord(firstWaiting.name)} v${firstWaiting.version}`
     : `${waitingCount} ${APPROVAL_REQUEST_WORDS.await_you}`;
   return (
-    <span
-      className={`${approvalPillClassName("awaiting", "compact")} min-w-0 truncate`}
+    <ApprovalText
       data-request-awaits=""
+      label={label}
+      state="awaiting"
       title={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}
     >
-      {label}
       {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
-    </span>
+    </ApprovalText>
   );
 }
 

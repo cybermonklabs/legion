@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -96,22 +94,21 @@ func (r Record) ShownReaderWords() []string {
 }
 
 type Subject struct {
-	Text                      Text
-	ID                        string
-	IssueKey                  string
-	DocumentID                string
-	BlockID, Quote            string
-	AskID, ReplyTo, InReplyTo string
-	Writer                    string
-	Reader                    string
-	Viewer                    model.Viewer
-	At                        time.Time
+	Text           Text
+	ID             string
+	IssueKey       string
+	DocumentID     string
+	BlockID, Quote string
+	AskID          string
+	Writer         string
+	Reader         string
+	Viewer         model.Viewer
+	At             time.Time
 }
 
 const (
 	threadLimit      = 60
 	writerTextsLimit = 30
-	threadDepth      = 100
 )
 
 const (
@@ -139,31 +136,20 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 	record := Record{Text: subject.Text, Reader: subject.Reader}
 	at := timeBound(subject.At)
 
-	documentID, quote := subject.DocumentID, subject.Quote
-	var err error
-	switch {
-	case subject.AskID != "":
-		record.Thread, err = askThread(ctx, q, subject, at)
-	case subject.ReplyTo != "":
-		var anchor commentAnchor
-		record.Thread, anchor, err = commentThread(ctx, q, subject, at)
-		if documentID == "" && anchor.documentID != "" {
-			documentID, quote = anchor.documentID, anchor.quote
+	if subject.AskID != "" {
+		var err error
+		if record.Thread, err = askThread(ctx, q, subject, at); err != nil {
+			return Record{}, err
 		}
-	case subject.InReplyTo != "":
-		record.Thread, err = messageThread(ctx, q, subject, at)
-	}
-	if err != nil {
-		return Record{}, err
 	}
 
 	issueKey, projectKey := subject.IssueKey, ""
-	if documentID != "" {
-		document, owner, err := readDocument(ctx, q, documentID, at)
+	if subject.DocumentID != "" {
+		document, owner, err := readDocument(ctx, q, subject.DocumentID, at)
 		if err != nil {
 			return Record{}, err
 		}
-		document.Holds, document.BlockID, document.Quote = true, subject.BlockID, quote
+		document.Holds, document.BlockID, document.Quote = true, subject.BlockID, subject.Quote
 		record.Document = &document
 		if issueKey == "" {
 			issueKey, projectKey = owner.issueKey, owner.projectKey
@@ -171,6 +157,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		blockQuestion(&record.Text, document)
 	}
 	if issueKey != "" {
+		var err error
 		if projectKey, err = readIssue(ctx, q, issueKey, at, &record); err != nil {
 			return Record{}, err
 		}
@@ -263,112 +250,19 @@ func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.T
 	if err != nil {
 		return nil, fmt.Errorf("reviewer: read the thread of ask %s: %w", subject.AskID, err)
 	}
-	return threadEntries(rows, subject, func(row pgx.Rows) (Entry, []byte, error) {
-		entry := Entry{Kind: KindComment}
-		var author []byte
-		if err := row.Scan(&author, &entry.Text, &entry.At); err != nil {
-			return Entry{}, nil, err
-		}
-		return entry, author, nil
-	})
-}
-
-type commentAnchor struct{ documentID, quote string }
-
-func commentThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, commentAnchor, error) {
-	var anchor commentAnchor
-	rows, err := q.Query(ctx, `
-		with recursive up as (
-			select id, reply_to, 0 as depth from comments where id = $1::uuid
-			union all
-			select c.id, c.reply_to, up.depth + 1 from comments c join up on c.id = up.reply_to
-			where up.depth < $5
-		), root as (
-			select id from up order by depth desc limit 1
-		), down as (
-			select id, 0 as depth from root
-			union all
-			select c.id, down.depth + 1 from comments c join down on c.reply_to = down.id
-			where down.depth < $5
-		)
-		select c.author, c.body, c.created_at, c.id in (select id from root),
-			coalesce(c.anchor->>'artifact_id', c.artifact_id::text, ''), coalesce(c.anchor->>'quote', '')
-		from comments c
-		where c.id in (select id from down) and c.id::text <> $2
-			and ($3::timestamptz is null or c.created_at < $3)
-		order by c.created_at desc limit $4`, subject.ReplyTo, subject.ID, at, threadLimit, threadDepth)
-	if err != nil {
-		return nil, anchor, fmt.Errorf("reviewer: read the thread of comment %s: %w", subject.ReplyTo, err)
-	}
-	entries, err := threadEntries(rows, subject, func(row pgx.Rows) (Entry, []byte, error) {
-		var (
-			entry         Entry
-			author        []byte
-			root          bool
-			document, quo string
-		)
-		if err := row.Scan(&author, &entry.Text, &entry.At, &root, &document, &quo); err != nil {
-			return Entry{}, nil, err
-		}
-		if root {
-			anchor = commentAnchor{documentID: document, quote: quo}
-		}
-		entry.Kind = KindComment
-		return entry, author, nil
-	})
-	return entries, anchor, err
-}
-
-func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
-	rows, err := q.Query(ctx, `
-		with recursive up as (
-			select id, in_reply_to, 0 as depth from messages where id = $1::uuid
-			union all
-			select m.id, m.in_reply_to, up.depth + 1 from messages m join up on m.id = up.in_reply_to
-			where up.depth < $5
-		), root as (
-			select id from up order by depth desc limit 1
-		), down as (
-			select id, 0 as depth from root
-			union all
-			select m.id, down.depth + 1 from messages m join down on m.in_reply_to = down.id
-			where down.depth < $5
-		)
-		select m.author, m.body, m.created_at from messages m
-		where m.id in (select id from down) and m.id::text <> $2
-			and ($3::timestamptz is null or m.created_at < $3)
-		order by m.created_at desc limit $4`, subject.InReplyTo, subject.ID, at, threadLimit, threadDepth)
-	if err != nil {
-		return nil, fmt.Errorf("reviewer: read the thread of message %s: %w", subject.InReplyTo, err)
-	}
-	return threadEntries(rows, subject, func(row pgx.Rows) (Entry, []byte, error) {
-		var (
-			entry  Entry
-			author []byte
-		)
-		if err := row.Scan(&author, &entry.Text, &entry.At); err != nil {
-			return Entry{}, nil, err
-		}
-		entry.Kind = KindMessage
-		return entry, author, nil
-	})
-}
-
-func threadEntries(rows pgx.Rows, subject Subject, scan func(pgx.Rows) (Entry, []byte, error)) ([]Entry, error) {
 	defer rows.Close()
 	var entries []Entry
 	for rows.Next() {
-		entry, author, err := scan(rows)
-		if err != nil {
+		entry := Entry{Kind: KindComment}
+		var author []byte
+		if err := rows.Scan(&author, &entry.Text, &entry.At); err != nil {
 			return nil, fmt.Errorf("reviewer: read a thread: %w", err)
 		}
 		var actor model.Actor
 		if err := json.Unmarshal(author, &actor); err != nil {
 			return nil, fmt.Errorf("reviewer: read the author of a thread's text: %w", err)
 		}
-		if entry.Kind == KindComment {
-			entry.Text = refs.ShownCommentBody(subject.Viewer, actor, entry.Text)
-		}
+		entry.Text = refs.ShownCommentBody(subject.Viewer, actor, entry.Text)
 		entry.Author = Author(actor, subject.Writer)
 		entries = append(entries, entry)
 	}
