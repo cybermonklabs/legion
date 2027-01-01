@@ -66,8 +66,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A route census walks every route of Dispatch's server and judges what each takes or answers, so a change to a handler or an answer in another package can turn it red.
   The selector takes a test that `GRAPH_TESTS` names when it is small or medium, the sizes that the required `ci` job runs.
   A change that removes or renames such a test, tags it manual or makes it large fails the selection: first merge a selector that no longer names it.
-  So does a label that a change adds to `ROUTE_CENSUSES` and that names no such test.
-  The comparison base's selector reads that label from the tested `ci-required.py` without running it, so `ROUTE_CENSUSES` stays a set of label strings.
+  So does a label that a change adds to `GRAPH_TESTS` and that names no such test.
+  The comparison base's selector reads those labels from the tested `ci-required.py` without running it, so `GRAPH_TESTS` stays `{LEGIOND_TEST, *ROUTE_CENSUSES}`, each assigned once as a literal and changed by no other statement.
   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
   A repository rule's `.bzl` file can also name a file that only a build action reads, such as `bazel/images/merged-usr-layer.sh` in `bazel/images/debian.bzl`: such a file selects too many tests, never too few.

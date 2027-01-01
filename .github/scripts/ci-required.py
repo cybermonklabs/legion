@@ -128,10 +128,10 @@ LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
 # census's package. #15158 turned the first two red at its head 0c6cf6fa through changes in other packages, and main
 # went red in the first once it landed. The graph selects each that a change reaches, small or medium: the required
 # job runs both sizes. A change must keep each a test that the required job runs (check_graph_tests), and a label that
-# it adds must be one (added_censuses): this stays a set of label strings, so that the comparison base's selector reads
-# the tested one without running it. The parts of api/tests/routes that walk the routes against a database follow its
-# parts.bzl, and a new part needs a row here. On the same change, the required job took 837 s with their 41 targets and
-# 750 s without (#21188 and #21187).
+# it adds must be one (added_graph_tests): this stays a set of label strings, so that the comparison base's selector
+# reads the tested one without running it (registered_graph_tests). The parts of api/tests/routes that walk the routes
+# against a database follow its parts.bzl, and a new part needs a row here. On the same change, the required job took
+# 837 s with their 41 targets and 750 s without (#21188 and #21187).
 ROUTE_CENSUSES = {
     # TestEachTextOfAReadHasATreeOrAReason
     '//packages/envoy/internal/dispatch/api/tests/issues:no_database_test',
@@ -329,14 +329,42 @@ def selector_module(commit):
         sys.exit(f'{SELECTOR} at {commit} does not parse.')
 
 
-def added_censuses(base, head):
-    """The labels that ROUTE_CENSUSES of the tested selector adds to GRAPH_TESTS. The comparison base's selector runs
-    the selection, so it reads them without running the tested one, and the selection checks each (check_graph_tests)
-    before a later base's graph query names it."""
+GRAPH_REGISTRY = ('LEGIOND_TEST', 'ROUTE_CENSUSES', 'GRAPH_TESTS')
+MUTATORS = {'add', 'update', 'discard', 'remove', 'pop', 'clear', 'intersection_update', 'difference_update',
+            'symmetric_difference_update'}
+
+
+def registered_graph_tests(module):
+    """The labels of GRAPH_TESTS in a selector's syntax tree, read without running the selector. GRAPH_TESTS must be
+    {LEGIOND_TEST, *ROUTE_CENSUSES}, each assigned once as a literal and changed by no other statement, so that these
+    labels are the ones that its graph query names."""
+    if not assignment_nodes(module, 'GRAPH_TESTS'):
+        return set()
+    changed = [node for node in ast.walk(module)
+               if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id in
+               GRAPH_REGISTRY or isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and
+               node.func.attr in MUTATORS and isinstance(node.func.value, ast.Name) and
+               node.func.value.id in GRAPH_REGISTRY]
+    shape = ast.dump(ast.parse('{LEGIOND_TEST, *ROUTE_CENSUSES}', mode='eval').body)
+    nodes = {name: assignment_nodes(module, name) for name in GRAPH_REGISTRY}
+    legiond = nodes['LEGIOND_TEST'][0].value if len(nodes['LEGIOND_TEST']) == 1 else None
+    legiond = legiond.value if isinstance(legiond, ast.Constant) else None
+    if (changed or any(len(assigned) != 1 for assigned in nodes.values()) or not isinstance(legiond, str)
+            or ast.dump(nodes['GRAPH_TESTS'][0].value) != shape):
+        sys.exit(f'GRAPH_TESTS in {SELECTOR} must be {{LEGIOND_TEST, *ROUTE_CENSUSES}}, each assigned once as a literal '
+                 'and changed by no other statement: the selector of the comparison base reads them without running '
+                 'the file, to check each label that the change adds.')
+    return {legiond} | assigned_labels(module, 'ROUTE_CENSUSES')
+
+
+def added_graph_tests(base, head):
+    """The labels that the tested selector adds to GRAPH_TESTS. The comparison base's selector runs the selection, so
+    it reads them without running the tested one, and the selection checks each (check_graph_tests) before a later
+    base's graph query names it."""
     if not git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', base, head, '--', SELECTOR):
         return set()
     module = selector_module(head)
-    return set() if module is None else assigned_labels(module, 'ROUTE_CENSUSES') - GRAPH_TESTS
+    return set() if module is None else registered_graph_tests(module) - GRAPH_TESTS
 
 
 def quarantined(base, head):
@@ -1401,16 +1429,25 @@ def required_tests_among(labels, tree=None, cwd=None):
             query_labels(set(), 'required medium', cwd=cwd, related=held))
 
 
+def test_rules_among(labels, tree=None, cwd=None):
+    """Which of labels are test rules of any size and tags, of the tested checkout or of the checkout in cwd."""
+    held = {label for label in labels if tree is None or label_package(label) in tree}
+    return query_labels(set(), 'test rules', cwd=cwd, related=held) & held
+
+
 def check_graph_tests(unselected, tree, added, base):
-    """Refuse the change where a test of GRAPH_TESTS that it could change, or that it adds, is no small or medium
-    nonmanual test of the head. The graph's query names each, so the graph of the next base would fail to load without
-    it, or the required job would not run it. A test of the base's GRAPH_TESTS that the base already lacks is none that
-    the change drops."""
-    gone = unselected - required_tests_among(unselected, tree)
-    if before := gone - added:
-        gone -= before - required_tests_among(before, cwd=comparison_workspace(base))
-    if gone:
-        sys.exit(f'GRAPH_TESTS names {", ".join(sorted(gone))}, which is no small or medium nonmanual test of the '
+    """Refuse the change where a test of GRAPH_TESTS that it adds, or that it could change, is no small or medium
+    nonmanual test of the head. The graph's query names each, of any size and tags, so the graph of the next base would
+    fail to load without it, and the required job would not run an ineligible one. Of the base's own tests, it refuses
+    what the change does: removing a test rule that the base holds, or making one that the base runs ineligible."""
+    ineligible = unselected - required_tests_among(unselected, tree)
+    refused = ineligible & added
+    if before := ineligible - added:
+        workspace, kept = comparison_workspace(base), test_rules_among(before, tree)
+        refused |= ((test_rules_among(before, cwd=workspace) - kept) |
+                    (required_tests_among(before, cwd=workspace) & kept))
+    if refused:
+        sys.exit(f'GRAPH_TESTS names {", ".join(sorted(refused))}, which is no small or medium nonmanual test of the '
                  'head. Keep each such a test, or first merge a selector that no longer names it.')
 
 
@@ -1543,7 +1580,7 @@ def select(base, head, mode='required'):
         # tag it manual or make it large, and each label that the change adds to ROUTE_CENSUSES, must keep it or make it
         # a test that the required job runs (check_graph_tests).
         watched = graphed if macros else {label for label in graphed if label_package(label) in changed}
-        added = added_censuses(base, head)
+        added = added_graph_tests(base, head)
         watched |= added
         if macros:
             compared |= labels_in(RELATED_TESTS, old_tree)

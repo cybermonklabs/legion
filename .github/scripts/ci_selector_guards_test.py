@@ -1083,7 +1083,7 @@ class ReachedGraphTestsTest(unittest.TestCase):
             'dispatch_readers': set(reached), 'macros_changed': macros, 'go_imports_changed': False,
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
-            'added_censuses': set(added),
+            'added_graph_tests': set(added),
         }
         select = self.selector['select']
         patched = {name: mock.Mock(return_value=value) for name, value in answers.items()}
@@ -1124,6 +1124,17 @@ class ReachedGraphTestsTest(unittest.TestCase):
         selected, _ = self.select({self.access}, self.packages, head=tree, base=tree, reads_graph=True)
         self.assertEqual({f'//{self.access}:small_test'}, selected)
 
+    def test_removing_a_test_of_the_graph_that_the_base_holds_at_any_size_is_refused(self):
+        for size, tags in (('small', ['manual']), ('large', [])):
+            with self.subTest(size=size, tags=tags):
+                base = {**self.base, self.small: (size, tags)}
+                head = {name: value for name, value in base.items() if name != self.small}
+                with self.assertRaises(SystemExit) as refusal:
+                    self.select({self.access}, self.packages, head=head, base=base, reads_graph=True)
+                self.assertIn(f'GRAPH_TESTS names {self.small},', str(refusal.exception))
+                selected, _ = self.select({self.access}, self.packages, head=base, base=base, reads_graph=True)
+                self.assertNotIn(self.small, selected)
+
     def test_a_change_that_deletes_the_package_of_a_test_of_the_graph_is_refused(self):
         with self.assertRaises(SystemExit) as refusal:
             self.select({self.store, self.access}, self.packages - {self.access}, reads_graph=True)
@@ -1151,14 +1162,45 @@ class ReachedGraphTestsTest(unittest.TestCase):
                                      self.select({self.store}, head_packages, reads_graph=True, added={label})[0])
 
 
-class AddedCensusesTest(unittest.TestCase):
-    """The comparison base's selector reads the labels that the tested selector adds to ROUTE_CENSUSES from its syntax
-    tree, without running it."""
+class AddedGraphTestsTest(unittest.TestCase):
+    """The comparison base's selector reads the labels that the tested selector adds to GRAPH_TESTS from its syntax
+    tree, without running it, and refuses a tested selector whose GRAPH_TESTS that reading cannot see."""
+    legiond = "LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'\n"
+    graph = 'GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}\n'
+
+    def setUp(self):
+        self.selector = runpy.run_path(str(SCRIPT), run_name='ci_required_added')
+        self.known = sorted(self.selector['ROUTE_CENSUSES'])[0]
+
+    def read(self, source):
+        return self.selector['registered_graph_tests'](ast.parse(source))
+
+    def test_the_selector_reads_its_own_graph_tests(self):
+        self.assertEqual(self.selector['GRAPH_TESTS'], self.read(SCRIPT.read_text()))
+
+    def test_a_selector_with_no_graph_tests_adds_none(self):
+        self.assertEqual(set(), self.read('X = 1\n'))
+
+    def test_a_changed_legiond_test_is_a_label_that_the_change_adds(self):
+        source = (self.legiond.replace('legiond_test', 'other_test') + f'ROUTE_CENSUSES = {{{self.known!r}}}\n' +
+                  self.graph)
+        self.assertEqual({'//packages/daemon/cmd/legiond:other_test', self.known}, self.read(source))
+
+    def test_graph_tests_that_the_reading_cannot_see_are_refused(self):
+        censuses = f'ROUTE_CENSUSES = {{{self.known!r}}}\n'
+        for source in (self.legiond + censuses + self.graph + 'ROUTE_CENSUSES.add("//new:census_test")\n',
+                       self.legiond + censuses + self.graph + 'GRAPH_TESTS |= {"//new:census_test"}\n',
+                       self.legiond + censuses + 'GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES, "//new:census_test"}\n',
+                       self.legiond + censuses + censuses + self.graph,
+                       "LEGIOND_TEST = '//a:' + 'b_test'\n" + censuses + self.graph,
+                       self.legiond + "ROUTE_CENSUSES = {f'//new:{name}' for name in ('census_test',)}\n" + self.graph):
+            with self.subTest(source=source):
+                with self.assertRaises(SystemExit) as refusal:
+                    self.read(source)
+                self.assertIn('in .github/scripts/ci-required.py must be', str(refusal.exception))
 
     def test_the_labels_that_the_tested_selector_adds(self):
-        selector = runpy.run_path(str(SCRIPT), run_name='ci_required_added')
-        known = sorted(selector['ROUTE_CENSUSES'])[0]
-        path = selector['SELECTOR']
+        path = self.selector['SELECTOR']
         with tempfile.TemporaryDirectory() as tree:
             def commit(text):
                 target = Path(tree, path)
@@ -1170,18 +1212,15 @@ class AddedCensusesTest(unittest.TestCase):
                 return subprocess.check_output(['git', '-C', tree, 'rev-parse', 'HEAD'], text=True).strip()
 
             subprocess.run(['git', 'init', '-q', tree], check=True)
-            base = commit(f'ROUTE_CENSUSES = {{{known!r}}}\n')
-            same = commit(f'ROUTE_CENSUSES = {{{known!r}}}\n')
-            added = commit(f'X = 1\nROUTE_CENSUSES = {{{known!r}, "//new:census_test"}}\n')
-            built = commit("ROUTE_CENSUSES = {f'//new:{name}' for name in ('census_test',)}\n")
+            base = commit(self.legiond + f'ROUTE_CENSUSES = {{{self.known!r}}}\n' + self.graph)
+            same = commit(self.legiond + f'ROUTE_CENSUSES = {{{self.known!r}}}\n' + self.graph)
+            added = commit('X = 1\n' + self.legiond + f'ROUTE_CENSUSES = {{{self.known!r}, "//new:census_test"}}\n' +
+                           self.graph)
             cwd = os.getcwd()
             os.chdir(tree)
             try:
-                self.assertEqual(set(), selector['added_censuses'](base, same))
-                self.assertEqual({'//new:census_test'}, selector['added_censuses'](base, added))
-                with self.assertRaises(SystemExit) as refusal:
-                    selector['added_censuses'](base, built)
-                self.assertIn('ROUTE_CENSUSES in', str(refusal.exception))
+                self.assertEqual(set(), self.selector['added_graph_tests'](base, same))
+                self.assertEqual({'//new:census_test'}, self.selector['added_graph_tests'](base, added))
             finally:
                 os.chdir(cwd)
 
