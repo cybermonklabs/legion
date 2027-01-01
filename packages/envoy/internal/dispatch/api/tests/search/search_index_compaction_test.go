@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -687,73 +686,66 @@ func TestThePagesOfALargeJoinAreGivenBackInShortSteps(t *testing.T) {
 	}
 }
 
+// recordedSteps is a store that takes no step: it notes the limit of each, and join changes the segments instead.
+type recordedSteps struct {
+	*store.Store
+	limits []time.Duration
+	join   func()
+}
+
+func (s *recordedSteps) SearchIndexOwesJoin(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (s *recordedSteps) CompactFullSearchIndex(_ context.Context, _ string, limit time.Duration) (store.SearchIndexStep, error) {
+	s.limits = append(s.limits, limit)
+	s.join()
+	return store.SearchIndexStep{Ran: true}, nil
+}
+
 // A worker that starts after a large join and before its old pages are given back, as after a release, also
 // gives them back in short steps. It is a new job on a store with connections of its own, and it shares nothing
 // with the worker that made the join but the database. So what it knows of that join is what the index answers
-// to its first count: a segment of more than 512 MB. Stand-ins for two functions of the extension keep the
-// segments of one index in a table, because a test cannot make a segment of that size.
+// to its first count: a segment of more than 512 MB. A stand-in for bm25_level_counts keeps the segments of one
+// index in a table, because a test cannot make a segment of that size.
 //
 // Negative control: a process that goes by the joins it has seen itself gives its first step the whole limit.
 func TestAProcessStartedAfterALargeJoinGivesItsPagesBackInShortSteps(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	exec := func(statement string) {
+	exec := func(statement string, args ...any) {
 		t.Helper()
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	exec(`create schema stand_in`)
-	exec(`create table stand_in.segments as select '{8,7,7,0,0}'::int[] as levels`)
-	exec(`create table stand_in.steps (n int generated always as identity, limit_ms bigint)`)
+	exec(`create table stand_in.segments as select '{0,0,0,0,0}'::int[] as levels`)
 	exec(`create function stand_in.bm25_level_counts(index regclass) returns int[] language plpgsql as $$
 		begin
 			return case when index = 'search_items_bm25'::regclass then (select levels from stand_in.segments) else '{0,0,0,0,0}' end;
 		end $$`)
-	exec(`create function stand_in.bm25_compact_step(index regclass) returns boolean language plpgsql as $$
-		declare
-			counts int[] := (select levels from stand_in.segments);
-			full_level int := (select min(level) from generate_subscripts(counts, 1) as level where counts[level] >= 8);
-		begin
-			insert into stand_in.steps (limit_ms) select setting::bigint from pg_settings where name = 'statement_timeout';
-			counts[full_level] := counts[full_level] - 8;
-			counts[full_level + 1] := counts[full_level + 1] + 1;
-			update stand_in.segments set levels = counts;
-			return true;
-		end $$`)
-	worker := func() (run func(when string, limits ...time.Duration)) {
+	worker := func() (run func(when string, before, after []int32, limit time.Duration)) {
 		fake := clocktest.New(time.Unix(0, 0))
-		pass := search.NewSearchIndexCompactionInStepsForTest(fake, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		steps := &recordedSteps{Store: storetest.Reopened(t, database, func(config *pgxpool.Config) {
 			config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
-		}))
-		return func(when string, limits ...time.Duration) {
+		})}
+		pass := search.NewSearchIndexCompactionInStepsForTest(fake, steps)
+		return func(when string, before, after []int32, limit time.Duration) {
 			t.Helper()
-			exec(`truncate stand_in.steps`)
-			if !search.SearchIndexCompactionRunForTest(pass, ctx) {
-				t.Errorf("%s the pass failed", when)
-			}
-			rows, err := database.Pool.Query(ctx, `select limit_ms from stand_in.steps order by n`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			took, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (time.Duration, error) {
-				ms, err := pgx.RowTo[int64](row)
-				return time.Duration(ms) * time.Millisecond, err
-			})
-			if err != nil || !slices.Equal(took, limits) {
-				t.Errorf("%s the pass takes steps with the limits %v, %v, want %v", when, took, err, limits)
+			exec(`update stand_in.segments set levels = $1`, before)
+			steps.limits, steps.join = nil, func() { exec(`update stand_in.segments set levels = $1`, after) }
+			if !search.SearchIndexCompactionRunForTest(pass, ctx) || !slices.Equal(steps.limits, []time.Duration{limit}) {
+				t.Errorf("%s the pass takes steps with the limits %v, want one with %v", when, steps.limits, limit)
 			}
 			fake.Advance(search.SearchIndexCompactionIntervalForTest)
 		}
 	}
-	whole := store.SearchIndexStepTimeout
-	worker()("with eight small segments, whose join fills each level in turn,", whole, whole, whole)
+	worker()("with eight segments whose join makes one of more than 512 MB", []int32{0, 0, 8, 0, 0}, []int32{0, 0, 0, 1, 0}, 0)
 	started := worker()
-	exec(`update stand_in.segments set levels[1] = 8`)
-	started("in a worker that starts after that join, with eight small ones,", time.Second)
-	exec(`update stand_in.segments set levels[1] = 8`)
-	started("once it has given the old pages back and joined the small ones", whole)
+	started("in a worker that starts after that join, with eight small ones,", []int32{8, 0, 0, 1, 0}, []int32{0, 1, 0, 1, 0}, time.Second)
+	started("once it has given the old pages back and joined the small ones", []int32{8, 1, 0, 1, 0}, []int32{0, 2, 0, 1, 0}, 0)
 }
 
 // A pass leaves the joins to the steps before its own steps, each time, and writes nothing out. Where another
