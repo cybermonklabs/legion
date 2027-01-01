@@ -1642,9 +1642,9 @@ The four share one module, which pins their dependency versions, and one image; 
   To a retry, a message that was withdrawn at or after the press is done, so it withdraws no other attempt of it.
   A first press withdraws the latest attempt that existed at the press, also while another Stop withdraws an earlier one.
 
-- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `Undecoded` marks and on the test hooks.
+- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row of `/api/v2`, and as `{code, error}` on `/api/v1` and on the test hooks (`ApiRoute.RefusalFormForAPI`).
   The router's refusals that write through `apirefusal` follow the version of the path.
-  Two checks hold every row of `/api/v2`, in either form: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
+  Two checks hold every row of `/api/v2`: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
   The second check reads an answer with a status of 400 or more, and a problem at any status.
   A test hook declares no codes, so the policy reads none of its answers, and its bodies are held to the hooks' own document.
   It lists a route that no document has, such as one that a test makes up, and does not hold its refusals.

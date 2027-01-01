@@ -51,7 +51,7 @@ func fenceRefuses(p core.Policy, facts RouteFacts) bool {
 }
 
 func heldToRefusals(route core.ApiRoute) bool {
-	return route.Version == core.ApiV2 && route.Columns
+	return route.RefusalFormForAPI() == apirefusal.V2Problem
 }
 
 func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
@@ -63,15 +63,12 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
 		apicode.ShuttingDown,
 	}, platform.SlowWriteLayerCodes())
-	if !route.Decoded() {
-		layerCodes = append(layerCodes, apicode.AsOfNotServed)
-	}
 	if route.Ref.Entry {
 		layerCodes = append(layerCodes, apicode.InvalidBody)
 	}
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown)...),
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown, apicode.DocSchemaInternal)...),
 		LayerCodes:   apicode.NewSet(layerCodes...),
 		CheckLayer:   true,
 		Hooks:        routePolicyHooks(),

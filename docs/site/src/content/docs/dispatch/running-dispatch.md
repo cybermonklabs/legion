@@ -2636,9 +2636,9 @@ release that carries pull request #4274, is the one to call: every list answers
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
 `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
-`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they
-do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
+`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so a query key they do
+not declare is not refused, except `as_of` (`400 AS_OF_NOT_SERVED`), and their `PUT` and `DELETE`
+take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built

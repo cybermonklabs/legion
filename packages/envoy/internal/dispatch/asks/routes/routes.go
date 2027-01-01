@@ -36,8 +36,9 @@ type Kit interface {
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
-	// LogUnread logs why what could not be read, which the refusal with code leaves unsaid.
-	LogUnread(r *http.Request, what string, code apicode.Code, err error)
+	// UnreadableBody is the refusal of a request body whose read failed with err. It logs why, which
+	// the refusal leaves unsaid.
+	UnreadableBody(r *http.Request, err error) error
 
 	// Caller is who the server admitted.
 	Caller(r *http.Request) (Caller, error)

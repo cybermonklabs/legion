@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -44,13 +42,7 @@ func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
 }
 
-func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err error) {
-	if core.BodyRefused(err) {
-		return
-	}
-	k.Log().Warn("dispatch: "+what+" could not be read",
-		append([]any{"operation", core.RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
-}
+func (k AskKit) UnreadableBody(r *http.Request, err error) error { return core.UnreadableBody(r, err) }
 
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	actor, human, ok := core.AdmittedCallerOf(r)

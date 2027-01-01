@@ -22,7 +22,7 @@ import (
 )
 
 // TestTheV2GuardHoldsEachRoutesRefusalToItsDocument: the guard the test binary puts around
-// every /api/v2 route (heldV2Answers) keeps each refusal body a route of either form or a test hook
+// every /api/v2 route (heldV2Answers) keeps each refusal body a route or a test hook
 // answers, and the check that ends the run (takeHeldV2Refusals) fails on a body that holds to no
 // schema the route's operation declares at its status, naming the route, its status and its code,
 // and passes a body that holds to one. A hook's body is held to the hooks' own document. A body of
@@ -38,10 +38,10 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 	if index < 0 {
 		t.Fatal("the /api/v2 table has no bound GET row without a path parameter to copy")
 	}
-	problem, plain := routes[index], routes[index]
-	problem.Pattern = "/api/v2/refusal-guard-probe"
-	plain.Pattern, plain.Undecoded, plain.Query = "/api/v2/refusal-guard-probe-plain", true, nil
-	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{problem, plain}, false)
+	decoded, unkeyed := routes[index], routes[index]
+	decoded.Pattern = "/api/v2/refusal-guard-probe"
+	unkeyed.Pattern, unkeyed.Undecoded, unkeyed.Query = "/api/v2/refusal-guard-probe-undecoded", true, nil
+	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{decoded, unkeyed}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 	if index < 0 {
 		t.Fatal("no test hook is a GET under /api/v2 without a path parameter to copy")
 	}
-	hook, undocumented := hooked[index], problem
+	hook, undocumented := hooked[index], decoded
 	hook.Pattern, undocumented.Pattern = "/api/v2/_test/refusal-guard-probe", "/api/v2/refusal-guard-probe-undocumented"
 	hooks, err := testserver.TourContractOf("https://dispatch.test/refusal-guard-hook-probe.json", testserver.CommittedOpenAPIAt(t, api.OpenAPITestHooksDocumentPath))
 	if err != nil {
@@ -84,7 +84,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 		route        core.ApiRouteForTest
 		contentType  string
 		undocumented bool
-	}{{problem, refusalform.ProblemContentType, false}, {plain, "application/json", false}, {hook, "application/json", false}, {undocumented, refusalform.ProblemContentType, true}} {
+	}{{decoded, refusalform.ProblemContentType, false}, {unkeyed, refusalform.ProblemContentType, false}, {hook, "application/json", false}, {undocumented, refusalform.ProblemContentType, true}} {
 		route := probe.route
 		served := api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, answer)
 		for _, body := range []string{"malformed", "well-formed"} {
@@ -134,25 +134,29 @@ func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 		if !ofV2(route) {
 			continue
 		}
-		kind := "problem"
+		kind := "decoded"
 		switch {
 		case route.TestHook.Marked():
 			kind = "test hook"
 		case route.Undecoded:
-			kind = "plain"
+			kind = "undecoded"
 		}
 		read[kind]++
-		if codes := api.RouteRefusalPolicyForTest(route) != nil; codes == route.TestHook.Marked() {
+		policy := api.RouteRefusalPolicyForTest(route)
+		if codes := policy != nil; codes == route.TestHook.Marked() {
 			t.Errorf("%s %s, a %s row: the check of the codes reads it=%t; want every row but a test hook, which declares none", route.Method, route.Pattern, kind, codes)
 		}
 		document := testserver.OpenAPIPathOf(route)
-		if (document == api.OpenAPITestHooksDocumentPath) != route.TestHook.Marked() ||
-			apitest.OpenAPIAt(documents[document], "paths", route.Pattern, strings.ToLower(route.Method), "responses") == nil {
+		operation := apitest.OpenAPIAt(documents[document], "paths", route.Pattern, strings.ToLower(route.Method))
+		if (document == api.OpenAPITestHooksDocumentPath) != route.TestHook.Marked() || operation["responses"] == nil {
 			t.Errorf("%s %s, a %s row: %s, the document that the check of the bodies holds it to, has no operation of it", route.Method, route.Pattern, kind, document)
+		}
+		if _, listed := operation["x-refusal-codes"]; listed == route.TestHook.Marked() {
+			t.Errorf("%s %s, a %s row: its operation lists the codes it answers=%t; want every operation but a test hook's to list them", route.Method, route.Pattern, kind, listed)
 		}
 		visits.Add(route)
 	}
-	for _, kind := range []string{"problem", "plain", "test hook"} {
+	for _, kind := range []string{"decoded", "undecoded", "test hook"} {
 		if read[kind] == 0 {
 			t.Errorf("the table has no %s row under /api/v2, so this test read none", kind)
 		}

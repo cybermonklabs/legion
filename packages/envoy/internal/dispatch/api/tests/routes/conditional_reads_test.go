@@ -139,9 +139,9 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	return true
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked OfINFRA979 that
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked Undecoded that
 // name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
-// those rows out, and the other GET row marked OfINFRA979 names NoETag
+// those rows out, and the other GET row marked Undecoded names NoETag
 // (TestTheLegionBoardReadCarriesNoETag).
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
@@ -172,7 +172,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	}
 }
 
-// TestTheLegionBoardReadCarriesNoETag reads the /api/v2 GET row marked OfINFRA979 that names
+// TestTheLegionBoardReadCarriesNoETag reads the /api/v2 GET row marked Undecoded that names
 // NoETag, which the route tour leaves out with the rest of those rows: the Legion board. Its answer
 // holds computed_at, the moment its handler computed it, so it moves with the clock: no two reads
 // send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and its

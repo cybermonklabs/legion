@@ -432,7 +432,7 @@ func TestEachGETOperationListsTheReadDeadline(t *testing.T) {
 	checked := 0
 	for path, operations := range document.Paths {
 		operation, ok := operations["get"]
-		if !ok || operation.RefusalCodes == nil {
+		if !ok {
 			continue
 		}
 		checked++
@@ -441,6 +441,6 @@ func TestEachGETOperationListsTheReadDeadline(t *testing.T) {
 		}
 	}
 	if checked == 0 {
-		t.Fatal("no GET operation lists x-refusal-codes")
+		t.Fatal("the /api/v2 document has no GET operation")
 	}
 }
