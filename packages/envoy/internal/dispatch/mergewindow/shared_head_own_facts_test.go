@@ -348,7 +348,7 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.PassWindow, mergewindow.S
 		case ownRank:
 			upper.Rank = rankOwed(r.number)
 		case ownReadiness:
-			upper.Unread = []string{mergewindow.UnreadChecks}
+			unreadChecks(&upper)
 		case ownStrict:
 			strict = true
 			upper.Unread = []string{mergewindow.UnreadQueue}
@@ -380,7 +380,9 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.PassWindow, mergewindow.S
 		}))
 	case noHeadQueueUnread:
 		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
-			p.Approvals = nil
+			if p.GitHubReadiness != nil {
+				p.GitHubReadiness.Review = "REVIEW_REQUIRED"
+			}
 			p.Unread = []string{mergewindow.UnreadQueue}
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
@@ -398,11 +400,11 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.PassWindow, mergewindow.S
 		}
 	}
 	if strict {
-		s.BotHeadChecks = true
+		strictBot(&s)
 		for k := range s.PullRequests {
 			p := &s.PullRequests[k]
-			if !slices.Contains(p.Unread, mergewindow.UnreadQueue) {
-				p.SuccessfulChecks = []string{"ci-ok"}
+			if slices.Contains(p.Unread, mergewindow.UnreadQueue) && p.GitHubReadiness.HeadChecks != nil {
+				headCIOKPending(p)
 			}
 		}
 	}
