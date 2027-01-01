@@ -257,12 +257,24 @@ func (in *serversInputs) station(log *Log) (*Station, []Build, error) {
 	return station, builds, nil
 }
 
+func (s *Station) searching() error {
+	if slices.Contains(s.Settings, "DISPATCH_FILE_SEARCH=all") != slices.Contains(s.Settings, "DISPATCH_FILE_SEARCH=off") {
+		return nil
+	}
+	return Refuse("-environment-file says DISPATCH_FILE_SEARCH=all or DISPATCH_FILE_SEARCH=off, as the copy was made")
+}
+
 var buildName = regexp.MustCompile(`\A[a-z][a-z0-9-]{0,30}\z`)
 
 func (in *listsInputs) measuring(log *Log, needed []Build) (*Station, error) {
 	station, builds, err := in.station(log)
 	if err != nil {
 		return nil, err
+	}
+	if in.cluster == "" {
+		if err := station.searching(); err != nil {
+			return nil, err
+		}
 	}
 	for _, build := range builds {
 		if !slices.Contains([]Build{Original, BeforeThem, Fill, Graph, Deletes}, build) {

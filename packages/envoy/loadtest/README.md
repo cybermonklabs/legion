@@ -1094,7 +1094,9 @@ A copy can be migrated only once, so each run needs a fresh one; `PROGRAM=values
 `onesource/on_clone.sh` runs it in a Job of its own on a masked copy on another server, and then prints no line of a log, since one can hold a text of a row.
 With `-stops-on` it shows instead, each in a new small database, that the last build's migrations stop on each fault of `-stop` and name its row.
 
-Both programs start each server with `DISPATCH_VERSION_PASS=off` and `DISPATCH_FILE_SEARCH=all`, as the copies of the load test expect it.
+Both programs start each server with `DISPATCH_VERSION_PASS=off`.
+The environment file has to say `DISPATCH_FILE_SEARCH=all` or `DISPATCH_FILE_SEARCH=off`, as the copy was made, and both programs refuse a file that says neither.
+`on_clone.sh` takes it as `FILE_SEARCH`; `stored.sh` gives `all`, as its databases of made-up rows need it.
 In the cluster `up` needs both, each with a `--dispatch-env` of its own.
 
 With `-masked` each program starts only where the log of the database can hold no text of a row, and only over an encrypted connection.

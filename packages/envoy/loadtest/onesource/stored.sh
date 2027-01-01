@@ -6,7 +6,7 @@ case $PROGRAM in
 one-source-lists | values-kept) ;;
 *) echo "PROGRAM is one-source-lists or values-kept" >&2; exit 2 ;;
 esac
-W=${W:-/work/tmp/one-source}; JOBS=${JOBS:-4}; B=$W/bin; L=$W/log; OUT=${OUT:-/work/out/one-source}
+FILE_SEARCH=${FILE_SEARCH:-all}; W=${W:-/work/tmp/one-source}; JOBS=${JOBS:-4}; B=$W/bin; L=$W/log; OUT=${OUT:-/work/out/one-source}
 umask 077
 NATS=$LEGION_TEST_NATS_URL
 mkdir -p "$B" "$L" "$OUT"

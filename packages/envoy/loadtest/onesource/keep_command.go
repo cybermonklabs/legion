@@ -105,6 +105,9 @@ func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := station.searching(); err != nil {
+		return nil, err
+	}
 	if len(builds) < 2 {
 		return nil, Refuse("-server is required two times or more")
 	}
@@ -180,6 +183,9 @@ func (in *keptInputs) stopping(log *Log) (*Stopping, error) {
 	}
 	station, builds, err := in.station(log)
 	if err != nil {
+		return nil, err
+	}
+	if err := station.searching(); err != nil {
 		return nil, err
 	}
 	if len(builds) != 2 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,33 @@ func TestAServerThatDoesNotSayThatItLeavesOldVersionsAloneIsStopped(t *testing.T
 				t.Errorf("served: %v, %v; want %v", serving != nil, err, c.served)
 			}
 		})
+	}
+}
+
+func TestAServerHandlesTheTextOfFilesAsItsCopyDoes(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		settings []string
+		want     string
+	}{
+		{[]string{"DISPATCH_FILE_SEARCH=all"}, "DISPATCH_FILE_SEARCH=all DISPATCH_VERSION_PASS=off\n"},
+		{[]string{"DISPATCH_FILE_SEARCH=off", "DISPATCH_VERSION_PASS=on"}, "DISPATCH_FILE_SEARCH=off DISPATCH_VERSION_PASS=off\n"},
+	} {
+		station := &onesource.Station{Dir: t.TempDir(), Settings: append([]string{asServer + "=says"}, c.settings...), Program: func(onesource.Build) string { return self }, Deferred: time.Second}
+		serving, err := station.Serve(context.Background(), "head", "api", "postgres://nowhere")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := serving.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if said, err := os.ReadFile(filepath.Join(station.Dir, "dispatch-head-api.log")); err != nil || !strings.HasPrefix(string(said), c.want) {
+			t.Errorf("%q: the server got %q, %v; want %q", c.settings, said, err, c.want)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${BUILDS:?}" "${SERVERS:?}" "${DATABASE_HOST:?}" "${DATABASE_PASSWORD_FILE:?}" "${NATS:?}"
+: "${BUILDS:?}" "${SERVERS:?}" "${DATABASE_HOST:?}" "${DATABASE_PASSWORD_FILE:?}" "${NATS:?}" "${FILE_SEARCH:?all or off, as the copy was made}"
 W=${W:-/work}; L=$W/log; B=$W/bin; OUT=$W/out; SILENT=1
 umask 077
 mkdir -p "$B" "$L" "$OUT"

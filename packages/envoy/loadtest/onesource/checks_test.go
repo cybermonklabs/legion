@@ -454,7 +454,7 @@ func TestTheCommandOfTheValuesRefusesInputsThatCannotRun(t *testing.T) {
 	hidden := []string{"-database-file", file("hidden", "postgres://a-planted-word@127.0.0.1:1/nowhere?sslmode=require")}
 	ours := []string{"-our-migration", "20270101000100_items"}
 	servers := []string{"-server", "older=/a", "-server", "head=/b"}
-	common := []string{"-dir", dir, "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a-planted-word")}
+	common := []string{"-dir", dir, "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a-planted-word\nDISPATCH_FILE_SEARCH=off")}
 	for _, c := range []struct {
 		name string
 		args []string
@@ -466,6 +466,9 @@ func TestTheCommandOfTheValuesRefusesInputsThatCannotRun(t *testing.T) {
 		{"no copy", slices.Concat(common, servers), "-database-file is required"},
 		{"no address in the file", slices.Concat(common, servers, []string{"-database-file", file("none", "a-planted-word")}), "holds no address"},
 		{"two short answers", slices.Concat(copied, common, servers, []string{"-short-answers", "2"}), "-short-answers is 0 or at least 3"},
+		{"no word on the search for files", slices.Concat(copied, servers, []string{"-dir", dir, "-environment-file", file("unsaid", "DISPATCH_AGENT_TOKEN=a-planted-word")}), "-environment-file says DISPATCH_FILE_SEARCH=all or"},
+		{"two words on the search for files", slices.Concat(copied, servers, []string{"-dir", dir, "-environment-file", file("both", "DISPATCH_AGENT_TOKEN=a-planted-word\nDISPATCH_FILE_SEARCH=off\nDISPATCH_FILE_SEARCH=all")}), "-environment-file says DISPATCH_FILE_SEARCH=all or"},
+		{"no word on the search for files before the stops", slices.Concat(servers, []string{"-dir", dir, "-environment-file", file("unsaid", "DISPATCH_AGENT_TOKEN=a-planted-word"), "-stops-on", dir, "-stop", "a"}), "-environment-file says DISPATCH_FILE_SEARCH=all or"},
 		{"a deletion of main without our migrations", slices.Concat(copied, common, servers, []string{"-main-deletes", "others=20270101010001_planted"}), "are given together"},
 		{"our migrations without a deletion of main", slices.Concat(copied, common, servers, []string{"-our-migration", "20270101010001_planted"}), "are given together"},
 		{"a migration of ours by its number alone", slices.Concat(copied, common, servers, []string{"-our-migration", "20270101010001", "-main-deletes", "others=20270101010001_planted"}), "-our-migration is the file name"},
@@ -506,7 +509,7 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		}
 		return path
 	}
-	clone, environment, token := file("clone", "postgres://a-planted-word@127.0.0.1:1/nowhere"), file("environment", "A=b"), file("token", "a-planted-word")
+	clone, environment, token := file("clone", "postgres://a-planted-word@127.0.0.1:1/nowhere"), file("environment", "A=b\nDISPATCH_FILE_SEARCH=all"), file("token", "a-planted-word")
 	whole := []string{"-clone-file", clone, "-environment-file", environment, "-agent-token-file", token, "-dir", dir, "-record", filepath.Join(dir, "record")}
 	program := file("program", "a-planted-word")
 	servers := []string{"-server", "original=" + program, "-server", "before=" + program, "-server", "fill=" + program, "-server", "graph=" + program}
@@ -538,7 +541,8 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		{"too few runs of each item on masked clones", append(whole, "-masked", "-runs", "29"), "-runs is at least 30"},
 		{"a cluster with a word that nobody knows", append(whole, "-cluster-file", file("other", `{"a-planted-word": 1}`)), "the file of -cluster-file"},
 		{"an attendant without a token", []string{"-dir", dir, "-attend", dir, "-environment-file", environment}, "holds no token of the agents"},
-		{"the token of the environment, and a clone that does not answer", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("with", "A=b\nDISPATCH_AGENT_TOKEN=a-planted-word")}, whole[6:]), servers...), "-skip-deletion"), "reaching the clone"},
+		{"the token of the environment, and a clone that does not answer", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("with", "DISPATCH_FILE_SEARCH=off\nDISPATCH_AGENT_TOKEN=a-planted-word")}, whole[6:]), servers...), "-skip-deletion"), "reaching the clone"},
+		{"no word on the search for files", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("unsaid", "A=b")}, whole[4:]), servers...), "-skip-deletion"), "-environment-file says DISPATCH_FILE_SEARCH=all or"},
 		{"a server that is not there", append(append(slices.Clone(whole), "-server", "original=/a-planted-word", "-server", "before=/b", "-server", "fill=/c", "-server", "graph=/d"), "-skip-deletion"), "the server of the build original"},
 		{"a clone that does not answer", append(append(whole, servers...), "-skip-deletion"), "reaching the clone"},
 	} {

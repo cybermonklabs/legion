@@ -879,12 +879,10 @@ func (r *run) loaded(ctx context.Context, n int, h *Half, build Build, name stri
 	if err := r.fits(n, build, left); err != nil {
 		return hour, err
 	}
-	again := r.again
 	r.fresh = true
 	if err := r.serving(ctx, h); err != nil {
 		return Hour{}, err
 	}
-	r.again = again
 	if hour, err = r.hour(ctx, h, build, name+secondTry); hour.Late {
 		return hour, stop{error: errors.Join(err, r.late(ctx, h, name+secondTry))}
 	}
