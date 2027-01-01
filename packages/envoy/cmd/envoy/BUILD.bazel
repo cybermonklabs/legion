@@ -10,6 +10,7 @@ go_library(
         "config_check_run.go",
         "config_view.go",
         "config_view_run.go",
+        "entry.go",
         "envoyops_prod.go",
         "envoyops_run.go",
         "envoyops_testhooks.go",
@@ -19,8 +20,10 @@ go_library(
         "main.go",
         "migration.go",
         "output_run.go",
+        "output_schemas.go",
         "parse_prod.go",
         "parse_testhooks.go",
+        "refgen_main.go",
         "role_claim.go",
         "role_claim_run.go",
         "role_view.go",
@@ -43,12 +46,23 @@ go_library(
         "topic_unfollow_run.go",
         "topics.go",
     ],
+    embedsrcs = [
+        "schemas/config-view.json",
+        "schemas/inbox-view.json",
+        "schemas/role-claim.json",
+        "schemas/session-broadcast.json",
+        "schemas/session-view.json",
+        "schemas/topic-follow.json",
+        "schemas/topic-list.json",
+        "schemas/topic-unfollow.json",
+    ],
     importpath = "github.com/sjawhar/envoy/cmd/envoy",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/agentsession",
         "//packages/envoy/agentsocket",
         "//packages/envoy/clikit",
+        "//packages/envoy/cmd/envoy/internal/refpages",
         "//packages/envoy/envoyops",
         "//packages/envoy/envoyops/envoyopstest/seam",
         "//packages/envoy/internal/buildversion",
@@ -66,6 +80,16 @@ go_binary(
     pure = "on",
     race = "off",
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "envoy_refgen",
+    embed = [":envoy_lib"],
+    gotags = ["envoyrefgen"],
+    pure = "on",
+    race = "off",
+    visibility = ["//docs/site:__pkg__"],
 )
 
 # keep
@@ -151,6 +175,13 @@ _ENVOY_TEST_BINARIES = json.encode([
             {
                 "flags": [
                     "-tags",
+                    "envoyrefgen",
+                ],
+                "path": "$(rlocationpath :envoy_refgen)",
+            },
+            {
+                "flags": [
+                    "-tags",
                     "testhooks",
                 ],
                 "path": "$(rlocationpath :envoy_testhooks)",
@@ -215,8 +246,9 @@ _ENVOY_TEST_BINARIES = json.encode([
     },
 ])
 
-_ENVOY_TEST_DATA = glob(["testdata/**"]) + glob(["docs/*.md"]) + [
+_ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     ":envoy",
+    ":envoy_refgen",
     ":envoy_testhooks",
     ":envoy_testhooks_dynamic",
     ":envoy_test_emptymain_dynamic",
@@ -288,6 +320,7 @@ go_test(
         "//packages/envoy/clikit",
         "//packages/envoy/clikit/compat",
         "//packages/envoy/clitest",
+        "//packages/envoy/cmd/envoy/internal/refpages",
         "//packages/envoy/envoyops/envoyopstest",
         "//packages/envoy/envoysettings",
         "//packages/envoy/internal/cipherclient",

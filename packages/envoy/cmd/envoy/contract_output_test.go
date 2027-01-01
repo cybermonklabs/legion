@@ -43,8 +43,8 @@ func TestContractOutputScripts(t *testing.T) {
 }
 
 // TestCatalogueSchemaDigestAndBuild is the catalogue half of c-contract-output part (2). The
-// printed catalogue validates against testdata/script/catalogue.schema.json, the schema of
-// legion-cli-catalogue/v1. contract_digest is the SHA-256 of the contract members, every member
+// printed catalogue validates against testdata/script/catalogue.parent.schema.json, the schema of
+// legion-cli-catalogue/v1 written from the parent design's definition. contract_digest is the SHA-256 of the contract members, every member
 // but contract_digest and build, in the RFC 8785 form that github.com/gowebpki/jcs writes, and
 // compat.Decode computes the same digest. build must be the build identity that the binary's own
 // build information holds.
@@ -55,7 +55,7 @@ func TestCatalogueSchemaDigestAndBuild(t *testing.T) {
 		t.Fatalf("envoy help --json: %v\n%s", err, output)
 	}
 	compiler := jsonschema.NewCompiler()
-	schema, err := compiler.Compile(filepath.Join("testdata", "script", "catalogue.schema.json"))
+	schema, err := compiler.Compile(filepath.Join("testdata", "script", "catalogue.parent.schema.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -186,8 +186,15 @@ func contractOf(cmd *cobra.Command, d Declaration) commandContract {
 		Path: pathOf(cmd), Kind: d.Kind, Source: d.Source, Summary: cmd.Short, Usage: cmd.UseLine(), Description: d.Description,
 		Arguments: arr(d.Arguments), Flags: flagsOf(cmd, d), Input: d.Input, Output: d.Output, OutputFields: d.Fields,
 		OutputSchema: d.OutputSchema, Operation: d.Operation, ExitCodes: d.exits(), Authority: d.Authority,
-		Examples: arr(d.Examples), Steps: d.Steps, Checks: d.Checks, Marks: d.Marks,
+		Examples: arr(d.Examples), Steps: d.Steps, Checks: d.Checks, Marks: marksOf(d.Marks),
 	}
+}
+
+func marksOf(marks Marks) Marks {
+	if marks.AskGate == "" {
+		marks.AskGate = "never"
+	}
+	return marks
 }
 
 func arr[T any](items []T) []T {
@@ -216,6 +223,8 @@ func (p *Program) contract(path []string) catalogueContract {
 			decl = Declaration{Kind: Group, Source: "local", Description: cmd.Short, Input: "None.", Output: "Help text.", Errors: "Could not write help or completion.", Authority: "Local."}
 			if parts[0] == "help" {
 				decl.Kind, decl.Output = Composite, "Text help or the command catalogue."
+				decl.OutputSchema = map[string]any{"type": "object", "required": []any{"schema", "commands", "contract_digest", "build"},
+					"properties": map[string]any{"schema": map[string]any{"const": CatalogueSchema}}}
 				decl.Arguments = []Argument{{Name: "path", Binding: "command path or topic", Description: "Command path or help topic."}}
 			} else if !cmd.HasSubCommands() && builtin(cmd) {
 				decl.Kind, decl.Output = Bytes, "Completion script for this shell."
