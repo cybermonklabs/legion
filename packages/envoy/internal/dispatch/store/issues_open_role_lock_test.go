@@ -82,7 +82,8 @@ func readBesideWaitingMigration(t *testing.T, migration, patience string, givesU
 	testwait.UntilBeforeAnswer(t, "the migration to wait for the held read, or to have given up a try", "the migration", migrated, func() (bool, bool) {
 		var waiting bool
 		if err := db.Pool.QueryRow(ctx, `select exists (select from pg_locks
-			where relation = 'public.issues'::regclass and mode = 'AccessExclusiveLock' and not granted)`).Scan(&waiting); err != nil {
+			where relation = 'public.issues'::regclass and mode = 'AccessExclusiveLock' and not granted
+				and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		reached := waiting || slices.ContainsFunc(fake.Armed(), pause.Equal)
@@ -168,12 +169,16 @@ func TestARunThatStartsAgainTakesIssuesWithNoOtherTable(t *testing.T) {
 	}
 }
 
-// waitForIssues answers whether a session waits to lock issues in access exclusive mode, and which other tables that
-// session holds so.
+// waitForIssues answers whether a session of database waits to lock issues in access exclusive mode, and which other tables
+// that session holds so. pg_locks holds the locks of every database, and copies of one template give a table the same oid,
+// so it reads those of database alone. It reads them once: each mention of pg_locks in a statement reads them afresh.
 func waitForIssues(ctx context.Context, database *Store) (waits bool, held []string, err error) {
-	err = database.Pool.QueryRow(ctx, `select count(*) > 0, coalesce(array_agg(distinct other.relation::regclass::text)
-			filter (where other.relation is not null), '{}')
-		from pg_locks waiting left join pg_locks other on other.pid = waiting.pid and other.granted
+	err = database.Pool.QueryRow(ctx, `with locks as materialized (
+			select pid, relation, mode, granted from pg_locks
+			where locktype = 'relation' and database = (select oid from pg_database where datname = current_database())
+		)
+		select count(*) > 0, coalesce(array_agg(distinct other.relation::regclass::text) filter (where other.relation is not null), '{}')
+		from locks waiting left join locks other on other.pid = waiting.pid and other.granted
 			and other.mode = 'AccessExclusiveLock' and other.relation in (select oid from pg_class where relkind in ('r', 'p'))
 		where waiting.relation = 'public.issues'::regclass and waiting.mode = 'AccessExclusiveLock' and not waiting.granted`).Scan(&waits, &held)
 	return waits, held, err

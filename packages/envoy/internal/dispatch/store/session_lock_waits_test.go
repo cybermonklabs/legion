@@ -245,7 +245,8 @@ func TestASessionLockWaitRefusesASessionInsideATransaction(t *testing.T) {
 	}
 	var held bool
 	if err := s.Pool.QueryRow(ctx, `
-		select exists (select 1 from pg_locks where locktype = 'advisory' and classid = 0 and objid = $1 and objsubid = 1)
+		select exists (select 1 from pg_locks where locktype = 'advisory' and classid = 0 and objid = $1 and objsubid = 1
+			and database = (select oid from pg_database where datname = current_database()))
 	`, key).Scan(&held); err != nil {
 		t.Fatalf("read whether the lock is held: %v", err)
 	}
