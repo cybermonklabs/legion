@@ -335,30 +335,27 @@ type headRecord struct {
 	anyBefore    bool
 }
 
-type beginner interface {
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+type snapshots interface {
+	InSnapshot(ctx context.Context, read func(pgx.Tx) error) error
 }
 
 // ReadHeads is what Read answers for each of refs, in their order. The number of its statements does not grow with refs, so a
 // statement that fails leaves every head unread.
 //
 // Its statements share one snapshot. A job that the intake stored between the read of the runs and the read of their suites would
-// complete the suite and be missing from the runs, so a head with a failed job would read as passed. Where q is a pool or a
-// connection, the snapshot is ReadHeads' own. A caller's transaction must be REPEATABLE READ or SERIALIZABLE: in any other, each
-// statement has a snapshot of its own, and ReadHeads refuses to answer. ReadEvidence answers there.
-//
-// ReadHeads' own snapshot is read-only and leaves out the steps that a request takes before a commit (store.WithoutBeforeCommit).
-// The one that marks a request's key is an UPDATE, which PostgreSQL refuses in a read-only transaction even where it matches no row.
+// complete the suite and be missing from the runs, so a head with a failed job would read as passed. Where q is a store.Pool, the
+// snapshot is ReadHeads' own. A caller's transaction must be REPEATABLE READ or SERIALIZABLE: in any other, each statement has a
+// snapshot of its own, and ReadHeads refuses to answer. ReadEvidence answers there.
 func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	db, begins := q.(beginner)
-	if !begins {
+	pool, opens := q.(snapshots)
+	if !opens {
 		return readHeads(ctx, q, refs)
 	}
 	var heads []Head
-	err := pgx.BeginTxFunc(store.WithoutBeforeCommit(ctx), db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
+	err := pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
 		heads, err = readHeads(ctx, tx, refs)
 		return err
 	})

@@ -39,6 +39,9 @@ export function dispatch_result() {
       "For a check with ci_check, Dispatch returns 409 CHECK_PROVED_BY_CI while the job's run at that commit is pending, or while its CI record of that commit is missing, unsettled or unreadable: the record cannot yet show whether a run decides the check. Record the result again when the record is settled. " +
       "Read the run with `dispatch results --issue <check-owner-key>`. " +
       "For CHECK_CONTENDED, retry the same command. Dispatch recorded nothing. " +
+      "\n\nTo name the request that the attempt answered, pass --request-id step/<id> or delivery/<id>. " +
+      "Dispatch numbers the attempt under that request (attempt_id). " +
+      "For an attempt that did not run, pass --no-ran with the verdict fail. " +
       "\n\nPush the tested commit before recording the result. " +
       "Dispatch first checks known pull request heads, then the check issue's repository and other repositories with known heads for that issue. " +
       "It can also check up to 10 pull requests linked from the check's issue. Only open or merged pull requests count. " +
@@ -139,6 +142,18 @@ export function dispatch_result() {
         .array(z.string())
         .describe(
           "dispatch:// references to image documents of this issue or of the check's issue."
+        )
+        .optional(),
+      request_id: z
+        .string()
+        .describe(
+          "The request the attempt answered: step/<Legion step record id> or delivery/<delivery id>, the id 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and -."
+        )
+        .optional(),
+      ran: z
+        .boolean()
+        .describe(
+          "Whether the check ran. false records an attempt that did not run, whose verdict is fail; leave it out where the check ran."
         )
         .optional(),
       retract: z

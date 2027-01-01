@@ -345,7 +345,9 @@ type CheckCI struct {
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
 // result, the issue it was recorded on (Issue, which is the check's issue only when the result
-// was recorded there) and the check it proves.
+// was recorded there) and the check it proves. RequestID, AttemptID and Ran are the result's own
+// (displaymodel.CheckResult), each left out where the result has none, so a result an older
+// client recorded carries the payload of the release before.
 type CheckResultEventPayload struct {
 	ResultID        string `json:"result_id"`
 	Issue           string `json:"issue"`
@@ -357,6 +359,9 @@ type CheckResultEventPayload struct {
 	Verdict         string `json:"verdict"`
 	Role            string `json:"role"`
 	CommitSHA       string `json:"commit_sha"`
+	RequestID       string `json:"request_id,omitempty"`
+	AttemptID       string `json:"attempt_id,omitempty"`
+	Ran             *bool  `json:"ran,omitempty"`
 }
 
 // CheckResultRetractedEventPayload is the payload of result.retracted, appended on the check's

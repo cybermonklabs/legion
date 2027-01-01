@@ -73,6 +73,8 @@ const TOKEN = fixtureSecret("dsp");
 const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+const NO_MENTION_PAGES =
+  'relation takes members, links, linked_from; "mentions_in" is none of them';
 const requests: Recorded[] = [];
 let extraDashboardOrigin: string | undefined;
 const userAgents: (string | null)[] = [];
@@ -666,6 +668,9 @@ const server = Bun.serve({
     const byId = handoffs.find((handoff) => pathname === `/api/v2/handoffs/${handoff.id}`);
     if (byId !== undefined) return Response.json(byId);
     if (pathname === "/v1/interests/ses-1") return interests();
+    if (pathname === "/api/v2/issues/DSP-4/references") {
+      return Response.json({ code: "INVALID_QUERY", error: NO_MENTION_PAGES }, { status: 400 });
+    }
     if (pathname.endsWith("/answers")) {
       return Response.json(
         { code: "NOT_FOUND", error: `no route for ${request.method} ${pathname}` },
@@ -3225,6 +3230,38 @@ describe("the dispatch CLI", () => {
       expect(code).toBe(2);
       expect(stdout).toContain("drop --artifact to read the ref");
       expect(stdout).not.toContain("drop --events");
+      expect(requests).toEqual([]);
+    });
+  });
+
+  describe("read --references", () => {
+    test("a server that has no mention pages refuses the page in its own words, and the read exits 1", async () => {
+      const { code, stdout } = await run(["read", "--issue", "DSP-4", "--references", "in"], omp);
+
+      expect(code, stdout).toBe(1);
+      expect(stdout).toContain(`INVALID_QUERY: ${NO_MENTION_PAGES}`);
+      expect(stdout).not.toContain("Try again");
+      expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        "GET /api/v2/issues/DSP-4/references",
+      ]);
+    });
+
+    test("a references flag outside an issue rest page, or a bad offset, is refused before any request", async () => {
+      for (const flags of [
+        ["--references", "in"],
+        ["--ref", "dispatch://DSP-4", "--references", "in"],
+        ["--issue", "DSP-4", "--references", "sideways"],
+        ["--issue", "DSP-4", "--references", "in", "--offset", "-1"],
+        ["--issue", "DSP-4", "--references", "in", "--offset", "1.5"],
+        ["--issue", "DSP-4", "--offset", "5"],
+        ["--issue", "DSP-4", "--references", "in", "--as-of", "2026-12-01T00:00:00Z"],
+        ["--issue", "DSP-4", "--references", "in", "--artifact", "spec"],
+      ]) {
+        const { code, stdout } = await run(["read", ...flags], omp);
+
+        expect(code, flags.join(" ")).toBe(2);
+        expect(stdout, flags.join(" ")).not.toContain("unknown flag");
+      }
       expect(requests).toEqual([]);
     });
   });

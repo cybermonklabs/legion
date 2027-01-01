@@ -828,6 +828,34 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
+  test("dispatch_read takes references with an issue alone, and offset only beside references", () => {
+    const schema = schemaFor("dispatch_read");
+
+    for (const accepted of [
+      { issue: "DSP-1", references: "in" },
+      { issue: "DSP-1", references: "out", offset: 0 },
+      { issue: "DSP-1", references: "in", offset: 250 },
+    ]) {
+      expect(schema.safeParse(accepted).success, JSON.stringify(accepted)).toBe(true);
+    }
+    for (const refused of [
+      { references: "in" },
+      { ref: "dispatch://DSP-1", references: "in" },
+      { project: "CORE", references: "out" },
+      { issue: "DSP-1", references: "sideways" },
+      { issue: "DSP-1", references: "in", offset: -1 },
+      { issue: "DSP-1", references: "in", offset: 1.5 },
+      { issue: "DSP-1", offset: 5 },
+      { issue: "DSP-1", references: "in", as_of: "2026-12-01T00:00:00Z" },
+      { issue: "DSP-1", references: "in", artifact: "spec" },
+      { issue: "DSP-1", references: "in", events: 5 },
+      { issue: "DSP-1", references: "in", all_events: true },
+      { issue: "DSP-1", references: "in", view: "plan" },
+    ]) {
+      expect(schema.safeParse(refused).success, JSON.stringify(refused)).toBe(false);
+    }
+  });
+
   test("dispatch_api reserves a session move with an exact POST alone, and sends no other session-move request", () => {
     const schema = schemaFor("dispatch_api");
     const path = "/api/v2/session-moves";
