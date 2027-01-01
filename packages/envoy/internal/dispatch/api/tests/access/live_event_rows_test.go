@@ -165,7 +165,8 @@ func (socket eventSocket) requireRuled(t *testing.T, events []ruledEvent, hidden
 // what other events name, a check result, a message, a question and a document. A run of a step and a deleted comment get a rule of the
 // test, because no rule holds the table of the runs, and the next event of a comment takes the key of the comment. An outsider gets that
 // event no longer, and the others without what they name, from a replay, on an open page and from frames that the server reads again. On
-// the open page the event that is hidden is the next one of a comment with the hidden key. Two facts stay although their row is hidden:
+// the open page two events are hidden: the next one of a comment with the hidden key, and an answer that is written once the message
+// that it answers has that key, since the event of a reply takes the keys of that message. Two facts stay although their row is hidden:
 // which event opened a question, and that a comment was deleted, whose text is left out. Control: before the change the same outsider
 // gets each event whole.
 func TestAPageOfLiveEventsIsReadUnderTheRowRules(t *testing.T) {
@@ -199,6 +200,7 @@ func TestAPageOfLiveEventsIsReadUnderTheRowRules(t *testing.T) {
 		posted, _ := storedEventOf(t, f, "comment.created", moved)
 		events[0] = ruledEvent{plantedEvent{name: "the next event of a comment", issue: f.Seen.Issue, kind: "comment.created", payload: posted},
 			ruledRow{"comments", "project_key", moved, ""}, "", false}
+		events[slices.IndexFunc(events, func(event ruledEvent) bool { return event.kind == "message.answered" })].text = ""
 		page := open(t, f)
 		testserver.SubscribeEvents(t, page.SocketClient, "events", nil)
 		planted := plantRuled(t, f, events, 1000)
