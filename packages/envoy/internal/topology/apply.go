@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -35,6 +36,16 @@ type Refusal struct {
 
 func (r *Refusal) Error() string {
 	return r.String() + ": " + r.Reason
+}
+
+// OnlyRefusals reports whether err, an error of Apply or ApplyReaders, holds nothing but Refusals: the
+// call then went through each of its stores or readers.
+func OnlyRefusals(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(one error) bool { return !OnlyRefusals(one) })
+	}
+	var refusal *Refusal
+	return err == nil || errors.As(err, &refusal)
 }
 
 type UnansweredWrite struct {

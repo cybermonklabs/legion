@@ -95,21 +95,24 @@ func FanoutLogReaders() []FixedReader {
 	return readers
 }
 
+// FanoutReaders is every reader that fan-out alone uses: the readers of its rows' store and
+// FanoutLogReaders. Each delivers from the first number, since CONSUMER.RESET takes a number under that
+// deliver policy alone.
+func FanoutReaders() []FixedReader { return append(readersOf(fanoutStores()), FanoutLogReaders()...) }
+
 // FixedReaders is every consumer that provisioning makes: those of Declared's rows and
 // FanoutLogReaders.
-func FixedReaders() []FixedReader {
+func FixedReaders() []FixedReader { return append(readersOf(Declared()), FanoutLogReaders()...) }
+
+func readersOf(stores []Store) []FixedReader {
 	var readers []FixedReader
-	for _, store := range Declared() {
+	for _, store := range stores {
 		for _, consumer := range store.Consumers {
 			readers = append(readers, FixedReader{Stream: store.Name(), Consumer: consumer})
 		}
 	}
-	return append(readers, FanoutLogReaders()...)
+	return readers
 }
-
-// FanoutReads reports whether reader is one of the readers that fan-out alone uses. Each delivers from the
-// first number, since CONSUMER.RESET takes a number under that deliver policy alone.
-func FanoutReads(reader FixedReader) bool { return reader.Consumer.Owner == fanoutOwner }
 
 func fanoutReader(name string, filters ...string) Consumer {
 	return Consumer{

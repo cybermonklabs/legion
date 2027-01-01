@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -170,6 +171,8 @@ func keptFanoutCalls(t *testing.T, layout natslayout.Layout, occupant natslayout
 		switch account, store := layout.Account(layout.Place(occupant)); {
 		case occupant.User == natscred.HoldCensusUser:
 			return nil
+		case layout.Step == natslayout.StepNone:
+			grant = noTagOperatorGrant(t, phase)
 		case store && natslayout.IsOperatorUser(occupant.User):
 			grant = storeOperatorGrant(layout, account)
 		case phase == natsgrant.OperatorPhaseHeld:
@@ -189,11 +192,17 @@ func keptFanoutCalls(t *testing.T, layout natslayout.Layout, occupant natslayout
 func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
 	t.Parallel()
 	logins := hubLogins(t)
-	for step, tag := range stepTags {
-		t.Run(step, func(t *testing.T) {
+	steps := maps.Clone(stepTags)
+	steps[string(natslayout.StepNone)] = ""
+	for step, tag := range steps {
+		t.Run("step "+step, func(t *testing.T) {
 			t.Parallel()
 			layout := declaredLayout(t, natslayout.Step(step))
-			var occupants []natslayout.Occupant
+			var tags []string
+			occupants := []natslayout.Occupant{sessionOccupant}
+			if tag != "" {
+				tags, occupants = []string{tag}, nil
+			}
 			for _, placement := range layout.Placements {
 				occupants = append(occupants, placement.Occupant)
 			}
@@ -216,7 +225,7 @@ func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
 					if login.kind != "" && login.kind != occupant.Kind {
 						continue
 					}
-					req := login.rig.request(t, occupant, []string{tag})
+					req := login.rig.request(t, occupant, tags)
 					_, user, refused := login.rig.answered(t, req)
 					if refused != nil {
 						if i < placed && refused.Label != labelOperatorNotHeld && refused.Label != labelConnectionCutHeld {
@@ -239,6 +248,7 @@ func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
 					t.Errorf("the test judges no login of %s/%s", occupant.Kind, occupant.User)
 				}
 			}
+			require.NotZero(t, judged, "the test judges no login")
 			t.Logf("%s: %d logins of %d placements and %d other users of a kind", step, judged, placed, len(occupants)-placed)
 		})
 	}

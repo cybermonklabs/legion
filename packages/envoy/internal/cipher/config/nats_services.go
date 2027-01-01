@@ -199,10 +199,14 @@ func oneFanoutAccount(services []NATSService) error {
 		return slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == kind })
 	}
 	store, answer := at(NATSFanout), at(NATSFanoutAnswer)
-	if store < 0 || answer < 0 || services[store].Account == services[answer].Account {
+	if store < 0 || answer < 0 {
 		return nil
 	}
-	return fmt.Errorf("%s names one account in %q and another in %q; fan-out signs in as both with its own account, so name that account in both", NATSServicesVariable, services[store].Text, services[answer].Text)
+	a, b := services[store], services[answer]
+	if a.Account == b.Account && slices.Equal(slices.Sorted(slices.Values(a.Issuers)), slices.Sorted(slices.Values(b.Issuers))) {
+		return nil
+	}
+	return fmt.Errorf("%s names one account or its issuers in %q and others in %q; fan-out signs in as both with its own account, so name the same in both", NATSServicesVariable, a.Text, b.Text)
 }
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {

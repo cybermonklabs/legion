@@ -542,8 +542,13 @@ func TestParseNATSServicesReadsBothFanoutKindsFromOneServiceAccount(t *testing.T
 	}
 	for _, raw := range []string{store + " fanout-answer/-/*=" + other, answer + " fanout/-/*=" + other} {
 		_, err := ParseNATSServices(raw, noIssuers)
-		require.ErrorContains(t, err, "name that account in both", "another account than fan-out's signs in for it")
+		require.ErrorContains(t, err, "name the same in both", "another account than fan-out's signs in for it")
 	}
+	issuers := issuersOf(t, twoIssuers)
+	_, err = ParseNATSServices(store+"=second,first "+answer+"=first,second", issuers)
+	require.NoError(t, err)
+	_, err = ParseNATSServices(store+" "+answer+"=first,second", issuers)
+	require.ErrorContains(t, err, "name the same in both", "a token of an issuer that fan-out's store login does not take signs in for its answers")
 }
 
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {

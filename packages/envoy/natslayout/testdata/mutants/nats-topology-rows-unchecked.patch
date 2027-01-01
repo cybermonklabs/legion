@@ -34,9 +34,9 @@
  		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
  	}
  	for _, r := range readers {
-@@ -918,9 +909,6 @@
- 			continue
- 		}
+@@ -912,9 +903,6 @@
+ 	}
+ 	for _, r := range readers {
  		reader := Reader{Stream: r.Stream, Durable: r.Consumer.Config.Durable}
 -		if err := checkReader(reader); err != nil {
 -			return Inputs{}, err

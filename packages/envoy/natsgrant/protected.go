@@ -271,10 +271,8 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	for _, project := range projects {
 		pc.add(proofFrontierDurablePrefix+project, consumerProofFrontier, project, 0)
 	}
-	for _, reader := range topology.FixedReaders() {
-		if topology.FanoutReads(reader) {
-			pc.addOn(reader.Stream, reader.Consumer.Config.Durable, consumerFanout, "", 0)
-		}
+	for _, reader := range topology.FanoutReaders() {
+		pc.addOn(reader.Stream, reader.Consumer.Config.Durable, consumerFanout, "", 0)
 	}
 	return pc, nil
 }
