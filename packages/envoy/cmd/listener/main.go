@@ -82,6 +82,8 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
+	probeRequest                 coreRequest
+	lookupLaneWarnings           *lookupLaneWarnings
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
@@ -154,21 +156,15 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
 	return func(id string) int64 {
 		entry, _ := sessions.Get(id)
-		return lastSeenOf(sessions, id, entry)
+		return lastSeenOf(sessions, nil, id, entry)
 	}
 }
 
 func knownTouchSessions(sessions *session.SessionRegistry, machineID string) session.KnownSessionTouches {
 	return session.KnownSessionTouches{
-		Sessions: func() []session.ListedSession {
+		Sessions: func() []session.ListEntry {
 			entries, _ := sessions.List(session.IncludeUnresponsive())
-			var listed []session.ListedSession
-			for _, entry := range entries {
-				if entry.MachineID == machineID {
-					listed = append(listed, session.ListedSession{SessionID: entry.SessionID, UpdatedAt: entry.UpdatedAt})
-				}
-			}
-			return listed
+			return slices.DeleteFunc(entries, func(entry session.ListEntry) bool { return entry.MachineID != machineID })
 		},
 		Ready: sessions.WaitForCompleteRead,
 	}
@@ -1483,6 +1479,7 @@ func main() {
 		privateProjects:      private,
 		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
 		repositoryWarnings:   &repositoryWarningCache{},
+		lookupLaneWarnings:   &lookupLaneWarnings{},
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
