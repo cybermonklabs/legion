@@ -1121,7 +1121,7 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     # merge needs the job (Reviewer19718's R3-M1). So does a run whose plan step has another name than the one
     # that plans the merge ci tests (parse_workflow's plan_step, planned; Tester19718's Low of round 3).
     tested = env["TESTED_SHA"]
-    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], tested, unknown=None if tested == env.get("GITHUB_SHA") else True)
+    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], tested, unknown=None)
     if not reasons:
         print("The daemon rollback check does not apply: the merge changes no daemon migration, rollback check or "
               "Go closure of the template replay.")
