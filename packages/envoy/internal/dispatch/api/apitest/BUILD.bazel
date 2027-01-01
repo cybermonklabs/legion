@@ -765,6 +765,7 @@ go_library(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenertest",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/presence",

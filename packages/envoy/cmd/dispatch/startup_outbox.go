@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -67,7 +69,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.UnsentReads = database.Pool
 		holders := roleresolution.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
 		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
-		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.RoleClaims, deps.Sessions = startup.roleClaims(holders), holders
 		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
 			return roleresolution.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
@@ -114,7 +116,24 @@ func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database, RolesAtService: startup.boot.RoleDelivery == roleDeliveryService}
 	if startup.natsClient != nil {
 		holders := roleresolution.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
-		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.RoleClaims, deps.Sessions = startup.roleClaims(holders), holders
 	}
 	return deps
+}
+
+func (startup *startupState) roleClaims(bucket roleresolution.ClaimStore) roleresolution.ClaimStore {
+	if startup.roleHolders == nil {
+		return bucket
+	}
+	return roleLeases{startup.roleHolders}
+}
+
+type roleLeases struct{ holders *dispatchenvoy.RoleReader }
+
+func (l roleLeases) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	holder, err := l.holders.Holder(ctx, role)
+	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+		return roleresolution.RoleClaim{}, nil
+	}
+	return roleresolution.RoleClaim{HolderSessionID: holder.SessionID, BoundEpoch: holder.Epoch}, err
 }
