@@ -372,6 +372,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Where an agent's open write keeps that settlement from a page's edit, the page's next edit asks for it again.
 
 - An upload asks `pmdoc.PlaceFinder` once for the place of each row, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
+  An upload puts its marks on the document tree itself.
+  On a scratch document of the CRDT library, each marked piece splits a text item and each split moves all later items, so one paragraph in 20,000 pieces would pass the time limit.
   Words without the mark that stand inside the place get none, unless they are in the quote too: an accept would else remove words that the suggestion never showed.
   An upload looks for the text beside the place by the words of that text alone.
   Where the whole place is not found, and unmarked words stand inside it or text beside it, it looks for each marked piece of it in its own block, so a comment around a code block keeps the pieces that the upload left alone.

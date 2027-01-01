@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An upload of a document in which a comment stands on very many separate pieces of text takes about as long as one without them. Before, a paragraph in 20,000 pieces was refused at the time limit.
+  A settlement of many comments on one mark looks for their place once, not once for each comment.
+  An edit during a settlement no longer makes an orphan of a comment on a decided option that the next settlement puts back.
+time: 2026-12-31T22:05:00Z
+custom:
+    Issue: INFRA-7439
