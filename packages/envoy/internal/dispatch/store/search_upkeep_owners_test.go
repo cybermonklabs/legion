@@ -316,7 +316,7 @@ func TestTheSearchUpkeepsMigrationsKeepAnotherMigrationsOwnerOfTheIssueText(t *t
 			t.Parallel()
 			ctx := t.Context()
 			database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepClosedVersion))
-			another := func() { execFixture(t, ctx, database, "give the issue text's function to its owner", anothers) }
+			another := func() { execScript(t, ctx, database, "give the issue text's function to its owner", anothers) }
 			if order.first {
 				another()
 			}

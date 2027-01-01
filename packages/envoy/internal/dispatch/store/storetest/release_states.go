@@ -36,7 +36,7 @@ func AsTheKeyFillBegins(t testing.TB, database *store.Store) {
 func changeState(t testing.TB, database *store.Store, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+		if err := RunScript(context.Background(), database.Pool, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}

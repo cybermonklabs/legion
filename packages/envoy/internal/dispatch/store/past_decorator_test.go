@@ -25,7 +25,7 @@ func (c pastConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	return pastRow{Row: tx.QueryRow(ctx, sql, args...), ctx: ctx, tx: tx}
 }
 
-func (c pastConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+func (c pastConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, error) {
 	tx, err := c.Conn.BeginTx(ctx, options)
 	if err != nil || ctx.Value(pastKey{}) == nil {
 		return tx, err

@@ -240,22 +240,24 @@ func ReadsUnfinished(open, projects string) string {
 		" or public.dispatch_projects_cover_all(" + projects + ")))"
 }
 
-// rowSecurityPartitionSQL protects a partition that a server makes. The policy's text takes its rights from RequestRole
-// alone, and the run of migrations that would make the rights of OpenRole equal is over.
-func rowSecurityPartitionSQL(classes RowSecurityList, parent, name string) (string, error) {
+// rowSecurityPartitionStatements protect a partition that a server makes, each as a statement of its own. The policy's
+// text takes its rights from RequestRole alone, and the run of migrations that would make the rights of OpenRole equal is
+// over.
+func rowSecurityPartitionStatements(classes RowSecurityList, parent, name string) ([]string, error) {
 	table, found := classes[parent]
 	if !found {
-		return "", fmt.Errorf("row security: unknown partitioned table %q", parent)
+		return nil, fmt.Errorf("row security: unknown partitioned table %q", parent)
 	}
 	partitions := maps.Clone(classes)
 	table.PartitionOf = parent
 	partitions[name] = table
 	policy, err := rowSecurityPolicySQL(partitions, name)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	statements := strings.Split(strings.TrimSuffix(policy, ";\n"), ";\n")
 	if table.Class == RowSecurityServer {
-		policy += fmt.Sprintf("revoke all on %s from %s;\n", pgx.Identifier{"public", name}.Sanitize(), OpenRole)
+		statements = append(statements, fmt.Sprintf("revoke all on %s from %s", pgx.Identifier{"public", name}.Sanitize(), OpenRole))
 	}
-	return fmt.Sprintf("do $partition$\nbegin\n  if (select relrowsecurity from pg_catalog.pg_class where oid = 'public.%s'::regclass) then\n    execute $policy$%s$policy$;\n  end if;\nend $partition$;\n", parent, policy), nil
+	return statements, nil
 }
