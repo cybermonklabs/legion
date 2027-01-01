@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func programsOnNewServers() []program {
@@ -39,7 +40,8 @@ func programsOnNewServers() []program {
 			right: natsgrant.Fanout(), describes: fanout, reads: fanout},
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
 		{kind: config.NATSStepDown, user: "stepdown", account: "STEPDOWN", inbox: natsgrant.StepDownInbox, right: natsgrant.StepDown()},
-		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox, right: natsgrant.HeldClientsOperator()},
+		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox,
+			right: natslayout.OperatorAtNative(), reads: []string{"ENVOY_MAILBOXES"}},
 	}
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
