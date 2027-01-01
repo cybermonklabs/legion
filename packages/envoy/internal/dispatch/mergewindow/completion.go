@@ -392,7 +392,7 @@ func (c *factCollector) addFacts(i int, rank bool) {
 			}
 		}
 	}
-	if r.Unread != "" && r.Fact != UnreadQueue && w.readinessMayRead(i) {
+	if r.Unread != "" && r.Fact != UnreadQueue && !w.queued(i) && w.readinessMayRead(i) {
 		kind := replayReady
 		if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
 			kind = replayState
