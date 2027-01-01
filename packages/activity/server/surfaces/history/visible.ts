@@ -38,8 +38,9 @@ export type NamingRecords = Pick<
  * The projects (in capitals) and repositories (`owner/name`, in lower case) that a read named and
  * the reader may not see. A text names these in the forms `textCheck` lists; other projects only
  * as capital issue keys. `projects` are those the records name as issues; `wordProjects` are
- * those only the records' words name, as a capital key in any of the words `freeTexts` reads (a
- * title, a host, a slug, a reason), which a text names only by a key of its own word.
+ * those only the records' words name, as a capital key in any text `freeTexts` reads (titles,
+ * hosts, slugs, reasons, plan task ids, milestone ids and names, a missing record's what), which
+ * a text names only by a key of its own word.
  */
 export type HiddenNames = {
   projects: ReadonlySet<string>;
@@ -59,7 +60,12 @@ const pullId = /(?<![\w.-])([\w.-]+\/[\w.-]+)#\d/g;
 const githubPath = /(?:github\.com[/:]|githubusercontent\.com\/)([\w.-]+)\/([\w.-]+)/gi;
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-export const projectOf = (key: string) => key.slice(0, key.lastIndexOf("-"));
+/**
+ * The project of an issue key (`PRIV-2`). A key with no number is the project's own (`PRIV`), as
+ * a cite of a project's own file (`PRIV/artifact/plan`) names it.
+ */
+export const projectOf = (key: string) =>
+  key.includes("-") ? key.slice(0, key.lastIndexOf("-")) : key;
 export const repositoryOf = (id: string) => id.slice(0, id.lastIndexOf("#")).toLowerCase();
 
 export function issueShown(visibility: Visibility, key: string) {

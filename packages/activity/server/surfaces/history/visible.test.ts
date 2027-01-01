@@ -403,6 +403,27 @@ describe("visibleInputs: names in any form", () => {
     expect(namedRepositories(records())).toEqual(["acme/app", "secret/repo"]);
   });
 
+  // Fails if a comment's link to a hidden project's own file (the cite `AI/artifact/guide-md`, the
+  // project's key with no number) names a project with a letter less (`A`, which then hides "A
+  // chart" and the slug `a-plan-md`) and leaves the cited project unnamed, or if a cite of a shown
+  // project's own file is dropped. The control: a cite of a file of the issue AI-2 names AI too.
+  test("a cite of a project's own file names that project", () => {
+    const withCite = (cite: string): ReadRecords => {
+      const input = records();
+      return { ...input, texts: [...(input.texts ?? []), text(s(1), "PUB-1", 3, [], [cite])] };
+    };
+    const cites = (input: ReadRecords) =>
+      visibleInputs(input, shown).texts?.flatMap((item) => item.cites);
+    for (const cite of ["AI/artifact/guide-md", "AI-2/artifact/guide-md"]) {
+      expect([cite, hiddenNames(withCite(cite), shown).projects]).toEqual([
+        cite,
+        new Set(["PRIV", "AI"]),
+      ]);
+      expect(cites(withCite(cite))).not.toContain(cite);
+    }
+    expect(cites(withCite("PUB/artifact/guide-md"))).toContain("PUB/artifact/guide-md");
+  });
+
   // Fails if a project or repository that only the records' words name is not a hidden name, so
   // that its other forms show elsewhere, or if such a repository is not asked about.
   test("the projects and repositories the records' words name are hidden names too", () => {
@@ -439,12 +460,12 @@ describe("visibleInputs: names in any form", () => {
   });
 
   // Fails if a project that only the records' words name hides more than its key at a word's
-  // start: its key alone ("A chart"), its slug word ("a-plan-md"), or a key inside another word
-  // ("beta-2", "data-1"). "Read UTF-8 names" stays hidden, as any capital key of a project not
-  // shown does, and the project UTF then hides only its key: "UTF fix" shows. Fails too if such a
-  // project hides anything from a reader who sees it or who sees everything. The controls: the
-  // key at a word's start, in any case, is still hidden, and "a-1 notes.md" shows when no record
-  // names A-1.
+  // start: its key alone ("A chart"), its slug word ("a-plan-md"), a key inside another word
+  // ("beta-2", "data-1"), or its key glued to a letter in a slug ("beta-2-notes-md"). "Read UTF-8
+  // names" stays hidden, as any capital key of a project not shown does, and the project UTF then
+  // hides only its key: "UTF fix" shows. Fails too if such a project hides anything from a reader
+  // who sees it or who sees everything. The controls: the key at a word's start, in any case, is
+  // still hidden, and "a-1 notes.md" shows when no record names A-1.
   test("a project only the records' words name hides only its key at a word's start", () => {
     const input = (rootTitle: string): ReadRecords => ({
       ...records(),
@@ -461,6 +482,13 @@ describe("visibleInputs: names in any form", () => {
             ],
             artifacts: [
               { slug: "a-plan-md", title: "A plan.md", at: h(1), ref: ref("p"), by: null },
+              {
+                slug: "beta-2-notes-md",
+                title: "Beta notes.md",
+                at: h(1),
+                ref: ref("b"),
+                by: null,
+              },
               {
                 slug: "notes-on-utf8-md",
                 title: "notes on utf8.md",
@@ -508,10 +536,11 @@ describe("visibleInputs: names in any form", () => {
         ["Legion tester · UTF fix", "data-1"],
         [null, "box-a"],
       ],
-      documents: ["A plan.md", "notes on utf8.md", "A document", "A document"],
+      documents: ["A plan.md", "Beta notes.md", "notes on utf8.md", "A document", "A document"],
     });
     expect(look("Option one").documents).toEqual([
       "A plan.md",
+      "Beta notes.md",
       "notes on utf8.md",
       "a-1 notes.md",
       "A document",
@@ -522,7 +551,13 @@ describe("visibleInputs: names in any form", () => {
       ["Legion tester · UTF fix", "data-1"],
       ["Read UTF-8 names", "box-a"],
     ];
-    const documents = ["A plan.md", "notes on utf8.md", "a-1 notes.md", "utf-8 notes.md"];
+    const documents = [
+      "A plan.md",
+      "Beta notes.md",
+      "notes on utf8.md",
+      "a-1 notes.md",
+      "utf-8 notes.md",
+    ];
     for (const visibility of [
       { ...shown, projects: new Set(["PUB", "A", "UTF"]) },
       { projects: null, repositories: null },
@@ -1069,6 +1104,11 @@ describe("visibleInputs: names in any form", () => {
     }
     // The control: the same tie after a shown record at h0 counts the stretch h1 to h3.
     expect(hours(spanCase([0, 3], [3], [[1, 6]]))).toBe(2);
+    // A span whose only record comes after it goes with that record: a shown one counts it whole.
+    expect(hours(spanCase([5], [], [[1, 3]]))).toBe(2);
+    // A shown and a hidden record at one instant before the span: the hidden one takes it.
+    for (const privFirst of [false, true])
+      expect(hours(spanCase([0], [0], [[1, 6]], privFirst))).toBe(0);
     // The controls: with every project shown, each span counts whole.
     expect(rowsOf(spanCase([5], [0], [[1, 6]])).attribution.active_hours).toBe(5);
   });
