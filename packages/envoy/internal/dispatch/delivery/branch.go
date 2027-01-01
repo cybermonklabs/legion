@@ -388,6 +388,34 @@ func (c *Branches) CachedDefaultBranch(repo string) (string, RepositoryRead) {
 	return held.branch, held.read
 }
 
+// DefaultBranchMark is what Dispatch held of a repository's default branch at one moment: this
+// process's last answer, and the newest stored one, which every server writes.
+type DefaultBranchMark struct {
+	process  cachedBranch
+	stored   string
+	storedAt int64
+}
+
+// MarkDefaultBranch reads the mark of repo, named in any case.
+func (c *Branches) MarkDefaultBranch(ctx context.Context, q store.Queryer, repo string) (DefaultBranchMark, error) {
+	c.mu.Lock()
+	mark := DefaultBranchMark{process: c.known[strings.ToLower(repo)]}
+	c.mu.Unlock()
+	if err := q.QueryRow(ctx, `
+		select coalesce(`+store.RepositoryDefaultBranch+`, ''), coalesce((extract(epoch from greatest(b.read_at, r.read_at)) * 1000000)::bigint, 0)
+		from (values ($1::text)) h(repo) `+store.PullRequestDefaultBranchJoins, repo).Scan(&mark.stored, &mark.storedAt); err != nil {
+		return DefaultBranchMark{}, fmt.Errorf("read the stored default branch of %s: %w", repo, err)
+	}
+	return mark, nil
+}
+
+// LearnedAnother reports whether an answer came in between m and later that names another branch
+// than branch. An answer that m holds already can be older than the caller's own read.
+func (m DefaultBranchMark) LearnedAnother(later DefaultBranchMark, branch string) bool {
+	process := later.process != m.process && later.process.read == RepositoryReadable && later.process.branch != branch
+	return process || later.storedAt != m.storedAt && later.stored != branch
+}
+
 // StoredBranchAnswer is the stored membership of repoFull@sha on branch that stands at now, as
 // CloseBranchFact.Answer gives it, read in one row.
 func StoredBranchAnswer(ctx context.Context, q store.Queryer, repoFull, branch, sha string, now time.Time) (BranchAnswer, error) {

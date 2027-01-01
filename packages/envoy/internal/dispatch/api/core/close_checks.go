@@ -949,6 +949,15 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 		}
 	}
 	if read.Verified {
+		for repo, before := range read.copies.defaults {
+			now, err := s.Branches.MarkDefaultBranch(ctx, q, repo)
+			if err != nil {
+				return false, err
+			}
+			if read.run.live.requestOf(ctx).marks[repo].LearnedAnother(now, before.branch) {
+				return false, ErrStaleCloseChecks
+			}
+		}
 		return recheck, read.Refusal
 	}
 	for repo, before := range read.copies.defaults {

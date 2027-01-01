@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -165,6 +166,76 @@ func TestAVerifiedCloseReadsTheDefaultBranchAgainAfterAStaleAttempt(t *testing.T
 	}
 	if rig.Status(t) == "done" {
 		t.Errorf("the close closed %s on a check of a branch that is the default one no more", rig.Issue)
+	}
+}
+
+func TestAVerifiedCloseTakesTheDefaultBranchThatDispatchLearnedDuringIt(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		project                   string
+		before, holdsMain, closes bool
+		elsewhere, saves          bool
+		asked                     time.Duration
+		confirmations             int64
+	}{
+		"this process asked before the close did":             {project: "VCFL", asked: time.Minute, confirmations: 1},
+		"another server stores the name":                      {project: "VCFM", elsewhere: true, saves: true, confirmations: 1},
+		"another server, and this process holds the old name": {project: "VCFN", elsewhere: true, saves: true, holdsMain: true, closes: true, confirmations: 2},
+		"the name held is older than the close's own read":    {project: "VCFO", before: true, saves: true, asked: 2 * delivery.BranchCommitStaleAfter, closes: true, confirmations: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var renamed atomic.Bool
+			rig := newDocumentCloseRig(t, c.project, apitest.GitHubRoute{Pattern: "GET /repos/" + apitest.CloseRepo, Handler: func(w http.ResponseWriter, _ *http.Request) {
+				branch := "main"
+				if renamed.Load() {
+					branch = "trunk"
+				}
+				fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, apitest.TestRepositoryIDOf(apitest.CloseRepo), apitest.CloseRepo, branch)
+			}})
+			rig.Record(t, "d1", "pass", apitest.MergeCommit)
+			(*api.ServerBranchesForTest(rig.Served)) = delivery.Branches{}
+			learn := func(branches *delivery.Branches, write *delivery.BranchWrite, want string) {
+				branch, read := branches.DefaultBranchOf(context.Background(), api.ServerDepsForTest(rig.Served).ResultsGitHubForAPI(), write,
+					apitest.CloseRepo, api.ServerResultsNowForTest(rig.Served).Add(-c.asked))
+				if branch != want || read != delivery.RepositoryReadable {
+					t.Errorf("premise: Dispatch learned %q (%v), want %s", branch, read, want)
+				}
+			}
+			learnTrunk := func() {
+				branches, write := api.ServerBranchesForTest(rig.Served), (*delivery.BranchWrite)(nil)
+				if c.elsewhere {
+					branches = &delivery.Branches{}
+				}
+				if c.saves {
+					write = &delivery.BranchWrite{Pool: rig.Database.Pool, Broker: api.ServerDepsForTest(rig.Served).Events}
+				}
+				renamed.Store(true)
+				learn(branches, write, "trunk")
+				renamed.Store(!c.before)
+			}
+			during := learnTrunk
+			if c.before {
+				learnTrunk()
+				during = nil
+			}
+			if c.holdsMain {
+				learn(api.ServerBranchesForTest(rig.Served), nil, "main")
+			}
+			confirmations := countVerifiedCloseConfirmations(rig, during)
+			answer := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+			if c.closes {
+				testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
+			} else {
+				testserver.WantCloseRefused(t, answer, apicode.CloseCheckPending, "d1")
+			}
+			if closed := rig.Status(t) == "done"; closed != c.closes {
+				t.Errorf("the issue is closed: %t, want %t", closed, c.closes)
+			}
+			if got := confirmations.Load(); got != c.confirmations {
+				t.Errorf("the close confirmed a read that passes %d times, want %d", got, c.confirmations)
+			}
+		})
 	}
 }
 

@@ -45,6 +45,7 @@ type closeAnswers struct {
 	holds     map[[3]string]holdRead
 	carried   delivery.BranchCarry
 	defaults  map[string]defaultBranchAnswer
+	marks     map[string]delivery.DefaultBranchMark
 	branches  map[[3]string]*delivery.BranchComparison
 	exact     map[[3]string]delivery.BranchAnswer
 	confirmed map[[3]string]bool

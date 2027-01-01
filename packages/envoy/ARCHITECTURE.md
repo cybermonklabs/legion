@@ -1512,6 +1512,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Two answers are this process's and serve every request: a lookup of a commit's pull requests that ended, and a default branch.
   While this process holds such a lookup as finished, or as failed for at most five minutes from its start, no issue and no repeat asks for it.
   A close takes a default branch as this process last read it, at most five minutes ago, and otherwise asks; the verified POST keeps one that it read itself for that attempt alone.
+  Each close begins anew where this process has learned another default branch since the close's read, and the verified POST also where another server has stored one.
   Where a close starts again after a stale decision, a wait for a lock, a deadlock or a change of the board's order, it keeps of its own answers only whether one commit holds another, and asks GitHub again for what else storage lacks.
   A state write does the same for an issue that it reads again because its Verification document changed.
   The verified POST asks for each exact branch a second time before its transaction.

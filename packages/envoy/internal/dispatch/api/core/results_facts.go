@@ -733,6 +733,13 @@ func (f *liveFacts) defaultBranch(ctx context.Context, repo string, write *deliv
 	}
 	var answer defaultBranchAnswer
 	if f.readOnly {
+		if f.revision != nil {
+			mark, err := s.Branches.MarkDefaultBranch(ctx, s.Deps.Store.Pool, repo)
+			if err != nil {
+				slog.Warn("dispatch: note the default branch that a close begins with", append([]any{"repo", repo}, apirefusal.LogFields(err)...)...)
+			}
+			keepAnswer(&request.marks, key, mark)
+		}
 		answer.branch, answer.read = s.Branches.ReadDefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), f.branchCarry(ctx), repo, s.ResultsNow())
 	} else {
 		answer.branch, answer.read = s.Branches.DefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), write, repo, s.ResultsNow())
