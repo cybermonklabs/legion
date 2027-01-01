@@ -59,14 +59,20 @@ body: |-
   `webhook_redelivery`, as it counted the sweep it ran: it claims the batch's key `counted.<batch>`
   in the bucket with a token of its own, writes its claim again right before it counts, so a process
   whose claim was taken over while it stalled counts nothing, counts, then marks the key counted
-  (three writes a batch). A claim whose create reply is lost is read back and counted; a claim left
-  unmarked for a minute, by a Dispatch process that died or stalled, is taken over and counted.
-  Where Dispatch can neither claim nor read the key it counts nothing and answers not OK, so the
-  listener sends the batch again. Named limit: a batch's count is exact except that a report is
-  counted once more (never lost) for each Dispatch process that stalls past the 60 s takeover
-  between its claim check and its count, and once more after two NATS failures in a row in one
-  request (the mark does not land, then Dispatch's answer does not reach the listener); 0 GitHub
-  requests on any credential.
+  (three writes a batch on the ordinary path; a failed create or check adds a read and at most one
+  write, so at most five writes and two reads). A claim whose create reply is lost is read back and
+  counted; a claim read back after a failed check is written again, and counted only once that write
+  lands; a claim left unmarked for a minute, by a Dispatch process that died or stalled, is taken
+  over and counted. A Dispatch process answers a batch not OK while an attempt of its own still
+  counts it, and that attempt finishes after the listener's request to it ends. Where Dispatch can
+  neither claim nor read the key it counts nothing and answers not OK, so the listener sends the
+  batch again. A call the sweep sent to another origin, a redirect's target, with no bearer, is
+  counted with no App credential, as Dispatch counted it when it ran the sweep: no App JWT charge,
+  and a receipt of credential none; the report names no URL and no credential. Named limit: a
+  batch's count is exact except that a report is counted once more (never lost) for each Dispatch
+  process that stalls past the 60 s takeover between its claim check and its mark, and once more
+  after two NATS failures in a row in one request (the mark does not land, then Dispatch's answer
+  does not reach the listener); 0 GitHub requests on any credential.
 time: 2027-01-01T10:40:27Z
 custom:
   Issue: INFRA-3663

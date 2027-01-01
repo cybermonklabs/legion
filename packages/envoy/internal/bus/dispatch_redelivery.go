@@ -67,9 +67,10 @@ type DispatchRedeliveryRequest struct {
 	Holds     []RedeliveryCallHold `json:"holds,omitempty"`
 }
 
-// RedeliveryCall is one request a sweep sent GitHub with the App's JWT: its method, its route
-// (githubapp.RequestAnswer.PathTemplate), GitHub's status, zero where no answer came, and the rate
-// headers GitHub answered with, each left out where GitHub sent none.
+// RedeliveryCall is one request a sweep's App client sent: to GitHub with the App's JWT, or, where
+// OtherOrigin or NoAppBearer says so, with no App bearer. It carries its method, its route
+// (githubapp.RequestAnswer.PathTemplate), the status it was answered with, zero where no answer
+// came, and the rate headers of that answer, each left out where none came.
 type RedeliveryCall struct {
 	Method    string `json:"method"`
 	Path      string `json:"path"`
@@ -88,6 +89,17 @@ type RedeliveryCall struct {
 	// Refused is a call the sweep's client refused under a held limit and never sent; Resource is
 	// the limit's resource, and no other field is set.
 	Refused bool `json:"refused,omitempty"`
+	// OtherOrigin is a trip to an origin other than GitHub's API, a redirect's target
+	// (githubapp.RequestAnswer.OtherOrigin), which the client sends no bearer; the call names no
+	// URL of it. NoAppBearer is a trip that carried no App bearer to GitHub's API in the App's
+	// scope (githubapp.RequestAnswer.AppBearer false), a trip to another origin among them.
+	// Dispatch counts a call with either set with no App credential, as main's counter counted
+	// such a trip: no App JWT charge, and a native receipt of credential none. Both are left out
+	// for a trip of the App's and for a refused call. Set, OtherOrigin adds 20 bytes to a call's
+	// JSON and NoAppBearer 21, which the sweep counts against bus.DispatchRedeliveryRequestBytes
+	// as it fills a request (redeliver's sweepCalls).
+	OtherOrigin bool `json:"other_origin,omitempty"`
+	NoAppBearer bool `json:"no_app_bearer,omitempty"`
 }
 
 // RedeliveryCallHold is a hold of the sweep's own, its backoff or its floor under the App's budget,

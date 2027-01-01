@@ -740,7 +740,11 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	counter := githubrate.NewCounter()
 	cancel := fake.cancelClient(t, WithRateCounter(counter))
 	var observed []RequestAnswer
-	ctx := githubrate.WithCaller(WithRequestObserver(t.Context(), func(answer RequestAnswer) { observed = append(observed, answer) }), "merge_group_cancel")
+	// Took is a measured time, so each answer is kept with it zeroed and compared whole otherwise.
+	ctx := githubrate.WithCaller(WithRequestObserver(t.Context(), func(answer RequestAnswer) {
+		answer.Took = 0
+		observed = append(observed, answer)
+	}), "merge_group_cancel")
 
 	for _, read := range []struct{ path, etag string }{{runs, ""}, {"/repos/acme/web/actions/runs/5", ""}, {"/repos/acme/web/actions/runs/5", `"run-5"`}, {branch, ""}, {range_, ""}} {
 		if _, _, _, err := cancel.Read(ctx, "acme", "web", read.path, read.etag); err != nil {
@@ -765,14 +769,14 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	const app = cancelTestAppID
 	jwtRate := rate(4990)
 	want := []RequestAnswer{
-		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/installation", Answer: 200, AppID: app, Rate: jwtRate},
-		{Method: "POST", PathTemplate: "/app/installations/{installation}/access_tokens", Installation: cancelTestInstallation, Answer: 201, AppID: app, Rate: jwtRate},
+		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/installation", Answer: 200, AppID: app, Rate: jwtRate, AppBearer: true},
+		{Method: "POST", PathTemplate: "/app/installations/{installation}/access_tokens", Installation: cancelTestInstallation, Answer: 201, AppID: app, Rate: jwtRate, AppBearer: true},
 		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", Installation: cancelTestInstallation, Answer: 200, AppID: app, Rate: rate(4999)},
 		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/actions/runs/{id}", Installation: cancelTestInstallation, Answer: 200, AppID: app, Rate: rate(4998)},
 		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/actions/runs/{id}", Installation: cancelTestInstallation, Answer: 304, AppID: app, Rate: rate(4998)},
 		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/git/ref/heads/{branch}", Installation: cancelTestInstallation, Answer: 200, AppID: app},
 		{Method: "GET", PathTemplate: "/repos/{owner}/{repo}/compare/{range}", Installation: cancelTestInstallation, Answer: 200, AppID: app, Rate: rate(4997)},
-		{Method: "POST", PathTemplate: "/app/installations/{installation}/access_tokens", Installation: cancelTestInstallation, Answer: 201, AppID: app, Rate: jwtRate},
+		{Method: "POST", PathTemplate: "/app/installations/{installation}/access_tokens", Installation: cancelTestInstallation, Answer: 201, AppID: app, Rate: jwtRate, AppBearer: true},
 		{Method: "POST", PathTemplate: "/repos/{owner}/{repo}/actions/runs/{id}/force-cancel", Installation: cancelTestInstallation, Answer: 202, AppID: app, Rate: rate(4996)},
 		{Method: "POST", PathTemplate: "/repos/{owner}/{repo}/actions/runs/{id}/force-cancel", Installation: cancelTestInstallation, Answer: 409, AppID: app, Rate: rate(4995)},
 	}

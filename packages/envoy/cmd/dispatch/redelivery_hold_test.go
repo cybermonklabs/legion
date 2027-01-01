@@ -1428,6 +1428,250 @@ func TestAStalledClaimOwnerCountsOnceMoreOnlyAfterItsCheck(t *testing.T) {
 	}
 }
 
+// Finding 1 of astra's review of fc6: the listener's request to a Dispatch process ends at 3 s,
+// and the report it sends again can reach the same process while an attempt there still counts
+// it. That attempt finishes on a context of its own, and the process answers the report sent again
+// not OK until the attempt has counted, so the listener keeps the report and no report is answered
+// OK uncounted. Here process A takes the report on a request context the test cancels, as the
+// service's 3 s bound ends it, while A's check of its claim stalls before it is made
+// (stalledClaims). The report sent again to A meanwhile must record none and answer an error that
+// wraps errRedeliveryClaimPending; A, resumed, must record the report's 3 calls and answer OK; the
+// report sent to A once more must record none and answer OK: 3 calls recorded in all, and the
+// batch's key reads "counted". Fails with the control that remembers the batch before its claim,
+// as fc6 did (controls/round6/counter-remember-before-claim.patch): the report sent again answers
+// OK with none recorded, and the listener drops it; and with the control that runs the claim, the
+// check, the count and the mark on the request's context
+// (controls/round6/counter-on-the-request-context.patch): A, resumed with its request ended,
+// cannot write or read its claim and records none.
+func TestAReportSentAgainToAProcessStillCountingItWaitsForThatCount(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	var recorded atomic.Int64
+	counter := githubrate.NewCounter()
+	counter.SetRecorder(func(call githubrate.Call) {
+		if call.Caller == string(githubreads.WebhookRedelivery) {
+			recorded.Add(1)
+		}
+	})
+	a := newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, func(context.Context) (bus.KeyValue, error) { return h.state, nil })
+	stall := &stalledClaims{KeyValue: h.state, before: true, stalled: make(chan struct{}, 1), resume: make(chan struct{})}
+	resume := sync.OnceFunc(func() { close(stall.resume) })
+	t.Cleanup(resume)
+	a.claims = func(context.Context) (redeliveryClaims, error) { return stall, nil }
+	call := bus.RedeliveryCall{Method: http.MethodPost, Path: "/app/hook/deliveries/{delivery_id}/attempts", Status: http.StatusAccepted}
+	report := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: h.hook, Batch: "RETRIED.1", Calls: []bus.RedeliveryCall{call, call, call}}
+	key := "counted." + report.Batch
+	if h.hook != "" {
+		key = h.hook + "." + key
+	}
+
+	request, end := context.WithCancel(t.Context())
+	defer end()
+	answered := make(chan error, 1)
+	go func() { answered <- a.count(request, h.hook, report) }()
+	select {
+	case <-stall.stalled:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("UNKNOWN: process A made no update in 30 s, so the test stalled nothing")
+	}
+	end()
+	if err := a.count(t.Context(), h.hook, report); !errors.Is(err, errRedeliveryClaimPending) || recorded.Load() != 0 {
+		t.Fatalf("the report sent again to A while A counted it recorded %d calls and answered %v, want none and %v",
+			recorded.Load(), err, errRedeliveryClaimPending)
+	}
+	resume()
+	var err error
+	select {
+	case err = <-answered:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("UNKNOWN: process A did not answer in 30 s after it resumed")
+	}
+	if got := recorded.Load(); err != nil || got != 3 {
+		t.Fatalf("A, resumed after its request ended, recorded %d of the report's 3 calls and answered %v, want all 3 and OK", got, err)
+	}
+	if err := a.count(t.Context(), h.hook, report); err != nil || recorded.Load() != 3 {
+		t.Errorf("the report sent to A once more recorded %d more calls and answered %v, want none and OK", recorded.Load()-3, err)
+	}
+	if entry, err := h.state.Get(key); err != nil || string(entry.Value()) != redeliveryCounted {
+		t.Errorf("the batch's key reads %v (%v), want %q", entry, err, redeliveryCounted)
+	}
+}
+
+// failedFirstUpdate is a redelivery bucket whose first update fails with nothing written, as a
+// write that never reached JetStream; it hands every other call to the bucket it wraps.
+type failedFirstUpdate struct {
+	redeliveryClaims
+	updates atomic.Int64
+}
+
+// errClaimNotWritten is the error of a claim's write that failed with nothing written.
+var errClaimNotWritten = errors.New("nats: no responders available for request")
+
+func (kv *failedFirstUpdate) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if kv.updates.Add(1) == 1 {
+		return 0, errClaimNotWritten
+	}
+	return kv.redeliveryClaims.UpdateWithin(ctx, key, value, last)
+}
+
+// Item 9 of astra's review of fc6: an attempt whose check of its claim fails, and whose read after
+// it finds its own claim, holds a claim whose time is that of the write before where the check did
+// not land. It writes the claim's time again over the revision it read, and counts only once that
+// write lands, so the claim's minute runs from right before the count, as redeliveryCallCounter's
+// named limit states. Here process A's clock reads its create 45 s before its check, standing for
+// a stall of 45 s between its claim and its check; A's check fails with nothing written
+// (failedFirstUpdate), and A's next update stalls (stalledClaims), before it is made or after.
+// Process B, whose clock runs 30 s ahead, takes the report sent again while A stalls: 75 s after
+// A's create, 30 s after A's check. Where A stalled before its next update was made, B must take
+// the claim over, record the report's 3 calls and answer OK, and A, resumed, must record none and
+// answer an error, so the listener sends the report again: 3 in all. Where A stalled after it, B
+// must record none and answer errRedeliveryClaimPending, and A, resumed, must record the 3 calls
+// and answer OK: 3 in all. The batch's key must read "counted" in both. Fails with the control
+// that counts after that read with no write
+// (controls/round6/counter-no-renew-after-read-back.patch): A's next update is then its mark, made
+// after its count, so where it stalls before the mark B takes over the claim of A's create and
+// records the 3 calls again, 6 in all, and where it stalls after, A's mark has landed and B
+// answers OK.
+func TestAClaimReadBackAfterAFailedCheckIsWrittenAgainBeforeTheCount(t *testing.T) {
+	t.Parallel()
+	const stalled, ahead = 45 * time.Second, 30 * time.Second
+	for _, row := range []struct {
+		name     string
+		before   bool
+		bPending bool
+		afterB   int64
+		aFails   bool
+	}{
+		{name: "stalled before its claim's time is written again", before: true, afterB: 3, aFails: true},
+		{name: "stalled after its claim's time is written again", before: false, bPending: true, afterB: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			h := newHandoff(t, "")
+			var recorded atomic.Int64
+			process := func(claims redeliveryClaims) *redeliveryCallCounter {
+				counter := githubrate.NewCounter()
+				counter.SetRecorder(func(call githubrate.Call) {
+					if call.Caller == string(githubreads.WebhookRedelivery) {
+						recorded.Add(1)
+					}
+				})
+				dispatch := newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, func(context.Context) (bus.KeyValue, error) { return h.state, nil })
+				dispatch.claims = func(context.Context) (redeliveryClaims, error) { return claims, nil }
+				return dispatch
+			}
+			stall := &stalledClaims{KeyValue: h.state, before: row.before, stalled: make(chan struct{}, 1), resume: make(chan struct{})}
+			resume := sync.OnceFunc(func() { close(stall.resume) })
+			t.Cleanup(resume)
+			failed := &failedFirstUpdate{redeliveryClaims: stall}
+			a, b := process(failed), process(h.state)
+			var reads atomic.Int64
+			a.now = func() time.Time {
+				if reads.Add(1) == 1 {
+					return time.Now().Add(-stalled)
+				}
+				return time.Now()
+			}
+			b.now = func() time.Time { return time.Now().Add(ahead) }
+			call := bus.RedeliveryCall{Method: http.MethodPost, Path: "/app/hook/deliveries/{delivery_id}/attempts", Status: http.StatusAccepted}
+			report := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: h.hook, Batch: "RENEWED.1", Calls: []bus.RedeliveryCall{call, call, call}}
+			key := "counted." + report.Batch
+			if h.hook != "" {
+				key = h.hook + "." + key
+			}
+
+			answered := make(chan error, 1)
+			go func() { answered <- a.count(ctx, h.hook, report) }()
+			select {
+			case <-stall.stalled:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("UNKNOWN: process A made no second update in 30 s, so the test stalled nothing")
+			}
+			errB := b.count(ctx, h.hook, report)
+			rightB, wantB := errB == nil, "OK"
+			if row.bPending {
+				rightB, wantB = errors.Is(errB, errRedeliveryClaimPending), errRedeliveryClaimPending.Error()
+			}
+			if byB := recorded.Load(); !rightB || byB != row.afterB {
+				t.Errorf("B, sent the report %v after A's create and %v after A's check while A stalled, answered %v with %d calls recorded in all, want %s and %d",
+					stalled+ahead, ahead, errB, byB, wantB, row.afterB)
+			}
+			resume()
+			var errA error
+			select {
+			case errA = <-answered:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("UNKNOWN: process A did not answer in 30 s after it resumed")
+			}
+			wantA := "OK"
+			if row.aFails {
+				wantA = "an error"
+			}
+			if got := recorded.Load(); (errA != nil) != row.aFails || got != 3 {
+				t.Errorf("A, resumed, answered %v with %d calls recorded in all, want %s and the report's 3 calls once", errA, got, wantA)
+			}
+			if entry, err := h.state.Get(key); err != nil || string(entry.Value()) != redeliveryCounted {
+				t.Errorf("the batch's key reads %v (%v), want %q", entry, err, redeliveryCounted)
+			}
+			if updates := failed.updates.Load(); updates < 2 {
+				t.Errorf("UNKNOWN: A made %d updates, want at least its failed check and its stalled update", updates)
+			}
+		})
+	}
+}
+
+// Finding 4 of astra's review of fc6: main's Dispatch counted a trip of the sweep's App client to
+// another origin, a redirect's target, with no App credential. Main's client added the App to a
+// trip's context only at GitHub's API origin with the App's bearer, and stripped the bearer off
+// another origin (main's githubapp/rest.go:192-205), so its counter counted no App JWT charge for
+// that trip and recorded it under no installation (githubrate.go:431-451), and its native receipt
+// named the credential none (native.go:210-239). Here Dispatch counts the report of a listing
+// GitHub redirected to another origin: the 307, a call of the App's, then the other origin's 200,
+// with OtherOrigin and NoAppBearer (as TestTheSweepReportsATripToAnotherOriginWithNoAppBearer
+// reports it). Dispatch's counter must count exactly 1 App JWT call under webhook_redelivery;
+// record, in order, the 307 under the App and the 200 under none, both under webhook_redelivery;
+// and write 2 attempt receipts under webhook_redelivery, 1 of credential app and 1 of credential
+// none. Fails with the control that replays every call as the App's
+// (controls/round6/counter-every-call-as-the-apps.patch): 2 App JWT calls, both recorded under
+// the App, and 2 receipts of credential app.
+func TestATripToAnotherOriginCountsWithNoAppCredential(t *testing.T) {
+	t.Parallel()
+	counter := githubrate.NewCounter()
+	var mu sync.Mutex
+	var recorded []string
+	counter.SetRecorder(func(call githubrate.Call) {
+		mu.Lock()
+		defer mu.Unlock()
+		recorded = append(recorded, call.Caller+" "+strconv.Itoa(call.Status)+" "+call.Installation)
+	})
+	var receipts sweepCallReceipts
+	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch"}, slog.New(&receipts), nil))
+	dispatch := newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, nil)
+	report := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Batch: "ELSEWHERE.1", Calls: []bus.RedeliveryCall{
+		{Method: http.MethodGet, Path: "/{other}", Status: http.StatusTemporaryRedirect},
+		{Method: http.MethodGet, Path: "/{other}", Status: http.StatusOK, OtherOrigin: true, NoAppBearer: true},
+	}}
+	if err := dispatch.count(t.Context(), "", report); err != nil {
+		t.Fatalf("count the report: %v", err)
+	}
+	caller := string(githubreads.WebhookRedelivery)
+	if got := counter.AppJWT()[caller]; got != 1 {
+		t.Errorf("Dispatch's counter counted %d App JWT calls under %s, want 1, the 307's", got, caller)
+	}
+	mu.Lock()
+	got := slices.Clone(recorded)
+	mu.Unlock()
+	want := []string{caller + " 307 " + githubrate.AppKey(handoffClientID), caller + " 200 " + githubrate.None}
+	if !slices.Equal(got, want) {
+		t.Errorf("Dispatch's counter recorded %q, want %q", got, want)
+	}
+	if receipts.attempts.Load() != 2 || receipts.app.Load() != 1 || receipts.none.Load() != 1 {
+		t.Errorf("Dispatch's native receipts hold %d attempts under %s, %d of credential app and %d of credential none, want 2, 1 and 1",
+			receipts.attempts.Load(), caller, receipts.app.Load(), receipts.none.Load())
+	}
+}
+
 // countedSweep is one sweep of the listener's over 281 failed deliveries, which reports its calls
 // to a Dispatch webhook redelivery service that counts them on its own GitHub rate counter.
 type countedSweep struct {
@@ -1600,9 +1844,10 @@ func (sweepCallTimeout) Timeout() bool   { return true }
 func (sweepCallTimeout) Temporary() bool { return true }
 
 // sweepCallReceipts tallies the native receipts of Dispatch's counter: each attempt under
-// webhook_redelivery, each answer, and each unanswered call by its outcome.
+// webhook_redelivery, and of those each of credential app and each of credential none; each
+// answer; and each unanswered call by its outcome.
 type sweepCallReceipts struct {
-	attempts, answers, timeout, canceled, transport, other atomic.Int64
+	attempts, app, none, answers, timeout, canceled, transport, other atomic.Int64
 }
 
 func (r *sweepCallReceipts) Enabled(context.Context, slog.Level) bool { return true }
@@ -1619,6 +1864,12 @@ func (r *sweepCallReceipts) Handle(_ context.Context, record slog.Record) error 
 	case "attempt":
 		if fields["caller"] == string(githubreads.WebhookRedelivery) {
 			r.attempts.Add(1)
+			switch fields["credential"] {
+			case "app":
+				r.app.Add(1)
+			case "none":
+				r.none.Add(1)
+			}
 		}
 	case "answer":
 		r.answers.Add(1)

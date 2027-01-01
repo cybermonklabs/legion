@@ -7,14 +7,19 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -66,11 +71,78 @@ func (d *callsDispatch) counts() (asked, calls int) {
 	return d.asked, len(d.calls)
 }
 
+// sweepAnswer is GitHub's answer to a redelivery request the sweep's App client sent with the
+// App's JWT to GitHub's API (githubapp.RequestAnswer.AppBearer).
 func sweepAnswer() githubapp.RequestAnswer {
 	return githubapp.RequestAnswer{
 		Method: http.MethodPost, PathTemplate: "/app/hook/deliveries/{delivery_id}/attempts", Answer: http.StatusAccepted, Took: time.Millisecond,
 		Rate: githubapp.RateHeaders{Resource: "core", Limit: 5000, Remaining: 4000, Used: 1000, Reset: 1_767_225_600,
 			HasResource: true, HasLimit: true, HasRemaining: true, HasUsed: true, HasReset: true},
+		AppBearer: true,
+	}
+}
+
+// Finding 4 of astra's review of fc6: a listing page GitHub redirects to another origin sends
+// GitHub 1 request, the 307, with the App's JWT, and the other origin 1, with no Authorization, on
+// main as here; main's counter counted the 307 under the App and the other origin's answer under
+// no credential (main's githubapp/rest.go:192-205). So the sweep's report tells the two apart, and
+// names no URL. Here the listener's App client reads the listing, which GitHub's stand-in answers
+// with a 307 to another origin that answers 200 with no deliveries. Dispatch must be sent exactly
+// 2 calls, in order: the 307 with neither OtherOrigin nor NoAppBearer, then the 200 with both; and
+// the other origin must be asked once, with no Authorization. Fails with the control that names
+// every trip's origin GitHub's API (controls/round6/request-report-no-other-origin.patch): the 200
+// comes without OtherOrigin; with the one that reports every trip of a REST call as carrying the
+// App's bearer (controls/round6/request-report-every-restcall-app-bearer.patch): the 200 comes
+// without NoAppBearer; and with the one that leaves the origin and the bearer out of the report
+// (controls/round6/calls-report-no-origin.patch): the 200 comes with neither.
+func TestTheSweepReportsATripToAnotherOriginWithNoAppBearer(t *testing.T) {
+	t.Parallel()
+	var asked, carried atomic.Int64
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		if r.Header.Get("Authorization") != "" {
+			carried.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	}))
+	t.Cleanup(other.Close)
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != redirectedFrom {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Location", other.URL+"/elsewhere?"+r.URL.RawQuery)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(github.Close)
+	_, pemText := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cross-origin", PEM: pemText}, github.URL)
+	if err != nil {
+		t.Fatalf("App client: %v", err)
+	}
+	dispatch := &callsDispatch{}
+	calls := (&Sweeper{Dispatch: dispatch, Logger: slog.New(slog.DiscardHandler)}).newSweepCalls(t.Context())
+	if _, err := client.DeliveryPage(githubapp.WithRequestReport(t.Context(), calls.observe), ""); err != nil {
+		t.Fatalf("the listing: %v", err)
+	}
+	calls.finish()
+	type trip struct {
+		status                   int
+		otherOrigin, noAppBearer bool
+	}
+	var got []trip
+	dispatch.mu.Lock()
+	for _, call := range dispatch.calls {
+		got = append(got, trip{status: call.Status, otherOrigin: call.OtherOrigin, noAppBearer: call.NoAppBearer})
+	}
+	dispatch.mu.Unlock()
+	want := []trip{{status: http.StatusTemporaryRedirect}, {status: http.StatusOK, otherOrigin: true, noAppBearer: true}}
+	if !slices.Equal(got, want) {
+		t.Errorf("Dispatch was sent the calls %+v, want %+v", got, want)
+	}
+	if asked.Load() != 1 || carried.Load() != 0 {
+		t.Errorf("the other origin was asked %d times, %d of them with Authorization, want once with none", asked.Load(), carried.Load())
 	}
 }
 

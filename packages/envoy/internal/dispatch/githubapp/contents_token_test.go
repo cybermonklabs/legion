@@ -131,6 +131,9 @@ func TestWorkerTokenIsRepositoryContentsReadOnly(t *testing.T) {
 	var verification RequestAnswer
 	ctx := WithRequestObserver(t.Context(), func(answer RequestAnswer) {
 		if answer.PathTemplate == "/installation/repositories" {
+			// Took is a measured time, so the answer is kept with it zeroed and compared exactly
+			// otherwise.
+			answer.Took = 0
 			verification = answer
 		}
 	})
