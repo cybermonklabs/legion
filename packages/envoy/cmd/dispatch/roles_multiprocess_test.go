@@ -1194,6 +1194,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-index-write-out", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
@@ -2083,6 +2084,8 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+	{job: jobSearchIndexWriteOut, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchNotes, check: workerAloneSQL(
+		`select not exists (select from search_items_unwritten where id like 'noted-%')`)},
 	{job: jobSearchPagesWarm, unitTests: []string{
 		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
 		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",
@@ -2584,6 +2587,15 @@ func (r *workerAloneRig) seedSearchSegments() {
 	}
 	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
 		r.t.Fatal("nine spills left another number of segments than nine")
+	}
+}
+
+func (r *workerAloneRig) seedSearchNotes() {
+	r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'message', 'noted-' || n, now(), 'message', 'noted-' || n, 'a note', to_tsvector('english', 'a note') from generate_series(1, $1::int) n`,
+		store.SearchItemsUnwrittenKept)
+	if !r.sqlBool(fmt.Sprintf(`select count(*) = %d from search_items_unwritten where id like 'noted-%%'`, store.SearchItemsUnwrittenKept)) {
+		r.t.Fatal("the saves left another number of notes than rows")
 	}
 }
 

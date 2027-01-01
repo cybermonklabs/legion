@@ -109,7 +109,9 @@ func (startup *startupState) startStoreLoops() {
 			api.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, api.OwedIndexBuildRetry), startup.serving)
 		})
 	}
-	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database, boot.SearchOneKeywordList) })
+	upkeep := api.SearchIndexUpkeep{OneList: boot.SearchOneKeywordList, JoinsInSteps: boot.SearchIndexJoinsInSteps}
+	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database, upkeep) })
+	runner.startJob(jobSearchIndexWriteOut, func() { api.RunSearchIndexWriteOut(ctx, database, upkeep) })
 	if boot.SearchOneKeywordList {
 		runner.startJob(jobSearchPagesWarm, func() { api.RunSearchPagesWarm(ctx, database) })
 	}
