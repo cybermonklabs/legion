@@ -1062,7 +1062,6 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/roomwork",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
-        "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",

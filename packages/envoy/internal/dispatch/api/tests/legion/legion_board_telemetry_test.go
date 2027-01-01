@@ -458,7 +458,7 @@ func TestABoardIsNotServedWhenTheVisibilityCannotBeRead(t *testing.T) {
 	}
 }
 
-func newListeningSocketRig(t *testing.T, options testserver.TestServerOptions) (*testserver.LiveSocketRig, *apitest.NoticeHub) {
+func newDeafSocketRig(t *testing.T, options testserver.TestServerOptions) (*testserver.LiveSocketRig, *apitest.NoticeHub) {
 	t.Helper()
 	options.Store = storetest.Open(t)
 	notices := apitest.NewNoticeHub(options.Store)
@@ -479,7 +479,7 @@ func TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead(t *testing.T) {
 	var private, asked atomic.Bool
 	answer := answerBoardStatement(t)
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Tracer: gate, Telemetry: newEventStoreReader(t, func(statement string) string {
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock, Tracer: gate, Telemetry: newEventStoreReader(t, func(statement string) string {
 		if private.Load() {
 			asked.Store(true)
 		}
@@ -569,7 +569,7 @@ func requireBothCardsTimes(t *testing.T, alice *testserver.SocketClient) (public
 func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerBoardStatement(t))})
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerBoardStatement(t))})
 	hub := rig.HubOnClock(clock)
 	seedBoardOnEventStore(t, rig.Handler, rig.Database)
 	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "VAULT")
@@ -625,7 +625,7 @@ func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 func TestAnOpenLiveBoardFollowsTheVisibilityOfACardsProject(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerStatementByIssue(t))})
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerStatementByIssue(t))})
 	hub := rig.HubOnClock(clock)
 	seedBoardOnEventStore(t, rig.Handler, rig.Database)
 	seedVaultCard(t, rig.Database)
@@ -665,7 +665,7 @@ func TestALiveBoardHearsACardsProjectTurnPrivateDuringItsRead(t *testing.T) {
 	reach, release := sync.OnceFunc(func() { close(reached) }), sync.OnceFunc(func() { close(released) })
 	answer := answerStatementByIssue(t)
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, func(statement string) string {
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, func(statement string) string {
 		if strings.Contains(statement, "'VAULT-1'") {
 			reach()
 			<-released
@@ -771,7 +771,7 @@ func TestALiveBoardShowsACardOnceItsProjectTurnsPublic(t *testing.T) {
 func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock})
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock})
 	hub := rig.HubOnClock(clock)
 	apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
 	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
