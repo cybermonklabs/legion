@@ -4,6 +4,7 @@ package dependencies_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,7 +36,8 @@ type writing struct {
 func appendsEvent(sql string, _ []any) bool { return strings.Contains(sql, "insert into events") }
 
 func takesATree(sql string) bool {
-	return strings.Contains(sql, "select pg_catalog.pg_advisory_xact_lock")
+	return strings.Contains(sql, "select pg_catalog.pg_advisory_xact_lock") ||
+		strings.Contains(sql, fmt.Sprintf("(%d, ", advisorystore.DependencyTreeLockNamespace))
 }
 
 func holdsItsTrees() func(string, []any) bool {
@@ -116,7 +119,7 @@ func hold(t *testing.T, database *store.Store, take func(context.Context, pgx.Tx
 	if err := take(t.Context(), tx); err != nil {
 		t.Fatalf("take the lock that the test holds: %v", err)
 	}
-	return holder{tx: tx, backend: store.BackendPID(tx)}
+	return holder{tx: tx, backend: store.ConnForTest(tx).PgConn().PID()}
 }
 
 func holdTree(t *testing.T, database *store.Store, root string) holder {

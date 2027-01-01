@@ -1296,7 +1296,7 @@ var leftPaths = []leftPath{
 		r.must(token, supervise.RequestSpawn{Claim: token})
 		return token, "ses-by-id"
 	}},
-	{"startFresh, for a Claude Code session recorded with no transcript file (SessionLossClaudeNoFile)", func(r *leftRig) (claim.Token, string) {
+	{"startFresh, for a Claude Code session recorded with no transcript file that no store holds (SessionLossGone)", func(r *leftRig) (claim.Token, string) {
 		token := r.token(leftRoot, claim.RoleImplementer)
 		r.implementingRecord()
 		r.specs.mu.Lock()
@@ -1305,6 +1305,9 @@ var leftPaths = []leftPath{
 		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
 			State: supervise.StateQueued, Session: "ses-claude"})
 		r.dispatch.takes(leftRoot, "ses-claude")
+		r.rt.OnResume = func(context.Context) error {
+			return fmt.Errorf("no transcript of Claude Code session ses-claude: %w", runtime.ErrSessionFileMissing)
+		}
 		r.must(token, supervise.RequestSpawn{Claim: token})
 		return token, "ses-claude"
 	}},
