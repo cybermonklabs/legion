@@ -308,7 +308,7 @@ with recursive cited_held as materialized (
 		group by c.pr_repo, c.pr_number
 	), keys_held as materialized (
 		with recursive named as (
-			select distinct $6 as pr_repo, 0 as pr_number, 0 as pr_repo_id, u.key
+			select distinct $6 as pr_repo, $6 as pr_check_repo, 0 as pr_number, 0 as pr_repo_id, u.key
 			from  unnest($4::text[] || $2::text[] || $5::text[]) u(key)
 		), subjects as (select distinct key from named), repo_chain as (
 		select i.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
@@ -323,14 +323,18 @@ with recursive cited_held as materialized (
 		       bool_or(c.depth = 32 and c.repo is null and c.parent_key is not null) as too_deep
 		from repo_chain c
 		group by c.start
-	)
-		select n.pr_repo, n.pr_number, pg_catalog.array_agg(n.key) as keys
-		from named n
-			join issues i on i.key = n.key
-			left join repo on repo.key = i.key
+	), holding as (
+			select n.pr_repo, n.pr_number, n.key, coalesce(not coalesce(repo.too_deep, false) and lower(coalesce(repo.owned, repo_default.default_repo)) = lower(n.pr_repo), false) as held
+			from named n
+				join issues i on i.key = n.key
+				left join repo on repo.key = i.key
 	left join projects repo_default on repo_default.key = i.project_key
-		where coalesce(not coalesce(repo.too_deep, false) and lower(coalesce(repo.owned, repo_default.default_repo)) = lower(n.pr_repo), false)
-		group by n.pr_repo, n.pr_number
+			where coalesce(not coalesce(repo.too_deep, false) and lower(coalesce(repo.owned, repo_default.default_repo)) = lower(n.pr_repo), false) or false
+		)
+		select h.pr_repo, h.pr_number, pg_catalog.array_agg(h.key) filter (where h.held) as keys,
+			pg_catalog.array_agg(h.key) as declared
+		from holding h
+		group by h.pr_repo, h.pr_number
 	), candidates as (
 	select s.key, s.source, s.rank, s.n from (
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
@@ -341,11 +345,15 @@ with recursive cited_held as materialized (
 			from unnest((select h.keys from cited_held h), (select h.ns from cited_held h)) k(key, n)
 		union all
 		select b.key, 'branch', 2, b.n
-			from unnest($4::text[]) with ordinality b(key, n) where b.key = any((select k.keys from keys_held k)::text[])
+			from unnest($4::text[]) with ordinality b(key, n) where b.key = any(case
+				when (select count(distinct d.key) from unnest($4::text[]) d(key) where d.key = any((select k.declared from keys_held k)::text[])) = 1
+				then (select k.declared from keys_held k)::text[] else (select k.keys from keys_held k)::text[] end)
 		union all
-		select min(t.key), 'title_body', 3, 1
-			from unnest($9::text[]) t(key) where t.key = any((select k.keys from keys_held k)::text[])
-			having count(*) = 1
+		select t.key, 'title_body', 3, 1
+			from (select coalesce(
+				(select min(d.key) from unnest($9::text[]) d(key) where d.key = any((select k.declared from keys_held k)::text[]) having count(*) = 1),
+				(select min(h.key) from unnest($9::text[]) h(key) where h.key = any((select k.keys from keys_held k)::text[]) having count(*) = 1)) as key) t
+			where t.key is not null
 		union all
 		select t.key, 'title_body', 4, t.n
 			from unnest($7::text[]) with ordinality t(key, n)

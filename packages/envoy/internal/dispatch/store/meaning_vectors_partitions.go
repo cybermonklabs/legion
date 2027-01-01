@@ -37,6 +37,19 @@ const (
 //
 // Before all that it closes each partition of every partitioned table that a server of the release before made
 // (protectPartitions), so that a partition is closed when it leaves its table.
+//
+// meaningVectorReturn is the way back of a project's vectors into its partition.
+// On the way back look for the project's vectors in the default partition with a range of
+// project_key, not with project_key = $1, and order by project_key, kind, id, which only the
+// primary key can answer in order. The table's statistics are from before the batches and promise
+// many vectors, so with = the planner can take the index on (kind, id), or no index, and read the
+// vectors of every other project before it finds the few that are left, while writers wait for the
+// step's locks.
+//
+// A batch on the way back runs with PlanByKey. It starts behind the
+// last vector of the batch before, by a row comparison that begins with project_key. The planner
+// estimates that comparison by project_key alone, so its choice hangs on the sizes of the other
+// projects: in a small partition it collected and sorted all vectors of the project for each batch.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 	if err := s.protectPartitions(ctx); err != nil {
 		return err
@@ -64,7 +77,7 @@ func (s *Store) cleanMeaningVectorGraphsInEachVacuum(ctx context.Context) error 
 	}
 	for _, partition := range partitions {
 		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
+			if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `alter table `+pgx.Identifier{"public", partition}.Sanitize()+` set (vacuum_index_cleanup = on)`)
@@ -376,8 +389,6 @@ const meaningVectorNewerWins = `on conflict (project_key, kind, id) do update
 	set owner_id = excluded.owner_id, author_kind = excluded.author_kind, model = excluded.model, embedding = excluded.embedding,
 		text_repeat = excluded.text_repeat`
 
-const meaningVectorBatchSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off`
-
 func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int) error {
 	part, err := heldMeaningVectorPartition(ctx, tx, back.key, func(part meaningVectorPartition) bool { return part.graph })
 	if err != nil {
@@ -398,7 +409,7 @@ func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int)
 			}
 		}
 	}
-	if _, err := tx.Exec(ctx, meaningVectorBatchSettings); err != nil {
+	if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 		return err
 	}
 	var picked int

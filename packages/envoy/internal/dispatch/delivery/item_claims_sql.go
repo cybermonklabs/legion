@@ -288,7 +288,7 @@ from public, dispatch_app, dispatch_row_limited;
 
 func itemClaimPickColumns() attributionColumns {
 	columns := attributionOneColumns
-	columns.Number, columns.HeldRepositoryID, columns.ByName = "0", "0", true
+	columns.Number, columns.HeldRepositoryID, columns.CheckRepo, columns.ByName = "0", "0", columns.Repo, true
 	return columns
 }
 

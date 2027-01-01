@@ -13,7 +13,7 @@ export const ROUTES = [
   {
     id: "inbox",
     paths: ["/", "/credentials/*"],
-    module: "inbox-page.tsx",
+    module: "features/inbox/inbox-page.tsx",
     component: "InboxPage",
     load: "lazy",
     markdown: true,
@@ -79,8 +79,8 @@ export const ROUTES = [
   {
     id: "agent-artifact",
     paths: ["/agents/:sessionId/artifacts/:slug"],
-    module: "features/artifacts/AgentArtifactPage.tsx",
-    component: "AgentArtifactPage",
+    module: "features/document/AgentFilePage.tsx",
+    component: "AgentFilePage",
     load: "lazy",
   },
   {

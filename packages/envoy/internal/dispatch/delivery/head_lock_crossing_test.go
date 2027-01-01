@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -787,7 +786,7 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 	}()
 	moveErr, moveEnded := storetest.WaitForQueuedBehindBackend(t, database, recorderPID, moverPID, moved)
 	go func() {
-		stored, err := mergebotstore.New(botPool).RecordGroup(ctx, group)
+		stored, err := RecordMergeBotGroup(ctx, botPool, group)
 		if err == nil && !stored {
 			err = errors.New("the group was not recorded")
 		}
