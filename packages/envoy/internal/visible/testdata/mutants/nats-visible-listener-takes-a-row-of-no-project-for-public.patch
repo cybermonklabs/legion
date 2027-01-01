@@ -6,7 +6,7 @@
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
 @@ -119,5 +119,6 @@
- 	if m.private == nil && !facts.PrivateRecord {
+ 	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
  		return framePasses()
  	}
 +	facts.PrivateRecord = facts.PrivateRecord && len(facts.Projects) > 0

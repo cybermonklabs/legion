@@ -62,7 +62,7 @@ const agentLastActivityQuery = `
 		cross join lateral (
 			select created_at
 			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
+			where actor->>'kind' = 'session' and actor->>'id' = s.id and type <> 'check_in.reminded'
 			order by created_at desc
 			limit 1
 		) e
