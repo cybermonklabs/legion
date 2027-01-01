@@ -421,7 +421,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 		Directory:  l.workspace,
 		Executable: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), Model: l.spec.Model,
 		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
-		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries,
+		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries(l.spec.Role),
 	}
 	if l.claude.resume {
 		order.Conversation = l.claude.session

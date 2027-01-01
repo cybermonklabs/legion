@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    When the model fails, an architect that takes its tasks by command tries its turn again for as
+    long as the error stays, with at most three minutes between two tries, or at the time that the
+    model names. Before, it stopped after six new tries and then waited for its next message. A
+    worker still ends after six.
+time: 2027-01-01T05:23:59Z
+custom:
+    Issue: INFRA-8609

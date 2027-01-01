@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"slices"
@@ -25,8 +26,15 @@ const (
 	cancelBound = 30 * time.Second
 )
 
-// AgentNewTries is how many times in a row an agent run tries again after a model error.
-const AgentNewTries = 6
+// AgentNewTries is how many times in a row an agent run tries again after a model error. A worker that used
+// them up ends, and its architect hears it. An architect does not end while its issue runs, and nobody could
+// go on for it, so its run tries again for as long as the error stays.
+func AgentNewTries(role claim.Role) int {
+	if role == claim.RoleArchitect {
+		return math.MaxInt32
+	}
+	return 6
+}
 
 // Launchers holds the connection that each claim's launcher has open. podReport gets what a launcher
 // reports about its pod. It and Reported run in the reader of that launcher's connection.

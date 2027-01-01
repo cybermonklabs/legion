@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -276,5 +277,23 @@ func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) 
 				t.Fatalf("a refused start sent commands %q", commands)
 			}
 		})
+	}
+}
+
+func TestTheLauncherTriesTheTurnOfAnArchitectAgainForAsLongAsTheModelFails(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := agentOrderSpec(t)
+	spec.Role, spec.RoleType = claim.RoleArchitect, ""
+	spec.Claim = mustToken(t, testProject, spec.Issue, claim.RoleArchitect)
+	start := launcherCommand(launchOf(t, r, spec), r)
+	if start.Agent == nil || start.Agent.Role != string(claim.RoleArchitect) || start.Agent.NewTries != math.MaxInt32 {
+		t.Fatalf("the order of an architect is %+v, want one without a limit of new tries after a model error", start.Agent)
+	}
+	if err := start.Validate(); err != nil {
+		t.Errorf("the order was refused: %v", err)
 	}
 }
