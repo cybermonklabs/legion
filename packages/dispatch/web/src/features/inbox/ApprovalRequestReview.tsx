@@ -50,6 +50,7 @@ import { answerAskInput, keptAnswerText } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
+import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import {
@@ -59,6 +60,7 @@ import {
 } from "./request-approval-write";
 import { useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
+import type { RequestHold } from "./version-hold";
 
 export type RequestDocument = {
   readonly document: AskApprovalDocument;
@@ -121,20 +123,12 @@ export function useReadOfNewer(asked: RequestDocument | undefined): void {
 
 export interface RequestShown {
   readonly artifactId: string;
-  readonly name: string;
   readonly text: VersionTextState;
-  readonly version: number | undefined;
-}
-
-export interface RequestHold {
-  readonly otherVersion?: true;
-  readonly quiet: boolean;
-  readonly words: string;
 }
 
 export function requestHold(
   documents: readonly RequestDocument[],
-  { artifactId, name, text, version }: RequestShown
+  { artifactId, text }: RequestShown
 ): RequestHold | null {
   const shown = documents.find(({ document }) => document.artifact_id === artifactId);
   if (shown?.read.kind === "refused") {
@@ -143,22 +137,17 @@ export function requestHold(
   if (documents.some(({ read }) => read.kind === "refused")) {
     return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable_other };
   }
-  const named = shown?.document.version;
-  if (version !== undefined && named !== undefined && named !== version) {
-    return {
-      otherVersion: true,
-      quiet: false,
-      words: `You are reading version ${version} of ${name}. This request is for version ${named}.`,
-    };
+  if (shown?.textRefused) {
+    return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable, yieldsToVersion: true };
   }
-  if (shown?.textRefused) return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable };
   if (documents.some(({ textRefused }) => textRefused)) {
-    return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable_other };
+    return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable_other, yieldsToVersion: true };
   }
   if (text === "drawn") return null;
   return {
     quiet: true,
     words: APPROVAL_REQUEST_WORDS[text === "failed" ? "text_failed" : "text_loading"],
+    yieldsToVersion: true,
   };
 }
 
@@ -342,7 +331,8 @@ export function ApprovalRequestReview({
   const submitGuard = useAskSubmitGuard(
     ask.id,
     held || reading || hold !== null,
-    versionHeld ? undefined : ask.edited_at
+    versionHeld ? undefined : ask.edited_at,
+    drawnVersions(ask.approval)
   );
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);

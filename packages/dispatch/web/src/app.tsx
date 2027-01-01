@@ -62,7 +62,7 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kept-lines";
 import { useConversationHere } from "./features/conversation-tree/tree-here";
-import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
@@ -119,6 +119,7 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
+import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
@@ -1192,6 +1193,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                 </PageDrawings>
               </Suspense>
             </ErrorBoundary>
+            <PlaceAfterBack main={mainRef} pathname={location.pathname} />
             {}
             <MountedLiveViews
               collapsed={agentColumnHidden}

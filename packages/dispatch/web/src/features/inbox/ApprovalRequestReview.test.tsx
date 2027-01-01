@@ -35,6 +35,7 @@ import {
   useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
+import { heldForVersion } from "./version-hold";
 
 const S2_APPROVAL =
   "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the approval is recorded once.";
@@ -131,20 +132,17 @@ function ReviewFromReads({ version }: { version?: number }): ReactNode {
   const lead = useQuery({ ...artifactQueryOptions("artifact-1"), enabled: false }).data;
   if (lead === undefined) return null;
   const drawn = lead.versions?.[0]?.number ?? 0;
-  const held = requestHold(documents, {
-    artifactId: lead.id,
-    name: lead.name,
-    text: "drawn",
-    version: drawn,
-  });
+  const hold =
+    requestHold(documents, { artifactId: lead.id, text: "drawn" })?.words ??
+    heldForVersion(ask.approval, { artifact: lead, opened: {}, version: drawn });
   return (
     <ApprovalRequestReview
       artifact={lead}
       ask={ask}
       documents={documents}
-      hold={held?.words}
+      hold={hold}
       onAnswered={() => undefined}
-      textRead={held === null ? ["artifact", lead.id, "version", drawn] : undefined}
+      textRead={hold === null ? ["artifact", lead.id, "version", drawn] : undefined}
     />
   );
 }

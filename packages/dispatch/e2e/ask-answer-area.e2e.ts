@@ -18,7 +18,15 @@ import {
 import { expectHosted } from "./ask-blocks-rows";
 import { sendAskBack } from "./ask-card";
 import { recordClipboard } from "./clipboard";
-import { documentEditor, indexedBlockAsk } from "./editor";
+import { setDefaultFont } from "./default-font";
+import {
+  barAction,
+  composer,
+  documentEditor,
+  indexedBlockAsk,
+  openSpec,
+  selectEditorText,
+} from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
@@ -26,7 +34,7 @@ import { asSession } from "./inbox-threads";
 import { viewPanel } from "./issue-views";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
-import { openFresh, openRefPicker, pickReference } from "./ref-picker";
+import { hiddenParts, openFresh, openRefPicker, pickReference } from "./ref-picker";
 import { resetDatabase } from "./reset";
 import { spendPageClock } from "./round-trips";
 import { pasteFile } from "./sends";
@@ -462,6 +470,57 @@ function drawnName(button: Locator): Promise<"a cut word" | "the sign" | "the wo
     return wordEnds === 0 && signEnds === 2 ? "the sign" : "a cut word";
   });
 }
+
+// SLOW(>=2s): three pages are drawn at each of two font sizes, and the list of a writing box on each opened.
+test("the list of references is whole, nothing covers it and the line being typed stays in the window at 320 px, with a font of 16 px and of 32 px, in an answer box, an agent's composer and a comment on a document", async ({
+  browser,
+}) => {
+  await setLiveSessions([
+    planner,
+    ...["Ada", "Bea", "Cyd", "Dee", "Eve", "Fay"].map((title) => ({
+      ...planner,
+      session_id: `crew-${title.toLowerCase()}`,
+      title,
+    })),
+  ]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The words of a comment.",
+    title: "Large letters",
+  });
+  const ask = await createAsk(issue.key, { question: "Which release path?" }, asker);
+  const alice = await asUser(browser, "alice", { viewport: { height: 700, width: 320 } });
+  try {
+    const page = await alice.newPage();
+    const expectWhole = async (field: Locator, where: string) => {
+      const list = await openFresh(field, "@");
+      await expect(list.getByRole("option", { name: /^Fay\b/ }), where).toBeAttached();
+      await expect(list, where).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => hiddenParts(list), { message: where }).toEqual([]);
+      await expect
+        .poll(() => field.evaluate((node) => node.getBoundingClientRect().top), { message: where })
+        .toBeGreaterThan(-1);
+      await field.fill("");
+    };
+    for (const font of [16, 32]) {
+      await setDefaultFont(page, font);
+      for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+        await page.goto(path);
+        await expectWhole(field, `${where}, ${font} px`);
+      }
+      await openSpec(page, issue.key, "The words of a comment.");
+      await selectEditorText(page, "The words of a comment.");
+      await barAction(page, "Comment");
+      await expectWhole(
+        composer(page).getByRole("textbox", { exact: true, name: "Comment" }),
+        `a comment on a document, ${font} px`
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): two pages are drawn, and the list of each opened and pressed at three widths.
 test("the middle of a session's row picks the session on a narrow screen, and Documents stands beside it as a whole word or a sign @phone", async ({

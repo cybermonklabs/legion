@@ -7,7 +7,8 @@ import {
 } from "@tanstack/react-query";
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
-import { ApiError } from "./client";
+import { ApiError, isReadRefusal } from "./client";
+import { otherReadsOf } from "./other-reads";
 import { heldAfterSearchTimeout } from "./query-client";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
@@ -181,6 +182,14 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.settled.set(hash, Date.now());
     }
     if (action.type === "error") {
+      if (query.queryKey[0] === "handoffs" && isReadRefusal(action.error)) {
+        for (const handoff of otherReadsOf(cache, query)) {
+          owe(state, handoff, Date.now());
+          if (handoff.state.fetchStatus === "idle" && !state.timers.has(handoff.queryHash)) {
+            driveAfter(state, queryClient, handoff.queryHash, 0);
+          }
+        }
+      }
       // A refused refetch must not leave the answer from before the refusal on screen.
       if (
         query.meta?.discardOnAccessRefusal === true &&
