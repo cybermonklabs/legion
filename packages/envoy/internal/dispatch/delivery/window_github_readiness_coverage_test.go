@@ -78,9 +78,16 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				// A test merge of the head on an older commit of the default branch is GitHub's conflict
 				// result there (TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere).
 				if pending == nil || pending.Head != "head-7" || pending.Conflict != "MERGEABLE" || pending.Base != "previous-base" ||
-					pending.MergeCommit != "test-merge" || pending.MergeabilityPending || pending.MergeChecks == nil ||
+					!pending.BaseBehindRead || pending.MergeCommit != "test-merge" || pending.MergeabilityPending || pending.MergeChecks == nil ||
 					pending.HeadChecks == nil || pending.Rules == nil || pending.Review != "APPROVED" {
 					t.Fatalf("the read did not keep the conflict result of the older test merge: %+v", pending)
+				}
+				// The tip of main that the task readiness keeps is the one the read saw, not the
+				// test merge's older base.
+				var tip string
+				if err := r.pool.QueryRow(ctx, `select sha from workflow_task_readiness_base_tips
+					where repo = 'acme/widgets' and base_ref = 'main'`).Scan(&tip); err != nil || tip != "base" {
+					t.Fatalf("the read recorded %q as the tip of main (%v), want the tip it read: base", tip, err)
 				}
 			} else if pending == nil || pending.Head != "head-7" || pending.Conflict != "UNKNOWN" || pending.MergeCommit != "" ||
 				pending.MergeabilityPending != wantComplete || pending.MergeChecks != nil || pending.HeadChecks == nil ||

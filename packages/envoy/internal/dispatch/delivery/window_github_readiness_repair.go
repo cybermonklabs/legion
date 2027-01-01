@@ -35,7 +35,8 @@ type windowReadinessRepair struct {
 // windowReadinessDue selects the facts rows of repository $1 the readiness repair owes a read at $2:
 // the open pull requests whose facts an invalidation or a ruleset wake made unread, those whose read
 // stayed uncovered or got no conflict result and whose asked time (retry_at) has come, and the landing
-// members whose read is behind the base or left their conflict unknown.
+// members whose read is behind the base, answered at an older commit than it saw, or left their
+// conflict unknown.
 const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers + `)
 	select f.number, l.number is not null as landing, coalesce(w.default_branch, '') from pull_request_window_facts f
 	join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
@@ -49,6 +50,7 @@ const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers +
 			and coalesce((f.github_readiness_fence->>'retry_at')::timestamptz, '-infinity') <= $2
 		or l.number is not null and h.base_ref = w.default_branch and (
 			f.github_readiness->>'base' is distinct from w.base_sha
+			or f.github_readiness->>'base_behind_read' = 'true'
 			or f.github_readiness->>'conflict' = 'UNKNOWN'))`
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {

@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
   The merge window admits pull requests again where the default branch moves faster than GitHub
-  computes test merges. A `MERGEABLE` answer whose test merge joins the current head to an older
-  commit of the default branch now counts as GitHub's conflict result at that commit, as a read
-  before a push counts. Before, each such read kept no conflict result, so after a ruleset wake made
+  computes test merges. GitHub can answer `MERGEABLE` with a test merge of the current head on an
+  older commit of the default branch. Where GitHub's comparison places that commit in the history
+  of the tip that the read saw, the read now keeps the answer as the conflict result at that commit,
+  and the window counts it as it counts a result read before a push, but not for a member of a
+  staging that passed. Before, each such read kept no conflict result, so after a ruleset wake made
   every pull request unread, the window admitted none.
 time: 2027-01-01T19:41:28Z
 custom:

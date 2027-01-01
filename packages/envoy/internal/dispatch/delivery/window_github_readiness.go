@@ -125,6 +125,34 @@ func (r *WindowReconcile) readClassicProtection(ctx context.Context, repo window
 	return r.github.ClassicBranchProtection(ctx, token, repo.owner, repo.name, ref)
 }
 
+type windowTrunkCommitKey struct{ repo, tip, commit string }
+
+// trunkHolds is whether commit is in the history of tip, the tip of repo's default branch that a
+// read saw, as GitHub's comparison tip...commit answers it (githubapp.Client.CommitOnBranch), asked
+// once a pass for each pair. A comparison that fails answers false and keeps nothing, so the pull
+// request's conflict result stays unread and a later read asks again.
+func (r *WindowReconcile) trunkHolds(ctx context.Context, repo windowReadinessRepo, tip, commit string, number int, cost *windowPassCost) bool {
+	key := windowTrunkCommitKey{repo.full, tip, commit}
+	if holds, ok := cost.readinessTrunkCommits[key]; ok {
+		return holds
+	}
+	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
+	var holds bool
+	if err == nil {
+		holds, err = r.github.CommitOnBranch(ctx, token, repo.owner, repo.name, tip, commit)
+	}
+	if err != nil {
+		cost.leftUnreadError(repo.full, number, "could not read whether the test merge's base is in the default branch",
+			windowReadFailure{err}, "github_readiness_conflict")
+		return false
+	}
+	if cost.readinessTrunkCommits == nil {
+		cost.readinessTrunkCommits = make(map[windowTrunkCommitKey]bool)
+	}
+	cost.readinessTrunkCommits[key] = holds
+	return holds
+}
+
 func windowReviewDecision(raw json.RawMessage) string {
 	switch string(raw) {
 	case `"APPROVED"`:
@@ -289,20 +317,24 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		merge.Parents.Nodes[0].OID != "" && merge.Parents.Nodes[1].OID != ""
 	mergeMatches := mergeRead && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
 	// Where the default branch moves faster than GitHub computes test merges, GitHub answers
-	// MERGEABLE with a test merge of the head on an older commit of the branch, for hours. That is
-	// its conflict result at that commit, as a read there would have stored it, so the facts keep it
-	// at that commit: the window counts it outside a landing as it counts its last answer after a
-	// push (ReadinessBeforePush), and a landing's member is read again at the head it lands on.
-	mergeOfOlderTrunk := mergeRead && !mergeMatches && merge.Parents.Nodes[1].OID == p.Head &&
-		repo.trunk != "" && p.BaseRef == repo.trunk
+	// MERGEABLE with a test merge of the head on an older commit of the branch, for hours. Where
+	// GitHub's answer is for the default branch and that commit is in the history of the tip that
+	// this read saw, the answer is its conflict result at that commit, as a read there would have
+	// stored it, so the facts keep it at that commit (BaseBehindRead): the window counts it outside
+	// a landing as it counts its last answer after a push (ReadinessBeforePush), and a landing's
+	// member is read again. A test merge on a commit outside that history, as one that GitHub kept
+	// from the branch that a retargeted pull request left, answers nothing.
+	mergeOfOlderTrunk := p.Mergeable == "MERGEABLE" && mergeRead && !mergeMatches && !out.NonCandidate &&
+		merge.Parents.Nodes[1].OID == p.Head && repo.trunk != "" && p.BaseRef == repo.trunk &&
+		r.trunkHolds(ctx, repo, base, merge.Parents.Nodes[0].OID, p.Number, cost)
 	if mergeMatches {
 		out.MergeCommit = merge.OID
 	}
 	switch {
 	case p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches:
 		out.Conflict = p.Mergeable
-	case p.Mergeable == "MERGEABLE" && mergeOfOlderTrunk:
-		out.Conflict, out.Base, out.MergeCommit = p.Mergeable, merge.Parents.Nodes[0].OID, merge.OID
+	case mergeOfOlderTrunk:
+		out.Conflict, out.Base, out.MergeCommit, out.BaseBehindRead = p.Mergeable, merge.Parents.Nodes[0].OID, merge.OID, true
 	case p.Mergeable == "UNKNOWN":
 		out.MergeabilityPending = true
 	case p.Mergeable == "MERGEABLE":

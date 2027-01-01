@@ -734,7 +734,10 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	newerHeld := held != nil && held.ReadAt.After(started)
 	if newerHeld {
-		if o == nil || held.Head != o.Head || held.BaseRef != o.BaseRef || held.Base != o.Base {
+		// A newer read stands for this one where both answer the same base, or where the newer
+		// one was read at the tip that this read saw, though this one got an older test merge.
+		if o == nil || held.Head != o.Head || held.BaseRef != o.BaseRef ||
+			held.Base != o.Base && (held.BaseBehindRead || held.Base != baseTip) {
 			return false, tx.Commit(ctx)
 		}
 		o = held
