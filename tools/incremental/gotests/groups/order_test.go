@@ -235,7 +235,8 @@ func (p *startProgram) body(random *rand.Rand, at, below int, by string) string 
 
 const inTests, everyNumber = 1000, 1 << 30
 
-// meets is the variable through which two packages meet that need not import each other.
+// meets is a variable of the first package, and the copy of it that the others hold. Each of them copies it when it starts, and then writes
+// its own name there. So each copy says who started before, and these packages need not import each other.
 const meetsAt, meets = everyNumber + 1, "V1073741825"
 
 // beyond is the number below which a declaration can get to everything that is there for it.
@@ -326,7 +327,7 @@ func newStartProgram(random *rand.Rand) startProgram {
 	p := startProgram{}
 	names := []string{"aa", "bb", "cc", "dd", "ee"}
 	random.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
-	for i, name := range append(names[:1+random.IntN(3)], "m") {
+	for i, name := range append(names[:3+random.IntN(2)], "m") {
 		k := startPkg{name: name}
 		for j := range 1 + random.IntN(3) {
 			k.files = append(k.files, startFile{name: string(rune('p'+j)) + ".go"})
@@ -336,8 +337,8 @@ func newStartProgram(random *rand.Rand) startProgram {
 		}
 		p.pkgs = append(p.pkgs, k)
 		// The names come first, because a method may get to what stands behind it.
-		n := 4 + random.IntN(7)
-		if name != "m" && random.IntN(4) == 0 {
+		n, quiet := 4+random.IntN(7), name != "m" && random.IntN(4) == 0
+		if quiet {
 			// This one has no start-up code yet.
 			for range n {
 				p.put(random, i, 'F')
@@ -359,20 +360,28 @@ func newStartProgram(random *rand.Rand) startProgram {
 				one.text = p.text(random, i, one.kind, one.number)
 			}
 		}
+		switch k := &p.pkgs[i]; {
+		case i == 0:
+			k.files[0].decls = append(k.files[0].decls, startDecl{'V', meetsAt, "var " + meets + " error"})
+		case !quiet:
+			there := p.pkgs[0].name + "." + meets
+			k.files[0].decls = append(k.files[0].decls, startDecl{'V', meetsAt, "var " + meets + " = " + there},
+				startDecl{'I', meetsAt, "func init() { " + there + " = errors.New(" + strconv.Quote(name) + ") }"})
+			if name != "m" {
+				p.tests = append(p.tests, name+"."+meets)
+			} else {
+				for _, other := range p.pkgs[:i] {
+					k.blank = append(k.blank, other.name)
+				}
+			}
+		}
+		if !quiet {
+			p.tests = append(p.tests, p.look(random, i))
+		}
 	}
 	last := len(p.pkgs) - 1
-	if last > 2 {
-		// The one package sets a variable of the first when it starts, and the other copies it. Neither has to import the other.
-		for i, d := range []startDecl{
-			{'V', meetsAt, "var " + meets + " error"},
-			{'I', meetsAt, "func init() { " + p.pkgs[0].name + "." + meets + " = errors.New(\"set\") }"},
-			{'V', meetsAt, "var " + meets + " = " + p.pkgs[0].name + "." + meets},
-		} {
-			p.pkgs[i].files[0].decls = append(p.pkgs[i].files[0].decls, d)
-		}
-		p.pkgs[last].blank = append(p.pkgs[last].blank, p.pkgs[1].name)
-		p.tests = append(p.tests, p.pkgs[2].name+"."+meets)
-	}
+	random.Shuffle(len(p.tests), func(i, j int) { p.tests[i], p.tests[j] = p.tests[j], p.tests[i] })
+	p.tests = append([]string{meets}, p.tests[:min(len(p.tests), 5)]...)
 	for len(p.tests) < 8 {
 		name, _ := p.cell(random, last, everyNumber, "VVNLRPFGA")
 		switch {
@@ -384,6 +393,27 @@ func newStartProgram(random *rand.Rand) startProgram {
 		p.tests = append(p.tests, name)
 	}
 	return p
+}
+
+// look adds a variable whose first value the compiler makes at the start, and one that looks at it through an interface, which Go does not
+// see as a dependency. It gives the name of the second, which says which of the two came first.
+func (p *startProgram) look(random *rand.Rand, at int) string {
+	k := &p.pkgs[at]
+	made, looks := startDecl{kind: 'A', number: k.number}, startDecl{kind: 'V', number: k.number + 1}
+	k.number += 2
+	made.text = p.text(random, at, 'A', made.number)
+	looks.text = fmt.Sprintf("type H%d struct{}\n\nfunc (H%[1]d) Get() error { return base.Seen(%[2]s) }\n\nvar %[3]s = base.Getter(H%[1]d{}).Get()", looks.number, made.name(), looks.name())
+	for _, d := range []startDecl{made, looks} {
+		f := &k.files[random.IntN(len(k.files))]
+		for f.name == "s_test.go" {
+			f = &k.files[random.IntN(len(k.files))]
+		}
+		f.decls = slices.Insert(f.decls, random.IntN(len(f.decls)+1), d)
+	}
+	if k.name == "m" {
+		return looks.name()
+	}
+	return k.name + "." + looks.name()
 }
 
 // put adds a declaration without a text at some place of some file of a package, and gives it.
@@ -528,16 +558,20 @@ var startEdits = []struct {
 		return true
 	}},
 	{"a package imported newly", true, func(p *startProgram, random *rand.Rand) bool {
-		at := random.IntN(len(p.pkgs))
-		if at == 0 {
-			return false
-		}
+		at := 1 + random.IntN(len(p.pkgs)-2)
 		name := p.pkgs[random.IntN(at)].name
+		was := slices.Contains(p.pkgs[at].blank, name)
 		p.pkgs[at].blank = append(p.pkgs[at].blank, name)
-		return true
+		return !was
+	}},
+	{"an import of a package gone", true, func(p *startProgram, random *rand.Rand) bool {
+		k := &p.pkgs[random.IntN(len(p.pkgs)-1)]
+		had := len(k.blank) > 0
+		k.blank = nil
+		return had
 	}},
 	{"a package from outside imported newly", true, func(p *startProgram, random *rand.Rand) bool {
-		k := &p.pkgs[random.IntN(len(p.pkgs))]
+		k := &p.pkgs[1+random.IntN(len(p.pkgs)-2)]
 		was := k.outside
 		k.outside = true
 		return !was
@@ -561,6 +595,9 @@ var startEdits = []struct {
 			return false
 		}
 		d := &f.decls[random.IntN(len(f.decls))]
+		if d.number == meetsAt {
+			return false
+		}
 		was := d.text
 		d.text = p.text(random, at, d.kind, d.number)
 		return d.text != was
@@ -672,8 +709,9 @@ func (w *startWorld) sees(program, test string) (says, ran string, err error) {
 
 // startCount is what came of some edits, by the kind of edit.
 type startCount struct {
-	edits, tests, changed int
-	kept                  [startRules]int
+	// seen counts the edits that change what at least one test prints, and changed counts these tests.
+	edits, seen, tests, changed int
+	kept                        [startRules]int
 }
 
 // startRules counts the rules. The first is the one that counts, the second lets a harmless start-up variable count for its users alone, and
@@ -714,8 +752,8 @@ func tryStarts(dir, store string, seed uint64, edits int, count func(kind string
 		q := p.clone()
 		var kinds []string
 		for len(kinds) < 1+random.IntN(2)*random.IntN(2) {
-			// Every second edit changes the order alone.
-			if e := startEdits[random.IntN(len(startEdits))]; (e.isOrder || random.IntN(2) == 0) && e.edit(&q, random) {
+			// Most edits change the order alone.
+			if e := startEdits[random.IntN(len(startEdits))]; (e.isOrder || random.IntN(4) == 0) && e.edit(&q, random) {
 				kinds = append(kinds, e.name)
 			}
 		}
@@ -756,6 +794,7 @@ func tryStarts(dir, store string, seed uint64, edits int, count func(kind string
 				}
 			}
 		}
+		c.seen = min(c.changed, 1)
 		count(strings.Join(kinds, " and "), c)
 	}
 	return nil
@@ -819,7 +858,7 @@ func TestNoRuleKeepsATestThatSeesAnotherStart(t *testing.T) {
 							sum = &startCount{}
 							counts[name] = sum
 						}
-						sum.edits, sum.tests, sum.changed = sum.edits+c.edits, sum.tests+c.tests, sum.changed+c.changed
+						sum.edits, sum.seen, sum.tests, sum.changed = sum.edits+c.edits, sum.seen+c.seen, sum.tests+c.tests, sum.changed+c.changed
 						for rule, k := range c.kept {
 							sum.kept[rule] += k
 						}
@@ -844,7 +883,7 @@ func TestNoRuleKeepsATestThatSeesAnotherStart(t *testing.T) {
 	wg.Wait()
 	for _, kind := range slices.Sorted(maps.Keys(counts)) {
 		c := counts[kind]
-		t.Logf("%-70s %5d edits, %6d tests, %6d see something else; kept %v", kind, c.edits, c.tests, c.changed, c.kept)
+		t.Logf("%-70s %5d edits, %5d of them change an answer; %6d tests, %6d see something else; kept %v", kind, c.edits, c.seen, c.tests, c.changed, c.kept)
 	}
 	t.Logf("%d programs, %d of them failed; wrong: %v", programs, failed, wrongs)
 	for rule, n := range wrongs[2:] {
