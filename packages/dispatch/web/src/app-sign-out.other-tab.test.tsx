@@ -10,7 +10,7 @@ import { limitBackgroundReads, readContext, waitForStart } from "./api/read-purp
 import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
-import { writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/margin/Margin";
 

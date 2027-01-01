@@ -1,11 +1,11 @@
+import type { MyReplyRow } from "@legion/contracts";
 import type { MouseEvent, ReactNode } from "react";
-import type { MyReplyRow } from "../../api/types";
+import { isPlainClick } from "../../lib/plain-click";
 import { unreadDotBg } from "../../theme/classes";
 import { textMutedOnSurfaceMuted, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
-import { isPlainClick } from "../refs/picture-lightbox";
 import { PlainText } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";

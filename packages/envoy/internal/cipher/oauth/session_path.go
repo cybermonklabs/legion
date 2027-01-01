@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -11,6 +12,8 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -74,7 +77,7 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("broker: a token request could not be told its session's mail path", "session", claims.Session, "error", err)
+			slog.Error("broker: a token request could not be told its session's mail path", append([]any{"session", claims.Session, "error", err, "pod_cluster_ms", answer.FromContext(ctx).PodClusterTime().Milliseconds()}, unreadFields(ctx, err)...)...)
 		}
 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
 	}
@@ -102,6 +105,14 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 		response.SetExtra(oauthwire.ExtraListDiffers, strings.Join(differs, " "))
 	}
 	return nil
+}
+
+func unreadFields(ctx context.Context, err error) []any {
+	var unread *sessionpath.Unread
+	if !errors.As(err, &unread) {
+		return nil
+	}
+	return unread.Fields(answer.FromContext(ctx).Arrived(clock.Real()))
 }
 
 func programPaths(form url.Values) []sessionpath.Path {
@@ -158,6 +169,8 @@ const (
 	noPath pathAsked = iota
 	storedPath
 	servedPath
+	// hubSignIn asks for no path either, and not for who holds the session's name.
+	hubSignIn
 )
 
 func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspection, asks pathAsked, asked time.Time) oauthwire.Introspection {
@@ -195,7 +208,7 @@ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspectio
 	stored, err := ask(read, login)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
+			slog.Error("broker: an introspection could not read its session's mail path", append([]any{"session", answer.Session, "error", err}, unreadFields(ctx, err)...)...)
 		}
 		return unknown, nil
 	}
@@ -204,7 +217,7 @@ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspectio
 	}
 	stored.Problem, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))
 	if err != nil && ctx.Err() == nil {
-		slog.Error("broker: an introspection could not read the list of projects that its session holds", "session", answer.Session, "error", err)
+		slog.Error("broker: an introspection could not read the list of projects that its session holds", append([]any{"session", answer.Session, "error", err}, unreadFields(ctx, err)...)...)
 	}
 	return stored, differs
 }

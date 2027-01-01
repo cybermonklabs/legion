@@ -157,6 +157,10 @@ for (const [name, text, max] of [
           ),
           "login:",
         ],
+        source_projects: Array.from(
+          { length: c.COPY_SOURCE_PROJECTS_MAX },
+          (_, i) => `A${String(i).padStart(9, "0")}`
+        ),
         body: "b".repeat(c.COPY_TEXT_MAX_BYTES - 2),
       }),
     c.COPY_BODY_MAX_BYTES,

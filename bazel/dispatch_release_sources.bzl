@@ -2,6 +2,7 @@
 
 load(":dispatch_pins.bzl", "read_dispatch_pins")
 load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT", "DISPATCH_CI_ARCHIVES")
+load(":download_mirror.bzl", "mirror_base", "mirrored_urls")
 
 def _dispatch_release_impl(rctx):
     rctx.file("BUILD.bazel", rctx.attr.build, executable = False)
@@ -71,6 +72,10 @@ _release_recipes = repository_rule(
 def _dispatch_release_sources_impl(mctx):
     pins, platform = _release_inputs(mctx)
     floor = pins["FLOOR_COMMIT"]
+    downloads, npm = [
+        mirror_base(name, mctx.getenv(name, ""))
+        for name in ["LEGION_DOWNLOAD_MIRROR_PREFIX", "LEGION_NPM_MIRROR"]
+    ]
     recipes = []
     for module in mctx.modules:
         if not module.is_root:
@@ -96,7 +101,7 @@ def _dispatch_release_sources_impl(mctx):
                         "dispatch_release_fetch",
                         commit = commit,
                         sha256 = sha256,
-                        url = DISPATCH_CI_ARCHIVE_ROOT + filename,
+                        urls = mirrored_urls(downloads, DISPATCH_CI_ARCHIVE_ROOT + filename),
                     ),
                 )
                 continue
@@ -107,6 +112,7 @@ def _dispatch_release_sources_impl(mctx):
                     commit = commit,
                     floor = floor,
                     include_pi_shared = release.include_pi_shared,
+                    npm_mirror = npm,
                     remote = "https://github.com/cybermonklabs/legion.git",
                 ),
             )
@@ -115,6 +121,13 @@ def _dispatch_release_sources_impl(mctx):
 
 dispatch_release_sources = module_extension(
     arch_dependent = True,
+    doc = """The repositories of the pinned Dispatch releases, each with one :release target.
+
+A release whose commit has a published archive fetches it (dispatch_release_fetch), and any other
+builds from source (dispatch_release_source). --repo_env=LEGION_DOWNLOAD_MIRROR_PREFIX=http://<host>/
+names a mirror that serves https://<path> at http://<host>/<path>: each fetch asks it first, then the
+origin. --repo_env=LEGION_NPM_MIRROR=http://<host>/ names an npm registry for the first Bun install
+of each source build. Unset or empty, each download reads its origin alone.""",
     implementation = _dispatch_release_sources_impl,
     os_dependent = True,
     tag_classes = {

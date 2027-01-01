@@ -30,22 +30,22 @@ func Rights(session string, scope native.CanonicalScope) mailrules.ListRights {
 }
 
 // Judge returns one verdict for each topic of named, in their order. allowed holds the patterns of what the caller
-// may follow. The verdict is Later only for a topic that names a project outside the rights while private is not
-// whole. A text that is no topic is refused for good, whatever could be read, and one that is longer than a subject
-// can be is not read at all.
-func Judge(session string, scope native.CanonicalScope, allowed []string, private visible.PrivateList, named []string) []mailrules.TopicVerdict {
+// may follow, and stored those of what the log stores. The verdict is Later only for a topic that names a project
+// outside the rights while private is not whole. A text that is no topic is refused for good, whatever could be read,
+// and one that is longer than a subject can be is not read at all.
+func Judge(session string, scope native.CanonicalScope, allowed, stored []string, private visible.PrivateList, named []string) []mailrules.TopicVerdict {
 	verdicts := make([]mailrules.TopicVerdict, len(named))
 	for i, topic := range named {
 		var facts mailrules.TopicFacts
 		if len(topic) <= native.SubjectMaxBytes {
-			facts = factsOf(topic, session, scope, allowed, private)
+			facts = factsOf(topic, session, scope, allowed, stored, private)
 		}
 		verdicts[i] = mailrules.JudgeTopic(topic, facts)
 	}
 	return verdicts
 }
 
-func factsOf(topic, session string, scope native.CanonicalScope, allowed []string, private visible.PrivateList) mailrules.TopicFacts {
+func factsOf(topic, session string, scope native.CanonicalScope, allowed, storedSubjects []string, private visible.PrivateList) mailrules.TopicFacts {
 	projects := contracts.SubjectProjects(topic)
 	namesNone := len(projects) == 0
 	others := slices.DeleteFunc(projects, func(project string) bool { return slices.Contains(scope.Projects, project) })
@@ -60,8 +60,6 @@ func factsOf(topic, session string, scope native.CanonicalScope, allowed []strin
 		NotStored:              !slices.ContainsFunc(storedSubjects, func(stored string) bool { return bus.SubjectsOverlap(topic, stored) }),
 	}
 }
-
-var storedSubjects = bus.StreamCapturableSubjects()
 
 func accessTo(others []string, private visible.PrivateList) string {
 	switch {

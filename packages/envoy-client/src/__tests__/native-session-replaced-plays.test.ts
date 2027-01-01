@@ -13,7 +13,6 @@ const CUTS: readonly Play["cuts"][] = [
 const LATE = ["4 s late", "20 s late", "answer lost", "request lost"] as const;
 const CALLS = ["in time", ...LATE] as const;
 
-/** Every play that goes wrong, under its name. */
 async function faultsOf(plays: readonly Play[]): Promise<readonly string[]> {
   const faults: string[] = [];
   for (const one of plays) {
