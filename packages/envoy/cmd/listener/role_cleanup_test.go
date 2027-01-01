@@ -231,9 +231,10 @@ func TestARegistrationThatIsRefusedForItsTopicsGivesSuchARoleOfTheServiceBackToo
 	rig.requireGivenBack(t, "after the refused registration", sidesPrivate, owner)
 }
 
-func (r *sidesRig) readsInterestsOn(t *testing.T, url string) {
+func (r *sidesRig) readsInterestsOn(t *testing.T, url string, options ...store.OpenOption) {
 	t.Helper()
-	registry, err := store.Open(t.Context(), bustest.Fixture(testnats.Connect(t, url)), store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), bustest.Fixture(testnats.Connect(t, url)),
+		append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("UNKNOWN: open the registry: %v", err)
 	}
@@ -259,7 +260,7 @@ func (r *sidesRig) startsBesideADamagedRow(t *testing.T, server *testnats.Server
 		t.Fatalf("UNKNOWN: read the interest row of %s: %v", session, err)
 	}
 	server.FlipStored(t, "KV_"+bus.InterestBucket, row.Value())
-	r.readsInterestsOn(t, server.URL())
+	r.readsInterestsOn(t, server.URL(), store.WithInterestScanIdleTimeout(time.Second))
 }
 
 func (r *sidesRig) renewsThoughRefused(t *testing.T, token string, topics ...string) {
