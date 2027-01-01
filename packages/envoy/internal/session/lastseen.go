@@ -1,7 +1,6 @@
 package session
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,15 +14,16 @@ import (
 
 // SetLastSeenBucket gives the registry the last-seen bucket (bus.LastSeenBucket) from here on,
 // where every registration write (PutWithin, PutSettingTold, PutAt, PutClearingGap and
-// PutClearingGapKeepingMachine) also records the session's last-seen time under
-// `seen.<session token>` (bus.LastSeenKey), the one record every listener pod answers LastSeen
-// for a lapsed session from, a pod that started after the session lapsed included. A registry is
-// opened without it and answers LastSeen from its own process until then (lastSeenLocked), which
-// a restart forgets: the listener opens the bucket on its own, after the registry, and calls this
-// once an open succeeds, at its start or at a later try for a pod that found no bucket or whose
-// grant, cluster or account refused it at first (cmd/listener's startLastSeenBucket). From then on
-// LastSeen answers a lapsed session from the bucket's record alone, as every other pod of the
-// fleet does: the registrations this process kept before answer nothing more.
+// PutClearingGapKeepingMachine) and every renewal (RenewWithin) also records the session's
+// last-seen time under `seen.<session token>` (bus.LastSeenKey), the one record every listener pod
+// answers LastSeen for a lapsed session from, a pod that started after the session lapsed included.
+// A registry is opened without it and answers LastSeen from its own process until then
+// (lastSeenLocked), which a restart forgets: the listener opens the bucket on its own, after the
+// registry, and calls this once an open succeeds, at its start or at a later try for a pod that
+// found no bucket or whose grant, cluster or account refused it at first (cmd/listener's
+// startLastSeenBucket). From then on LastSeen answers a lapsed session from the bucket's record
+// alone, as every other pod of the fleet does: the registrations this process kept before answer
+// nothing more.
 //
 // The handle is on one NATS connection. The listener calls this again with a handle on each
 // connection its bus client dials to replace a closed one, and with the zero bus.KeyValue when a
@@ -46,29 +46,31 @@ func (r *SessionRegistry) LastSeen(ctx context.Context, sessionID string) int64 
 // may see that time (cmd/listener's lastSeenOf), or the zero SessionEntry when there is none to
 // report.
 //
-// With the last-seen bucket (SetLastSeenBucket) it is the registration this pod's cache holds,
-// while that registration is live. Otherwise, once the session lapsed (its registration expired or
-// was deleted, or this pod's cache does not hold it), it is an entry that holds the session's
-// `seen.` record alone, as its UpdatedAt: the server's timestamp of its last registration write
-// (recordSeen), until LastSeenWindow after that write. The record holds no projects, so that entry
-// has no recorded scope (SessionEntry.ScopeRecorded), and the private-project rule shows its time
-// only to a caller from whom it hides no project. Every pod reads that record alike, a pod started
-// after the session lapsed included, and a record the bucket has not got (it was never written, a
-// bucket MaxAge shorter than the window removed it, or it could not be read) is no answer on any of
-// them; neither is anything of a registry with no TTL. The bucket must keep a record for this
-// registry's LastSeenWindow and the interest reaper's allowance past its last write (cmd/listener's
-// lastSeenAge), so the window, not the bucket, ends the answer, and every pod ends it at the same
-// moment. The listener does not set the bucket's age, and logs a WARN when it finds a shorter one.
-// The window is measured on this process's clock against the server's timestamp; a skew of seconds
-// against a TTL of minutes moves its end by that skew. Its read of the bucket waits no longer than
-// ctx (bus.BoundedOn), so a caller answering a request keeps its own budget: a bucket that does not
-// answer costs that budget once, and every further row of the same request finds ctx ended, reads
-// nothing and answers no time at once. The read that ctx's end stopped is a WARN and no time, as an
-// unreadable record is; the rows after it log none.
+// With the last-seen bucket (SetLastSeenBucket) it is the registration this process's cache holds,
+// until that registration expires (one that Lookup reads gone included). Otherwise, once the
+// session lapsed (its registration expired or was deleted, or this pod's cache does not hold it),
+// it is an entry that holds the session's `seen.` record alone, as its UpdatedAt: the server's
+// timestamp of its last registration write (recordSeen), until LastSeenWindow after that write. The
+// record holds no projects, so that entry has no recorded scope (SessionEntry.ScopeRecorded), and
+// the private-project rule shows its time only to a caller from whom it hides no project. Every pod
+// reads that record alike, a pod started after the session lapsed included, and a record the bucket
+// has not got (it was never written, a bucket MaxAge shorter than the window removed it, or it
+// could not be read) is no answer on any of them; neither is anything of a registry with no TTL.
+// The bucket must keep a record for this registry's LastSeenWindow and the interest reaper's
+// allowance past its last write (cmd/listener's lastSeenAge), so the window, not the bucket, ends
+// the answer, and every pod ends it at the same moment. The listener does not set the bucket's age,
+// and logs a WARN when it finds a shorter one. The window is measured on this process's clock
+// against the server's timestamp; a skew of seconds against a TTL of minutes moves its end by that
+// skew. Its read of the bucket waits no longer than ctx (bus.BoundedOn), so a caller answering a
+// request keeps its own budget: a bucket that does not answer costs that budget once, and every
+// further row of the same request finds ctx ended, reads nothing and answers no time at once. The
+// read that ctx's end stopped is a WARN and no time, as an unreadable record is; the rows after it
+// log none.
 //
-// Without the bucket it is the zero entry while the session is live, and once the session lapsed it
-// is the registration this process last held, for the registry's retention (WithLastSeenRetention,
-// LastSeenMemory by default, and never less than one TTL) after the session left.
+// Without the bucket it is the zero entry until the registration this process's cache holds
+// expires, and once the session lapsed it is the registration this process last held, for the
+// registry's retention (WithLastSeenRetention, LastSeenMemory by default, and never less than one
+// TTL) after the session left; a registry with no TTL answers none.
 //
 // It takes only the shared lock and changes nothing.
 func (r *SessionRegistry) LastSeenEntry(ctx context.Context, sessionID string) SessionEntry {
@@ -129,16 +131,17 @@ type seenRecord struct {
 // the session bucket as on every bucket natsgrant.KVWrite grants), which holds every write the
 // bucket took; a leader's answer that holds neither this write nor a newer one, like a failed read,
 // is the WARN. A read back that finds a newer revision, a deregistration's delete marker among
-// them, records nothing: a newer registration records its own time, and a rewrite of the stored
-// entry (rewriteStoredEntry: a gap mark, its clear, or a renewal) records none.
+// them, records nothing: a newer registration records its own time, a renewal (RenewWithin) records
+// its own, and any other rewrite of the stored entry (rewriteStoredEntry: a gap mark, its clear, a
+// claim's credential or a narrowing) records none.
 func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessionID string, written uint64) {
 	r.mu.RLock()
-	seen, budget := r.seen, r.seenBudget
+	seen, budget := r.seen, r.seenBound.budget()
 	r.mu.RUnlock()
 	if !seen.Opened() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(budget, lastSeenRecordBudget))
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	stored, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
 	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && stored.Revision() < written {

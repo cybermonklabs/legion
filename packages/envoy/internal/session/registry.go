@@ -348,8 +348,8 @@ type SessionRegistry struct {
 	lastSeen       map[string]lastSeenSession
 	followingSince time.Time
 
-	seen       bus.KeyValue
-	seenBudget time.Duration
+	seen      bus.KeyValue
+	seenBound seenRecordBound
 
 	expiries       expiryHeap
 	expiryIndex    map[expiryKey]*expiryItem
@@ -1170,8 +1170,9 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 //
 // The entry is rebuilt on every pass, so a pass that reads a forged record after one that read the
 // writer's record clears, and never writes the earlier pass's record's fields. Its write is an
-// Update at the revision the pass read, never a create (write says why), and a write that lands is
-// recorded as the session's last-seen time, as a registration's is (recordSeen). Several processes
+// Update at the revision the pass read, never a create (write says why), and with the last-seen
+// bucket (SetLastSeenBucket) a write that lands is recorded as the session's last-seen time, as a
+// registration's is (recordSeen). Several processes
 // can run under one session id and refresh its claims at once, so a call that has lost
 // entryWriteLosses writes (writeEntryAt's stop rule) answers ErrWriteConflict, also where another
 // call has stored the same change by then: a claim is known by the time that its own refresh
@@ -1650,7 +1651,9 @@ func (r *SessionRegistry) ClearRepositoryGap(ctx context.Context, sessionID, mar
 // RenewWithin stamps sessionID's stored entry with this moment, where owns accepts it, and answers that
 // time, 0 where nothing was renewed. Where the entry has a later time already, it keeps it: a role claim
 // is told from a later one by the time that its refresh stamped (SessionEntry.ClaimedAt), and the next
-// refresh goes on from the time stored here (putClearingGap).
+// refresh goes on from the time stored here (putClearingGap). With the last-seen bucket
+// (SetLastSeenBucket) a renewal that lands also records the session's last-seen time, as a
+// registration's write does (recordSeen).
 func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool, sent bus.Sent) (renewedAt int64, err error) {
 	renewed, err := r.rewriteStoredEntry(ctx, sessionID, "renew it", nil, func(entry *SessionEntry) bool {
 		if !owns(*entry) {
@@ -1667,6 +1670,8 @@ func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, own
 	if renewed == 0 {
 		return 0, err
 	}
+	kv, _ := r.watcher.Handle()
+	r.recordSeen(ctx, kv, sessionID, renewed)
 	return renewedAt, err
 }
 
