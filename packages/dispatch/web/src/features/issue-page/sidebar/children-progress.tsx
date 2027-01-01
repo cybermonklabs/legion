@@ -10,6 +10,18 @@ import { rowMarks } from "./group-parts";
 
 const MOST_SEGMENTS = 12;
 
+function segmentsOf(done: number, moving: number, total: number): { key: string; tone: string }[] {
+  const doneCount = Math.max(0, Math.min(done, total));
+  const movingCount = Math.max(0, Math.min(done + moving, total) - doneCount);
+  return [
+    { count: doneCount, state: "done", tone: pageSegmentDoneBg },
+    { count: movingCount, state: "moving", tone: pageSegmentProgressBg },
+    { count: total - doneCount - movingCount, state: "open", tone: pageSegmentBg },
+  ].flatMap(({ count, state, tone }) =>
+    Array.from({ length: Math.max(0, count) }, (_, place) => ({ key: `${state}-${place}`, tone }))
+  );
+}
+
 function Segments({
   done,
   moving,
@@ -29,18 +41,8 @@ function Segments({
           />
         </span>
       ) : (
-        Array.from({ length: total }, (_, index) => (
-          <span
-            className={`block h-2 flex-1 rounded-full ${
-              index < done
-                ? pageSegmentDoneBg
-                : index < done + moving
-                  ? pageSegmentProgressBg
-                  : pageSegmentBg
-            }`}
-            // biome-ignore lint/suspicious/noArrayIndexKey: a segment is its place in the bar
-            key={index}
-          />
+        segmentsOf(done, moving, total).map(({ key, tone }) => (
+          <span className={`block h-2 flex-1 rounded-full ${tone}`} key={key} />
         ))
       )}
     </span>
