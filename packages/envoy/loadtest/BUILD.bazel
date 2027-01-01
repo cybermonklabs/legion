@@ -3919,6 +3919,7 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "prepare",
     "prepare-m1-life",
     "prepare-multiplied-resume-failed",
+    "prepare-ready-tier",
     "prewindow-failures",
     "requests-shape",
     "shape-after-hour-lost",
