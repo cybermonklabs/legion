@@ -58,6 +58,11 @@ export type PlanReads =
       readonly out: boolean;
     };
 
+/** The steps read, which only the Tasks side and the cards of runs under the chart wait for. */
+export type PlanStepsRead =
+  | { readonly state: "waiting" | "answered" | "runs-again" }
+  | { readonly state: "failed"; readonly failed: PlanFailedRead };
+
 export function PlanFilterBody({
   children,
   emptyLine,
@@ -69,6 +74,7 @@ export function PlanFilterBody({
   published,
   reads,
   root,
+  stepsRead = { state: "answered" },
   ...tree
 }: ComponentProps<typeof IssueTree> & {
   children?: (steps: boolean, lands: (task: string) => boolean) => ReactNode;
@@ -80,6 +86,7 @@ export function PlanFilterBody({
   plan: readonly TreeNode[];
   published: PublishedReferences;
   reads: PlanReads;
+  stepsRead?: PlanStepsRead;
 }): ReactNode {
   const [steps, setSteps] = useState(false);
   const { artifacts } = tree;
@@ -213,7 +220,10 @@ export function PlanFilterBody({
   const empty = !entries.some((entry) =>
     entry.kind === "row" ? inView.has(entry.row.key) : entry.rows.some((row) => inView.has(row.key))
   );
-  const unreadable = reads.state === "failed" ? reads.failed : [];
+  const unreadable = [
+    ...(reads.state === "failed" ? reads.failed : []),
+    ...(steps && stepsRead.state === "failed" ? [stepsRead.failed] : []),
+  ];
   const failedLines = [
     ...unreadable.map(({ failure, read, retry, retrying }) => ({
       failure,
@@ -258,7 +268,9 @@ export function PlanFilterBody({
 
   const drawnBody = (
     <div
-      aria-busy={reads.state === "runs-again" || undefined}
+      aria-busy={
+        reads.state === "runs-again" || (steps && stepsRead.state === "runs-again") || undefined
+      }
       className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0"
       data-plan-body=""
     >
@@ -350,7 +362,7 @@ export function PlanFilterBody({
           taskText={taskText}
         />
       )}
-      {reads.state === "runs-again" ? (
+      {reads.state === "runs-again" || (steps && stepsRead.state === "runs-again") ? (
         <LoadingLine className="mt-2 text-sm" {...pageChrome}>
           {ANSWER_LINES.steps_loading}
         </LoadingLine>

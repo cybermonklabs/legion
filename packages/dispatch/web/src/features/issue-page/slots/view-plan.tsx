@@ -27,7 +27,12 @@ import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
-import { type PlanFailedRead, PlanFilterBody, type PlanReads } from "../plan-filter/PlanFilterBody";
+import {
+  type PlanFailedRead,
+  PlanFilterBody,
+  type PlanReads,
+  type PlanStepsRead,
+} from "../plan-filter/PlanFilterBody";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { blocksKey } from "../tree-read-state";
@@ -64,49 +69,43 @@ export function ViewPlanSlot({
     { id: planId, query: planBlocks, read: "plan" },
     { id: specId, query: specBlocks, read: "statements" },
   ] as const;
-  const failed = [
-    ...watched.flatMap(({ id, query, read }): PlanFailedRead[] =>
-      id !== undefined && standsFailed(query)
-        ? [
-            {
-              failure: query.errorUpdateCount,
-              read,
-              retry: query.refetch,
-              retrying: query.isFetching,
-            },
-          ]
-        : []
-    ),
-    ...(standsFailed(stepsRead)
+  const failed = watched.flatMap(({ id, query, read }): PlanFailedRead[] =>
+    id !== undefined && standsFailed(query)
       ? [
           {
-            failure: stepsRead.errorUpdateCount,
-            read: "steps",
-            retry: stepsRead.refetch,
-            retrying: stepsRead.isFetching,
-          } satisfies PlanFailedRead,
+            failure: query.errorUpdateCount,
+            read,
+            retry: query.refetch,
+            retrying: query.isFetching,
+          },
         ]
-      : []),
-  ];
-  const out =
-    watched.some(
-      ({ id, query }) =>
-        id !== undefined && query.data === undefined && (query.isFetching || !standsFailed(query))
-    ) ||
-    (stepsRead.data === undefined && (stepsRead.isFetching || !standsFailed(stepsRead)));
-  const runsAgain =
-    documentsAnswered &&
-    stepsRead.data === undefined &&
-    stepsRead.isFetched &&
-    !standsFailed(stepsRead);
+      : []
+  );
+  const out = watched.some(
+    ({ id, query }) =>
+      id !== undefined && query.data === undefined && (query.isFetching || !standsFailed(query))
+  );
   const reads: PlanReads =
     failed.length > 0
       ? { failed, held: documentsAnswered, out, state: "failed" }
-      : answered
+      : documentsAnswered
         ? { state: "answered" }
-        : runsAgain
-          ? { state: "runs-again" }
-          : { state: "waiting" };
+        : { state: "waiting" };
+  const stepsState: PlanStepsRead = standsFailed(stepsRead)
+    ? {
+        failed: {
+          failure: stepsRead.errorUpdateCount,
+          read: "steps",
+          retry: stepsRead.refetch,
+          retrying: stepsRead.isFetching,
+        },
+        state: "failed",
+      }
+    : stepsRead.data !== undefined
+      ? { state: "answered" }
+      : stepsRead.isFetched
+        ? { state: "runs-again" }
+        : { state: "waiting" };
   const savedSteps = state?.fromSteps === true;
   const fromSteps = savedSteps && address.task === undefined;
   const [latest, setLatest] = useState<{ arrival: string; run: StepRecord | undefined }>();
@@ -152,7 +151,8 @@ export function ViewPlanSlot({
   );
   const own = watched.flatMap(({ id }) => (id === undefined ? [] : [blocksKey(id)]));
   const outlineTells = useTellsAddressDrawn(refusedLines, readsSettled, own, onAddressDrawn);
-  const tells = outlineTells && (stepsRead.data !== undefined || standsFailed(stepsRead));
+  const tells =
+    outlineTells && (!fromSteps || stepsRead.data !== undefined || standsFailed(stepsRead));
   useLayoutEffect(() => {
     if (tells) onAddressDrawn?.(fromSteps || view.root.children.some(({ id }) => named.has(id)));
   }, [fromSteps, named, onAddressDrawn, tells, view.root]);
@@ -199,6 +199,7 @@ export function ViewPlanSlot({
           plan={plan}
           published={published}
           reads={reads}
+          stepsRead={stepsState}
           {...(request === undefined ? {} : { request })}
           reveal={savedSteps || address.task !== undefined ? undefined : reveal}
           root={view.root}

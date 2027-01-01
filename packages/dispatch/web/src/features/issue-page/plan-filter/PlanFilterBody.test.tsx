@@ -1781,17 +1781,16 @@ test("while the plan's blocks read is out no row says No estimate, and once it a
 
 // With both documents' blocks answered and the steps read out, the view draws no row - no task
 // drawn as one Legion never ran before Legion's runs are in - and its tree reads busy.
-test("with the blocks answered and the steps read out, the view draws no row and its tree is busy", async () => {
+test("with the blocks answered and the steps read out, the timeline draws its rows and waits for nothing", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
   const names = spyNames();
-  const view = renderSlot(slotClient({ steps: null }), issueRead());
+  const view = renderSlot(slotClient({ steps: null, timeline: TWO_TASKS }), issueRead());
   try {
     await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
-    await settled();
-    expect(rowIds(view.container)).toEqual([]);
-    expect(view.container.textContent).not.toContain(PLAN_WORDS.no_estimate);
-    expect(emptyTree(view)?.getAttribute("aria-busy")).toBe("true");
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    expect(planBody(view)?.getAttribute("aria-busy")).toBeNull();
+    expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
   } finally {
     view.unmount();
     listSteps.mockRestore();
@@ -1823,7 +1822,7 @@ function runningSteps(): IssueSteps {
   };
 }
 
-test("a refused steps read draws its own line over the timeline, and its Retry asks the steps read alone again", async () => {
+test("a refused steps read draws no line over the timeline, and under Tasks draws its own line, whose Retry asks the steps read alone again", async () => {
   setViewport(1440);
   const again = Promise.withResolvers<IssueSteps>();
   let stepsReads = 0;
@@ -1835,9 +1834,17 @@ test("a refused steps read draws its own line over the timeline, and its Retry a
   const names = spyNames();
   const view = renderSlot(slotClient({ steps: null, timeline: TWO_TASKS }), issueRead());
   try {
+    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    await settled();
+    expect(
+      view.container.querySelector("[data-plan-unreadable]"),
+      "the timeline says the steps read it does not draw from was refused"
+    ).toBeNull();
+    await showSteps(view);
     const line = await waitFor(() => {
       const found = view.container.querySelector('[data-plan-unreadable="steps"]');
-      if (found === null) throw new Error("the view says nothing of the refused steps read");
+      if (found === null) throw new Error("the Tasks side says nothing of the refused steps read");
       return found;
     });
     expect([line.querySelector("p")?.textContent, retryOf(view, "steps").textContent]).toEqual([
@@ -1845,15 +1852,6 @@ test("a refused steps read draws its own line over the timeline, and its Retry a
       CONTROL_LABELS.retry,
     ]);
     expect(view.container.querySelectorAll("[data-plan-unreadable]")).toHaveLength(1);
-    expect(
-      (line.compareDocumentPosition(
-        view.container.querySelector("[data-timeline]") ?? document.body
-      ) &
-        Node.DOCUMENT_POSITION_FOLLOWING) !==
-        0,
-      "the steps read's line is not drawn over the timeline"
-    ).toBe(true);
-    expect(timelineRows(view.container)).toEqual(["t1", "t2"]);
 
     await userEvent.click(retryOf(view, "steps"));
     await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(2));
@@ -1866,7 +1864,6 @@ test("a refused steps read draws its own line over the timeline, and its Retry a
     await waitFor(() =>
       expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull()
     );
-    expect(timelineRows(view.container)).toEqual(["t1", "t2"]);
     expect(view.container.contains(document.activeElement), "the focus left the view").toBe(true);
   } finally {
     view.unmount();
@@ -2014,7 +2011,7 @@ test("after the connection is lost, the Plan view's timeline draws none of the r
   }
 });
 
-test("after the connection is lost, a steps read that is refused says so with its Retry over the timeline, whose read again gives back its rows and the focus", async () => {
+test("after the connection is lost, a refused steps read draws nothing over the timeline, which keeps its rows and the focus", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockRejectedValue(
     new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
@@ -2029,16 +2026,10 @@ test("after the connection is lost, a steps read that is refused says so with it
     act(() => view.container.querySelector<HTMLElement>('[data-timeline-task="t2"]')?.focus());
 
     act(() => refreshQueries(client, lostConnectionReads));
-    const line = await waitFor(() => {
-      const found = view.container.querySelector('[data-plan-unreadable="steps"]');
-      if (found === null) throw new Error("the view says nothing of the refused steps read");
-      return found;
-    });
-    expect([line.querySelector("p")?.textContent, retryOf(view, "steps").textContent]).toEqual([
-      STATE_LINES.steps_unreadable,
-      CONTROL_LABELS.retry,
-    ]);
+    await waitFor(() => expect(listSteps).toHaveBeenCalled());
     await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    await settled();
+    expect(view.container.querySelector("[data-plan-unreadable]")).toBeNull();
     expect(reads).toHaveBeenCalledTimes(1);
     expect(focusedTimelineRow(), "the focus did not go back to its row").toBe("t2");
     expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
@@ -2051,16 +2042,15 @@ test("after the connection is lost, a steps read that is refused says so with it
   }
 });
 
-// R6: a refused steps read's line stands beside the failed lines of the plan's and the spec's
-// reads. The plan's blocks read and the steps read refused together draw both lines, each with its
-// own Retry; the view draws the plan's first.
-test("a refused steps read draws its line after a refused plan read's line, each with its own Retry", async () => {
+// R6: a refused plan read draws its line with its Retry. The steps read, which the timeline does
+// not draw from, draws no line beside it.
+test("a refused plan read draws its line with its Retry, and a steps read refused with it draws none", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockRejectedValue(new Error("refused"));
   const blocks = spyOn(api, "getArtifactBlocks").mockRejectedValue(new Error("refused"));
   const names = spyNames();
   const view = renderSlot(slotClient({ planHeld: false, steps: null }), issueRead());
-  const reads: PlanRead[] = ["plan", "steps"];
+  const reads: PlanRead[] = ["plan"];
   try {
     await waitFor(() =>
       expect(
@@ -2074,10 +2064,10 @@ test("a refused steps read draws its line after a refused plan read's line, each
         view.container.querySelector(`[data-plan-unreadable="${read}"] p`)?.textContent,
         retryOf(view, read).textContent,
       ])
-    ).toEqual([
-      [STATE_LINES.plan_unreadable, CONTROL_LABELS.retry],
-      [STATE_LINES.steps_unreadable, CONTROL_LABELS.retry],
-    ]);
+    ).toEqual([[STATE_LINES.plan_unreadable, CONTROL_LABELS.retry]]);
+    await waitFor(() => expect(listSteps).toHaveBeenCalled());
+    await settled();
+    expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
   } finally {
     view.unmount();
     listSteps.mockRestore();
@@ -2179,13 +2169,11 @@ test("an issue with no plan task and no Legion task draws the empty line and no 
   }
 });
 
-// An address that names a task, with the steps read out: no row, and the view tells the stage
-// nothing; once the steps read answers, the rows are drawn, the task's row takes the focus, and
-// the view tells the stage it draws the task only then, with the task's row drawn.
-test("an address naming a task lands on its row once the steps read answers, and the view tells the stage only then", async () => {
+// An address that names a task, with the steps read out: the timeline draws its rows, the task's
+// row takes the focus, and the view tells the stage it draws the task only with that row drawn.
+test("an address naming a task lands on its row while the steps read is out, and the view tells the stage only with its row drawn", async () => {
   setViewport(1440);
-  const steps = Promise.withResolvers<IssueSteps>();
-  const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
   const names = spyNames();
   const told: [boolean, boolean][] = [];
   const view = renderSlot(
@@ -2195,12 +2183,8 @@ test("an address naming a task lands on its row once the steps read answers, and
     (drawn) => told.push([drawn, document.querySelector("[data-timeline-task]") !== null])
   );
   try {
-    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
-    await settled();
-    expect(timelineRows(view.container)).toEqual([]);
-    expect(told, "the view told the stage before the steps read answered").toEqual([]);
-    await act(async () => steps.resolve(NO_STEPS));
     await waitFor(() => expect(focusedTimelineRow()).toBe("t2"));
+    expect(listSteps).toHaveBeenCalledTimes(1);
     expect(told.length).toBeGreaterThan(0);
     expect(told, "the view told the stage before its rows were drawn").toEqual(
       told.map(() => [true, true])
