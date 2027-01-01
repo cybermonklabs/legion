@@ -1,0 +1,22 @@
+# nats-native-store-of-today: the new servers keep the presence of sessions, a store of the servers with the log.
+# package: ./natslayout/
+# must fail: TestNativeLayoutIsTheReviewedOne/accounts
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -29,7 +29,7 @@
+ 	}
+ 	for _, bucket := range []string{
+ 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket,
+-		native.FanoutBucket, topology.FanoutLivenessBucket, topology.SessionRecordsBucket, bus.RoleOutcomesBucket,
++		native.FanoutBucket, topology.FanoutLivenessBucket, topology.SessionRecordsBucket, bus.RoleOutcomesBucket, "envoy_presence",
+ 	} {
+ 		streams = append(streams, kvStream+bucket)
+ 	}
+@@ -51,6 +51,7 @@
+ 		{topology.FanoutLivenessBucket, StoreAccount},
+ 		{topology.SessionRecordsBucket, StoreAccount},
+ 		{bus.RoleOutcomesBucket, StoreAccount},
++		{"envoy_presence", StoreAccount},
+ 	} {
+ 		placed = append(placed, nativeStore{kvStream + bucket.name, bucket.account, []string{kvKeys + bucket.name + ".>"}})
+ 	}

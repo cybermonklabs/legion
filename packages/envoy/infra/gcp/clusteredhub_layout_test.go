@@ -77,6 +77,25 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	}
 }
 
+func TestTheClusteredHubRendersTheLayoutOfNewServers(t *testing.T) {
+	t.Parallel()
+	args := accountLayoutArgs()
+	args.AccountLayout = string(natslayout.StepNative)
+	_, err := gcp.ResolveClusteredNatsHub(args)
+	requireInputError(t, err, "accountLayout")
+	require.ErrorContains(t, err, "is the only user")
+
+	args.Users = []gcp.NATSUserArgs{authServiceUser()}
+	hub, err := gcp.ResolveClusteredNatsHub(args)
+	require.NoError(t, err)
+	require.Contains(t, hub.AuthConf, `server_tags: ["envoy-layout-native"]`+"\n")
+	users, err := core.ConfUsers([]byte(hub.AuthConf))
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	require.Empty(t, users[0].Account)
+	require.Equal(t, "native", hub.PodAnnotations[natslayout.StepAnnotation])
+}
+
 func TestTheWaitingItemsCollectorCountsTheAccountThatTheLayoutDeclares(t *testing.T) {
 	t.Parallel()
 	for step, account := range map[natslayout.Step]string{

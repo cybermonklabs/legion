@@ -445,28 +445,18 @@ func TestStepDownSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
-func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
-	forbidden := []string{
-		"$JS.API.STREAM.INFO.*",
-		"$JS.API.STREAM.NAMES",
-		"$JS.API.STREAM.LIST",
-		"$JS.API.CONSUMER.INFO.>",
-		"$JS.API.DIRECT.GET.>",
-		"$JS.API.STREAM.MSG.GET.*",
-		"$JS.API.CONSUMER.CREATE.>",
-		"$JS.API.CONSUMER.DURABLE.CREATE.>",
-		"$JS.API.STREAM.CREATE.*",
-		"$JS.API.STREAM.UPDATE.*",
-		"$JS.API.STREAM.DELETE.*",
-		"$JS.API.STREAM.PURGE.*",
-		"$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_sessions",
-		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_sessions.>",
-		"$JS.API.META.LEADER.STEPDOWN",
-		"notifications.>",
+func TestStepDownPublishesOnlyTheLeaderStepDownsOfItsStores(t *testing.T) {
+	want := []string{
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>",
 	}
-	require.NotEmpty(t, natsgrant.StepDown().Publish, "StepDown() publishes nothing, so no entry can collide")
-	require.Empty(t, collisions(natsgrant.StepDown(), forbidden), "StepDown() publishes a subject past the notification stream's leader step-downs")
-	requireTheWholeJetStreamAPICollides(t, forbidden)
+	for _, stream := range []string{
+		"ENVOY_ROLE_MAILBOXES", "ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
+		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes", "KV_envoy_session_records",
+	} {
+		want = append(want, "$JS.API.STREAM.LEADER.STEPDOWN."+stream)
+	}
+	require.ElementsMatch(t, want, natsgrant.StepDown().Publish)
 }
 
 // If this test fails because it is brittle, delete it.

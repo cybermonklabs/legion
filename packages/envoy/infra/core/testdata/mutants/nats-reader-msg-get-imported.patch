@@ -5,7 +5,7 @@
 +++ b/packages/envoy/natslayout/declared.go
 @@ -357,6 +357,9 @@
  			if account == JetStreamAccount {
- 				reads = append(reads, natsgrant.StepDown().Publish...)
+ 				reads = append(reads, StepDownCalls(b.at(account).JetStream.Streams)...)
  			}
 +			if account == storeAccounts[1] {
 +				reads = append(reads, jsAPI+"STREAM.MSG.GET.*")

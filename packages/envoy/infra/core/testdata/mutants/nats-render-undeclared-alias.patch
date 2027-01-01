@@ -5,12 +5,12 @@
 # must fail: TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias/context-rows
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -107,6 +107,8 @@
+@@ -139,6 +139,8 @@
  			imported := Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}}
  			if i.Alias != "" {
  				imported = append(imported, Field{"to", i.Alias})
 +			} else {
 +				imported = append(imported, Field{"to", strings.Replace(i.Subject, "$JS.API.", "$JS.envoyctx.API.", 1)})
  			}
- 			imports = append(imports, imported)
- 		}
+ 			if i.Share {
+ 				imported = append(imported, Field{"share", true})

@@ -1,0 +1,16 @@
+# nats-step-down-store-left-out: the login that moves leaders cannot move the one of the outcomes.
+# package: ./natsgrant/
+# must fail: TestStepDownPublishesOnlyTheLeaderStepDownsOfItsStores
+# package: ./natslayout/
+# must fail: TestTheLeaderOfEachNewStoreCanMove
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1002,7 +1002,7 @@
+ 	for n := range topology.RoleMailStreams {
+ 		streams = append(streams, n.Name())
+ 	}
+-	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, topology.SessionRecordsBucket, bus.RoleOutcomesBucket} {
++	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, topology.SessionRecordsBucket} {
+ 		streams = append(streams, kvStream+bucket)
+ 	}
+ 	for _, stream := range streams {

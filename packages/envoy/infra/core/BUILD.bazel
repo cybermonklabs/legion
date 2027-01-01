@@ -111,6 +111,7 @@ go_test(
     name = "core_test",
     size = "small",  # keep
     srcs = [
+        "accounts_native_test.go",
         "accounts_test.go",
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
@@ -134,6 +135,7 @@ go_test(
         "intake_permissions_test.go",
         "lanes_test.go",
         "layout_helpers_test.go",
+        "layout_native_file_live_test.go",
         "listener_env_test.go",
         "login_level_test.go",
         "machine_id_test.go",
