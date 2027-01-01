@@ -661,7 +661,8 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		}
 		logger.Printf("loaded step %d: %s%s in %s", i, step.Part, sectionSuffix(step.Section), time.Since(started).Round(time.Millisecond))
 	}
-	rights, err := restoreRights(ctx, conn, logger)
+	var rights *restoredRights
+	err = nil
 	if err != nil {
 		return copySource{}, err
 	}
