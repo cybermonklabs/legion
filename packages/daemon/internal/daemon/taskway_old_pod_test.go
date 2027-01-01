@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -105,9 +108,11 @@ func (c launcherConnections) AgentConnection(_ claim.Token, podUID string, _ uin
 type oldPodBoard struct {
 	*taskwayRelaunchBoard
 	confirming func()
+	bindings   []report.Binding
 }
 
 func (b *oldPodBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, input report.Binding) (report.Confirmation, error) {
+	b.bindings = append(b.bindings, input)
 	if confirming := b.confirming; confirming != nil {
 		b.confirming = nil
 		confirming()
@@ -132,6 +137,11 @@ type oldPodRig struct {
 
 func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
 	t.Helper()
+	return newOldPodRigWithRegistrar(t, moves, nil)
+}
+
+func newOldPodRigWithRegistrar(t *testing.T, moves bool, registrar supervise.Registrar) *oldPodRig {
+	t.Helper()
 	ctx := t.Context()
 	r := &oldPodRig{issueRig: newIssueRig(t), st: taskCustodyTestStore(t), conn: fake.NewConn(), logs: &testlog.Buffer{},
 		token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)}
@@ -155,6 +165,9 @@ func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
 	deps.ProjectReleaseHolds = r.holdSend.Load
 	deps.AgentRun = runs.ordered
 	deps.TaskByCommand = taskByCommand(role, r.pods, runs)
+	if registrar != nil {
+		deps.Secrets, deps.Registrar = enrollsEveryPod{}, registrar
+	}
 	deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse("acme/widgets"), Specs: specs{
 		stateDir: t.TempDir(), project: r.project, prompts: composer, commandPrompts: command, appOwners: noAppOwners, log: log,
 		agentRole: role, agentRun: runs.ordered, backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude },
@@ -338,6 +351,56 @@ func TestARoleStartsItsProgramWhereItsIssueHasNoPod(t *testing.T) {
 	if logs := r.logs.String(); strings.Contains(logs, oldPodStartLine) {
 		t.Errorf("a start that made its pod is logged as one in an older pod:\n%s", logs)
 	}
+}
+
+func TestAConvertedPodBindsTheBrokerConfirmedLoginOnItsFirstTaskLaunch(t *testing.T) {
+	t.Parallel()
+	clock := newWaveClock()
+	broker := &expiringBroker{t: t, clock: clock}
+	server := httptest.NewServer(broker)
+	defer server.Close()
+	tokenFile := filepath.Join(t.TempDir(), "registrar")
+	if err := os.WriteFile(tokenFile, []byte("the-daemon's-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registrar := brokerRegistrar{client: &cipher.Client{URL: server.URL, TokenFile: tokenFile, HTTP: server.Client()}}
+	r := newOldPodRigWithRegistrar(t, true, registrar)
+	const pod, generation = "worker-key-pod", 1
+	r.pods.replacePod(pod, newWay)
+	r.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: r.token, Incarnation: runtime.SandboxIncarnation(pod, generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "example", Name: pod, PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation},
+	}})
+	r.pass()
+	r.wantStarts(newWay)
+	_, expectedKey, err := cipher.NewPaneKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const worker = "worker-key-conversation"
+	podToken := "eyJhbGciOiJSUzI1NiJ9.e30.at-the-hello"
+	r.conn.SetAgentSecretsToken(podToken)
+	r.w.agentRuns.AgentStateTold(r.token, pod, 1, shimwire.LauncherChild{
+		Generation: generation, PID: 42,
+		Agent:        &shimwire.LauncherAgent{Session: worker, Conversation: worker},
+		AgentSecrets: &shimwire.AgentSecretsHello{Thumbprint: expectedKey, PodToken: podToken},
+	})
+	testwait.Eventually(t, "the launcher's conversation to be announced and its registration to return",
+		func() bool {
+			c := r.machine.View().Claim
+			return c.State == supervise.StateReady && c.PodSessionRegistered == c.Locator.Incarnation
+		})
+	r.pass()
+	for _, b := range r.board.bindings {
+		if b.Session == "" {
+			continue
+		}
+		if b.Session != worker || b.WorkerKey == nil || *b.WorkerKey != expectedKey {
+			t.Fatal("the daemon confirmed a worker session without the key its pod registered")
+		}
+		return
+	}
+	t.Fatal("the daemon never confirmed the real registered session on the task launch")
 }
 
 func TestARoleOutsideACPRolesKeepsTheOldWayInEachPod(t *testing.T) {
