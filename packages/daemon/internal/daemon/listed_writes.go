@@ -61,20 +61,20 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 // applies first (applyStoppedTodo). It also names the sequence of the issue's move back to todo
 // that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
 // event log up to the listing shows no such move.
-func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
-	change, todo, err := w.listingProof(ctx, recorded, listed, false)
-	return change, todo.move, err
+func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
+	return w.listingProof(ctx, recorded, listed, false)
 }
 
 type todoProof struct {
 	move          int64
+	label         int64
 	refused       bool
 	replay        []intake.IssueHint
 	orderedReplay bool
 }
 
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, replayStatus bool) (*intake.StatusChange, todoProof, error) {
-	if unprovenTodoChild(*recorded, listed) {
+	if unprovenTodoChild(*recorded, listed) || firstLabelOf(*recorded, listed) && staleTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
 		return nil, todo, err
 	}
@@ -274,35 +274,50 @@ func todoChildMayReadmit(recorded record.Issue, listed intake.DispatchIssue) boo
 }
 
 func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
-	handedOver := listed.HandedOver && !recorded.HandedOver
-	if recorded.StrandedTodo() && !handedOver {
+	firstLabel := firstLabelOf(recorded, listed)
+	if recorded.StrandedTodo() && !firstLabel {
 		root, err := w.recordOf(ctx, recorded.Tree)
 		if err != nil || root == nil || root.Readmittable() {
 			return todoProof{}, err
 		}
 	}
-	if recorded.TodoMoveSeq > 0 {
-		return w.storedTodoMove(ctx, recorded, listed)
+	after := recorded.LastDispatchSeq
+	if recorded.TodoMoveSeq == 0 || firstLabel {
+		after = 0
 	}
-	events, err := w.listedEvents(ctx, recorded, 0)
+	events, err := w.listedEvents(ctx, recorded, after)
 	if err != nil {
 		return todoProof{}, err
 	}
-	if !handedOver {
-		return w.authorizedTodoMove(ctx, recorded, events, listed.Seq)
+	var todo todoProof
+	switch {
+	case recorded.TodoMoveSeq > 0:
+		todo, err = w.storedTodoMove(ctx, recorded, listed, events)
+	case firstLabel:
+		var move int64
+		if move, err = intake.TodoPeriodOpenedUpTo(events, listed.Seq); err == nil && move > 0 {
+			todo, err = w.todoMoveProof(ctx, recorded, events, move, listed.Seq)
+		}
+	default:
+		todo, err = w.authorizedTodoMove(ctx, recorded, events, listed.Seq)
 	}
-	move, err := intake.TodoPeriodOpenedUpTo(events, listed.Seq)
-	if err != nil || move == 0 {
+	if err != nil || todo.move == 0 || !firstLabel {
+		return todo, err
+	}
+	if todo.label, err = intake.LegionLabelAddedAfter(events, todo.move, listed.Seq); err != nil {
 		return todoProof{}, err
 	}
-	return w.todoMoveProof(ctx, recorded, events, move, listed.Seq)
+	if !slices.ContainsFunc(todo.replay, func(stop intake.IssueHint) bool { return stop.Revision > max(todo.move, todo.label) }) {
+		todo.replay = nil
+	}
+	return todo, nil
 }
 
-func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
-	events, err := w.listedEvents(ctx, recorded, recorded.LastDispatchSeq)
-	if err != nil {
-		return todoProof{}, err
-	}
+func firstLabelOf(recorded record.Issue, listed intake.DispatchIssue) bool {
+	return listed.HandedOver && !recorded.HandedOver && !claim.IsTreeRoot(recorded.Key, recorded.Tree)
+}
+
+func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, events []json.RawMessage) (todoProof, error) {
 	changed, err := intake.NewestStatusChange(events, listed.Seq)
 	if err != nil {
 		return todoProof{}, err

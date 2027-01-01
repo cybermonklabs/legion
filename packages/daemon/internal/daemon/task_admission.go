@@ -202,7 +202,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 				continue
 			}
-			fact.TodoMoveSeq = todo.move
+			fact.TodoMoveSeq, fact.FirstLabelSeq = todo.move, todo.label
 			attributeListedChange(&fact, change)
 			fact.ListedTodoByPerson = change != nil && change.Seq == todo.move && change.Person() != ""
 		} else if recorded != nil && (unprovenTodoChild(*recorded, fact) || staleTodoChild(*recorded, fact)) {
@@ -220,7 +220,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				w.replayListedEvents(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, false)
 				continue
 			}
-			fact.TodoMoveSeq = todo.move
+			fact.TodoMoveSeq, fact.FirstLabelSeq = todo.move, todo.label
 		}
 		if recorded != nil && fact.TodoMoveSeq <= recorded.ReadmittedSeq && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}

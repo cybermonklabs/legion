@@ -273,3 +273,77 @@ func TestAQueuedRootStartsAloneWhereTheTreeOfItsNewParentLeftUnread(t *testing.T
 		}
 	}
 }
+
+func TestTheFirstLabelStartsAnIssueWhoseParentWasCancelledBeforeIt(t *testing.T) {
+	t.Parallel()
+	label := map[string]func(*historyRig){
+		"its event": func(h *historyRig) { h.deliver(h.store(relabelled)) },
+		"a listing": func(h *historyRig) {
+			h.store(relabelled)
+			h.list(false)
+		},
+		"a restart": func(h *historyRig) {
+			h.store(relabelled)
+			h.restart()
+		},
+	}
+	for from, read := range label {
+		for _, noticeRead := range []bool{true, false} {
+			for _, stoppedAgain := range []bool{false, true} {
+				t.Run(fmt.Sprintf("the label from %s, the notice read %t, a stop after the label %t", from, noticeRead, stoppedAgain), func(t *testing.T) {
+					t.Parallel()
+					h := historyRigOf(t, rootEdit{field: "title", before: liveParent, after: liveParent}, xpShape{unrecorded: true})
+					h.approveSpecOfLiveParent()
+					h.labeled, h.status = false, "backlog"
+					h.deliver(h.store(todoRoot))
+					h.admit()
+					if got := h.issue(); got.Tree != liveParent || got.HandedOver || got.StoppedBy != "" {
+						t.Fatalf("premise: %s is in the tree of %s, with its label %t, stopped by %q; want it in the tree of %s without a label", xpRoot, got.Tree, got.HandedOver, got.StoppedBy, liveParent)
+					}
+					cancel := h.storeLiveParent("issue.closed", record.DoneStatus, true, map[string]any{"changed": []string{"status", "closed_at"},
+						"closed_at": time.Date(2026, 12, 27, 14, 0, 0, 0, time.UTC), "close": map[string]any{"disposition": "cancelled", "request_id": nil, "reason": "The work is not wanted."}})
+					stop := func(by string, seq int64) intake.IssueHint {
+						return h.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": by, "by_seq": seq, "cause": "cancelled"})
+					}
+					notice := stop(liveParent, cancel.Revision)
+					h.deliver(cancel)
+					if noticeRead {
+						h.deliver(notice)
+					}
+					h.admit()
+					read(h)
+					var later intake.IssueHint
+					if stoppedAgain {
+						later = stop(xpStopped, xpBySeq)
+					}
+					h.admit()
+					if !noticeRead {
+						h.deliver(notice)
+					}
+					if stoppedAgain {
+						h.deliver(later)
+					}
+					h.list(false)
+					h.admit()
+					got, want := h.end(), "runs"
+					if stoppedAgain {
+						want = "stopped"
+					}
+					if got.Ends != want || got.Tree != xpRoot || got.Failing != "" || want == "runs" && got.Start != firstRun && got.Start != "starts" {
+						t.Errorf("the issue ends at\n%+v\nwant it a root of its own that %s", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func (h *historyRig) approveSpecOfLiveParent() {
+	h.t.Helper()
+	if err := store.Transact(pg.InClass(h.t.Context(), pg.ClassFacts), h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: liveParent, Step: record.DesignStepSpec,
+			ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+}

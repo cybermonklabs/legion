@@ -384,3 +384,29 @@ func TestStatusReachedBetweenNamesTheEventItCannotDecode(t *testing.T) {
 		})
 	}
 }
+
+func TestLegionLabelAddedAfterIsTheFirstLabelThatStays(t *testing.T) {
+	t.Parallel()
+	labeled := func(seq int, labels string) json.RawMessage {
+		return logEvent(seq, "issue.updated", "user", fmt.Sprintf(`{"key":"LEGION-755","status":"todo","title":"an issue","labels":[%s],"changed":["labels"]}`, labels))
+	}
+	const on, off = `"legion"`, ""
+	for _, tc := range []struct {
+		name   string
+		events []json.RawMessage
+		want   int64
+	}{
+		{name: "a label after the todo", events: []json.RawMessage{labeled(4, off), labeled(6, on), labeled(7, on)}, want: 6},
+		{name: "no label", events: []json.RawMessage{labeled(4, off), labeled(6, off)}},
+		{name: "a label that was taken away and came back", events: []json.RawMessage{labeled(5, on), labeled(6, off), labeled(7, on)}},
+		{name: "a label newer than the listing", events: []json.RawMessage{labeled(5, off), labeled(9, on)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := LegionLabelAddedAfter(tc.events, 3, 8)
+			if err != nil || got != tc.want {
+				t.Errorf("LegionLabelAddedAfter(log, 3, 8) = %d, %v; want %d", got, err, tc.want)
+			}
+		})
+	}
+}

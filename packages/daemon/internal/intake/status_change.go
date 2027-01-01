@@ -236,6 +236,26 @@ func StoppedBetween(events []json.RawMessage, after, before int64) (bool, error)
 	return false, nil
 }
 
+// LegionLabelAddedAfter is the sequence of the event after after and up to upTo that gave the issue its
+// legion label, which the issue did not carry at after. It is 0 where no event did, and where one of
+// them took the label away again: a label that comes back hands nothing over.
+func LegionLabelAddedAfter(events []json.RawMessage, after, upTo int64) (int64, error) {
+	var added int64
+	for event, err := range walkIssueEventsWhere(events, &eventBounds{after: after, upTo: upTo}) {
+		if err != nil {
+			return 0, err
+		}
+		labeled := dispatch.CarriesLegionLabel(event.Labels)
+		if added > 0 && !labeled {
+			return 0, nil
+		}
+		if added == 0 && labeled {
+			added = event.Seq
+		}
+	}
+	return added, nil
+}
+
 // StopNoticeBetween reports whether the event log holds a stop notice (issue.stopped) after after and
 // up to upTo.
 func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error) {
