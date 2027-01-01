@@ -115,3 +115,21 @@ Dispatch keeps it as a declaration.
 An identical retransmission returns the original receipt and stores nothing more, even after Dispatch has pruned the pull request head that the report was bound to.
 If two reports of the same attempt differ, Dispatch keeps both.
 Dispatch stores nothing for a refused report.
+
+## How reports decide a check
+
+CI's test reports decide a `before_merge` check that names no CI job and reads no live system, wherever a test declares it.
+
+- At each pull request head, the declaration list folds the pull request's lists at that head and at its earlier heads, from the oldest report to the newest.
+  A newer list keeps each test that an older list declared, unless it shows that the declaring file changed: both lists name their tree, the trees differ, and the newer list holds the file at another blob or not at all.
+
+- The check passes at a head only where a report at that head holds every declared test, and each of them passed at the check's revision.
+  A failed declared test fails the check.
+  Reports that disagree leave it unknown.
+  A missing, stale or incomplete report gives no result.
+
+- Where two pull requests of the issue hold one commit, Dispatch asks the reports of each, and one whose reports do not pass answers for the commit.
+
+The results reads show the report that decides the check in its `report` member.
+The check's state names the answer as its `ci_case`: `test_pass`, `test_fail`, `test_unknown`, `test_stale` or `test_not_run`.
+An agent's result of such a check is kept with `not_counted` and does not count, and its carry is refused with `409 CHECK_DECLARED_BY_TEST`.

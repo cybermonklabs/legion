@@ -789,7 +789,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				continue
 			}
 			if checkkit.TestReportsDecide(docs.CheckAttributesOfBlock(scoped)) {
-				evidence, err := reports.HeldEvidence(ctx, issue, scoped.BlockID, scoped.Version, reportHeads)
+				evidence, err := reports.HeldEvidence(ctx, issue, scoped.BlockID, scoped.Version, reportHeadsFor(reportHeads, reads[index].pullChecks, scoped.BlockID))
 				if err != nil {
 					return computed, err
 				}
@@ -804,6 +804,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		computed.heads = append(computed.heads, head)
 	}
 	return computed, nil
+}
+
+// reportHeadsFor are those of heads whose pull request check block applies to (pullChecks). A
+// report tested its own pull request's merge, so a pull request on a branch that the check does not
+// apply to decides nothing of it, although it shares the head with one that the check applies to.
+func reportHeadsFor(heads []checkkit.TestReportHead, pullChecks []workflowstore.PullCheckScope, block string) []checkkit.TestReportHead {
+	return slices.DeleteFunc(slices.Clone(heads), func(head checkkit.TestReportHead) bool {
+		return !slices.ContainsFunc(pullChecks, func(scope workflowstore.PullCheckScope) bool {
+			return scope.Number == head.Number && strings.EqualFold(scope.Repository, head.Repo) && slices.Contains(scope.Checks, block)
+		})
+	})
 }
 
 func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSubject, read checkkit.CheckStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {

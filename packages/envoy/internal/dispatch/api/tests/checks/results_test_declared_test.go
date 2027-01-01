@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/cireport"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -59,6 +61,12 @@ type declaredCheck struct {
 // check states owed as the report intake does.
 func seedDeclaringReport(t *testing.T, database *store.Store, head string, run int64, revision int, outcome string) {
 	t.Helper()
+	seedDeclaringReportOf(t, database, 70, "legion/work", head, run, revision, outcome)
+}
+
+// seedDeclaringReportOf is seedDeclaringReport of pull request pull, on branch.
+func seedDeclaringReportOf(t *testing.T, database *store.Store, pull int, branch, head string, run int64, revision int, outcome string) {
+	t.Helper()
 	payload, err := json.Marshal(map[string]any{"inventory": map[string]any{
 		"tree":         strings.Repeat("e", 40),
 		"files":        []map[string]string{{"path": "pkg/BUILD.bazel", "blob": strings.Repeat("f", 40)}},
@@ -70,10 +78,10 @@ func seedDeclaringReport(t *testing.T, database *store.Store, head string, run i
 	report := cireport.Report{
 		Project: apitest.MarksProject, Repository: apitest.MarksOwnRepo, RepositoryID: 7001, RepositoryOwnerID: 7002,
 		Commit: head, TestedCommit: testReportMerge, Workflow: declaringWorkflow, Publisher: declaringPublisher,
-		Event: "pull_request", Ref: "refs/pull/70/merge", CheckRunID: run, RunID: run, RunAttempt: 1, RunKind: "pull_request",
-		Branch: "legion/work", PullRequest: 70, PayloadSHA256: fmt.Sprintf("%064x", run), Payload: payload,
+		Event: "pull_request", Ref: fmt.Sprintf("refs/pull/%d/merge", pull), CheckRunID: run, RunID: run, RunAttempt: 1, RunKind: "pull_request",
+		Branch: branch, PullRequest: int64(pull), PayloadSHA256: fmt.Sprintf("%064x", run), Payload: payload,
 	}
-	binding := cireport.Binding{Issue: apitest.CarryIssue, Block: "k1", Revision: revision, TestID: declaringTest, Outcome: outcome, Branch: "legion/work"}
+	binding := cireport.Binding{Issue: apitest.CarryIssue, Block: "k1", Revision: revision, TestID: declaringTest, Outcome: outcome, Branch: branch}
 	if _, _, err := cireport.Insert(t.Context(), database.Pool, report, []cireport.Binding{binding}); err != nil {
 		t.Fatalf("store the report of run %d at %.7s: %v", run, head, err)
 	}
@@ -231,6 +239,9 @@ func TestTheResultsReadTakesTheReportsAnswer(t *testing.T) {
 		}
 		if k1.Report == nil || k1.Report.Commit != apitest.FormerB || k1.Report.State != "none" || !slices.Equal(k1.Report.MissingTests, []string{declaringTest}) {
 			t.Errorf("%s: after the push, k1's report is %+v, want none at the new head, missing %s", path, k1.Report, declaringTest)
+		}
+		if kept := resultOf(t, k1, fail.ID); !strings.Contains(kept.NotCounted, declaringTest) {
+			t.Errorf("%s: after the push, the agent's fail at the earlier head answers not_counted %q, want a reason that names %s, as a read at that head gives", path, kept.NotCounted, declaringTest)
 		}
 	}
 	for _, path := range []string{v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
@@ -429,4 +440,36 @@ func failedRunsOf(events []apitest.CheckStatesEvent) [][]int64 {
 		runs = append(runs, event.Payload.FailedCIRunIDs)
 	}
 	return runs
+}
+
+// k1 applies to the part branch alone. Pull requests 70, on legion/work, and 71, on the part
+// branch, hold one head A, and only 70's CI reports there, passing k1's declaring test. That report
+// tested 70's merge, and k1 does not apply to 70, so it decides nothing of k1 at A, in the check
+// state or in the results read: k1 has no result there until 71's own report passes it.
+func TestAReportOfAPullRequestTheCheckDoesNotApplyToDecidesNothing(t *testing.T) {
+	t.Parallel()
+	r := newSettlingMarksRigOf(t, 1, ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\""+settlerPartBranch+"\"}\n"+
+		"The part passes.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe rest passes.\n:::\n")
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
+	issue, at, now := apitest.CarryIssue, apitest.FormerSecond(0), time.Now()
+	part := delivery.PullRequestHead{
+		Repo: apitest.MarksOwnRepo, Number: 71, HeadSHA: apitest.FormerA, HeadRef: settlerPartBranch, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, Title: "The part", EventAt: &at, CheckedAt: &now, FromEvent: true,
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), r.Database.Pool, nil, part); err != nil {
+		t.Fatalf("write %s#71 on %s at A: %v", apitest.MarksOwnRepo, settlerPartBranch, err)
+	}
+	revision := revisionOfK1(t, r)
+	seedDeclaringReport(t, r.Database, apitest.FormerA, 701, revision, "pass")
+	r.Settle(t)
+	requireDeclaredState(t, r.Database, "a pass that only pull request 70 reports", apitest.FormerA, "no", "no_result", "", 0)
+	for _, path := range []string{carryPath, "/api/v2/issues/" + apitest.CarryIssue + "/checks"} {
+		if k1 := declaredCheckAt(t, r.Handler, path, "k1"); k1.PassStands.Answer == "yes" {
+			t.Errorf("%s: k1 answers pass_stands %+v from pull request 70's report, want no pass: k1 does not apply to 70", path, k1.PassStands)
+		}
+	}
+
+	seedDeclaringReportOf(t, r.Database, 71, settlerPartBranch, apitest.FormerA, 702, revision, "pass")
+	r.Settle(t)
+	requireDeclaredState(t, r.Database, "a pass that pull request 71 reports", apitest.FormerA, "yes", "", "test_pass", 0)
 }

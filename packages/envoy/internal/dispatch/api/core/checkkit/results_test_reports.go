@@ -422,24 +422,40 @@ func (c *ComparisonReader) readTestReports(ctx context.Context, check *displaymo
 		compared.reports[testReportSubjectOf(subject)] = evidence
 		held = append(held, evidence)
 	}
-	if len(held) == 0 {
-		return nil
+	if len(held) != 0 {
+		shown := held[0]
+		if index := slices.IndexFunc(held, func(evidence *TestReportEvidence) bool { return evidence.Answer.State != "pass" }); index >= 0 {
+			shown = held[index]
+		}
+		check.Report = shown.Report()
 	}
-	shown := held[0]
-	if index := slices.IndexFunc(held, func(evidence *TestReportEvidence) bool { return evidence.Answer.State != "pass" }); index >= 0 {
-		shown = held[index]
+	return c.markDeclaredResults(ctx, check, held)
+}
+
+// markDeclaredResults says of each of check's results why it does not count where tests declare the
+// check at its commit: at a head the read decided (held), or at any other commit that a pull request
+// of the issue holds or held as its head (TestReports.DeclaredAt), so a result at a former head keeps
+// the reason that a read at that commit gives it.
+func (c *ComparisonReader) markDeclaredResults(ctx context.Context, check *displaymodel.CheckBlock, held []*TestReportEvidence) error {
+	declaredAt := make(map[string][]string, len(held))
+	for _, evidence := range held {
+		declaredAt[evidence.Head.Commit] = append(declaredAt[evidence.Head.Commit], evidence.Declared...)
 	}
-	check.Report = shown.Report()
 	for index := range check.Results {
 		result := &check.Results[index]
-		if result.NotCounted != "" {
+		if result.NotCounted != "" || result.CommitSHA == "" {
 			continue
 		}
-		var declared []string
-		for _, evidence := range held {
-			if evidence.Head.Commit == result.CommitSHA {
-				declared = append(declared, evidence.Declared...)
+		declared, read := declaredAt[result.CommitSHA]
+		if !read {
+			heads, err := c.testReportHeadsAt(ctx, check.IssueKey, result.CommitSHA)
+			if err != nil {
+				return err
 			}
+			if declared, err = c.testReports.DeclaredAt(ctx, check.IssueKey, check.BlockID, heads); err != nil {
+				return err
+			}
+			declaredAt[result.CommitSHA] = declared
 		}
 		if len(declared) > 0 {
 			result.NotCounted = TestReportEvidence{Declared: slices.Compact(slices.Sorted(slices.Values(declared)))}.NotCounted()

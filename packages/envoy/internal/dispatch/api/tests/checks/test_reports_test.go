@@ -701,13 +701,19 @@ func TestAPullRequestsReportReachesAnIssueThatOnlyLinksIt(t *testing.T) {
 	linker, revision := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Rotate the signing keys nightly")
 	bystander, _ := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Document the key rotation")
 	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", holder)
+	// Links are unique by their text, so the bystander links the same pull request under an
+	// upper-case spelling of its repository, which check_states_link_holders reads as the same.
+	links := map[string]string{
+		linker:    fmt.Sprintf("https://github.com/%s/pull/%d", apitest.SpecResultsRepository, testReportPull),
+		bystander: fmt.Sprintf("https://github.com/%s/pull/%d", strings.ToUpper(apitest.SpecResultsRepository), testReportPull),
+	}
 	for _, issue := range []string{linker, bystander} {
 		if _, err := rig.Database.Pool.Exec(context.Background(), `update issues set repo = 'acme/docs' where key = $1`, issue); err != nil {
 			t.Fatalf("move %s to acme/docs: %v", issue, err)
 		}
 		if _, err := rig.Database.Pool.Exec(context.Background(), `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-			issue, fmt.Sprintf("https://github.com/%s/pull/%d", apitest.SpecResultsRepository, testReportPull)); err != nil {
-			t.Fatalf("link %s to pull request %d: %v", issue, testReportPull, err)
+			issue, links[issue]); err != nil {
+			t.Fatalf("link %s to pull request %d as %s: %v", issue, testReportPull, links[issue], err)
 		}
 	}
 	rig.clearMarks(t, holder, linker, bystander)
