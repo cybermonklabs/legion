@@ -176,6 +176,15 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For many, run the Job on a scratch commit whose `.bazelrc` says `--test_env=CI=true` and `--test_env=GITHUB_ACTIONS=true` in `build:ci-test-env`; push it to a backup ref, and never merge it.
   A row that then fails and names a missing program or kernel feature shows what the Job lacks, not a fault of the change.
 
+- A Go test that sets `shards` is one target for each part, and its plain name runs the first part alone.
+  `//packages/envoy/internal/dispatch/delivery:delivery_test` is one part of 32, so its green says nothing about the other 31.
+  To run every part of a test:
+
+  ```sh
+  target=//packages/envoy/internal/dispatch/delivery:delivery_test
+  bazel test $(bazel query "filter('^$target(_shard_[0-9]+)?\$', ${target%:*}:all)")
+  ```
+
 - To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
   The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
   Each shard receives the full list of `Fuzz…` and `Example…` functions.
@@ -199,7 +208,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `//:gazelle_test` reads the whole tree to check that its Go build files are current.
 
 - New runnable Bazel tests must be `small` with an effective timeout of `short`, no deadline above 60 seconds, and at most one shard.
-  Where the work of a test is what it checks, such as a census at production's scale or a model over many seeded histories, it runs in a target of its own, so that no other test shares its binary's deadline: the shards of `packages/envoy/internal/dispatch/delivery`'s `delivery_test` skip such tests, which run as `delivery_window_reads_test` and `delivery_window_census_test`.
+  Where the work of a test is what it checks, such as a census at production's scale or a model over many seeded histories, it runs in a target of its own, so that no other test shares its binary's deadline: the shards of `packages/envoy/internal/dispatch/delivery`'s `delivery_test` skip one such test, which runs as `delivery_window_census_test`.
   The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
   An unchanged violation at the comparison base is a warning; an added or increased violation fails.
   Remove or lower exceptions as tests get smaller.
@@ -224,6 +233,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
 
 - The image loaders of a test that names `images` run inside the test's own time limit, and a runner that builds beside them can take most of a minute for the load and the container's start, so `//packages/envoy/internal/testnats:testnats_natslive_test`, which has 60 seconds, carries `exclusive`: Bazel runs it alone, after the builds and the other tests.
+
+- `bazel/tools/test-docker.sh` describes the isolated Docker daemon these targets expect on a test runner.
+  The resolver and loopback ports outside the local port range are closed to the test.
+  The rules refuse a TCP connection attempt to a closed address with a reset, so the connect fails at once, and other traffic with ICMP port unreachable, which the kernel may rate-limit.
+  `test-docker.sh start` inserts each rule at the head of its chain, so each reset rule, which the script lists after the ICMP rule it overrides, lands above that rule.
+  The script gives the Docker bridge a fixed MAC address: a bridge without one takes the lowest address of its ports, so a container that starts or stops would change the gateway's address under a running container, whose packets to the gateway, which the rules must refuse, would then be lost until it resolves the address again.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
