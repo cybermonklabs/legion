@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -148,7 +149,11 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 	var logs syncBuffer
 	r.w.log = slog.New(slog.NewTextHandler(&logs, nil))
 	r.w.engine = workflow.New(r.w.records, workflow.Config{Project: r.w.dispatchProject, Repositories: testRepositories}, r.w.log, workflowtest.Core)
-	r.queue.lifecycleHandlers = []intake.Handler{r.w.engine}
+	r.w.admission = admit.New(r.w.records, r.w.engine, 1, r.w.dispatchProject, r.w.log)
+	r.w.admission.UseTaskAdmission(r.client.WorkflowSnapshot, r.w.wakeIssueReconcile)
+	r.w.admission.UseTaskWorkReadiness(r.w.taskWorkNeedsSlot)
+	r.w.handlers = admit.Handlers(r.w.records, r.w.dispatchProject, r.w.engine, r.w.admission)
+	r.queue.lifecycleHandlers = r.w.handlers
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Log(logs.String())
@@ -232,6 +237,10 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatalf("the roster applied %v, held by %q, error %v, want both the Stop and Todo applied with no hold left",
 			applied, r.stoppedBy(), err)
 	}
+	readmitted := readIssue(t, r.w.pool, r.issue)
+	if readmitted.Generation != 2 || readmitted.ReadmittedSeq != todo.Revision {
+		t.Fatalf("the roster did not readmit generation 2 on Todo %d: %+v", todo.Revision, readmitted)
+	}
 	ended, err := st.ReadTaskLaunch(r.ctx, old.TaskLaunch, old.TeamRun)
 	if err != nil || ended.EndedAt == nil {
 		t.Fatalf("the roster left the original launch unended: %+v, error %v", ended, err)
@@ -262,7 +271,17 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatalf("the roster started %d workers before the resumed issue became active, want the original start only", count)
 	}
 
-	r.move("in_progress")
+	r.receive(r.move("in_progress"))
+	if err := r.w.readRankOrder(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.w.applyOwedAdmissionPass(r.ctx, "roster-replacement-slot", intake.OwedPass{Since: time.Now()}); err != nil {
+		t.Fatalf("run the readmitted root's admission pass: %v", err)
+	}
+	local, err := r.w.readLocalTaskIssueFacts(r.ctx, r.issue)
+	if err != nil || !local.admitted {
+		t.Fatalf("the readmitted root has no slot after becoming active: %+v, error %v", local, err)
+	}
 	for range 3 {
 		readRoster()
 	}
