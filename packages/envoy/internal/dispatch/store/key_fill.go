@@ -462,6 +462,9 @@ func (l RowSecurityList) unsourcedRow(name string) string {
 		return "t.maker_project_key = '" + EveryProjectTarget + "'"
 	}
 	table := l[name]
+	if table.ClosedUnplaced {
+		return "(" + l.unfilledRow(name, "t") + ") or " + table.holdsMarker("t."+table.TargetColumn(), []string{NobodyTarget})
+	}
 	var counted []string
 	if len(table.CustomKeyColumns) == 0 {
 		counted = append(counted, "("+l.unfilledRow(name, "t")+")")
