@@ -121,7 +121,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           <StageSlot {...props} />
           <FootSlot {...props} />
         </div>
-        <DrawerDock onDock={setDock} />
+        {null && <DrawerDock onDock={setDock} />}
       </div>
       <DetailsSlot {...props} />
     </ProvidersSlot>
