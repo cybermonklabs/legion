@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { type DispatchGate, openDispatchGate } from "./host-records-dispatch-gate";
 import type { PiHost } from "./host-records-pi-host";
 import { piTag } from "./host-records-pi-rows";
@@ -212,22 +214,102 @@ export async function piStopMeetsACard(scenarios: PiScenarios, dir: string): Pro
 /** A Stop is over within a second or two. A person who waits longer takes it for lost. */
 const ANSWERED_WITHIN_MS = 10_000;
 
+/** What Oh My Pi says on its output about the starts and the ends of its runs, in order. */
+async function runsOf(host: PiHost): Promise<Json[]> {
+  const rows: Json[] = [];
+  let parts: Json[] = [];
+  for (const line of (await host.file("output")).split("\n").slice(0, -1)) {
+    if (!line.startsWith("{")) continue;
+    const row = JSON.parse(line) as Json;
+    if (row.type !== "rpc_chunk") {
+      rows.push(row);
+      continue;
+    }
+    parts.push(row);
+    if (parts.length < row.count) continue;
+    rows.push(JSON.parse(Buffer.concat(parts.map(({ data }) => Buffer.from(data, "base64"))).toString("utf8")) as Json);
+    parts = [];
+  }
+  return rows
+    .filter(({ type }) => type === "agent_start" || type === "agent_end")
+    .map((row) =>
+      row.type === "agent_start"
+        ? { starts: true }
+        : {
+            starts: false,
+            goesOn: row.willContinue === true,
+            waitsForAJob: row.awaitingAsyncWork === true,
+            stopReason: row.messages?.findLast((each: Json) => each.role === "assistant")?.stopReason ?? null,
+          }
+    );
+}
+
+interface RunningJob {
+  /** Ends the job, whose whole output is `words`. */
+  readonly release: (words: string) => void;
+  readonly hasEnded: () => boolean;
+  /** The job itself says so, several times a second. */
+  readonly runs: () => boolean;
+}
+
+/** The agent starts a background job, and ends its turn, which Oh My Pi reports as one that waits for the job. The job runs until `release`. */
+async function startsAJob(scenarios: PiScenarios, host: PiHost, dir: string): Promise<RunningJob> {
+  const file = resolve(dir, `job-${randomUUID()}`);
+  const calls = scenarios.door.calls.length;
+  const release = (words: string): void => {
+    if (!existsSync(file)) writeFileSync(file, `${words}\n`);
+  };
+  const command = `: > '${file}.started'; until [ -s '${file}' ]; do : > '${file}.beat'; sleep 0.2; done; cat '${file}'; : > '${file}.ended'`;
+  try {
+    await scenarios.tool(host, "bash", { command, async: true }, piTag("starts-a-job"));
+    await orRefuse("The agent started no background job", () => scenarios.door.calls.length > calls && existsSync(`${file}.started`));
+    await orRefuse(
+      "Oh My Pi reported no end that waits for the job",
+      async () => {
+        const last = (await runsOf(host)).at(-1);
+        return last?.starts === false && last.waitsForAJob;
+      },
+      TOLD_MS
+    );
+  } catch (error) {
+    release("late");
+    throw error;
+  }
+  return {
+    release,
+    hasEnded: () => existsSync(`${file}.ended`),
+    runs: () => existsSync(`${file}.beat`) && Date.now() - statSync(`${file}.beat`).mtimeMs < JOB_IS_SILENT_MS,
+  };
+}
+/** A turn of the agent while its job runs. Dispatch must show it, and that no turn began is no verdict. */
+async function busyTurnBesideAJob(scenarios: PiScenarios, host: PiHost): Promise<{ busy: string; turnId: string }> {
+  return scenarios.busyTurn(host).catch((error: unknown) => {
+    if (String(error).includes("the reply that holds the agent busy")) throw new Refusal(`No turn began beside the job: ${String(error)}`);
+    throw error;
+  });
+}
+const JOB_IS_SILENT_MS = 3_000;
+const WITH_JOBS = "async:\n  enabled: true\n";
+
 /**
  * The same card, and the agent works on it for a while. The Stop cuts off the turn that ran, and Oh My Pi starts a turn for the card. The Stop is
  * answered although that turn runs on, and a second Stop ends that turn.
  */
-async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, storage: "file" | "sql", from: "a-person" | "an-agent"): Promise<void> {
+async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, storage: "file" | "sql", from: "a-person" | "an-agent", besideAJob = false): Promise<void> {
   const { door, model, relay, rig, selection } = scenarios;
   const at = join(dir, `${storage}-the-agent-works-on-the-card-of-${from}`);
   const gate: DispatchGate = await openDispatchGate(rig, selection.placement, at);
-  const host: PiHost = scenarios.pi(at, { storage });
+  const host: PiHost = scenarios.pi(at, { storage, ...(besideAJob ? { tools: ["bash"] } : {}) });
+  if (besideAJob) host.files["agent/config.yml"] = WITH_JOBS;
+  let job: RunningJob | undefined;
   host.reachDispatchBy(gate);
   const unwatch = relay.watchTurns(host.id);
   const words = piTag("works-on-a-card");
   let held: string | undefined;
   try {
     await host.start();
-    const { busy, turnId } = await scenarios.busyTurn(host);
+    if (besideAJob) job = await startsAJob(scenarios, host, dir);
+    const { busy, turnId } = await (besideAJob ? busyTurnBesideAJob(scenarios, host) : scenarios.busyTurn(host));
     held = busy;
     const queued = (await host.state()).queued as number;
     const ofTheBusyTurn = door.requests(busy).at(-1)!;
@@ -255,6 +337,8 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
       const answer = await relay.interrupt(host.id, turn).catch((error: unknown): Json => ({ unanswered: String(error).slice(0, 300) }));
       return { turn, answer, pressedAt, answeredAfterMs: Date.now() - pressedAt };
     };
+    const runsBefore = (await runsOf(host)).length;
+    const jobRuns = job === undefined ? null : job.runs();
     const stoppedAt = Date.now();
     const pressed = presses(turnId);
     const ofTheCard = (): Json | undefined => door.requests(words)[0];
@@ -268,6 +352,9 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     const seen = {
       storage,
       from,
+      jobRuns,
+      jobRunsAfterwards: job === undefined ? null : job.runs(),
+      runs: (await runsOf(host)).slice(runsBefore),
       turnId,
       refusedTakes,
       queuedMore,
@@ -287,6 +374,7 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     record(join(dir, "stop-meets-a-card-that-works-on.jsonl"), { at: Date.now(), words, ...seen });
     await host.capture("final").catch(() => undefined);
     const said = JSON.stringify(seen);
+    if (jobRuns === false) throw new Refusal(`The job did not run at the Stop: ${said}`);
     if (refusedTakes === 0) throw new Refusal(`Dispatch refused no take: ${said}`);
     if (rowsBefore > 0 || requestsBefore > 0) throw new Refusal(`The Stop came too late: ${said}`);
     assert(
@@ -303,21 +391,126 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
       `A second Stop does not end the card's turn: ${said}`
     );
   } finally {
+    job?.release("late");
     for (const each of [words, ...(held === undefined ? [] : [held])]) model.release(each);
     unwatch();
     gate.close();
   }
 }
 
-export async function piStopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string): Promise<void> {
+async function eachCardThatWorksOn(scenarios: PiScenarios, dir: string, storages: readonly ("file" | "sql")[], besideAJob: boolean): Promise<void> {
   const errors: unknown[] = [];
   for (const from of ["a-person", "an-agent"] as const)
-    for (const storage of ["file", "sql"] as const)
+    for (const storage of storages)
       try {
-        await stopMeetsACardThatWorksOn(scenarios, dir, storage, from);
+        await stopMeetsACardThatWorksOn(scenarios, dir, storage, from, besideAJob);
       } catch (error) {
         errors.push(new (error instanceof Refusal ? Refusal : Error)(`${storage}, ${from}: ${error instanceof Error ? error.message : String(error)}`));
       }
+  const failures = errors.filter((error) => !(error instanceof Refusal));
+  if (failures.length > 0) assert.fail([...failures, ...errors.filter((each) => !failures.includes(each))].map(String).join("\n"));
+  if (errors.length > 0) throw new Refusal(errors.map(String).join("\n"));
+}
+
+export const piStopMeetsACardThatWorksOn = (scenarios: PiScenarios, dir: string): Promise<void> =>
+  eachCardThatWorksOn(scenarios, dir, ["file", "sql"], false);
+/** The same while a background job of the agent runs. */
+export const piStopMeetsACardBesideAJob = (scenarios: PiScenarios, dir: string): Promise<void> =>
+  eachCardThatWorksOn(scenarios, dir, ["file"], true);
+
+/**
+ * The agent starts a background job, and a Stop meets its next turn while the job still runs. The Stop is answered. Where the job's result
+ * starts a turn later, a second Stop ends that turn.
+ */
+async function stopWhileAJobRuns(scenarios: PiScenarios, dir: string, storage: "file" | "sql"): Promise<void> {
+  const { door, model, relay } = scenarios;
+  const host: PiHost = scenarios.pi(join(dir, `${storage}-a-job-runs`), { storage, tools: ["bash"] });
+  host.files["agent/config.yml"] = WITH_JOBS;
+  const unwatch = relay.watchTurns(host.id);
+  const words = piTag("the-job-is-done");
+  let job: RunningJob | undefined;
+  let held: string | undefined;
+  const turn = (): Json | undefined => relay.turns.findLast((row) => row.session === host.id && row.frame.kind === "turn")?.frame;
+  const presses = async (turnId: string) => {
+    const pressedAt = Date.now();
+    const answer = await relay.interrupt(host.id, turnId).catch((error: unknown): Json => ({ unanswered: String(error).slice(0, 300) }));
+    return { turnId, answer, pressedAt, answeredAfterMs: Date.now() - pressedAt };
+  };
+  const isAnswered = (press: Awaited<ReturnType<typeof presses>>): boolean =>
+    press.answer.outcome === "stopped" && press.answeredAfterMs <= ANSWERED_WITHIN_MS;
+  const isTheLastWord = (each: Json): boolean =>
+    text(each.input.messages.findLast(({ role }: Json) => role === "user")?.content).includes(words);
+  try {
+    await host.start();
+    job = await startsAJob(scenarios, host, dir);
+    await soon(() => turn()?.running === false, TOLD_MS);
+    const whileItWaits = { runs: await runsOf(host), running: turn()?.running ?? null, turnId: turn()?.turnId ?? null };
+    const ofTheWait = whileItWaits.running === true ? await presses(whileItWaits.turnId) : null;
+    const { busy, turnId } = await busyTurnBesideAJob(scenarios, host);
+    held = busy;
+    const ofTheBusyTurn = door.requests(busy).at(-1)!;
+    const runsBefore = (await runsOf(host)).length;
+    const jobRuns = job.runs();
+    model.hold(words);
+    const first = await presses(turnId);
+    const isBusyCut = await soon(() => ofTheBusyTurn.abortedAt !== undefined, ANSWERED_WITHIN_MS);
+    await soon(async () => (await runsOf(host)).slice(runsBefore).some(({ starts }) => !starts), ANSWERED_WITHIN_MS);
+    await Bun.sleep(CARD_WAITS_MS);
+    const runsOfTheStop = (await runsOf(host)).slice(runsBefore);
+    const jobRunsAfterTheStop = job.runs();
+    job.release(words);
+    const releasedAt = Date.now();
+    const ofTheJob = (): Json | undefined => door.requests(words).find(isTheLastWord);
+    const hasItsTurn = await soon(() => ofTheJob() !== undefined, TOLD_MS);
+    const shown = hasItsTurn ? await relay.heldTurn(host).then(({ frame }) => frame.turnId as string, () => null) : null;
+    const second = shown === null ? null : await presses(shown);
+    const running = second === null ? undefined : door.requests(words).findLast((each) => each.at <= second.pressedAt && isTheLastWord(each));
+    const isCut = second !== null && (await soon(() => (running?.abortedAt ?? 0) >= second.pressedAt, ANSWERED_WITHIN_MS));
+    const seen = {
+      storage,
+      whileItWaits,
+      ofTheWait,
+      turnId,
+      jobRuns,
+      first,
+      busyTurnCutAfterMs: isBusyCut ? ofTheBusyTurn.abortedAt - first.pressedAt : null,
+      runsOfTheStop,
+      jobRunsAfterTheStop,
+      hasJobEnded: job.hasEnded(),
+      jobTurnAfterMs: hasItsTurn ? ofTheJob()!.at - releasedAt : null,
+      shown,
+      second,
+      jobTurnCutAfterMs: isCut ? running!.abortedAt - second!.pressedAt : null,
+      turns: relay.turns
+        .filter((row) => row.session === host.id && row.frame.kind === "turn" && row.at >= first.pressedAt - 1_000)
+        .map((row) => ({ afterMs: row.at - first.pressedAt, running: row.frame.running, turnId: row.frame.turnId })),
+    };
+    record(join(dir, "stop-while-a-job-runs.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("final").catch(() => undefined);
+    const said = JSON.stringify(seen);
+    if (!jobRuns) throw new Refusal(`The job did not run at the Stop: ${said}`);
+    assert(ofTheWait === null || isAnswered(ofTheWait), `A Stop has no answer while the agent only waits for its job: ${said}`);
+    assert(isAnswered(first), `The Stop has no answer in time while a job runs: ${said}`);
+    if (!isBusyCut) throw new Refusal(`The stand-in saw no end of the turn that the Stop met: ${said}`);
+    if (hasItsTurn) {
+      assert(shown !== null, `Dispatch shows no turn to stop while the agent reads the job's result: ${said}`);
+      assert(isAnswered(second!) && isCut, `A second Stop does not end the turn of the job's result: ${said}`);
+    } else if (door.requests(words).length > 0) throw new Refusal(`The stand-in did not hold the request with the job's result: ${said}`);
+  } finally {
+    job?.release("late");
+    for (const each of [words, ...(held === undefined ? [] : [held])]) model.release(each);
+    unwatch();
+  }
+}
+
+export async function piStopWhileAJobRuns(scenarios: PiScenarios, dir: string): Promise<void> {
+  const errors: unknown[] = [];
+  for (const storage of ["file", "sql"] as const)
+    try {
+      await stopWhileAJobRuns(scenarios, dir, storage);
+    } catch (error) {
+      errors.push(new (error instanceof Refusal ? Refusal : Error)(`${storage}: ${error instanceof Error ? error.message : String(error)}`));
+    }
   const failures = errors.filter((error) => !(error instanceof Refusal));
   if (failures.length > 0) assert.fail([...failures, ...errors.filter((each) => !failures.includes(each))].map(String).join("\n"));
   if (errors.length > 0) throw new Refusal(errors.map(String).join("\n"));
