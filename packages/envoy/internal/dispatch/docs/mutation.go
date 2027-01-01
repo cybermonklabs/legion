@@ -224,12 +224,20 @@ type liveWriteOptions struct {
 func (s *Service) timeRepeatedGrowthEdit(ctx context.Context, phase string) func() {
 	fixture, _ := pprof.Label(ctx, "fixture")
 	request, _ := pprof.Label(ctx, "request")
-	if fixture != "42_KB_of_)_" || (request != "POST edits 1" && request != "POST edits 2") {
+	if fixture != "42_KB_of_)_" || (request != "POST edits 1" && request != "POST edits 2" && request != "POST issues") {
 		return func() {}
+	}
+	label := phase != "mutate_fork" && phase != "seed_total"
+	if label {
+		pprof.SetGoroutineLabels(pprof.WithLabels(ctx, pprof.Labels("growth_phase", phase)))
 	}
 	start := time.Now()
 	return func() {
-		s.log().Info("repeat-insert packed edit phase", "request", request, "phase", phase, "us", time.Since(start).Microseconds())
+		elapsed := time.Since(start)
+		if label {
+			pprof.SetGoroutineLabels(ctx)
+		}
+		s.log().Info("repeat-insert packed edit phase", "request", request, "phase", phase, "us", elapsed.Microseconds())
 	}
 }
 
@@ -989,6 +997,7 @@ func ReplacementRendering(markdown string) (string, error) {
 }
 
 func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error) {
+	defer s.timeRepeatedGrowthEdit(ctx, "seed_total")()
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return Stored{}, errUnjoined
@@ -1003,14 +1012,18 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 			return seedWrite{}, ErrSeedOvertaken
 		}
 		schema := pmdoc.ServedSchema()
+		finishSeedRendering := s.timeRepeatedGrowthEdit(ctx, "seed_rendering")
 		seeded, read, err := seedRendering(markdown, working)
+		finishSeedRendering()
 		if err != nil {
 			return seedWrite{}, err
 		}
 		if err := refuseWrittenBlocks(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
 			return seedWrite{}, err
 		}
+		finishSeedEncode := s.timeRepeatedGrowthEdit(ctx, "seed_encode")
 		update, err := encodeDocumentTree(seeded.tree)
+		finishSeedEncode()
 		if err != nil {
 			return seedWrite{}, fmt.Errorf("seed live document tree: %w", err)
 		}
@@ -1022,7 +1035,10 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err != nil {
 		return Stored{}, err
 	}
-	if _, err := s.persistence.AppendUpdateTx(ctx, tx, artifactID, made.update, true); err != nil {
+	finishSeedAppend := s.timeRepeatedGrowthEdit(ctx, "seed_append")
+	_, err = s.persistence.AppendUpdateTx(ctx, tx, artifactID, made.update, true)
+	finishSeedAppend()
+	if err != nil {
 		return Stored{}, fmt.Errorf("seed live document: %w", err)
 	}
 	seeded := made.rendered
