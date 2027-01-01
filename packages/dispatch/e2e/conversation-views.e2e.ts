@@ -17,10 +17,14 @@ import {
   createProject,
   e2eAgentToken,
   getArtifactText,
+  getIssue,
+  handAskOn,
+  listMyReplies,
   patchIssue,
   userHeaders,
 } from "./api";
 import { documentEditor, paste, placeCaretAtEnd, selectEditorQuote } from "./editor";
+import { asAgent } from "./issue-page-p";
 import {
   expectView,
   type IssueView,
@@ -717,6 +721,132 @@ for (const width of [390, 1024]) {
     });
   });
 }
+
+interface TabRowFrame {
+  readonly top: number;
+  readonly turn: boolean;
+}
+
+function recordTabRow(): void {
+  const frames: TabRowFrame[] = [];
+  Object.assign(globalThis, { tabRowFrames: frames });
+  const read = () => {
+    const row = document.querySelector('[role="tablist"][aria-label="Issue detail"]');
+    if (row !== null && document.querySelector('[data-testid="issue-header"]') !== null) {
+      frames.push({
+        top: row.getBoundingClientRect().top + window.scrollY,
+        turn: document.querySelector('[data-testid="issue-whose-turn"]') !== null,
+      });
+    }
+    requestAnimationFrame(read);
+  };
+  requestAnimationFrame(read);
+}
+
+async function issueOnTheReader(title: string): Promise<string> {
+  const { key } = await createIssue({ project: PROJECT, title });
+  await patchIssue(key, { assignee: "alice" });
+  return key;
+}
+
+async function fourWaitingKinds(): Promise<Record<"none" | "other" | "reply" | "yours", string>> {
+  const yours = await issueOnTheReader("A question waits on the reader");
+  await createAsk(yours, { question: "Which width does it read first?" }, asAgent);
+  const reply = await issueOnTheReader("A reply waits on the reader");
+  const thread = await createComment(reply, { body: "Does the count hold this thread?" });
+  await createComment(
+    reply,
+    { body: "It holds it until you read it.", reply_to: thread.id },
+    asAgent
+  );
+  const other = await issueOnTheReader("A question waits on another person");
+  const asked = await createAsk(other, { question: "Which typeface?" }, asAgent);
+  await handAskOn(asked.id, "bob");
+  const none = await issueOnTheReader("Nothing waits on anyone");
+  await expect
+    .poll(async () => {
+      const rows = (await listMyReplies({ issue: reply, state: "unread" })).rows ?? [];
+      const onOther = (await getIssue(other)).open_asks?.[0]?.waiting_on_person;
+      return rows.some((row) => row.thread_id === thread.id) && onOther === "bob";
+    })
+    .toBe(true);
+  return { none, other, reply, yours };
+}
+
+const WAITING_KINDS = [
+  ["a question that waits on the reader", "yours", "Waiting on you (1)"],
+  ["only a reply the reader has not read", "reply", "Waiting on you (1)"],
+  ["only a question that waits on another person", "other", null],
+  ["nothing that waits", "none", null],
+] as const;
+
+// SLOW(>=2s): four issues, each loaded at three widths with the reads of what waits held 1.5 s
+// while every frame of the tab row is read.
+test("views-turn-still: with the reads of what waits held 1.5 s, the tab row stands where it was first drawn at 390, 800 and 1440 px, for a question on the reader, a reply alone, a question on another person and nothing", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const keys = await fourWaitingKinds();
+  await page.addInitScript(recordTabRow);
+  const seen: string[] = [];
+  const faults: string[] = [];
+  for (const width of [390, 800, 1440]) {
+    for (const [kind, name, words] of WAITING_KINDS) {
+      const key = keys[name];
+      const at = `${kind} at ${width} px`;
+      await page.goto("about:blank");
+      await page.unrouteAll({ behavior: "wait" });
+      await page.setViewportSize({ height: 900, width });
+      const late = new Set([
+        `/api/v1/issues/${key}/asks`,
+        `/api/v1/issues/${key}/decisions`,
+        `/api/v1/issues/${key}/coverage`,
+        "/api/v1/me/replies",
+      ]);
+      const held = new Set<string>();
+      await page.route(
+        (url) => late.has(url.pathname),
+        async (route) => {
+          if (route.request().method() === "GET") {
+            held.add(new URL(route.request().url()).pathname);
+            await new Promise((done) => setTimeout(done, 1_500));
+          }
+          await route.fallback();
+        }
+      );
+      await page.goto(`/issues/${key}/conversation`);
+      const turn = page.getByTestId("issue-whose-turn");
+      if (words === null) {
+        await page.waitForTimeout(2_500);
+        await expect(turn, at).toHaveCount(0);
+      } else {
+        await expect(turn, at).toHaveText(words, { timeout: 15_000 });
+      }
+      await page.waitForTimeout(500);
+      const frames: TabRowFrame[] = await page.evaluate(() => {
+        const read: unknown = Reflect.get(globalThis, "tabRowFrames");
+        return Array.isArray(read) ? read : [];
+      });
+      const first = frames[0];
+      const last = frames.at(-1);
+      if (held.size < late.size || first === undefined || last === undefined) {
+        faults.push(
+          `UNKNOWN ${at}: ${held.size} of ${late.size} reads held, ${frames.length} frames`
+        );
+        continue;
+      }
+      const moved = frames.filter((frame) => Math.abs(frame.top - last.top) > 0.5).length;
+      const counted = frames.findIndex((frame) => frame.turn);
+      seen.push(
+        `${at}: tab row top ${first.top} px first, ${last.top} px last, count from frame ${counted} of ${frames.length}`
+      );
+      if (moved > 0)
+        faults.push(`${at}: ${moved} of ${frames.length} frames away from ${last.top} px`);
+    }
+  }
+  console.log(seen.join("\n"));
+  expect(faults, seen.join("\n")).toEqual([]);
+});
 
 // SLOW(>=2s): one issue with two requirements and a plan, a page load and two presses.
 test("views-plan-query: the Plan tab shows each requirement of the tree with the plan step that serves it above the written plan, and each press on the step opens it there", async ({
