@@ -36,8 +36,6 @@ func CommentListCacheMuForTest(v *CommentListCache) *sync.Mutex { return &v.mu }
 
 func CommentListCacheOrderForTest(v *CommentListCache) *list.List { return v.Order }
 
-var CommentListCachePutForTest = (*CommentListCache).put
-
 var CommentListContinuedByForTest = (*CommentList).ContinuedBy
 
 type CommentListEntryForTest = commentListEntry
