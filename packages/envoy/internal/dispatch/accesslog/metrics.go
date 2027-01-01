@@ -172,7 +172,7 @@ func (o *Observer) Mount(timed []TimedRoute) {
 			methods = every
 		}
 		for _, method := range methods {
-			o.serverErrors.Declare([2]string{"method", method}, [2]string{"route", route.Pattern})
+			_ = method
 		}
 	}
 	o.methods.Store(&mounted)
