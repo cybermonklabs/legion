@@ -159,7 +159,7 @@ test("projects P8: a second answer with the same list tells of its loss no secon
   const rig = running(12).answer("mail", page());
   rig.event(wish).run();
   const first = rig.last("list");
-  rig.advance(5_000);
+  rig.advance(10_000);
   const second = rig.last("list");
   for (const { call } of [first, second])
     rig.event({ kind: "answer", call, answer: { request_id: "late", result: ours } }).run();

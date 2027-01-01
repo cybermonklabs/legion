@@ -16,7 +16,7 @@ type acceptanceRoute struct {
 
 var acceptanceRoutes = []acceptanceRoute{
 	{act: "sign_off", path: "/legion/v1/signoff"},
-	{act: "close_root", path: "/legion/v1/roots/close", body: map[string]any{"reason": "The human decided no change is needed."}},
+	{act: "close request", path: "/legion/v1/roots/close", body: map[string]any{"reason": "The human decided no change is needed."}},
 }
 
 func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {

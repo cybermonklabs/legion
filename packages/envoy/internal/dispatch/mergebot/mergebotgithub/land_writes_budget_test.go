@@ -45,7 +45,7 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 				_, _ = fmt.Fprint(w, `{"id":501}`)
 			})
 			writer := mergebotgithub.NewLandWrites(client, pool, &brokerGrants{})
-			_, err := writer.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
+			_, err := writer.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}, nil)
 			if quota == "free" {
 				if err != nil || writes != 1 {
 					t.Fatalf("free write requests=%d error=%v", writes, err)
@@ -82,7 +82,7 @@ func TestLandCheckGuardCanRefuseAfterReservationWithoutSpendingIt(t *testing.T) 
 		_, _ = fmt.Fprint(w, `{"id":501}`)
 	})
 	write := mergebotgithub.NewLandWrites(client, pool, &brokerGrants{})
-	post := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}
+	post := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}
 	reservations := func(ctx context.Context) int {
 		t.Helper()
 		var n int

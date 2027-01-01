@@ -265,7 +265,7 @@ func TestPrewarmCountersCountPassesWithoutInventingUnavailableReads(t *testing.T
 			if searchkit.MeaningSessionReadBlocksForTest(&reads[0]) == 0 || searchkit.MeaningSessionReadReadBytesForTest(&reads[0]) != 0 || searchkit.MeaningSessionReadReadTimeForTest(&reads[0]) != 0 || searchkit.MeaningSessionReadProbeBytesForTest(&reads[0]) != 0 || searchkit.MeaningSessionReadWindowsForTest(&reads[0]) != windows {
 				t.Errorf("a pass with unavailable backend I/O returned %+v, want known blocks, %d windows and no invented backend bytes or time", reads[0], windows)
 			}
-			indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+			indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool)
 			if err != nil || len(indexes) == 0 {
 				t.Fatalf("the graphs read %v (error %v)", indexes, err)
 			}
@@ -309,7 +309,7 @@ func TestAPrewarmSessionRecordsItsGraphsOnItsOwnConnection(t *testing.T) {
 	w := newVectorArmWorld(t, "VONE")
 	graphs(t, w.database)
 	searchkit.NewMeaningVectorResidency().Prewarm(context.Background(), storetest.SingleConnection(t, w.database), 20*time.Second)
-	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool, nil)
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool)
 	if err != nil || len(indexes) == 0 {
 		t.Fatalf("the graphs read %v (error %v)", indexes, err)
 	}

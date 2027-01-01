@@ -29,6 +29,7 @@ export interface ThreadHeadProps {
     row: InboxListRow;
     thread: MyReplyRow;
   };
+  menuSectionOf?: string;
   ofAsk?: boolean;
   openPage: string;
   opening?: boolean;
@@ -44,6 +45,7 @@ export function ThreadHead({
   issueStatus,
   kind,
   mark,
+  menuSectionOf,
   ofAsk = false,
   openPage,
   opening = false,
@@ -101,6 +103,7 @@ export function ThreadHead({
               }),
               openPage,
               reference,
+              sectionOf: menuSectionOf,
             },
             snooze: acts?.snooze,
           },

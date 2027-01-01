@@ -870,6 +870,9 @@ const GAPS: readonly {
     whole: recording,
     answer: { name: "spec.md", markdown: "# Spec\n", unsettled: false },
   },
+  { read: "/api/v2/artifacts/art-1?version=1", partial: recording },
+  { read: "/api/v2/artifacts/art-1?include=text&version=1", partial: recording },
+  { read: "/api/v2/artifacts/art-1?include=blocks,task_identities", partial: recording },
   {
     read: "/api/v2/artifacts/art-1/versions/1?include=blocks",
     partial: replaced("/api/v1/artifacts/art-1/versions/1?blocks=true", {
