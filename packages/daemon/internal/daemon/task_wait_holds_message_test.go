@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+const waitingAssignmentText = "Read the build report and verify the release."
+
 // waitingAgentRig is an agent that waits in the task it read, and then gets the launch of another task.
 type waitingAgentRig struct {
 	*liveWaitRig
@@ -57,7 +59,7 @@ func (r *waitingAgentRig) TaskLaunchText(_ context.Context, launch claim.TaskLau
 	if r.texts++; r.asked != nil {
 		r.asked(r.texts)
 	}
-	text := &report.SavedTaskText{BoundAt: &r.now}
+	text := &report.SavedTaskText{BoundAt: &r.now, Text: waitingAssignmentText}
 	if !r.unread && (launch != r.other.TaskLaunch || r.read) {
 		text.ReadAt = &r.now
 	}
@@ -122,6 +124,36 @@ func TestTheMessageAboutATaskGoesOutWhenTheWaitOfItsAgentEnds(t *testing.T) {
 			r.wantTold()
 		})
 	}
+}
+
+func TestAnUnreadAssignmentGoesOutDuringTheTurnAndDoesNotGoOutAgain(t *testing.T) {
+	t.Parallel()
+	r := newWaitingAgentRig(t)
+	r.declared()
+	r.notices.pass(r.ctx)
+	if len(r.told) != 0 {
+		t.Fatalf("the daemon sent %+v during the wait", r.told)
+	}
+	r.runsTurn("turn-2")
+	r.passes(1)
+	r.wantEnded("the second turn began", report.WaitEndInterrupted)
+	r.notices.pass(r.ctx)
+	if len(r.told) != 1 || r.told[0].Target != r.board.proof.Session ||
+		!strings.Contains(r.told[0].Text, ": review, attempt ") {
+		t.Fatalf("during the second turn the daemon sent %+v, want one notice of the new assignment to the bound session", r.told)
+	}
+	if strings.Contains(r.told[0].Text, waitingAssignmentText) || strings.Contains(r.told[0].Payload, waitingAssignmentText) {
+		t.Fatalf("the task notice includes the assignment text: %+v", r.told[0])
+	}
+
+	r.looks(10 * time.Minute)
+	r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2"})
+	r.rests()
+	r.looks(10 * time.Minute)
+	if len(r.told) != 1 {
+		t.Fatalf("the daemon sent %d notices while the assignment stayed unread across the turn end, want one", len(r.told))
+	}
+	r.wantEnded("after the second turn ended", report.WaitEndInterrupted)
 }
 
 func TestOnlyTheWaitOfTheAgentItselfHoldsTheMessageAboutItsTask(t *testing.T) {
