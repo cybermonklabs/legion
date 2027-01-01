@@ -126,6 +126,13 @@ export class Handovers {
     );
   }
 
+  /** @internal The session's mail is with another one, and its record has no room to say so once it wakes. */
+  isWakeFull(session: string): boolean {
+    return (
+      this.ledger.current(session)?.handover !== undefined && !this.#haveRoom([session], session)
+    );
+  }
+
   /** @internal The pass over the open looks, which the stand-in makes at each call and not once a minute. */
   look(): void {
     const { state, clock } = this.ledger;
@@ -160,12 +167,14 @@ export class Handovers {
     const handover = this.ledger.current(session)?.handover;
     if (handover === undefined) return this.ledger.write(session, list, prior);
     const to = this.#endOf(session) ?? handover.to;
-    if (!this.#haveRoom([session], session)) return undefined;
+    if (this.isWakeFull(session)) return undefined;
     const written = this.ledger.write(session, list, prior);
     if (written === undefined) return undefined;
     const { looks } = this.ledger.state.records;
     this.ledger.note(session, { kind: "went_to", to, since: handover.since });
-    this.ledger.record(session).woke = true;
+    const record = this.ledger.record(session);
+    record.woke = true;
+    delete record.given_again;
     looks.set(session, {
       since: this.ledger.clock.now(),
       askers: looks.get(session)?.askers ?? [],

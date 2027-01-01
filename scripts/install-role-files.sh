@@ -55,6 +55,25 @@ fi
 row=$(jq -e --arg role "$role" '.[$role] // empty' "$skill_table" 2>/dev/null) ||
   refuse "role \"$role\" not found in $skill_table"
 
+# model_invoked says whether Legion's prompts tell the model to load the skill, as MODEL_INVOKED in
+# packages/pi-shared/src/role-skills.ts does.
+model_invoked() {
+  [ "$1/$2" = "compound-engineering/ce-dogfood" ]
+}
+
+# allow_model_invocation takes the line that forbids it out of the skill's front matter.
+allow_model_invocation() {
+  local file=$1 text
+  text=$(awk '
+    NR == 1 && $0 == "---" { front = 1; print; next }
+    front && $0 == "---" { front = 0 }
+    front && $0 == "disable-model-invocation: true" { cut = 1; next }
+    { print }
+    END { exit !cut }
+  ' "$file") || refuse "$file has no disable-model-invocation line in its front matter, and the prompts load the skill"
+  printf '%s\n' "$text" > "$file"
+}
+
 install_skill() {
   local source_key=$1 name=$2 source_dir
   case "$source_key" in
@@ -73,6 +92,9 @@ install_skill() {
   mkdir -p "$dest"
   cp -R "$source_dir/." "$dest/"
   chmod -R a+rX,go-w "$dest"
+  if model_invoked "$source_key" "$name"; then
+    allow_model_invocation "$dest/SKILL.md"
+  fi
 
   if [ "$host" = "codex" ]; then
     local transform_script

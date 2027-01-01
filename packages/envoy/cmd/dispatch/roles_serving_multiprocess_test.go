@@ -54,7 +54,7 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 		routes = append(routes, slices.Concat(index.Routes, index.Items)...)
 	}
 	for _, spec := range []string{
-		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward",
+		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward", "POST /api/internal/rum/forward",
 		"GET /api/github/rest/", "GET /auth/_dev/signin",
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
 		"GET /api/v1/artifacts/{id}/_test/ask-attributes",

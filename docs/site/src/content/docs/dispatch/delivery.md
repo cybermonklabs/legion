@@ -6,8 +6,10 @@ sidebar:
 ---
 
 Dispatch records how work reaches production: every merge, deploy and failed run, kept from what
-GitHub reports. **Settings → Delivery timeline** names the deploy repository, its
-workflows, its production jobs, and whose merged pull requests count.
+GitHub reports.
+It keeps this record only in a deployment that has stored delivery settings.
+They name the deploy repository, its workflows, its production jobs, and whose merged pull requests count.
+No page and no `dispatch config` setting shows or changes them.
 Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
 `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 
@@ -34,16 +36,16 @@ Dispatch does not count a merge delivery superseded by a reopen with a later Git
 
 Dispatch stores the jobs of a deploy run when the run ends, so a deploy shows then and not when its production job finishes.
 
-A deploy run on `main` that concluded with success and holds no job named in **Production jobs**
-never counts as a deploy, and neither does one whose production job lists no step named in
-**Production apply step**. Each reconcile pass logs a warning for such a run of the last 28 days,
+A deploy run on `main` that concluded with success and holds no production job of the settings
+never counts as a deploy, and neither does one whose production job lacks the production apply step
+that the settings name. Each reconcile pass logs a warning for such a run of the last 28 days,
 once for each run and configuration, from five minutes after the run completed. A renamed production
 job shows there first.
 
-A deploy is a run of the deploy workflow on `main` whose production job succeeded: a job named in
-**Production jobs** in **Settings → Delivery timeline** (a renamed job lists its old and new names)
-and, when **Production apply step** names a step, one whose step of that name succeeded too, so a run
-that stood down without applying is no deploy.
+A deploy is a run of the deploy workflow on `main` whose production job succeeded: a job that the
+stored delivery settings name as one (a renamed job has its old and new names there) and, when they
+name a production apply step, one whose step of that name succeeded too, so a run that stood down
+without applying is no deploy.
 
 A pull request is deployed by the first deploy of its repository, recorded and deployed at or after
 the merge, whose commit holds the merge commit. Dispatch asks GitHub once for each pair of a deploy
@@ -217,8 +219,10 @@ and one that is not a number are refused; and the usage error's text after
 
 The merge window posts a `merge-window` check at the head of each open pull request it judges.
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
-For priority outside the queue, a pull request must not belong to an issue in Backlog and, where no approval check decides instead, a standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
-See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews and queue protection, and [`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`](/legion/dispatch/reference/configuration/#dispatch_merge_window_approval_check) for trusted approval checks.
+For priority outside the queue, a pull request must not belong to an issue in Backlog.
+The window judges readiness only from GitHub's facts at the current head and base: the review decision, the required checks with the App each must come from, and the conflict result.
+After a push to the default branch the last facts count until a newer read replaces them.
+See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for readiness and queue protection.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 
 An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation

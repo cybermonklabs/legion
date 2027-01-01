@@ -935,10 +935,14 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 				return err
 			}
 			for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-				if _, err := tx.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-					select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
-						jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
-					from generate_series(1, $2::int) g`, world.Issue, added, from); err != nil {
+				if _, err := tx.Exec(t.Context(), `with written as (
+						insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+						select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
+							jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond'
+						from generate_series(1, $2::int) g
+						returning id, created_at
+					)
+					insert into event_delivery_state (id, published_at) select id, created_at from written`, world.Issue, added, from); err != nil {
 					return err
 				}
 				if _, err := tx.Exec(t.Context(), deliveredPosts, other, added, from, "another-agent", true); err != nil {
@@ -1038,7 +1042,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 			[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
 			apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, since.Add(-time.Hour)}}, keys),
 			[]apitest.CutBulkStatement{
-				{Text: `alter table artifacts enable trigger artifacts_scope_marks`, Arguments: nil},
+				{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
 				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
 			}))
 	}
@@ -1076,12 +1080,15 @@ const askedOnEachIssue = `
 		from issues i where i.project_key = $1
 	), opened as (
 		insert into asks (id, issue_key, author, question, created_at) select id, key, author, 'A question?', at from ask
+	), written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select key, (select coalesce(max(e.seq), 0) + 1 from events e where e.issue_key = key), 'ask.opened', author,
+			jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
+			false, at
+		from ask
+		returning id, created_at
 	)
-	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-	select key, (select coalesce(max(e.seq), 0) + 1 from events e where e.issue_key = key), 'ask.opened', author,
-		jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
-		false, at, at
-	from ask`
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
 // later than the cut answers no items as of the cut (decision 12), since nothing after the cut

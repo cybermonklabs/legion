@@ -548,7 +548,7 @@ the worker image carries the claude-envoy plugin and Claude Code's pin, and such
 claude> -p …` in place of Oh My Pi, its launch failing loudly when the fetch fails or does not verify (the image's contents in [Worker image](worker-image.md#worker-image);
 the refusal that named `runtime: tmux` is gone; the loader still refuses the architect, whom no harness but Oh My Pi runs).
 What an operator supplies for such a role is its model route (`model_key_command` or `provider_keys`, and `pod.env`, above).
-Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
+Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` and `native_nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
 `advertise_host` when the file sets one, `bind` otherwise.
 `bind` and the host of each of those URLs and of `agent_secrets.url` must be ASCII.
 This is a breaking configuration change for a file that names a host in Unicode; write it in its `xn--` form.
@@ -557,6 +557,11 @@ This is a breaking configuration change for a file that has either; put credenti
 `envoy_url`, `dispatch_url`, `daemon_url` and each `nats_urls` entry also refuse an `@` after the host, which is how a token or password holding an unescaped `/`, `?` or `#` written in the userinfo parses; write such a credential percent-encoded (`%2F`, `%3F`, `%23`).
 The check reads the decoded path, so a `%40` in the path is refused as an `@` is; an endpoint's path that holds one has to drop it.
 The refusal names the key, or a `nats_urls` entry by its position, and quotes none of the URL.
+`native_nats_urls` is optional, and each of its entries has the form and the checks of a `nats_urls` entry.
+It lists the NATS servers that a pod's Envoy client connects to when the Envoy listener puts the session on the native path, and every pod receives it as `ENVOY_NATIVE_NATS_URL`.
+The daemon itself connects to the servers of `nats_urls` alone, so where one set of servers carries both paths, name it in both keys.
+Without the key the variable is not set, and an agent has servers for the native path only where its own `envoy.json` names them (`envoy.nativeNatsUrls`).
+On a machine whose `envoy.json` asks for the broker's token (`natsAuth: broker`) and whose environment sets no `NATS_AUTH`, name the same servers in that file's `envoy.nativeNatsUrls` first: a session there leaves out a list that the file does not name, says so at its start and stays on the relay.
 A `runtime.kubernetes.plugins` http(s) source refuses an `@` in its query, in its fragment, or in any path segment other than the plugins' scope `@sjawhar`, which a registry tarball URL holds as a segment of its own (`/@sjawhar/pi-legion/-/pi-legion-<v>.tgz`, Artifactory's `/api/npm/<repo>/@sjawhar/…`, GitHub Packages' `/download/@sjawhar/…`), naming the key alone.
 The fragment and the path are read decoded, so a `%40` in either counts as an `@`; the query is read as written, so a `%40` there loads, and it is no userinfo for a credential to land in.
 A credential pasted as the URL's user lands there when it holds a `/`, `?` or `#`: write it percent-encoded (`%2F`, `%3F`, `%23`); an `@` the path itself holds outside the scope, remove.
@@ -833,9 +838,9 @@ each refusal reaches the log at warn as `NATS reported an asynchronous error` na
 The hub ends each login at most 15 minutes after it began (`natscred.LoginLife`), however long the token lives, and NATS renews no login on a live connection.
 A hub that draws the length of each login can end one at seven tenths of that, or of the rest of the token when less is left (`natscred.ShortestCalloutLife`; all of it in the token's last two minutes).
 So the daemon starts to check the token file for its next login at a moment that it draws for each login, 2 minutes before that shortest end at the latest (`natscred.ServiceLoginRenewBefore`): 5 minutes 6 seconds to 8 minutes 30 seconds after a login on a token with 15 minutes or more left.
-The token it presented is, of the tokens its own connection presented since the login before and still alive at the login, refused tries included, the one that expires first, or the last token its connection read when there is none.
 From that start it reads the file again a second after each attempt that finds no token it may take: a read that begins more than 10 minutes before the token it presented expires (`natscred.ServiceRenewBefore`) takes a token that expires no sooner than it, and a later read takes only a later token, one the kubelet has written.
-When the file holds such a token, the daemon dials a throwaway connection with it to learn whether the auth service admits it, and a refused dial is an attempt that finds no token it may take.
+The token it presented is, of the tokens its own connection presented since the login before and still alive at the login, refused tries included, the one that expires first, or the last token its connection read when there is none.
+When the file holds a token it may take, the daemon dials a throwaway connection with it to learn whether the auth service admits it, and a refused dial is an attempt that finds no token it may take.
 Only once the auth service admits that dial does the daemon reconnect its own connection, which reads the file again; a reconnect that succeeds logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
 A reconnect that nats.go makes by itself while the daemon dials counts as the new login, so the daemon does not reconnect again after it.
 While its own connection is down, the daemon dials no throwaway connection and waits for the reconnect nats.go makes by itself, so it adds no login to nats.go's tries during an outage.
@@ -983,13 +988,19 @@ The pass reads the callers from the runtime's watch cache.
 After a watch breaks, the cache keeps its last state until a new list returns.
 While that list runs, a pass writes that state: a caller that ended stays in the record, and a new caller has no entry until then.
 If the list or the watch call fails, the pass fails and writes nothing.
-No running caller gets a class that it should not have: each pass reads the classes from the store, and the UID of a pod that ended is not used again.
+A pass writes `high` for the controller, with no read of the store, and for each other caller the class that the pass read from the store.
+The UID of a pod that ended is not used again.
+When the class of an issue drops, for example when the issue is no longer P0, a write based on a read after the drop replaces the previous class.
+A pass that read the classes before the drop can still write the previous class again.
+A failed pass can leave the previous class in the record, and it can also have changed the record: an update whose answer was lost can have reached the API server.
+The gateway stops counting the record at the latest 3 minutes after its `writtenAt` ([Removing the block, and rolling back](#removing-the-block-and-rolling-back)).
 
 The grant that the daemon needs is get and update on `configmaps`, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the gateway reads the record ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 The grant has no create, no delete, no list and no watch.
 The daemon makes these requests as its own in-cluster ServiceAccount, unless `caller_records.kubeconfig` and `caller_records.context` name another identity.
-The user of that kubeconfig must give a token, a token file or a client certificate.
-The daemon refuses a user that runs a credential command (`exec` or `auth-provider`), because client-go does not end that command when a request ends, so a pass could last longer than one minute.
+The daemon refuses an `exec` user of that kubeconfig, because client-go does not end its credential command when a request ends, so a pass could last longer than one minute.
+The daemon also refuses an `auth-provider` user, because client-go does not make an `auth-provider` plugin end its work when a request ends, so a pass could last longer than one minute.
+The daemon reads the user from the kubeconfig file, so it refuses these users for an `http` server too, where client-go leaves `exec` and `auth-provider` out of the client configuration.
 Without the object or the grant, the daemon still boots and runs its pods.
 It writes nothing, logs one warning, and tries again each minute.
 When a pass writes the record again, the daemon logs one line.

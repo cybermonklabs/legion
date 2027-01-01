@@ -34,7 +34,7 @@ func TestANoticeCommentAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 	before := rig.fingerprint()
 	checks := apitest.InstallAtDirectCommit(t, waiting)
 	response := rig.Send("notice-daemon", "", rig.input(newlyWaitingAsk+"\n<!-- legion-outbox:7 -->"))
-	requireNoticeAnswer(t, response, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
 	if checks.Load() == 0 {
 		t.Fatal("the notice reached no commit, so no install overtook it")
 	}
@@ -86,7 +86,7 @@ func TestAMessageRefusalAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			refused := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, path, input, "alice")
-			requireNoticeAnswer(t, refused, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
+			apitest.RequireRefused(t, refused, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
 			apitest.Carries(t, apitest.OneAccessLogLine(t, logged, 1), "status=400", "code=DECISION_BLOCK_IN_BODY")
 		})
 	}

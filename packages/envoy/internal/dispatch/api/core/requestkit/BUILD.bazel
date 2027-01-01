@@ -91,6 +91,8 @@ go_library(
         "routes_versions.go",
         "routes_versions_nohooks.go",
         "routes_versions_testhooks.go",
+        "routing_names.go",
+        "routing_names_testhooks.go",
         "rule_call.go",
         "seen_target.go",
         "server.go",

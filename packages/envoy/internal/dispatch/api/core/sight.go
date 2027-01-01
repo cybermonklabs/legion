@@ -18,44 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type SightClass int
-
-const (
-	SightUnset SightClass = iota
-	SightPath
-	SightFiltered
-	SightUntilPrivate
-	SightOpenOnly
-	SightOwn
-	SightDeployment
-	SightProjectSettings
-)
-
-// String is the class as a route's declaration names it, for a refusal of the table and a test's
-// message.
-func (class SightClass) String() string {
-	switch class {
-	case SightPath:
-		return "sightPath"
-	case SightFiltered:
-		return "sightFiltered"
-	case SightUntilPrivate:
-		return "sightUntilPrivate"
-	case SightOpenOnly:
-		return "sightOpenOnly"
-	case SightOwn:
-		return "sightOwn"
-	case SightDeployment:
-		return "sightDeployment"
-	case SightProjectSettings:
-		return "sightProjectSettings"
-	}
-	return "sightUnset"
-}
 
 func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
 	return cachedViewerFrom(ctx, true)
@@ -83,7 +49,7 @@ func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, 
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
-	if seen || !viewer.Restricted && !access.WritesByItsListAlone(token) {
+	if seen || !viewer.Restricted && (token == nil || !token.ResultsOnly) {
 		return
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
@@ -416,15 +382,15 @@ func AdminReachesCaller(viewer model.Viewer, caller model.Actor, ownSignIn bool,
 	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
 }
 
-var SightRows = map[ProjectPathForAPI]sightRow{
-	ProjectPathIssueForAPI:    {value: "key", Code: apicode.IssueNotFound, Noun: "issue"},
-	ProjectPathProjectForAPI:  {value: "key", Code: apicode.ProjectNotFound, Noun: "project"},
-	ProjectPathArtifactForAPI: {value: "id", Kind: "artifact", Code: apicode.ArtifactNotFound, Noun: "document"},
-	ProjectPathAskForAPI:      {value: "id", Kind: "ask", Code: apicode.NotFound, Noun: "ask"},
-	ProjectPathCommentForAPI:  {value: "id", Kind: "comment", Code: apicode.CommentNotFound, Noun: "comment"},
-	ProjectPathMessageForAPI:  {value: "id", Kind: "message", Code: apicode.MessageNotFound, Noun: "message"},
-	ProjectPathSessionForAPI:  {value: "session_id", Code: apicode.NotFound, Noun: "session"},
-	ProjectPathResultForAPI:   {value: "id", Code: apicode.ResultNotFound, Noun: "result"},
+var SightRows = map[routing.ProjectPath]sightRow{
+	routing.ProjectPathIssue:    {value: "key", Code: apicode.IssueNotFound, Noun: "issue"},
+	routing.ProjectPathProject:  {value: "key", Code: apicode.ProjectNotFound, Noun: "project"},
+	routing.ProjectPathArtifact: {value: "id", Kind: "artifact", Code: apicode.ArtifactNotFound, Noun: "document"},
+	routing.ProjectPathAsk:      {value: "id", Kind: "ask", Code: apicode.NotFound, Noun: "ask"},
+	routing.ProjectPathComment:  {value: "id", Kind: "comment", Code: apicode.CommentNotFound, Noun: "comment"},
+	routing.ProjectPathMessage:  {value: "id", Kind: "message", Code: apicode.MessageNotFound, Noun: "message"},
+	routing.ProjectPathSession:  {value: "session_id", Code: apicode.NotFound, Noun: "session"},
+	routing.ProjectPathResult:   {value: "id", Code: apicode.ResultNotFound, Noun: "result"},
 }
 
 var (
@@ -444,7 +410,7 @@ type sightRow struct {
 	Noun        string       `json:"-" dispatch:"private"`
 }
 
-func ReadSightRow(ctx context.Context, q store.Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+func ReadSightRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
 	defer AuthTimeOf(ctx).Span()()
 	read, held := SightRows[of]
 	if !held {
@@ -457,27 +423,27 @@ func ReadSightRow(ctx context.Context, q store.Queryer, of ProjectPathForAPI, pa
 		if !valid || access.HidesID(ctx, value) {
 			return false, false, nil
 		}
-	} else if of == ProjectPathIssueForAPI && access.HidesIssue(ctx, value) {
+	} else if of == routing.ProjectPathIssue && access.HidesIssue(ctx, value) {
 		return false, false, nil
 	}
 	var row pgx.Row
 	visibility := access.VisibilityArgument(viewer)
 	switch of {
-	case ProjectPathIssueForAPI:
+	case routing.ProjectPathIssue:
 		row = q.QueryRow(ctx, sightIssueStatement, value, visibility)
-	case ProjectPathProjectForAPI:
+	case routing.ProjectPathProject:
 		row = q.QueryRow(ctx, sightProjectStatement, value, visibility)
-	case ProjectPathArtifactForAPI:
+	case routing.ProjectPathArtifact:
 		row = q.QueryRow(ctx, sightArtifactStatement, value, visibility)
-	case ProjectPathAskForAPI:
+	case routing.ProjectPathAsk:
 		row = q.QueryRow(ctx, seenAskStatement, value, visibility)
-	case ProjectPathCommentForAPI:
+	case routing.ProjectPathComment:
 		row = q.QueryRow(ctx, sightCommentStatement, value, visibility)
-	case ProjectPathMessageForAPI:
+	case routing.ProjectPathMessage:
 		row = q.QueryRow(ctx, sightMessageStatement, value, visibility)
-	case ProjectPathSessionForAPI:
+	case routing.ProjectPathSession:
 		row = q.QueryRow(ctx, sightSessionStatement, value, visibility)
-	case ProjectPathResultForAPI:
+	case routing.ProjectPathResult:
 		row = q.QueryRow(ctx, sightResultStatement, value, visibility)
 	default:
 		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
@@ -494,7 +460,7 @@ func StatusProjectSeen(ctx context.Context) func(project string) bool {
 
 // ReadsRow reports whether the request's viewer may read the row that path names. While no project
 // is private, a full member may, whether or not the row exists.
-func (s *Server) ReadsRow(ctx context.Context, of ProjectPathForAPI, path PathValues) (bool, error) {
+func (s *Server) ReadsRow(ctx context.Context, of routing.ProjectPath, path PathValues) (bool, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil || access.SeesEveryRow(viewer) {
 		return err == nil, err

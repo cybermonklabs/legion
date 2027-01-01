@@ -66,6 +66,7 @@ func present(seq, logSeq uint64) mailrules.Position {
 }
 
 func TestEachNumberOfARecordComesBack(t *testing.T) {
+	t.Parallel()
 	stored := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
@@ -162,6 +163,7 @@ func TestARefusalThatIsToldNeedsNoSecondWrite(t *testing.T) {
 }
 
 func TestANumberKeepsTheLogUnderWhichItCounts(t *testing.T) {
+	t.Parallel()
 	stored := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
@@ -179,6 +181,7 @@ func TestANumberKeepsTheLogUnderWhichItCounts(t *testing.T) {
 }
 
 func TestARecordWithoutACopyHasNoNumbers(t *testing.T) {
+	t.Parallel()
 	const body = `{"v":1,"mailbox_id":"m-1","log_id":"log-a.1","records_id":"records-a","fanout_id":"fanout-a","place":{"seq":0,"log_seq":0}}`
 	stored := record(t, body)
 	numbers, err := forms.Numbers("ses_a", stored)
@@ -219,9 +222,16 @@ func TestANameLeavesTheRecordByTheRuleOfTwoLooks(t *testing.T) {
 	says(`["ses_c","ses_d","ses_f"]`, `{"since":1798525360010,"at":[0]}`)
 	forms.PutUnfinished(&stored, []string{"ses_c"})
 	says(`["ses_c","ses_d","ses_f"]`, "")
+
+	require.True(t, forms.LeaveUnfinished(&stored, map[string]bool{"ses_f": true}, first))
+	forms.DropUnfinished(&stored, []string{"ses_z"})
+	says(`["ses_c","ses_d","ses_f"]`, `{"since":1798525300010,"at":[2]}`)
+	forms.DropUnfinished(&stored, []string{"ses_c"})
+	says(`["ses_d","ses_f"]`, "")
 }
 
 func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {
+	t.Parallel()
 	good := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", good)
 	require.NoError(t, err)

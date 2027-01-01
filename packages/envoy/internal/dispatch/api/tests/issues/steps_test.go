@@ -1214,7 +1214,7 @@ func issueRecordWrites() []issueRecordWrite {
 		},
 		{
 			name: "the role holders", refusal: "ROLE_HOLDER_FORBIDDEN",
-			path: func(issue string) string { return "/api/v1/issues/" + issue + "/role-holders" },
+			path: func(issue string) string { return "/api/v2/issues/" + issue + "/role-holder-set" },
 			body: func(actor map[string]any) map[string]any { return map[string]any{"holders": holders, "actor": actor} },
 			landed: func(t *testing.T, handler http.Handler, issue string) {
 				t.Helper()
@@ -1398,16 +1398,17 @@ func TestADaemonSessionTokenWithoutLegionStatusWritesNoRecord(t *testing.T) {
 
 func TestPrivateStepRecordFollowsIssueVisibility(t *testing.T) {
 	t.Parallel()
-	checkOwnerlessRecordVisibility(t, model.StepRecordedEventType, writeSignedSightStep, writeForeignSightSteps)
+	checkOwnerlessRecordVisibility(t, model.StepRecordedEventType, nil, writeSignedSightStep, writeForeignSightSteps)
 }
 
 func TestPrivatePlanRecordFollowsIssueVisibility(t *testing.T) {
 	t.Parallel()
-	checkOwnerlessRecordVisibility(t, model.PlanRecordedEventType, writeSignedSightPlan, nil)
+	checkOwnerlessRecordVisibility(t, model.PlanRecordedEventType, nil, writeSignedSightPlan, nil)
 }
 
 func checkOwnerlessRecordVisibility[T any](
 	t *testing.T, kind string,
+	prepare func(t *testing.T, rig *testserver.PrivateProjectRig, private, public string),
 	write func(*testing.T, *testserver.PrivateProjectRig, string, string) apitest.RecordedEvent[T],
 	writeForeign func(*testing.T, *testserver.PrivateProjectRig, string) []apitest.RecordedEvent[T],
 ) {
@@ -1421,6 +1422,9 @@ func checkOwnerlessRecordVisibility[T any](
 	path := "/api/v2/issues/" + private
 	apitest.RequireTaken(t, "the full member's token names only the allowed project", rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), http.StatusNotFound)
 	apitest.RequireTaken(t, "the token naming the private project sees the original issue", rig.Send(t, apitest.NamingToken, http.MethodGet, path, nil), http.StatusOK)
+	if prepare != nil {
+		prepare(t, rig, private, public)
+	}
 
 	server := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, server.Close)

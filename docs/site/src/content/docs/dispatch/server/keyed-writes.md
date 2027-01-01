@@ -4,7 +4,7 @@ title: Keyed writes
 ## Keyed writes
 
 A keyed write takes an optional `Idempotency-Key` header that names the intent behind the write, the same on every retry of it until Dispatch stores a refusal, which only a new key gets past, and new for every new one.
-On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already, except the `DELETE` of a subscriber: each call of it stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2` and a key.
+On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already.
 A repeat that is answered from a stored answer does not run the handler again.
 A refusal that the route's caller gate gives comes before the key is claimed, so Dispatch keeps nothing for it and judges a repeat under the same key again.
 
@@ -89,7 +89,11 @@ A stored refusal is otherwise replayed as it was.
 A replayed issue or status change leaves out a parent or a priority source that the caller may not see, and a replayed parent-and-child status conflict leaves out such issues.
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
-A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again, because the stored answer could show a part that has become hidden.
+A run that its caller may no longer read answers `GOING_RUN_NOT_FOUND`.
+A plan review whose row targets an issue that has become hidden answers `GOING_PLAN_NOT_FOUND`, as a fresh read of the plan does.
+Otherwise a plan review's replay answers the plan as a fresh read gives it: a parent, a priority source or a blocker that a row shows, and an issue's title, that has become hidden are left out, and a row's reason that names such an issue says "Dispatch refused this change."
+A reversal answers `GOING_RUN_NOT_FOUND` where a part has become hidden.
 A replay of a stored issue create asks again whether the caller still sees the issue's project, and answers 404 `NOT_FOUND` where it does not, for the same reason.
 It does not ask whether the caller may still create issues there, such as where the `issue-create` scope of its credential is bound to another project.
 Where `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential that holds neither the `person` nor the `issue-create` scope gets 403 `ISSUE_CREATE_SCOPE_REQUIRED` before Dispatch looks its key up.
@@ -102,7 +106,8 @@ A refusal that says that an issue of `blocked_by` or `needs` was not found comes
 It names the first issue of a list that was not found, so its text would tell a caller for fewer projects that an issue before it exists.
 Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer, but for such a refusal of `blocked_by` or `needs` to a person who may not see every issue.
 A replay leaves out each related item and near copy that the caller may no longer read before it asks whether a delete ended the answer, so the delete of such an item ends nothing.
-A repeat of a write whose route declares `HidesRow`, each one a change of a comment, a message, an ask or a check result, asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
+A repeat of a write whose route declares `HidesRow`, each one a change of a comment, a message, an ask, a check result or an issue's check-in, asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
+It reads the credential's access again at that moment, so the row is also hidden when the access ended while the request ran.
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.

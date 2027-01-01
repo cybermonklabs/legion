@@ -35,6 +35,7 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import { owedIndexWait } from "./owed-index";
 import {
   backgroundRead,
   promote,
@@ -43,6 +44,7 @@ import {
   readingAs,
   sharedRead,
 } from "./read-purpose";
+import { referencedByOwners } from "./referenced-by-owners";
 import type { DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;
@@ -85,6 +87,7 @@ export function queryRetryDelay(
 export const APP_QUERY_DEFAULTS = {
   retry: queryRetry,
   retryDelay: queryRetryDelay,
+  refetchInterval: owedIndexWait,
   refetchOnWindowFocus: true,
   staleTime: 30_000,
 } as const;
@@ -584,16 +587,9 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
   }
 }
 
-const readerReadRemovers = new Set<(client: QueryClient) => void>();
-
-/** Adds a step removeReaderReads takes after it removes the reader's queries, for read state a module keeps beside the query cache. */
-export function onRemoveReaderReads(remove: (client: QueryClient) => void): void {
-  readerReadRemovers.add(remove);
-}
-
 export function removeReaderReads(client: QueryClient): void {
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
-  for (const remove of readerReadRemovers) remove(client);
+  referencedByOwners.get(client)?.clear();
 }
 
 export function replaceQueryData<T>(

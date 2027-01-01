@@ -76,8 +76,9 @@ type Group struct {
 // read. Where the window judged it, whatever the verdict and queued or not, Line is its rendered
 // verdict (mergewindow.PullRequestVerdict.Line), the line the window's check run at that head
 // shows, and Fact is empty. Where the window gave it no verdict, Fact is the snapshot fact that
-// kept it from judging it (WindowFactDraft; WindowFactOtherTrunk, with the trunk in Trunk and the
-// default branch in DefaultBranch; or WindowFactUnjudged), and Line is empty: the cause that names
+// kept it from judging it (WindowFactOtherTrunk, with the trunk in Trunk and the default branch in
+// DefaultBranch; WindowFactUnjudged; or, in a group the release before recorded,
+// WindowFactDraft), and Line is empty: the cause that names
 // it is written when a drop is (StagingDrop), so the evidence holds nothing that differs from one
 // pass to the next.
 type WindowVerdict struct {
@@ -92,7 +93,9 @@ type WindowVerdict struct {
 
 // The snapshot facts for which the merge window gives a pull request of its read no verdict.
 const (
-	// WindowFactDraft is a draft that is not in the merge queue.
+	// WindowFactDraft is a draft that is not in the merge queue, as the release before recorded
+	// it. This release judges every draft, so it writes this fact no more and reads it only in
+	// a group recorded before it.
 	WindowFactDraft = "draft"
 	// WindowFactOtherTrunk is a pull request whose trunk, read, is not the default branch.
 	WindowFactOtherTrunk = "other_trunk"
@@ -107,8 +110,9 @@ type LandingWait string
 // WaitsRulesetNotCutOver is a land-mode group recorded while the rules GitHub applies to the
 // default branch, as the window last read them, do not require merge-bot from
 // mergewindow.MergeBotApp or still hold a merge_queue rule (rulesetCutOver). Its staging runs; once
-// it passes it stays in flight, and the bot posts no merge-bot check and merges nothing until the
-// rules are cut over.
+// it passes it stays in flight, and the bot posts no merge-bot success and merges nothing until the
+// rules are cut over. It still settles the merges it recorded and takes back the successes that no
+// merge holds.
 const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
@@ -201,12 +205,14 @@ const (
 	LeftOutFactNotRead LeftOutReason = "fact_not_read"
 	// LeftOutLeftStaging is a head that left a staging for its own failure or a conflict.
 	LeftOutLeftStaging LeftOutReason = "left_staging"
+	// LeftOutCoolingDown is a ready pull request that waits out its retry deadline at its head after
+	// a staging that held it ended stalled or thrice cancelled. It takes no place in the group, each
+	// layer stacked on it is LeftOutWaitsForLayer, and the bot builds its group again when a wait
+	// begins or ends.
+	LeftOutCoolingDown LeftOutReason = "cooling_down"
 )
 
-// The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
-// window can leave unread (its Unread names), its delivery rank, or its issue's planned owner
-// acceptance and before_merge results. A parameter of the base's pull_request rules that the
-// window's readiness does not enforce is named as the rules name it (mergewindow.Rule*).
+// LeftOut.Fact names the unread pull request input, delivery rank or issue gate.
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews
@@ -214,7 +220,7 @@ const (
 	LeftOutFactStack         = mergewindow.UnreadStack
 	LeftOutFactQueue         = mergewindow.UnreadQueue
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
-	LeftOutFactCodeOwners    = mergewindow.UnreadCodeOwners
+	LeftOutFactMergeable     = mergewindow.UnreadMergeability
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
@@ -369,6 +375,20 @@ type Staging struct {
 	EndedMode           string
 	TestedAt            time.Time
 	RefsDeletedAt       time.Time
+	Tester              string
+
+	// HeldJudgement is the window's judgment that the bot starting the staging holds, the one whose
+	// rules it compared with the rules GitHub applies now. With RequireCurrentGroup, the start needs
+	// it to be the current judgment: a bot that holds an older one starts no group that a later
+	// judgment, judged under other rules, chose.
+	HeldJudgement int64 `json:"-"`
+
+	// HeldRulesRef and HeldRulesVersion are the branch and the Version of the rules that judgment
+	// was judged under. The window judges a member only where its GitHub facts were read under
+	// those rules (mergewindow.WithBranchRules), so the start needs each member's stored facts of
+	// that branch to be of that Version: facts that a readiness read stored again after a ruleset
+	// wake, under other rules, are not the facts the judgment chose the group by.
+	HeldRulesRef, HeldRulesVersion string `json:"-"`
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.
@@ -389,16 +409,20 @@ type StagingCooldown struct {
 
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
-	N           int
-	Ref         string
-	Reason      string
-	IntendedAt  time.Time
-	SentAt      time.Time
-	CompletedAt time.Time
-	Run         int64
-	HasRetry    bool
-	Retry       []RetryPair
-	BaseRuns    []BaseRun
+	N            int
+	Ref          string
+	Reason       string
+	IntendedAt   time.Time
+	SentAt       time.Time
+	CompletedAt  time.Time
+	Run          int64
+	HasRetry     bool
+	Retry        []RetryPair
+	BaseRuns     []BaseRun
+	TimedOut     []string
+	Cancelled    []string
+	CancelReason string
+	CancelNamed  []int
 }
 
 func (p StagingPush) isKeyedRetry() bool {
@@ -422,6 +446,7 @@ type StagingLeft struct {
 	IssueKey     string
 	Reason       string
 	Run          int64
+	BuildPush    int
 	Test         string
 	Log          string
 	Detail       string
@@ -434,6 +459,7 @@ type StagingLeft struct {
 // no comment when the pull request has no Dispatch issue.
 type StagingLeftTold struct {
 	StagingLeft
-	Told      bool
-	CommentID string
+	Told         bool
+	CommentID    string
+	IssueProject string
 }

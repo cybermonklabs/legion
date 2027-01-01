@@ -549,13 +549,13 @@ test("the first issue send keeps quoted addresses separate from selected recipie
 
 test("an issue comment that waited for its addresses is refused once another account is signed in", async () => {
   const user = userEvent.setup();
+  const reader = await loadDraftParties();
   const dialog = renderDialog();
   dialog.queryClient.setQueryData(["whoami"], { login: "alice" });
   const listIssues = mockIssueList();
   const createComment = spyOn(api, "createComment").mockResolvedValue(
     comment(planner.session_id, "sent", "sent")
   );
-  const reader = await loadDraftParties();
   const loading = Promise.withResolvers<typeof reader>();
   const loaded = spyOn(draftPartyReader, "loadedDraftPartyReader").mockReturnValue(undefined);
   const load = spyOn(draftPartyReader, "loadDraftParties").mockReturnValue(loading.promise);

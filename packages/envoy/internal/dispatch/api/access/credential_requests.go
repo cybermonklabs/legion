@@ -9,11 +9,14 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"io/fs"
 )
 
@@ -27,7 +30,7 @@ func (s *Server) RelayBrokerResponse(w http.ResponseWriter, r *http.Request, bod
 			code, refusal := BrokerRefusalOnV1(brokerErr)
 			s.Log().WarnContext(r.Context(), "dispatch: converted the secrets broker's refusal",
 				core.RefusalConversionFields(r, err, code.RelayedName(), brokerErr.Status)...)
-			apirefusal.WriteBody(w, r, apirefusal.V1, code, 0, func(string) any { return refusal })
+			apirefusal.WriteBody(w, r, refusalform.V1, code, 0, func(string) any { return refusal })
 			return
 		}
 		s.WriteBrokerUnanswered(w, r, err)
@@ -143,7 +146,7 @@ func (s *Server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Deps.AgentSecrets == nil {
-		core.WriteJSON(w, http.StatusOK, nil)
+		routing.WriteJSON(w, http.StatusOK, nil)
 		return
 	}
 	body, err := s.Deps.AgentSecrets.Pending(r.Context(), login)
@@ -220,42 +223,6 @@ func (s *Server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 	s.RelayBrokerResponse(w, r, body, err)
 }
 
-func (s *Server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.MachineLogins(r.Context(), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
-func (s *Server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.RevokeMachineLogin(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
-func (s *Server) listSignIns(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.SignIns(r.Context(), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
-func (s *Server) revokeSignIn(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.RevokeSignIn(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
 func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*cipher.Client, bool) {
 	if s.Deps.AgentSecrets == nil {
 		core.WriteError(w, r, apicode.FeatureOff, "agent-secrets is not configured on this Dispatch")
@@ -287,8 +254,10 @@ func (s *Server) WriteBrokerUnanswered(w http.ResponseWriter, r *http.Request, e
 		core.WriteError(w, r, apicode.AgentSecretsAccountTokenUnreadable, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
 		return
 	}
-	name, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.AgentSecretsUnavailable)
-	s.Log().WarnContext(r.Context(), "dispatch: the secrets broker did not answer", core.RefusalConversionFields(r, err, name, status)...)
+	if !accesslog.ClosedByClient(w, err) {
+		name, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.AgentSecretsUnavailable)
+		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker did not answer", core.RefusalConversionFields(r, err, name, status)...)
+	}
 	core.WriteError(w, r, apicode.AgentSecretsUnavailable, BrokerUnreachableMessage)
 }
 
@@ -311,5 +280,5 @@ func (s *Server) GetCredentialCapabilities(w http.ResponseWriter, r *http.Reques
 		served := s.Deps.AgentSecrets.Capabilities(r.Context())
 		capabilities.MachineCodePage, capabilities.DispatchSignIn = served.DeviceGrant, served.DispatchSignIn
 	}
-	core.WriteJSON(w, http.StatusOK, capabilities)
+	routing.WriteJSON(w, http.StatusOK, capabilities)
 }

@@ -3,12 +3,12 @@
 # must fail: TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -130,7 +130,7 @@
+@@ -119,5 +119,8 @@
+ 	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
+ 		return framePasses()
  	}
- 	asks := facts.Asks
- 	if asks == nil {
--		asks = &session.ExpiryAsks{Results: []string{""}}
-+		asks = &session.ExpiryAsks{}
- 	}
- 	recorded := visible.RecordedFacts{
- 		OriginFamily: visible.OriginFamily(facts.OriginFamily), Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),
++	if facts.Asks == nil {
++		facts.Asks = &session.ExpiryAsks{}
++	}
+ 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
+ }

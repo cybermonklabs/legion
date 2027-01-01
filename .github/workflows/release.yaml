@@ -128,7 +128,7 @@ jobs:
       - name: Check daemon migration rollback compatibility
         working-directory: .rollback-source
         env:
-          PREVIOUS_VERSION: ${{ github.event_name == 'workflow_dispatch' && steps.previous.outputs.version || fromJSON(needs.plan_and_reserve.outputs.plan).legion.previous }}
+          PREVIOUS_VERSION: ${{ github.event_name == 'push' && fromJSON(needs.plan_and_reserve.outputs.plan).legion.previous || steps.previous.outputs.version }}
           CANDIDATE: ${{ needs.image_source.outputs.commit }}
           RESERVED_TAG: ${{ needs.plan_and_reserve.outputs.legion_state == 'reserved' && fromJSON(needs.plan_and_reserve.outputs.plan).legion.tag || '' }}
           TMPDIR: ${{ runner.temp }}
@@ -1235,8 +1235,6 @@ jobs:
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped' ||
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' && needs.envoy_archive_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-listener.yaml
-    secrets:
-      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       actions: read
       contents: write
