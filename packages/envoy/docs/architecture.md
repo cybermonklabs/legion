@@ -2067,6 +2067,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   For anything else, the stream's first sequence tells a gap by the rules of "Gap notices", unless the walk has seen each message after the session's position (`sessionRelays.frontGap`).
   It has where all of this holds: the position plus 1 is at or above `known_from`, the stream's first sequence is not past the place plus 1, the position is not before the record's first registration, and the stream has no setting that drops messages early.
   So mail that left unseen is told only while the session's resume point, or its consumer's start or floor, is still before it.
+  A registration that finds such a gap then keeps it on the record, so the session is told of it also where it has taken later mail since.
   A session that sends no resume point hears nothing of such mail once its consumer's floor has passed it, or once both its consumer and its resume record are gone.
 
 - **Who is owed a message:** each session with a known-session record whose consumer filter takes it, and always the session's own inbox, whatever topics its record still names.

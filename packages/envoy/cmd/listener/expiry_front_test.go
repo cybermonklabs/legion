@@ -1001,10 +1001,12 @@ func TestACycleThatCannotReadTheFrontStillRecordsWhatExpired(t *testing.T) {
 	}
 }
 
-// TestMailThatLeavesUnseenAfterAFrontGapIsToldUntilTheSessionTakesLaterMail: the record names a lost message, and the
-// session has confirmed the front gap that stands for it. The message after it leaves the stream before the walk has
-// passed it, so no record names it.
-func TestMailThatLeavesUnseenAfterAFrontGapIsToldUntilTheSessionTakesLaterMail(t *testing.T) {
+// TestMailThatLeavesUnseenAfterAFrontGapIsToldUnlessTheSessionTakesLaterMailFirst: the record names a lost message, and
+// the session has confirmed the front gap that stands for it. The message after it leaves the stream before the walk has
+// passed it, so no record names it. A registration tells no further gap before the session has answered a message, and
+// its record keeps the gap. A relay's start tells it at once. Where the session takes later mail before either, nothing
+// tells it.
+func TestMailThatLeavesUnseenAfterAFrontGapIsToldUnlessTheSessionTakesLaterMailFirst(t *testing.T) {
 	t.Parallel()
 	type owed struct {
 		*expiryRig
@@ -1017,7 +1019,19 @@ func TestMailThatLeavesUnseenAfterAFrontGapIsToldUntilTheSessionTakesLaterMail(t
 		rig.relays.clearOwned(nil)
 		testwait.Eventually(t, "the session's relay to end", func() bool { return rig.startsJudged(0) })
 	}
-	takesLater := func(t *testing.T, s owed) uint64 {
+	leaves := func(t *testing.T, s owed) {
+		t.Helper()
+		s.awaitAnswersJudged(t)
+		s.deleteThrough(t, s.unwalked)
+		s.deps.consumers.heldStream.Store(&heldStreamFront{streamID: s.streamID(t), firstSeq: s.unwalked + 1})
+	}
+	startTells := func(t *testing.T, s owed) {
+		t.Helper()
+		s.store(t, s.inbox())
+		s.relays.setOwned(endlessTerm())
+		s.requireFrameNames(t, s.standIn.receive(t, 1)[0], s.frontKey(t, s.unwalked))
+	}
+	takesLater := func(t *testing.T, s owed, first func()) uint64 {
 		t.Helper()
 		release := make(chan struct{})
 		pull := sync.OnceFunc(func() { close(release) })
@@ -1025,7 +1039,8 @@ func TestMailThatLeavesUnseenAfterAFrontGapIsToldUntilTheSessionTakesLaterMail(t
 		s.deps.consumers.consumers.SetPullObserver(heldPulls{release})
 		s.relays.setOwned(endlessTerm())
 		s.awaitStartJudged(t)
-		s.ageOut(t, s.unwalked)
+		leaves(t, s)
+		first()
 		later := s.store(t, s.inbox())
 		pull()
 		frame := s.standIn.receive(t, 1)[0]
@@ -1040,49 +1055,54 @@ func TestMailThatLeavesUnseenAfterAFrontGapIsToldUntilTheSessionTakesLaterMail(t
 		name string
 		then func(t *testing.T, s owed)
 	}{
-		{"a registration with its resume point", func(t *testing.T, s owed) {
-			s.ageOut(t, s.unwalked)
-			s.requireFront(t, "after the message left", s.back, s.unwalked)
+		{"a registration with its resume point, and a relay's start", func(t *testing.T, s owed) {
+			leaves(t, s)
+			s.requireNoLoss(t, "after the message left", s.back)
+			startTells(t, s)
 		}},
-		{"a registration without a resume point", func(t *testing.T, s owed) {
-			s.ageOut(t, s.unwalked)
-			s.requireFront(t, "after the message left", expiryReturn{}, s.unwalked)
+		{"a registration without a resume point, and a relay's start", func(t *testing.T, s owed) {
+			leaves(t, s)
+			s.requireNoLoss(t, "after the message left", expiryReturn{})
+			startTells(t, s)
 		}},
-		{"a registration once the walk has gone on", func(t *testing.T, s owed) {
-			s.ageOut(t, s.unwalked)
+		{"a registration once the walk has gone on, and a relay's start", func(t *testing.T, s owed) {
+			leaves(t, s)
 			s.pass(t, walkedAge)
-			s.requireFront(t, "after the walk went on", s.back, s.unwalked)
+			s.requireNoLoss(t, "after the walk went on", s.back)
+			startTells(t, s)
 		}},
 		{"a relay's start", func(t *testing.T, s owed) {
-			s.ageOut(t, s.unwalked)
-			s.store(t, s.inbox())
-			s.relays.setOwned(endlessTerm())
-			s.requireFrameNames(t, s.standIn.receive(t, 1)[0], s.frontKey(t, s.unwalked))
+			leaves(t, s)
+			startTells(t, s)
 		}},
-		{"later mail: a registration with its resume point", func(t *testing.T, s owed) {
-			later := takesLater(t, s)
+		{"a registration, later mail, and a registration", func(t *testing.T, s owed) {
+			later := takesLater(t, s, func() { s.requireNoLoss(t, "after the message left", s.back) })
 			s.requireFront(t, "after later mail", expiryReturn{resume: &later}, s.unwalked)
 		}},
-		{"later mail: a registration without a resume point", func(t *testing.T, s owed) {
-			takesLater(t, s)
-			s.requireFront(t, "after later mail", expiryReturn{}, s.unwalked)
+		{"later mail first: a registration with its resume point", func(t *testing.T, s owed) {
+			later := takesLater(t, s, func() {})
+			s.requireNoLoss(t, "after later mail", expiryReturn{resume: &later})
 		}},
-		{"later mail: a registration once the walk has gone on", func(t *testing.T, s owed) {
-			later := takesLater(t, s)
+		{"later mail first: a registration without a resume point", func(t *testing.T, s owed) {
+			takesLater(t, s, func() {})
+			s.requireNoLoss(t, "after later mail", expiryReturn{})
+		}},
+		{"later mail first: a registration once the walk has gone on", func(t *testing.T, s owed) {
+			later := takesLater(t, s, func() {})
 			s.pass(t, walkedAge)
-			s.requireFront(t, "after later mail and the walk", expiryReturn{resume: &later}, s.unwalked)
+			s.requireNoLoss(t, "after later mail and the walk", expiryReturn{resume: &later})
 		}},
-		{"later mail: a relay's start", func(t *testing.T, s owed) {
-			takesLater(t, s)
+		{"later mail first: a relay's start", func(t *testing.T, s owed) {
+			takesLater(t, s, func() {})
 			ends(t, s.expiryRig)
 			s.store(t, s.inbox())
 			s.relays.setOwned(endlessTerm())
-			s.requireFrameNames(t, s.standIn.receive(t, 1)[0], s.frontKey(t, s.unwalked))
+			requireFrameWithoutGap(t, s.standIn.receive(t, 1)[0])
 		}},
-		{"later mail: a stop and a return", func(t *testing.T, s owed) {
-			later := takesLater(t, s)
+		{"later mail first: a stop and a return", func(t *testing.T, s owed) {
+			later := takesLater(t, s, func() {})
 			s.leave(t)
-			s.requireFront(t, "after later mail and a stop", expiryReturn{epoch: "epoch-2", resume: &later}, s.unwalked)
+			s.requireNoLoss(t, "after later mail and a stop", expiryReturn{epoch: "epoch-2", resume: &later})
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
