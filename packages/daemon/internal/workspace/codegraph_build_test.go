@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -215,6 +216,42 @@ index) env > '`+seen+`' ;;
 	}
 	if got, set := envlisting.Vars(string(listing))["CODEGRAPH_NO_WAL_DEFER"]; !set || got != "1" {
 		t.Fatalf("the repair's environment has CODEGRAPH_NO_WAL_DEFER=%q (set: %v), want 1", got, set)
+	}
+}
+
+// The warm-up's build gets the full-build lock that the agents beside it take, as pi-codegraph reads it, and no
+// XDG_STATE_HOME: an issue pod tells every role one CODEGRAPH_BUILD_LOCK and an XDG_STATE_HOME of its own.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes the process PATH, and the rows change the environment with t.Setenv.
+func TestWarmCodegraphIndexPassesOnTheBuildLockThatItsAgentsTake(t *testing.T) {
+	home := t.TempDir()
+	for _, tc := range []struct{ name, lock, state, want string }{
+		{"an issue pod's role", "/legion/scratch/state/.codegraph/build.lock", "/legion/scratch/state/worker", "/legion/scratch/state/.codegraph/build.lock"},
+		{"a host that sets XDG_STATE_HOME", "", "/srv/state", "/srv/state/codegraph/build.lock"},
+		{"a host that sets HOME alone", "", "", home + "/.local/state/codegraph/build.lock"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CODEGRAPH_BUILD_LOCK", tc.lock)
+			t.Setenv("XDG_STATE_HOME", tc.state)
+			t.Setenv("HOME", home)
+			scratch := t.TempDir()
+			callLog, seen := filepath.Join(scratch, "calls.log"), filepath.Join(scratch, "init.env")
+			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":false}' ;;
+init) env > '`+seen+`' ;;
+`)
+			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, t.TempDir(), time.Now())
+			listing, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatalf("the stand-in init recorded no environment: %v; calls %v", err, stubCalls(t, callLog))
+			}
+			vars := envlisting.Vars(string(listing))
+			if got := vars["CODEGRAPH_BUILD_LOCK"]; got != tc.want {
+				t.Errorf("the warm-up's build ran with CODEGRAPH_BUILD_LOCK=%q, want %q, the lock its agents take", got, tc.want)
+			}
+			if got, set := vars["XDG_STATE_HOME"]; set {
+				t.Errorf("the warm-up's build ran with XDG_STATE_HOME=%q, want none", got)
+			}
+		})
 	}
 }
 
@@ -636,6 +673,107 @@ index) echo $$ > .codegraph/codegraph.lock; echo "{\"pid\":$$}" > .codegraph/reb
 	testwait.Receive(t, "the warm-up to end with its context", ended)
 }
 
+// cliLocks is a stand-in for the worker image's codegraph (packages/daemon/docker/codegraph): it runs CodeGraph's CLI as
+// its child, so CodeGraph's locks name the child, and tell is what it does with the child's PID in $cli.
+func cliLocks(tell, cliEnd string) string {
+	return `sh -c 'echo $$ > .codegraph/codegraph.lock; for l in rebuild writer; do echo "{\"pid\":$$}" > .codegraph/$l.pid; done; ` +
+		cliEnd + `' & cli=$!; ` + tell + `; wait $cli`
+}
+
+// tellChild is what the worker image's codegraph does with the PID of CodeGraph's CLI for a build of the warm-up.
+const tellChild = `echo $cli > "$CODEGRAPH_BUILD_CHILD_FILE"`
+
+// The worker image's codegraph runs CodeGraph's CLI as its child, so the warm-up finds the locks of its build by the
+// PID that the image's codegraph writes to CODEGRAPH_BUILD_CHILD_FILE, and removes them after a kill. A child file
+// from before the build names the CLI of another build, and no child file names no process: the empty lock of a
+// CodeGraph that starts stays.
+//
+//nolint:paralleltest // noStopSettle changes codegraphStopSettle, and the rows change PATH.
+func TestWarmCodegraphIndexRemovesTheLocksOfTheCLIThatTheImagesCodegraphRan(t *testing.T) {
+	noStopSettle(t)
+	old := strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10)
+	for _, tc := range []struct {
+		name, index string
+		left        int
+	}{
+		{"the child file names the CLI", cliLocks(tellChild, "exit 0"), 0},
+		{"CONTROL: no child file", cliLocks(":", "exit 0"), len(locksOfCodeGraph)},
+		{"CONTROL: a child file from before the build", cliLocks(tellChild+`; touch -d @`+old+` "$CODEGRAPH_BUILD_CHILD_FILE"`, "exit 0"), len(locksOfCodeGraph)},
+		{"CONTROL: the empty lock of a CodeGraph that starts, and no child file", ": > .codegraph/codegraph.lock", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callLog := filepath.Join(t.TempDir(), "calls.log")
+			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+index) `+tc.index+`; kill -KILL $$ ;;
+`)
+			dir := t.TempDir()
+			captured := captureStderr(t)
+			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+			stderr := captured()
+			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
+				t.Fatalf("codegraph calls = %v, want one repair:\n%s", calls, stderr)
+			}
+			if left := locksLeft(t, dir); len(left) != tc.left {
+				t.Errorf("the build left the locks %v, want %d of them", left, tc.left)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".codegraph", warmChildName)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the warm-up left %s (%v)", warmChildName, err)
+			}
+			if rec, _ := readWarmBuildRecord(t, dir); rec.Outcome != warmOutcomeKilled {
+				t.Errorf("the record is %+v, want the outcome %q:\n%s", rec, warmOutcomeKilled, stderr)
+			}
+		})
+	}
+}
+
+// A stop of the run removes the locks of the CLI that the worker image's codegraph ran, by the PID in its child file.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes PATH.
+func TestForgetStoppedCodegraphBuildKnowsTheLocksOfTheCLIThatTheImagesCodegraphRan(t *testing.T) {
+	for _, tc := range []struct {
+		name, tell string
+		kept       bool
+	}{
+		{"the child file names the CLI", tellChild, false},
+		{"CONTROL: no child file", ":", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const run = "this/tester/3"
+			callLog := filepath.Join(t.TempDir(), "calls.log")
+			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+index) `+cliLocks(tc.tell, "touch begun; exec sleep 86400")+` ;;
+`)
+			dir := t.TempDir()
+			child := filepath.Join(dir, ".codegraph", warmChildName)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				WarmCodegraphIndexUnder(ctx, procgroup.NoReaper, dir, run)
+			}()
+			testwait.Eventually(t, "the CLI to have its locks and the record to name the build's process", func() bool {
+				_, begun := os.Stat(filepath.Join(dir, "begun"))
+				_, told := os.Stat(child)
+				rec, found, _ := readWarmBuild(recordPath(dir))
+				return begun == nil && (told == nil || tc.kept) && found && rec.PID != 0
+			})
+
+			if err := ForgetStoppedCodegraphBuild(dir, run); err != nil {
+				t.Errorf("ForgetStoppedCodegraphBuild = %v", err)
+			}
+			if left, want := locksLeft(t, dir), map[bool]int{true: len(locksOfCodeGraph)}[tc.kept]; len(left) != want {
+				t.Errorf("the stop left the locks %v, want %d of them", left, want)
+			}
+			if _, err := os.Stat(child); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the stop left %s (%v)", warmChildName, err)
+			}
+			stop()
+			testwait.Receive(t, "the warm-up to end with its context", ended)
+		})
+	}
+}
+
 func TestForgetStoppedCodegraphBuildTakesBackOnlyTheBuildOfTheRun(t *testing.T) {
 	t.Parallel()
 	const run = "this/tester/3"
@@ -875,9 +1013,125 @@ func TestWarmCodegraphIndexDoesNotRepairABuildThatTimedOut(t *testing.T) {
 			return err == nil
 		})
 		c.AwaitArmed(t, "the build's bound", 1)
-		c.Advance(codegraphTimeout)
+		// The stand-in writes no child file, so its bound holds the wait for the pod's build lock too.
+		c.Advance(codegraphLockWait + codegraphTimeout)
 		testwait.Receive(t, "the warm-up to return once the build's bound ended it", returned)
 	})
+}
+
+// The warm-up's build in a pod waits first for the pod's build lock, and its codegraphTimeout runs from the moment that
+// the worker image's codegraph holds the lock, which it tells by writing the PID of CodeGraph's CLI to
+// CODEGRAPH_BUILD_CHILD_FILE. So a build that waited 14 minutes for another build and then ran 29 more finishes, and
+// the bound ends a build 30 minutes after the lock. A child file that an earlier build left starts no bound, and a
+// build that writes no child file gets the wait and codegraphTimeout in one bound from its start.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes PATH, and captureStderr replaces os.Stderr.
+func TestWarmCodegraphIndexStartsTheBuildsBoundWhenTheImagesCodegraphHoldsTheLock(t *testing.T) {
+	const queued = 14 * time.Minute
+	for _, tc := range []struct {
+		name            string
+		stale, tells    bool
+		finishes        bool
+		wantTimedOutFor time.Duration
+	}{
+		{"a build that waited for the lock and then ran 29 minutes finishes", false, true, true, 0},
+		{"the bound ends the build 30 minutes after the lock", false, true, false, codegraphTimeout},
+		{"a child file that an earlier build left starts no bound", true, true, false, codegraphTimeout},
+		{"CONTROL: a build that writes no child file gets the wait and the bound in one", false, false, false, codegraphLockWait + codegraphTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marks := t.TempDir()
+			mark := func(name string) string { return shellprefix.Literal(filepath.Join(marks, name)) }
+			tell, end := ":", "exec sleep 86400"
+			if tc.tells {
+				tell = `echo $$ > "$CODEGRAPH_BUILD_CHILD_FILE"`
+			}
+			if tc.finishes {
+				end = "until [ -e " + mark("finish") + " ]; do sleep 0.05; done; exit 0"
+			}
+			fakeCodegraphBundle(t, filepath.Join(t.TempDir(), "calls.log"), "1.6.4", `status) echo '{"initialized":false}' ;;
+init|index) printf %s "$CODEGRAPH_BUILD_WAIT" > `+mark("wait")+`; until [ -e `+mark("free")+` ]; do sleep 0.05; done; `+tell+`; touch `+mark("held")+`; `+end+` ;;
+`)
+			t.Cleanup(func() {
+				for _, name := range []string{"free", "finish"} {
+					_ = os.WriteFile(filepath.Join(marks, name), nil, 0o600)
+				}
+			})
+			dir := t.TempDir()
+			if tc.stale {
+				stale := filepath.Join(dir, ".codegraph", warmChildName)
+				if err := os.Mkdir(filepath.Dir(stale), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(stale, []byte("1\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				// An earlier build wrote it: an hour before this one.
+				earlier := time.Now().Add(-time.Hour)
+				if err := os.Chtimes(stale, earlier, earlier); err != nil {
+					t.Fatal(err)
+				}
+			}
+			captured := captureStderr(t)
+			start := time.Date(2026, 12, 31, 20, 0, 0, 0, time.UTC)
+			c := clocktest.New(start)
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "", "")
+			}()
+			testwait.Eventually(t, "the stand-in build to wait for the lock", func() bool {
+				_, err := os.Stat(filepath.Join(marks, "wait"))
+				return err == nil
+			})
+			if wait, err := os.ReadFile(filepath.Join(marks, "wait")); err != nil || string(wait) != "900" {
+				t.Errorf("the build got CODEGRAPH_BUILD_WAIT=%q (%v), want 900, the seconds of codegraphLockWait", wait, err)
+			}
+			whole := start.Add(codegraphLockWait + codegraphTimeout)
+			if armed := c.AwaitArmed(t, "the build's bound and the memory watch's first poll", 2); !slices.Contains(armed, whole) {
+				t.Fatalf("the fake clock holds %v, want the build's bound at %v: codegraphLockWait and codegraphTimeout from its start", armed, whole)
+			}
+			c.Advance(queued)
+			c.AwaitArmed(t, "the memory watch's next poll, while the build waits for the lock", 2)
+			if err := os.WriteFile(filepath.Join(marks, "free"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the stand-in build to hold the lock", func() bool {
+				_, err := os.Stat(filepath.Join(marks, "held"))
+				return err == nil
+			})
+			c.Advance(codegraphMemoryPoll)
+			bound := c.Now().Add(codegraphTimeout)
+			if tc.tells {
+				if armed := c.AwaitArmed(t, "the build's codegraphTimeout from the poll that saw its child file", 3); !slices.Contains(armed, bound) {
+					t.Fatalf("the fake clock holds %v, want the build's codegraphTimeout at %v, %s after the poll that saw the child file", armed, bound, codegraphTimeout)
+				}
+			} else if armed := c.AwaitArmed(t, "the memory watch's next poll", 2); slices.Contains(armed, bound) {
+				t.Fatalf("the fake clock holds %v, with a bound at %v, for a build that wrote no child file", armed, bound)
+			}
+			if tc.finishes {
+				c.Advance(codegraphTimeout - time.Minute)
+				if err := os.WriteFile(filepath.Join(marks, "finish"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.tells {
+				c.Advance(bound.Sub(c.Now()))
+			} else {
+				c.Advance(whole.Sub(c.Now()))
+			}
+			testwait.Receive(t, "the warm-up to return", returned)
+			stderr := captured()
+			timedOut := strings.Contains(stderr, " timed out after ")
+			switch {
+			case tc.wantTimedOutFor == 0 && timedOut:
+				t.Errorf("the build timed out %s after its start and %s after it held the lock, want it built:\n%s", c.Now().Sub(start), codegraphTimeout-time.Minute, stderr)
+			case tc.wantTimedOutFor == 0 && !strings.Contains(stderr, "built the index"):
+				t.Errorf("stderr lacks the built index:\n%s", stderr)
+			case tc.wantTimedOutFor != 0 && !strings.Contains(stderr, " timed out after "+tc.wantTimedOutFor.String()+":"):
+				t.Errorf("stderr lacks a timeout after %s:\n%s", tc.wantTimedOutFor, stderr)
+			}
+		})
+	}
 }
 
 func noStopSettle(t *testing.T) {
@@ -972,6 +1226,73 @@ index) exit 1 ;;
 			warmUpOnce(dir)
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status", "index"}) {
 				t.Fatalf("the calls across both warm-ups = %v, want the second to build again after one exit of this run", calls)
+			}
+		})
+	}
+}
+
+// The worker image's codegraph exits 75 and builds nothing when another build held the pod's build lock for all its
+// wait. That is no exit of a build: the warm-up keeps the record and the repair as they were, so a later warm-up
+// builds. It counts only the refusal of its own action in its own checkout, which the image's codegraph names without
+// symbolic links; an exit 75 without that line is a build's own exit, and counts.
+//
+//nolint:paralleltest // noStopSettle changes codegraphStopSettle, and the rows change PATH and os.Stderr.
+func TestWarmCodegraphIndexCountsNoExitWhenTheImagesCodegraphFindsTheLockHeld(t *testing.T) {
+	noStopSettle(t)
+	const lock = "/home/legion/.local/state/codegraph/build.lock"
+	refusal := `echo "codegraph: waits up to 900s for the pod's build lock ` + lock + ` to index $PWD: PID 7 has run codegraph init of /elsewhere" >&2
+  echo "codegraph: did not index $PWD: another build held the pod's build lock ` + lock + ` for all 900s it waited (PID 7 has run codegraph init of /elsewhere)" >&2
+  exit 75`
+	for _, tc := range []struct {
+		name, indexEnd, wantLine string
+		linked                   bool
+		wantExits                int
+		wantCalls                []string
+	}{
+		{"a refusal for the pod's build lock", refusal, "built nothing: the image's codegraph did not start `codegraph index` (exit 75; the next warm-up builds once more)",
+			false, 1, []string{"status", "index", "status", "index"}},
+		{"a refusal that names the checkout without the symbolic link the warm-up was given", refusal, "built nothing: the image's codegraph did not start `codegraph index` (exit 75; the next warm-up builds once more)",
+			true, 1, []string{"status", "index", "status", "index"}},
+		{"CONTROL: an exit 75 that names no refusal", `echo 'database is locked' >&2; exit 75`, "failed for", false, 2, []string{"status", "index", "status"}},
+		{"CONTROL: an exit 75 that names the refusal of another checkout", `echo "codegraph: did not index /other/checkout: another build held the pod's build lock ` + lock + ` for all 900s it waited" >&2; exit 75`,
+			"failed for", false, 2, []string{"status", "index", "status"}},
+		{"CONTROL: an exit 75 that names the refusal of another action", `echo "codegraph: did not init $PWD: another build held the pod's build lock ` + lock + ` for all 900s it waited" >&2; exit 75`,
+			"failed for", false, 2, []string{"status", "index", "status"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callLog := filepath.Join(t.TempDir(), "calls.log")
+			fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+index)
+  `+tc.indexEnd+` ;;
+`)
+			dir := t.TempDir()
+			warmed := dir
+			if tc.linked {
+				warmed = filepath.Join(t.TempDir(), "linked")
+				if err := os.Symlink(dir, warmed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := warmBuild{Subcommand: "index", Started: time.Now().Add(-time.Hour).UTC(), Outcome: "exit 1", CodeGraph: "1.5.0", Cap: codegraphMemoryCap, Exits: 1}
+			writeWarmBuildRecord(t, dir, before)
+			indexed.Delete(warmed)
+
+			captured := captureStderr(t)
+			warmUpOnce(warmed)
+			if stderr := captured(); !strings.Contains(stderr, tc.wantLine) {
+				t.Errorf("the warm-up's stderr lacks %q:\n%s", tc.wantLine, stderr)
+			}
+			rec, ok := readWarmBuildRecord(t, dir)
+			if !ok || rec.Exits != tc.wantExits {
+				t.Fatalf("the warm-up left the record %+v (present: %v), want %d exits in a row", rec, ok, tc.wantExits)
+			}
+			if tc.wantExits == before.Exits && (rec.Outcome != before.Outcome || !rec.Started.Equal(before.Started)) {
+				t.Errorf("the warm-up left the record %+v, want the one before it, %+v", rec, before)
+			}
+			// No indexed.Delete: a refusal undoes the warm-up's repair, so the next warm-up of this process repairs.
+			warmUpOnce(warmed)
+			if calls := stubCalls(t, callLog); !slices.Equal(calls, tc.wantCalls) {
+				t.Fatalf("the calls across both warm-ups = %v, want %v", calls, tc.wantCalls)
 			}
 		})
 	}
