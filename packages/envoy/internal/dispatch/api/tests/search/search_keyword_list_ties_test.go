@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -187,15 +188,39 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 	for _, index := range indexes {
 		apitest.SeedExec(t, database, index+" without joins of its own", `alter index `+index+` set (compaction = 'manual')`)
 	}
+	ctx := context.Background()
+	tracked, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("open a private connection for the comment seed profile: %v", err)
+	}
+	defer tracked.Close(ctx)
+	if _, err := tracked.Exec(ctx, `set track_functions = 'pl'`); err != nil {
+		t.Fatalf("enable timings through the comment seed commits: %v", err)
+	}
 	seed := func(project string) {
 		t.Helper()
 		for part := range 2 {
 			started := time.Now()
-			apitest.SeedExec(t, database, "equal rows of "+project, `
+			var executed time.Duration
+			if err := storetest.WithoutStatementTimeout(ctx, tracked, func(tx pgx.Tx) error {
+				statementStarted := time.Now()
+				tag, err := tx.Exec(ctx, `
 				insert into comments (issue_key, author, body, created_at)
 				select $1 || '-1', '{"kind":"user","id":"alice"}', 'aurora sentinel', $2::timestamptz + abs(hashint4(n)) % 2000 * interval '1 hour' from generate_series($3::int + 1, $3::int + $4::int) n`,
-				project, keywordRowsEpoch, part*equal/2, equal/2)
+					project, keywordRowsEpoch, part*equal/2, equal/2)
+				executed = time.Since(statementStarted)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != equal/2 {
+					return fmt.Errorf("inserted %d rows, want %d", tag.RowsAffected(), equal/2)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("profile the %s comment seed: %v", project, err)
+			}
 			inserted := time.Now()
+			t.Logf("hidden tie seed transaction %s part %d: rows %d, statement %s, transaction %s", project, part+1, equal/2, executed, inserted.Sub(started))
 			apitest.DrainSearchItems(t, t.Context(), database)
 			drained := time.Now()
 			spillSearchIndexes(t, database)
@@ -245,6 +270,27 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 		t.Error("control: the list of a reader of every project holds no hidden row, so the hidden rows are not in the tie")
 	}
 	t.Logf("hidden tie unrestricted reader: %s", time.Since(started))
+	if _, err := tracked.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+		t.Fatalf("flush comment seed function statistics: %v", err)
+	}
+	rows, err := tracked.Query(ctx, `select funcname, calls, total_time, self_time
+		from pg_stat_user_functions where schemaname = 'public' and calls > 0 order by total_time desc, funcid`)
+	if err != nil {
+		t.Fatalf("read comment seed function statistics: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var calls int64
+		var total, self float64
+		if err := rows.Scan(&name, &calls, &total, &self); err != nil {
+			t.Fatalf("scan one comment seed function: %v", err)
+		}
+		t.Logf("hidden tie seed function %s calls=%d total_ms=%.3f self_ms=%.3f", name, calls, total, self)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("finish comment seed function statistics: %v", err)
+	}
 }
 
 // TestAKindsScanEndsWhereItsHundredBestAreSettled reads the plan of a search in one project with 1,500
