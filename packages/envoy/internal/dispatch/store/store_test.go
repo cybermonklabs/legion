@@ -295,6 +295,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"asks_open",
 		"comments_ask_id",
 		"refs_to",
+		"refs_to_on_purpose",
+		"refs_from_on_purpose",
+		"comment_block_refs_to_on_purpose",
 		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
 		"events_outbox_fresh",
@@ -1236,7 +1239,7 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 }
 
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil)
+	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil, true)
 	return err
 }
 

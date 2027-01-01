@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTheMemberRefusalTellsAnAdministratorNothingOfHiddenProjects(t *testing.T) {
@@ -25,6 +26,7 @@ func TestTheMemberRefusalTellsAnAdministratorNothingOfHiddenProjects(t *testing.
 	f := testserver.AccessFixture{Handler: handler, Database: database, Deps: deps}
 	testserver.SeedMember(t, database, deps, apitest.AccessAdmin, "full", "")
 	testserver.SeedMember(t, database, deps, apitest.AccessOwner, "full", "")
+	storetest.TurnRowSecurityOn(t, database)
 	refusal := func() string {
 		t.Helper()
 		tx, err := database.Pool.Begin(t.Context())

@@ -602,6 +602,12 @@ func (k waitingKeeper) KeptMemberKind(ctx context.Context, _ string) (store.Memb
 	return store.MemberKind{}, false, ctx.Err()
 }
 
+func (k waitingKeeper) KeptProjectStanding(ctx context.Context, _, _ string) (store.ProjectStanding, bool, error) {
+	k.reading <- ctx
+	<-ctx.Done()
+	return store.ProjectStanding{}, false, ctx.Err()
+}
+
 func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 	t.Parallel()
 	stalled, _ := stalledDispatch(t)
@@ -613,7 +619,7 @@ func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := r.client.MemberKind(projectaccess.KeptKindWithin(asking, whole), keptAda)
+		_, err := r.client.MemberKind(projectaccess.KeptWithin(asking, whole), keptAda)
 		done <- err
 	}()
 	read := testwait.Receive(t, "the kept kind to be read once the question is over", reading)
@@ -626,6 +632,29 @@ func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "the caller's answer", done); !projectaccess.Unanswered(err) {
 		t.Errorf("MemberKind(%s) whose kept kind could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
+	}
+}
+
+func TestTheReadOfOneKeptProjectTakesASecondOfAListsTime(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), nil)
+	dispatch.SetDown(true)
+	reading := make(chan context.Context, 1)
+	r := keepingClientOf(dispatch, waitingKeeper{Keeper: storetest.Open(t), reading: reading})
+	whole, end := context.WithCancel(t.Context())
+	defer end()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.client.Access(projectaccess.OrKept(projectaccess.KeptWithin(t.Context(), whole)), "PRIV", keptAda)
+		done <- err
+	}()
+	read := testwait.Receive(t, "the kept answer for PRIV to be read", reading)
+	if until, ok := read.Deadline(); !ok || time.Until(until) > time.Second {
+		t.Errorf("the read of one kept answer may run until %v (limited %t); want a second at most of the list's time", until, ok)
+	}
+	end()
+	if err := testwait.Receive(t, "the caller's answer once the list's time has ended", done); !projectaccess.Unanswered(err) {
+		t.Errorf("Access(PRIV, %s) whose kept answer could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
 	}
 }
 
