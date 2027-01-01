@@ -157,7 +157,10 @@ func TestStagingWindowFromFile(t *testing.T) {
 			setSteps(entry, "failure", map[string]string{"Run actions/checkout": "success", "Run actions/upload-artifact": "failure"})
 			addWindowPackageJobs(entry)
 		}, 1, "shows no failed step before"},
-		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "lands" }, 0, "lands 1"},
+		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) {
+			s := windowStagingOf(t, w, windowS2)
+			s.Verdict, s.TestedAt = "lands", s.EndedAt
+		}, 0, "lands 1"},
 		{"red-group-leaves", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "leaves" }, 0, "leaves 1"},
 		{"red-group-unknown", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "unknown" }, 0, "unknown 1"},
 		{"cause-verdict-not-ready", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "not_ready" }, 0, "not_ready 1"},
@@ -246,6 +249,8 @@ func TestStagingWindowFromFile(t *testing.T) {
 			s := windowStagingOf(t, w, windowS2)
 			ended := time.Date(2026, 12, 20, 13, 0, 0, 0, time.UTC)
 			s.EndedAt = &ended
+			// The bot gave push 2 up for its ci job, which failed, and pushed the commit a third time.
+			s.Pushes[1].Cancel = &stagingPushCancel{Reason: "outside_cancel", Works: []stagingPushCancelWork{{Work: "ci", Run: 9003, ObservedAt: time.Date(2026, 12, 20, 12, 29, 55, 0, time.UTC)}}}
 			s.Pushes = append(s.Pushes, stagingPushRead{N: 3, Ref: ref(windowS2, 3), Reason: "outside_cancel", Run: 9004,
 				IntendedAt: time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC), SentAt: new(time.Date(2026, 12, 20, 12, 30, 5, 0, time.UTC))})
 		}, 1, "staging " + windowS2 + " has not settled by the window's end: it pushed " + ref(windowS2, 3) + " at 2026-12-20T12:30:05Z, after 2026-12-20T12:00:00Z"},
@@ -256,7 +261,10 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "main-cache", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(2)
 		}, 1, "run 9001 lists the jobs [ci main-cache], not one job named ci"},
-		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
+		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) {
+			s := windowStagingOf(t, w, windowS2)
+			s.Verdict, s.TestedAt = "passed", s.EndedAt
+		}, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's commit has no pass by its listed checks: listed check ci failed at staging commit " + windowRedSHA},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
 			"the journal records staging " + windowS1 + "'s verdict splits, but every listed check passed at run 9001's commit " + windowSHA},
@@ -375,12 +383,210 @@ func TestStagingWindowFromFile(t *testing.T) {
 				tc.edit(t, &w)
 			}
 			code, text := runStagingWindow(t, w)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
-			// Each re-pushed push gives its UNKNOWN beside the outcome (windowRepushLine), which is
-			// no finding of the case.
-			if fails, unknowns, _ := windowFindings(text); tc.code != 0 && len(fails)+len(unknowns) != 1 && !slices.Contains(severalFindings, tc.name) {
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			if fails, unknowns := windowFindings(text); tc.code != 0 && len(fails)+len(unknowns) != 1 && !slices.Contains(severalFindings, tc.name) {
 				t.Errorf("%s gives %d findings, want its one fault alone: %s", tc.name, len(fails)+len(unknowns), text)
 			}
+		})
+	}
+}
+
+// TestStagingWindowJudgesAPushAnotherFollowed: where the bot pushed a staging again, the journal
+// records how the earlier push ended: the bot's sight of its run's end (completed_at) and its
+// cancel, each lost work with the time the bot stored it. The bot gave the push up at the earliest
+// of those times, and the window judges each work by what the bot could see then (#20564 mergebot
+// githubGroupTester.step): start, once the start grace ended with no listed check running; the end
+// of a workflow or a job, by GitHub's run and its jobs; a work the bot names only once its wait for
+// the listed checks ended, by that wait; and runs_again, where no listed check still waited and one
+// had failed. The recording holds no check wait yet, so a give-up that passes only after it is
+// UNKNOWN. The window fixture's staging S2 was pushed twice: push 1, sent at 02:01:05, ran run 9002,
+// whose ci job failed at its checkout at 02:03:00; the bot saw the run end at 02:03:05, gave the
+// push up at 02:09:55 with the lost work ci, and push 2 followed at 02:10.
+func TestStagingWindowJudgesAPushAnotherFollowed(t *testing.T) {
+	t.Parallel()
+	at := func(clock string) time.Time {
+		v, err := time.Parse(time.RFC3339, "2026-12-20T"+clock+"Z")
+		if err != nil {
+			panic(err)
+		}
+		return v
+	}
+	type edit = func(*testing.T, *stagingWindowRecord)
+	push := func(t *testing.T, w *stagingWindowRecord, n int) *stagingPushRead {
+		t.Helper()
+		return &windowStagingOf(t, w, windowS2).Pushes[n-1]
+	}
+	// gaveUp gives push 1 a cancel of reason, each of whose works the bot stored at clock.
+	gaveUp := func(reason, clock string, works ...string) edit {
+		return func(t *testing.T, w *stagingWindowRecord) {
+			c := &stagingPushCancel{Reason: reason, Works: []stagingPushCancelWork{}}
+			for _, work := range works {
+				c.Works = append(c.Works, stagingPushCancelWork{Work: work, Run: 9002, ObservedAt: at(clock)})
+			}
+			push(t, w, 1).Cancel = c
+		}
+	}
+	and := func(edits ...edit) edit {
+		return func(t *testing.T, w *stagingWindowRecord) {
+			for _, e := range edits {
+				e(t, w)
+			}
+		}
+	}
+	// unbound is push 1 with no run the bot bound and no end of it; uncompleted is push 1 with its
+	// run and no end of it.
+	unbound := func(t *testing.T, w *stagingWindowRecord) { p := push(t, w, 1); p.Run, p.CompletedAt = 0, nil }
+	uncompleted := func(t *testing.T, w *stagingWindowRecord) { push(t, w, 1).CompletedAt = nil }
+	// later sends push 2 at 02:11:40, so that push 1 ends after its start grace.
+	later := func(t *testing.T, w *stagingWindowRecord) {
+		p := push(t, w, 2)
+		p.IntendedAt, p.SentAt = at("02:11:35"), new(at("02:11:40"))
+	}
+	// lateRun starts run 9002, and its ci check run 79002, at 02:12 and ends them at 02:13.
+	lateRun := func(t *testing.T, w *stagingWindowRecord) {
+		r := windowRunOf(t, w, 9002)
+		r.Run.CreatedAt, r.Run.UpdatedAt = at("02:12:00"), at("02:13:00")
+		for i := range w.Pushes {
+			for j := range w.Pushes[i].Runs {
+				if c := w.Pushes[i].Runs[j].Checks; c != nil {
+					for k := range c.Runs {
+						if c.Runs[k].ID == 79002 {
+							c.Runs[k].StartedAt, c.Runs[k].CompletedAt = new(at("02:12:00")), new(at("02:13:00"))
+						}
+					}
+				}
+			}
+		}
+	}
+	runsAgain := func(t *testing.T, w *stagingWindowRecord) { push(t, w, 2).Reason = "runs_again" }
+	packageJobs := func(t *testing.T, w *stagingWindowRecord) { addWindowPackageJobs(windowRunOf(t, w, 9002)) }
+	runsUnread := func(t *testing.T, w *stagingWindowRecord) {
+		i := slices.IndexFunc(w.Pushes, func(p windowPush) bool { return p.branch() == "automation/merge-bot/"+windowS2+"/1" })
+		w.Pushes[i].Runs = nil
+	}
+	const checksWork, jobsWork = "the listed checks could not be read", "the push run's jobs could not be read"
+	gave := func(clock, work string) string {
+		return fmt.Sprintf("the bot gave up push 1 of staging %s at 2026-12-20T%sZ for work %q", windowS2, clock, work)
+	}
+	recording := "the recording of push 1 of staging " + windowS2
+	grace := ", before the start grace ended at 2026-12-20T02:11:05Z, 10m0s after its send at 2026-12-20T02:01:05Z"
+	for _, tc := range []struct {
+		name  string
+		edit  edit
+		code  int
+		lines int
+		want  string
+	}{
+		// UNKNOWN at #20111's head, which judged no such push.
+		{"the fixture's lost ci job", nil, 0, 0, "PASS: staging"},
+		{"start after the grace, the run starting later", and(gaveUp("outside_cancel", "02:11:30", "start"), unbound, later, lateRun), 0, 0, "PASS: staging"},
+		{"runs again once ci failed", and(gaveUp("runs_again", "02:09:55", "//pkg:flaky_test"), runsAgain), 0, 0, "PASS: staging"},
+
+		{"start before the grace", and(gaveUp("outside_cancel", "02:08:00", "start"), unbound), 1, 1, gave("02:08:00", "start") + grace},
+		{"runs again while ci still ran", and(gaveUp("runs_again", "02:02:30", "//pkg:flaky_test"), runsAgain), 1, 1,
+			"the bot tested the commit of push 1 of staging " + windowS2 + " again at 2026-12-20T02:02:30Z as runs_again, but a listed check still waited then: " +
+				"listed check ci had not ended by 2026-12-20T02:02:30Z at staging commit " + windowRedSHA + ": check run 79002 of App 15368 completed at 2026-12-20T02:03:00Z"},
+		{"an unread work before the run ended", gaveUp("outside_cancel", "02:02:30", jobsWork), 1, 1,
+			gave("02:02:30", jobsWork) + ", before its wait for the listed checks began at 2026-12-20T02:03:00Z, when run 9002 ended on GitHub"},
+		{"an unread work of a run the bot never bound, before the grace", and(gaveUp("outside_cancel", "02:08:00", checksWork), unbound), 1, 1,
+			gave("02:08:00", checksWork) + grace + ", and the recording holds no end of its run"},
+		{"a workflow end the run does not show", gaveUp("outside_cancel", "02:09:55", "workflow (cancelled)"), 1, 1,
+			gave("02:09:55", "workflow (cancelled)") + ", but run 9002 of the push concluded failure"},
+		{"a job work the job does not show", and(gaveUp("outside_cancel", "02:09:55", "ci", "package-part"), packageJobs), 1, 1,
+			gave("02:09:55", "package-part") + ", but job package-part of run 9002 concluded skipped, which is no lost or cancelled work"},
+
+		{"no check wait", gaveUp("outside_cancel", "02:09:55", checksWork), 3, 1,
+			recording + " has no check_wait, so whether the bot gave it up at 2026-12-20T02:09:55Z for work \"" + checksWork + "\" only after its wait, twice the check wait from 2026-12-20T02:03:00Z, is unread"},
+		{"no cancel", func(t *testing.T, w *stagingWindowRecord) { push(t, w, 1).Cancel = nil }, 3, 1,
+			recording + " has no cancel, so why and when the bot tested its commit again is unread"},
+		{"no end of a run the bot bound", and(gaveUp("outside_cancel", "02:11:30", checksWork), uncompleted, later), 3, 1,
+			recording + " has no completed_at, so whether the bot gave it up at 2026-12-20T02:11:30Z for work \"" + checksWork + "\" only after its wait is unread"},
+		{"GitHub's run of the push unread", and(gaveUp("outside_cancel", "02:03:02", jobsWork), runsUnread), 3, 2,
+			gave("02:03:02", jobsWork) + ", before the recording's completed_at 2026-12-20T02:03:05Z, and the runs at the push of automation/merge-bot/" + windowS2 +
+				"/1 were not read in full, so whether its wait had begun then is unread"},
+		{"a work this check does not judge", gaveUp("outside_cancel", "02:09:55", "no listed check ended with success"), 3, 1,
+			gave("02:09:55", "no listed check ended with success") + ", which names no job of run 9002 and no listed check that the bot waited for then, so this check cannot judge it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+			if tc.edit != nil {
+				tc.edit(t, &w)
+			}
+			code, text := runStagingWindow(t, w)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)
+			lines := 0
+			for _, line := range strings.Split(text, "\n") {
+				if strings.HasPrefix(line, "FAIL: ") || strings.HasPrefix(line, "UNKNOWN: ") {
+					lines++
+				}
+			}
+			if lines != tc.lines {
+				t.Errorf("%d FAIL and UNKNOWN lines, want %d: %s", lines, tc.lines, text)
+			}
+		})
+	}
+}
+
+// TestStagingWindowRunsAgainOnARedRun: the bot tests the commit again as runs_again only from a red
+// run (#20564 mergebot checksJudgement.State and judgeStagingChecksRun): a listed check failed,
+// whatever other listed check still runs, as the bot waits for none once one failed; or the run
+// ended at a job's time limit (the push's timed_out) where no listed check still waits and not
+// every one passed. Push 1 of staging S2 ran run 9002, whose ci ended at 02:03, and the bot tested
+// the commit again at 02:09:55.
+func TestStagingWindowRunsAgainOnARedRun(t *testing.T) {
+	t.Parallel()
+	again := "the bot tested the commit of push 1 of staging " + windowS2 + " again at 2026-12-20T02:09:55Z as runs_again"
+	// runsAgain gives push 1 a runs_again cancel at 02:09:55 and timedOut as the jobs that timed
+	// out, and push 2 the reason runs_again.
+	runsAgain := func(timedOut ...string) func(record map[string]any) {
+		return func(record map[string]any) {
+			pushes := windowJournalOf(t, record, windowS2)["pushes"].([]any)
+			first := pushes[0].(map[string]any)
+			first["cancel"] = map[string]any{"reason": "runs_again",
+				"works": []any{map[string]any{"work": "//pkg:flaky_test", "run": 9002, "observed_at": "2026-12-20T02:09:55Z"}}}
+			if len(timedOut) > 0 {
+				first["timed_out"] = timedOut
+			}
+			pushes[1].(map[string]any)["reason"] = "runs_again"
+		}
+	}
+	// timeLimit is runsAgain where run 9002 ended at its ci job's time limit: the run cancelled, the
+	// job timed_out, and the push's timed_out names it.
+	timeLimit := func(record map[string]any) {
+		runsAgain("ci")(record)
+		r := windowRunMap(t, record, 9002)
+		r["run"].(map[string]any)["conclusion"] = "cancelled"
+		r["jobs"].([]any)[0].(map[string]any)["conclusion"] = "timed_out"
+	}
+	// ciAt9002 sets the conclusion of the ci check run of run 9002.
+	ciAt9002 := func(conclusion string) func(checks map[int64]map[string]any) {
+		return func(checks map[int64]map[string]any) {
+			checks[9002]["check_runs"].([]any)[0].(map[string]any)["conclusion"] = conclusion
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		record func(record map[string]any)
+		checks func(checks map[int64]map[string]any)
+		code   int
+		want   string
+	}{
+		{"ci failed while lint still ran", runsAgain(), func(checks map[int64]map[string]any) {
+			appendRule(checks[9002], "lint", 15368)
+			appendRun(checks[9002], windowCheckRun(92, "lint", windowRedSHA, 15368, 9002, "in_progress", "", "2026-12-20T02:01:10Z", ""))
+		}, 0, "verdicts: passed 1, splits 1"},
+		{"a job's time limit where ci ended with no result", timeLimit, ciAt9002("cancelled"), 0, "verdicts: passed 1, splits 1"},
+		{"a job's time limit where every listed check passed", timeLimit, ciAt9002("success"), 1, again + ", but every listed check had passed then"},
+		{"ci ended with no result and no job's time limit", runsAgain(), ciAt9002("cancelled"), 1,
+			again + ", but no listed check had failed then: listed check ci ended with no result at staging commit " + windowRedSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }
@@ -414,13 +620,17 @@ func TestStagingWindowReplaySelectors(t *testing.T) {
 			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/window-pass.json"}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), append(args, tc.args...), &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }
 
+// severalFindings are the cases of TestStagingWindowFromFile whose fault gives more than one line.
+// In the two lost-run cases whose ci job succeeded, the bot also gave push 1 of staging S2 up for
+// that job as lost work, which its success does not show.
 var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-push", "a-ref-prefix-that-matches-no-recorded-push", "package-jobs-missing-test",
-	"split-run-cancelled-before-build-and-test", "lost-run-failed-step-without-build-and-test"}
+	"split-run-cancelled-before-build-and-test", "lost-run-failed-step-without-build-and-test",
+	"lost-run-build-and-test-succeeded-without-artifact", "package-jobs-success-before-retry-without-artifact"}
 
 func TestStagingWindowArguments(t *testing.T) {
 	t.Parallel()
@@ -744,12 +954,12 @@ func TestStagingWindowConfiguredRepository(t *testing.T) {
 				"--bot-login", bot.Login, "--bot-user-id", "901234", "--github-api", server.URL, "--record", record}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), args, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
 			stdout.Reset()
 			stderr.Reset()
 			replay := []string{"staging", "--from-file", record}
 			code = run(t.Context(), replay, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
 			if tc.code == 0 {
 				stdout.Reset()
 				stderr.Reset()
@@ -798,14 +1008,14 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			args := append([]string{"staging", "--actions-config", config, "--shared-cache", setting, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, legionBotFlags()...)
 			code := run(t.Context(), args, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			stdout.Reset()
 			stderr.Reset()
 			replay := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr)
 			if replay != code {
 				t.Fatalf("replay exit %d, want the live exit %d: %s%s", replay, code, &stdout, &stderr)
 			}
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, replay, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, replay, stdout.String()+stderr.String())
 			if tc.code != 0 {
 				return
 			}
@@ -896,7 +1106,7 @@ func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z"}, tc.flags...)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), append(append(args, legionBotFlags()...), "--github-api", server.URL, "--record", record), &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			data, err := os.ReadFile(record)
 			if err != nil {
 				t.Fatal(err)

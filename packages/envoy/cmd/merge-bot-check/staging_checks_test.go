@@ -479,82 +479,17 @@ func TestStagingLiveReadRecordsTheListedChecks(t *testing.T) {
 	}
 }
 
-// windowRepushUnread is the UNKNOWN line of push 1 of the window fixture's staging S2, which push 2
-// followed: the journal does not record how push 1 ended, so why the bot tested the commit again
-// is unread.
-var windowRepushUnread = "UNKNOWN: the journal does not record how push 1 of staging " + windowS2 +
-	" ended (its cancel and its completion), so why and when the bot tested its commit again is unread"
-
-// windowRepushLine says whether an output line is the UNKNOWN of a push that another push of its
-// staging followed, as windowRepushUnread is for S2's push 1.
-func windowRepushLine(line string) bool {
-	return strings.HasPrefix(line, "UNKNOWN: the journal does not record how push ") &&
-		strings.HasSuffix(line, " ended (its cancel and its completion), so why and when the bot tested its commit again is unread")
-}
-
-// windowFindings splits a window's output into its re-pushed pushes' UNKNOWN lines
-// (windowRepushLine) and its other FAIL and UNKNOWN lines.
-func windowFindings(text string) (fails, unknowns, repushes []string) {
+// windowFindings is a window's FAIL lines and its UNKNOWN lines.
+func windowFindings(text string) (fails, unknowns []string) {
 	for _, line := range strings.Split(text, "\n") {
 		switch {
-		case windowRepushLine(line):
-			repushes = append(repushes, line)
 		case strings.HasPrefix(line, "FAIL: "):
 			fails = append(fails, line)
 		case strings.HasPrefix(line, "UNKNOWN: "):
 			unknowns = append(unknowns, line)
 		}
 	}
-	return fails, unknowns, repushes
-}
-
-// checkWindowResult is checkResult for a window of the window fixture, whose staging S2 the bot
-// pushed twice. The UNKNOWN of each push that another push followed (windowRepushLine) stands
-// beside every other finding and, unless a failure decides, makes the exit 3. So where the output
-// holds such a line and exits 3, the check takes the exit the other lines give, as main.go does
-// (an UNKNOWN 3, else a FAIL 1, else 0), and holds it and the output to tc as checkResult does. A
-// PASS line is absent then, so tc.fault "PASS..." is not looked for.
-func checkWindowResult(t *testing.T, tc fixtureCase, code int, text string) {
-	t.Helper()
-	fails, unknowns, repushes := windowFindings(text)
-	if len(repushes) == 0 || code == 1 {
-		checkResult(t, tc, code, text)
-		return
-	}
-	if code != 3 || strings.Contains(text, "PASS") {
-		t.Fatalf("exit = %d, want 3 with no PASS beside the UNKNOWN of each re-pushed push: %s", code, text)
-	}
-	others := 0
-	switch {
-	case len(unknowns) > 0:
-		others = 3
-	case len(fails) > 0:
-		others = 1
-	}
-	if others != tc.code {
-		t.Fatalf("exit 3 with %d re-pushed pushes unread, and the other lines give exit %d, want %d: %s", len(repushes), others, tc.code, text)
-	}
-	if tc.fault != "" && !strings.HasPrefix(tc.fault, "PASS") && !strings.Contains(text, tc.fault) {
-		t.Errorf("output does not name %q: %s", tc.fault, text)
-	}
-}
-
-// TestStagingWindowRepushIsUnread: where the bot pushed a staging again, the journal does not yet
-// record how the earlier push ended: its cancel, with the lost work and its time, and its run's
-// completion. So whether the bot tested the commit again only once its wait for the listed checks
-// had ended, or for a cause that needs none, is unread: one UNKNOWN for each push another
-// followed, naming the staging and the push. The window fixture's staging S2 has push 1 and push 2;
-// S1 has one push, which gives no such line.
-func TestStagingWindowRepushIsUnread(t *testing.T) {
-	t.Parallel()
-	path := writeWindowChecksRecord(t, nil)
-	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
-	text := stdout.String() + stderr.String()
-	fails, unknowns, repushes := windowFindings(text)
-	if code != 3 || len(fails)+len(unknowns) > 0 || !slices.Equal(repushes, []string{windowRepushUnread}) {
-		t.Fatalf("exit %d, FAIL %q, UNKNOWN %q, re-pushed %q: %s; want exit 3 with the one UNKNOWN %q", code, fails, unknowns, repushes, text, windowRepushUnread)
-	}
+	return fails, unknowns
 }
 
 // writeWindowChecksRecord writes the window fixture with the checks at each run's commit, read on
@@ -633,9 +568,9 @@ func windowActionsRun(id int, branch, sha string) map[string]any {
 // TestStagingWindowComparesTheJournalVerdictWithTheListedChecks: in a window, the verdict the bot's
 // journal records for a staging that a run gives is compared with spec R21's reading at the commit
 // of the run the staging ended on, not with the run's ci job: the checks as they stood at the
-// journal's time of the verdict (ended_at), by each check run's start and end and each status's
-// time, where the checks were read after that time. S1 passed at 01:40 on run 9001, whose ci ran
-// from 01:01:07 to 01:35.
+// journal's time of the verdict (tested_at for passed or lands, else ended_at), by each check run's
+// start and end and each status's time, where the checks were read after that time. S1 passed at
+// 01:40 on run 9001, whose ci ran from 01:01:07 to 01:35.
 func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T) {
 	t.Parallel()
 	red := strings.Repeat("a2", 20)
@@ -697,7 +632,70 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 			path := writeWindowChecksRecord(t, tc.edit)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
+// TestStagingWindowJudgesAPassAtItsTestedAt: the bot stores a passed or lands verdict at tested_at,
+// and in land mode the staging ends only after the landing (ended_at), so the window compares such
+// a verdict with the checks as they stood at tested_at; a passed or lands staging whose recording
+// has no tested_at is UNKNOWN. Other verdicts keep ended_at. S1 passed at 01:40 on run 9001, whose
+// ci ran from 01:01:07 to 01:35; S2 ended at 02:50 on run 9003, whose ci ran from 02:10:07 to 02:40
+// and failed.
+func TestStagingWindowJudgesAPassAtItsTestedAt(t *testing.T) {
+	t.Parallel()
+	// staging sets the fields of staging id's journal row; a nil value deletes the field.
+	staging := func(id string, fields map[string]any) func(record map[string]any) {
+		return func(record map[string]any) {
+			s := windowJournalOf(t, record, id)
+			for k, v := range fields {
+				if v == nil {
+					delete(s, k)
+				} else {
+					s[k] = v
+				}
+			}
+		}
+	}
+	// ci sets the start and end of the ci check run of run id.
+	ci := func(id int64, started, completed string) func(checks map[int64]map[string]any) {
+		return func(checks map[int64]map[string]any) {
+			check := checks[id]["check_runs"].([]any)[0].(map[string]any)
+			check["started_at"], check["completed_at"] = started, completed
+		}
+	}
+	endedLater := staging(windowS1, map[string]any{"ended_at": "2026-12-20T01:55:00Z"})
+	for _, tc := range []struct {
+		name   string
+		record func(record map[string]any)
+		checks func(checks map[int64]map[string]any)
+		code   int
+		want   string
+	}{
+		{"a re-run that failed after the pass was stored", endedLater, func(checks map[int64]map[string]any) {
+			appendRun(checks[9001], windowCheckRun(80001, "ci", windowSHA, 15368, 9001, "completed", "failure", "2026-12-20T01:45:00Z", "2026-12-20T01:50:00Z"))
+		}, 0, "verdicts: passed 1, splits 1"},
+		{"a listed check that ended after the pass was stored", endedLater, ci(9001, "2026-12-20T01:01:07Z", "2026-12-20T01:45:00Z"), 1,
+			"the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
+				"listed check ci had not ended by 2026-12-20T01:40:00Z at staging commit " + windowSHA},
+		{"a pass whose recording has no tested_at", staging(windowS1, map[string]any{"tested_at": nil}), nil, 3,
+			"the verdict of staging " + windowS1 + " is unread at run 9001's commit: staging " + windowS1 + " passed but its recording has no tested_at"},
+		{"a lands whose failure ended after it was stored", staging(windowS2, map[string]any{"verdict": "lands", "tested_at": "2026-12-20T02:45:00Z"}),
+			ci(9003, "2026-12-20T02:10:07Z", "2026-12-20T02:47:00Z"), 1,
+			"the journal records staging " + windowS2 + "'s verdict lands, but no listed check failed at run 9003's commit " + windowRedSHA +
+				": listed check ci had not ended by 2026-12-20T02:45:00Z"},
+		{"a lands whose recording has no tested_at", staging(windowS2, map[string]any{"verdict": "lands"}), nil, 3,
+			"the verdict of staging " + windowS2 + " is unread at run 9003's commit: staging " + windowS2 + " lands but its recording has no tested_at"},
+		{"a split keeps its ended_at", staging(windowS2, map[string]any{"tested_at": "2026-12-20T02:45:00Z"}),
+			ci(9003, "2026-12-20T02:10:07Z", "2026-12-20T02:47:00Z"), 0, "verdicts: passed 1, splits 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }
@@ -734,15 +732,17 @@ func windowJournalOf(t *testing.T, record map[string]any, id string) map[string]
 // staging ended on. A listed check that is absent or ended with no result, or a list none of whose
 // checks ended with success, is no failure: the bot gives such a run no result (#20564
 // mergebot.judgeStagingChecks), and no result does not send a pull request out of its group or
-// split it. Such a verdict is a FAIL, and UNKNOWN while a listed check still runs. The bot's one
-// failure without a failed check is a run that ended at a job's time limit: cancelled, with a job
-// timed_out, where no listed check still runs and not every one passed (mergebot
-// judgeStagingChecksRun's stored timeout). The checks are those of the push the staging ended on, as
-// they stood at the journal's time of the verdict (mergebot.pushChecks): staging S2 ended with
+// split it. Such a verdict is a FAIL, also where a listed check still runs then: the bot gives no
+// verdict while it waits for one. The bot's one failure without a failed check is a run that ended
+// at a job's time limit: cancelled, with a job timed_out, where no listed check still runs and not
+// every one passed (mergebot judgeStagingChecksRun's stored timeout). The checks are those of the
+// push the staging ended on, as they stood at the journal's time of the verdict
+// (mergebot.pushChecks): staging S2 ended with
 // splits at 02:50 on run 9003, of its second push, intended at 02:10, and the rules require ci and
 // lint from GitHub Actions at its commit. A check still running then, or one that failed only later,
 // is no failure the bot saw; an Actions check of the first push's branch (run 9002), and another
-// App's check or a status from before the second push, are not the push's.
+// App's check or a status from before the second push, are not the push's, and a re-run of the
+// first push's check that started later, before the verdict, does not hide the push's own.
 func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 	t.Parallel()
 	at := " at staging commit " + windowRedSHA
@@ -785,8 +785,15 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 		status["created_at"] = at
 		return status
 	}
+	// verdict gives S2 verdict v; the bot stores lands at the verdict's time, tested_at.
 	verdict := func(v string) func(record map[string]any) {
-		return func(record map[string]any) { windowJournalOf(t, record, windowS2)["verdict"] = v }
+		return func(record map[string]any) {
+			s := windowJournalOf(t, record, windowS2)
+			s["verdict"] = v
+			if v == "lands" {
+				s["tested_at"] = s["ended_at"]
+			}
+		}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -811,6 +818,9 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 		{"the failed ci ran for the first push", nil, and(checksAt9003("", "success"), func(c map[string]any) {
 			appendRun(c, windowCheckRun(79002, "ci", windowRedSHA, 15368, 9002, "completed", "failure", "2026-12-20T02:01:10Z", "2026-12-20T02:03:00Z"))
 		}), 1, noFailure("splits") + "listed check ci is absent" + at},
+		{"a re-run of the first push's ci before the verdict", nil, and(checksAt9003("failure", "success"), func(c map[string]any) {
+			appendRun(c, windowCheckRun(80002, "ci", windowRedSHA, 15368, 9002, "completed", "success", "2026-12-20T02:45:00Z", "2026-12-20T02:48:00Z"))
+		}), 0, "verdicts: passed 1, splits 1"},
 		{"another App's failure from before the push", nil, and(checksAt9003("success", "success"), func(c map[string]any) {
 			appendRule(c, "security-scan", 4242)
 			appendRun(c, windowCheckRun(90, "security-scan", windowRedSHA, 4242, 1, "completed", "failure", "2026-12-20T02:05:00Z", "2026-12-20T02:06:00Z"))
@@ -849,7 +859,7 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }
@@ -932,7 +942,7 @@ func TestStagingWindowJudgesByTheRulesInForceAtTheVerdict(t *testing.T) {
 			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
-			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }

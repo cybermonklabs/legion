@@ -201,6 +201,9 @@ type stagingRead struct {
 	// service tested. A record that holds none, not even an empty list, did not read them, so an
 	// empty list is kept when the record is written.
 	MainRuns []buildMainRead `json:"main_runs,omitzero" strict:"optional"`
+	// TestedAt is Dispatch's time at which the bot stored a passed or lands verdict
+	// (merge_bot_stagings.tested_at), or nil where it stored none.
+	TestedAt *time.Time `json:"tested_at,omitempty"`
 }
 
 type stagingPushRead struct {
@@ -213,6 +216,30 @@ type stagingPushRead struct {
 	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
 	// Build is the build service's run of a push of a staging the build service tested.
 	Build *buildService `json:"build,omitempty"`
+	// CompletedAt is Dispatch's time at which the bot first saw the push's run end
+	// (RecordStagingCompletion or RecordStagingTimeout), or nil.
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	// TimedOut is the jobs of the push's run that a stored timeout names.
+	TimedOut []string `json:"timed_out,omitempty"`
+	// Cancel is the lost work Dispatch stored for the push when the bot gave it up, or nil where
+	// it stored none.
+	Cancel *stagingPushCancel `json:"cancel,omitempty"`
+}
+
+// stagingPushCancel is the lost work of a push (Dispatch's MergeBotStagingPushCancelV2): the
+// reason of the push after it, the pull requests its departures name, and each lost work.
+type stagingPushCancel struct {
+	Reason string                  `json:"reason"`
+	Named  []int                   `json:"named,omitempty"`
+	Works  []stagingPushCancelWork `json:"works"`
+}
+
+// stagingPushCancelWork is one lost work of a push: its name, the run the bot gave up, and the
+// store's time of the bot's cancel.
+type stagingPushCancelWork struct {
+	Work       string    `json:"work"`
+	Run        int64     `json:"run"`
+	ObservedAt time.Time `json:"observed_at"`
 }
 
 type goalJournalRow struct {

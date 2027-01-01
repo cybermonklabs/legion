@@ -320,8 +320,11 @@ const (
 	listedUnread
 )
 
+// listedLine is one sentence of a reading, of the listed check name ("" for a sentence of the
+// whole list).
 type listedLine struct {
 	kind listedKind
+	name string
 	text string
 }
 
@@ -348,17 +351,27 @@ func (r listedReading) of(kinds ...listedKind) []string {
 	return out
 }
 
+// waits reports whether the reading holds listed check name as one the bot waits for: absent, or
+// still running.
+func (r listedReading) waits(name string) bool {
+	return slices.ContainsFunc(r.lines, func(line listedLine) bool {
+		return line.name == name && (line.kind == listedAbsent || line.kind == listedRunning)
+	})
+}
+
 // checksScope is which checks at a staging commit a reading counts, and as of when (#20564
 // mergebot.readPushChecks and pushChecks). at, where set, is the journal's time of the bot's
-// verdict: the checks count as they stood then, the newest run of each name and App that had
-// started by then, and a run that had not completed by then still ran; the checks must have been
-// read after it. branch, where set, keeps of GitHub Actions' check runs those whose check suite ran
-// on that branch, the push's. since, where set, keeps of other Apps' check runs those GitHub neither
-// started nor completed before it, and of statuses those GitHub did not set before it: the time the
-// push was intended. sinceUnread, where set, is why other Apps' check runs and statuses of the push
-// cannot be told from an earlier push's.
+// verdict, or another time of the bot's that when names: the checks count as they stood then, of
+// the runs that had started by then the push's newest of each name and App, and a run that had not
+// completed by then still ran; the checks must have been read after it. branch, where set, keeps
+// of GitHub Actions' check runs those whose check suite ran on that branch, the push's. since,
+// where set, keeps of other Apps' check runs those GitHub neither started nor completed before it,
+// and of statuses those GitHub did not set before it: the time the push was intended. sinceUnread,
+// where set, is why other Apps' check runs and statuses of the push cannot be told from an earlier
+// push's. when is empty for the journal's time of the verdict.
 type checksScope struct {
 	at          time.Time
+	when        string
 	branch      string
 	since       time.Time
 	sinceUnread string
@@ -404,10 +417,11 @@ func (scope checksScope) pushChecks(runs []commitCheckRun, statuses []commitStat
 // absent, still runs or completed with no conclusion is one the bot waits for. A status's success
 // is the list's success only for a name the rules take from no App.
 //
-// As read (scope.at unset), the reading takes the push's checks first and then the newest of each
-// name: a later push's run, or main's after a landing, does not hide the push's. At the journal's
-// time of a verdict it takes the newest of each name that had started then and then the push's, as
-// the bot's reads did (mergebot.readPushChecks).
+// The reading takes the push's checks first and then the newest of each name: a later push's run,
+// or main's after a landing, does not hide the push's. At a time of the bot's (scope.at) it first
+// keeps the checks that had started by then, so a re-run of an earlier push's check that started
+// later, before that time, does not hide the push's either, as the bot's reads did
+// (mergebot.readPushChecks).
 func readListedChecks(checks *stagingChecks, own []string, sha string, scope checksScope) listedReading {
 	at := "at staging commit " + sha
 	var r listedReading
@@ -432,40 +446,33 @@ func readListedChecks(checks *stagingChecks, own []string, sha string, scope che
 	setOn := slices.DeleteFunc(slices.Clone(checks.Statuses), func(status commitStatus) bool {
 		return !status.ofCommit(sha) || !slices.Contains(r.list, status.Context)
 	})
-	var runs []commitCheckRun
-	var statuses map[string]commitStatus
 	by := ""
-	if scope.at.IsZero() {
-		ofCommit, setOn = scope.pushChecks(ofCommit, setOn, checks.ActionsRuns, sha)
-		runs, statuses = newestStagingRuns(ofCommit), newestStagingStatuses(setOn)
-	} else {
+	if !scope.at.IsZero() {
 		by = " by " + stamp(scope.at)
 		switch i := slices.IndexFunc(ofCommit, func(run commitCheckRun) bool { return run.StartedAt == nil }); {
 		case checks.ReadAt == nil:
 			r.notRead = fmt.Sprintf("the record holds no time of the read of the checks %s", at)
 		case checks.ReadAt.Before(scope.at):
-			r.notRead = fmt.Sprintf("the checks %s were read at %s, before the journal's time of the verdict %s", at, stamp(*checks.ReadAt), stamp(scope.at))
+			r.notRead = fmt.Sprintf("the checks %s were read at %s, before %s %s", at, stamp(*checks.ReadAt), cmp.Or(scope.when, "the journal's time of the verdict"), stamp(scope.at))
 		case i >= 0:
-			r.notRead = fmt.Sprintf("the checks %s at the journal's time of the verdict %s are unread: check run %d records no start time", at, stamp(scope.at), ofCommit[i].ID)
+			r.notRead = fmt.Sprintf("the checks %s at %s %s are unread: check run %d records no start time", at, cmp.Or(scope.when, "the journal's time of the verdict"), stamp(scope.at), ofCommit[i].ID)
 		}
 		if r.notRead != "" {
 			return r
 		}
 		ofCommit = slices.DeleteFunc(ofCommit, func(run commitCheckRun) bool { return run.StartedAt.After(scope.at) })
 		setOn = slices.DeleteFunc(setOn, func(status commitStatus) bool { return status.CreatedAt.After(scope.at) })
-		newest := newestStagingStatuses(setOn)
-		var kept []commitStatus
-		for _, status := range newest {
-			kept = append(kept, status)
-		}
-		runs, kept = scope.pushChecks(newestStagingRuns(ofCommit), kept, checks.ActionsRuns, sha)
-		statuses = newestStagingStatuses(kept)
 	}
+	ofCommit, setOn = scope.pushChecks(ofCommit, setOn, checks.ActionsRuns, sha)
+	runs, statuses := newestStagingRuns(ofCommit), newestStagingStatuses(setOn)
+	// of is the listed check each line is of: the one the loop reads, and none for the whole list.
+	of := ""
 	line := func(kind listedKind, format string, args ...any) {
-		r.lines = append(r.lines, listedLine{kind, fmt.Sprintf(format, args...)})
+		r.lines = append(r.lines, listedLine{kind, of, fmt.Sprintf(format, args...)})
 	}
 	succeeded := false
 	for _, name := range r.list {
+		of = name
 		apps, _ := stagingCheckApps(required, name)
 		var found []commitCheckRun
 		var absentApps []string
@@ -537,6 +544,7 @@ func readListedChecks(checks *stagingChecks, own []string, sha string, scope che
 			}
 		}
 	}
+	of = ""
 	if len(r.lines) == 0 && !succeeded {
 		line(listedNoPass, "no listed check ended with success %s: %s", at, strings.Join(r.list, ", "))
 	}

@@ -500,6 +500,7 @@
       "tree": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
       "started_at": "2026-12-19T22:00:00Z",
       "ended_at": "2026-12-19T22:40:00Z",
+      "tested_at": "2026-12-19T22:40:00Z",
       "verdict": "passed",
       "members": [
         {
@@ -525,6 +526,7 @@
       "tree": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
       "started_at": "2026-12-20T01:00:00Z",
       "ended_at": "2026-12-20T01:40:00Z",
+      "tested_at": "2026-12-20T01:40:00Z",
       "verdict": "passed",
       "members": [
         {
@@ -539,7 +541,8 @@
           "reason": "first",
           "intended_at": "2026-12-20T01:01:00Z",
           "sent_at": "2026-12-20T01:01:05Z",
-          "run": 9001
+          "run": 9001,
+          "completed_at": "2026-12-20T01:35:05Z"
         }
       ]
     },
@@ -568,7 +571,18 @@
           "reason": "first",
           "intended_at": "2026-12-20T02:01:00Z",
           "sent_at": "2026-12-20T02:01:05Z",
-          "run": 9002
+          "run": 9002,
+          "completed_at": "2026-12-20T02:03:05Z",
+          "cancel": {
+            "reason": "outside_cancel",
+            "works": [
+              {
+                "work": "ci",
+                "run": 9002,
+                "observed_at": "2026-12-20T02:09:55Z"
+              }
+            ]
+          }
         },
         {
           "n": 2,
@@ -576,7 +590,8 @@
           "reason": "outside_cancel",
           "intended_at": "2026-12-20T02:10:00Z",
           "sent_at": "2026-12-20T02:10:05Z",
-          "run": 9003
+          "run": 9003,
+          "completed_at": "2026-12-20T02:40:05Z"
         }
       ]
     }

@@ -22,6 +22,9 @@ type mergeBotStagingsV2 struct {
 	Stagings []mergeBotStagingV2 `json:"stagings" nullable:"false"`
 }
 
+// mergeBotStagingV2 is one staging. TestedAt is merge_bot_stagings.tested_at as stored: the
+// database time at which the bot stored a passed verdict, null where it stored none, including a
+// passed staging that an earlier build ended without it.
 type mergeBotStagingV2 struct {
 	ID        string                    `json:"id"`
 	GroupID   string                    `json:"group_id"`
@@ -31,6 +34,7 @@ type mergeBotStagingV2 struct {
 	Tree      string                    `json:"tree"`
 	StartedAt time.Time                 `json:"started_at"`
 	EndedAt   *time.Time                `json:"ended_at"`
+	TestedAt  *time.Time                `json:"tested_at"`
 	Verdict   string                    `json:"verdict"`
 	Members   []mergeBotMemberV2        `json:"members" nullable:"false"`
 	Pushes    []mergeBotStagingPushV2   `json:"pushes" nullable:"false"`
@@ -41,17 +45,42 @@ type mergeBotStagingV2 struct {
 	MainRuns  []mergeBotMainRunV2       `json:"main_runs,omitzero" nullable:"false"`
 }
 
+// mergeBotStagingPushV2 is one push of a staging. CompletedAt is the database time at which the bot
+// first saw the push's run end, null before that and for a push whose lost work the bot stored
+// first. TimedOut is the jobs of the run that GitHub ended at their time limit, stored with the
+// run's end. Cancel is the push's stored lost work, null where the bot stored none.
 type mergeBotStagingPushV2 struct {
-	N          int                   `json:"n"`
-	Ref        string                `json:"ref"`
-	Reason     string                `json:"reason" enum:"first,outside_cancel,runs_again,retry"`
-	IntendedAt time.Time             `json:"intended_at"`
-	SentAt     *time.Time            `json:"sent_at"`
-	Run        int64                 `json:"run"`
-	RunURL     string                `json:"run_url"`
-	Retry      []mergeBotRetryPairV2 `json:"retry" nullable:"false"`
-	BaseRuns   []mergebot.BaseRun    `json:"base_runs" nullable:"false"`
-	Build      *mergeBotBuildRunV2   `json:"build,omitempty"`
+	N           int                          `json:"n"`
+	Ref         string                       `json:"ref"`
+	Reason      string                       `json:"reason" enum:"first,outside_cancel,runs_again,retry"`
+	IntendedAt  time.Time                    `json:"intended_at"`
+	SentAt      *time.Time                   `json:"sent_at"`
+	CompletedAt *time.Time                   `json:"completed_at"`
+	Run         int64                        `json:"run"`
+	RunURL      string                       `json:"run_url"`
+	Retry       []mergeBotRetryPairV2        `json:"retry" nullable:"false"`
+	BaseRuns    []mergebot.BaseRun           `json:"base_runs" nullable:"false"`
+	TimedOut    []string                     `json:"timed_out" nullable:"false"`
+	Cancel      *mergeBotStagingPushCancelV2 `json:"cancel"`
+	Build       *mergeBotBuildRunV2          `json:"build,omitempty"`
+}
+
+// mergeBotStagingPushCancelV2 is the lost work the bot stored for a push. Reason is the reason of
+// the push after it, outside_cancel where an earlier build stored the lost work with no reason.
+// Named is the pull requests that the departures of a third such end name, empty where none are
+// stored. Works is each lost work, ordered by work.
+type mergeBotStagingPushCancelV2 struct {
+	Reason string                            `json:"reason"`
+	Named  []int                             `json:"named" nullable:"false"`
+	Works  []mergeBotStagingPushCancelWorkV2 `json:"works" nullable:"false"`
+}
+
+// mergeBotStagingPushCancelWorkV2 is one work the bot stored as lost: the run it was lost from and
+// the database time of that store.
+type mergeBotStagingPushCancelWorkV2 struct {
+	Work       string    `json:"work"`
+	Run        int64     `json:"run"`
+	ObservedAt time.Time `json:"observed_at"`
 }
 
 type mergeBotMainRunV2 struct {
@@ -213,7 +242,7 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 		row := mergeBotStagingV2{
 			ID: staging.ID.String(), GroupID: staging.Group.String(), HalfOf: mergeBotID(staging.HalfOf),
 			BaseSHA: staging.BaseSHA, SHA: staging.SHA, Tree: staging.Tree,
-			StartedAt: staging.StartedAt.UTC(), EndedAt: mergeBotTime(staging.EndedAt), Verdict: string(staging.Verdict),
+			StartedAt: staging.StartedAt.UTC(), EndedAt: mergeBotTime(staging.EndedAt), TestedAt: mergeBotTime(staging.TestRecordedAt), Verdict: string(staging.Verdict),
 			Members: make([]mergeBotMemberV2, len(staging.Members)),
 			Pushes:  make([]mergeBotStagingPushV2, len(staging.Pushes)),
 			Cancels: make([]mergeBotStagingCancelV2, 0, len(staging.Cancels)),
@@ -231,7 +260,9 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 			row.Members[j] = mergeBotMemberV2Of(member, sight)
 		}
 		for j, push := range staging.Pushes {
-			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry))}
+			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt),
+				CompletedAt: mergeBotTime(push.CompletedAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry)),
+				TimedOut: append([]string{}, push.TimedOut...), Cancel: mergeBotStagingPushCancelOf(push)}
 			p.BaseRuns = push.BaseRuns
 			if p.BaseRuns == nil {
 				p.BaseRuns = []mergebot.BaseRun{}
@@ -286,6 +317,21 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 		answer.Stagings[i] = row
 	}
 	return answer, nil
+}
+
+// mergeBotStagingPushCancelOf is the lost work the bot stored for push, nil where it stored none.
+func mergeBotStagingPushCancelOf(push mergebot.StagingPush) *mergeBotStagingPushCancelV2 {
+	if len(push.CancelWorks) == 0 {
+		return nil
+	}
+	cancel := &mergeBotStagingPushCancelV2{
+		Reason: push.CancelReason, Named: append([]int{}, push.CancelNamed...),
+		Works: make([]mergeBotStagingPushCancelWorkV2, len(push.CancelWorks)),
+	}
+	for i, work := range push.CancelWorks {
+		cancel.Works[i] = mergeBotStagingPushCancelWorkV2{Work: work.Work, Run: work.Run, ObservedAt: work.ObservedAt.UTC()}
+	}
+	return cancel
 }
 
 func mergeBotDepartureVisible(viewer model.Viewer, l mergebot.StagingLeftTold, members []mergebot.Member) bool {
