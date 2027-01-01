@@ -229,6 +229,52 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	}
 }
 
+// A search at a past time is answered for a time after a VACUUM began, while the VACUUM still runs.
+func TestAVacuumDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	s.TextVersionsReachMargin = 10 * time.Millisecond
+	seedSearchItemsExec(t, s, "a fill with nothing left to write", `
+		insert into search_text_versions_fill (id, event_id, reach, rules)
+		select 1, coalesce(max(id), 0), now() - interval '1 hour', $1 from events`, TextVersionsRules)
+	seedSearchItemsExec(t, s, "a table of 50 pages", `create table slow_vacuum with (autovacuum_enabled = false)
+		as select repeat(md5(i::text), 60) as words from generate_series(1, 200) i`)
+	conn := connectForTest(t, ctx, s)
+	if _, err := conn.Exec(ctx, `select set_config('vacuum_cost_delay', '100ms', false), set_config('vacuum_cost_limit', '1', false)`); err != nil {
+		t.Fatal(err)
+	}
+	vacuum, stop := context.WithCancel(ctx)
+	defer stop()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := conn.Exec(vacuum, `vacuum slow_vacuum`)
+		ended <- err
+	}()
+	start := testwait.UntilBeforeAnswer(t, "the VACUUM to run", "the VACUUM", ended, func() (time.Time, bool) {
+		var start *time.Time
+		if err := s.Pool.QueryRow(ctx, `select (select a.xact_start from pg_stat_activity a join pg_stat_progress_vacuum v using (pid)
+			where v.relid = 'slow_vacuum'::regclass)`).Scan(&start); err != nil {
+			t.Fatal(err)
+		}
+		if start == nil {
+			return time.Time{}, false
+		}
+		return *start, true
+	})
+	testwait.UntilBeforeAnswer(t, "the reach to pass the VACUUM's start", "the VACUUM", ended, func() (time.Time, bool) {
+		reach, ok, err := s.TextVersionsReach(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reach, ok && reach.After(start)
+	})
+	stop()
+	if err := testwait.Receive(t, "the VACUUM to stop", ended); err == nil {
+		t.Error("control: the VACUUM ended by itself, so the reach may have been read after it")
+	}
+}
+
 func commentsOf(rows map[SearchItemKey]searchItemRow) map[SearchItemKey]searchItemRow {
 	comments := map[SearchItemKey]searchItemRow{}
 	for key, row := range rows {
