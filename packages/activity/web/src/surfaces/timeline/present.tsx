@@ -110,6 +110,16 @@ export function measuredThroughLabel(through: string | null | undefined, windowT
     : null;
 }
 
+/**
+ * The chart legend's words for its shading, when activity is measured only through `through`,
+ * earlier than the window's end: the shading starts at that time.
+ */
+export function notMeasuredAfterLabel(through: string | null | undefined, windowTo: string) {
+  return through && Date.parse(through) < Date.parse(windowTo)
+    ? `Not measured after ${stamp(through)} UTC`
+    : null;
+}
+
 function workLoss(detail: string) {
   const sentenceEnd = detail.indexOf(". ");
   const first = sentenceEnd === -1 ? detail : detail.slice(0, sentenceEnd + 1);
@@ -164,14 +174,17 @@ export function timelineCoverage(receipt: Receipt, totals: Summary["totals"]) {
 export function ActiveEffort({
   receipt,
   totals,
-  issueGap,
+  issueNoteId,
   coverageId,
   onOpenCoverage,
 }: {
   receipt: Receipt;
   totals: Summary["totals"];
-  /** Why no receipt proves the selection's issues, and with them its sessions, if none does. */
-  issueGap?: string;
+  /**
+   * The ID of the note that says why no receipt proves the selection's issues, and with them its
+   * sessions, if none does. The figure reads "recorded" and points to that note.
+   */
+  issueNoteId?: string;
   coverageId?: string;
   onOpenCoverage: () => void;
 }) {
@@ -183,10 +196,9 @@ export function ActiveEffort({
     unmeasured ?? ""
   )?.[1];
   return (
-    <span>
+    <span aria-describedby={issueNoteId}>
       Active effort:{" "}
-      {activeEffortLabel(totals.timeByPart, totals.partialWorkSessions, issueGap !== undefined)}
-      {issueGap && <small className="work-coverage-note"> · {issueGap}</small>}
+      {activeEffortLabel(totals.timeByPart, totals.partialWorkSessions, issueNoteId !== undefined)}
       {through && <small className="work-coverage-note"> · {through}</small>}
       {notCounted && (
         <button

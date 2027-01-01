@@ -55,6 +55,7 @@ import {
   cellHours,
   classifiedWaitingLabel,
   countLabel,
+  notMeasuredAfterLabel,
   roundedHoursTitle,
   rowEffortLabel,
   stamp,
@@ -63,6 +64,9 @@ import {
   words,
   workCoverageLabel,
 } from "./present";
+
+/** The note beside the issue count that says why no receipt proves the selection's issues. */
+const issueNoteId = "timeline-issue-note";
 
 /** The chart's code, a separate chunk of about 500 KB. */
 export const minimapChunk = { load: () => import("./minimap") };
@@ -859,6 +863,25 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   const sessionGaps = additionalSessionGap
     ? [...membershipGaps, additionalSessionGap]
     : membershipGaps;
+  // The reason no receipt proves the selection's issues (`issueGap`) stands once, in a note beside
+  // the issue count: the one that names the issue snapshots, or its own. The figures of the same
+  // issues and their sessions keep their "recorded" or "unknown" word and point to that note.
+  const issueNoteAt =
+    issueGap === undefined
+      ? undefined
+      : snapshotGap === undefined
+        ? "issue"
+        : readScope === "roots" && !groupCountUnknown
+          ? "tree"
+          : groupGap === snapshotGap
+            ? "group"
+            : "own";
+  const issueNote = issueNoteAt === undefined ? undefined : issueNoteId;
+  // An unknown session count points to the issue note instead of repeating the same reason.
+  const sessionNotes =
+    issueNote === undefined
+      ? sessionGaps
+      : sessionGaps.filter(({ source }) => source !== issueSnapshotsSource);
   const compactionCoverageIncomplete =
     sessionCountIncomplete ||
     sessionCoverage.length > 0 ||
@@ -924,8 +947,8 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                 ? `${words(groupNoun)} count unknown`
                 : countLabel(groupCount, groupNoun)}
               {!groupCountUnknown && (groupGap || issueGap) && " recorded"}
-              {issueGap !== undefined && snapshotGap === undefined && (
-                <small className="work-coverage-note">
+              {issueNoteAt === "issue" && (
+                <small className="work-coverage-note" id={issueNoteId}>
                   {" · "}
                   {issueGap}
                 </small>
@@ -933,7 +956,10 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               {/* An issue tree's note gives the receipt's own reason when it has one; an unknown
                   count states that reason in the note after it. */}
               {readScope === "roots" && !(snapshotGap && groupCountUnknown) && (
-                <small className="work-coverage-note">
+                <small
+                  className="work-coverage-note"
+                  id={issueNoteAt === "tree" ? issueNoteId : undefined}
+                >
                   {" · "}
                   {snapshotGap
                     ? (snapshotGap.detail ?? "Coverage is incomplete.")
@@ -942,22 +968,31 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               )}
               {groupGap &&
                 (groupCountUnknown || readScope !== "roots" || groupGap !== snapshotGap) && (
-                  <small className="work-coverage-note">
+                  <small
+                    className="work-coverage-note"
+                    id={issueNoteAt === "group" ? issueNoteId : undefined}
+                  >
                     {" · "}
                     {words(groupGap.source)}.{" "}
-                    {groupCountUnknown
+                    {groupCountUnknown || issueNoteAt === "group"
                       ? (groupGap.detail ?? "Coverage is incomplete.")
                       : "Coverage is incomplete."}
                   </small>
                 )}
+              {issueNoteAt === "own" && (
+                <small className="work-coverage-note" id={issueNoteId}>
+                  {" · "}
+                  {words(issueSnapshotsSource)}. {issueGap}
+                </small>
+              )}
             </span>
-            <span>
+            <span aria-describedby={sessionCountUnknown ? issueNote : undefined}>
               {sessionCountUnknown
                 ? "Session count unknown"
                 : countLabel(first.totals.sessions, "linked session")}
               {!sessionCountUnknown && sessionCountIncomplete && " recorded"}
               {sessionCountUnknown &&
-                sessionGaps.map(({ source, detail }) => (
+                sessionNotes.map(({ source, detail }) => (
                   <small className="work-coverage-note" key={source}>
                     {" · "}
                     {words(source)}. {detail ?? "Coverage is incomplete."}
@@ -968,16 +1003,14 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               )}
             </span>
             {/* The compactions are those of the selection's sessions, so a 0 beside an unknown
-                session count, or one no issue receipt proves, is unknown, never a recorded 0. The
-                reason stands beside the session count when that count is unknown. */}
+                session count, or one no issue receipt proves, is unknown, never a recorded 0. It
+                points to the note beside the issue count, as Active effort and Classified waiting
+                do. */}
             {first.recordedCompactions !== undefined && (
-              <output>
+              <output aria-describedby={sessionCountUnknown ? undefined : issueNote}>
                 {(sessionCountUnknown || issueGap !== undefined) && first.recordedCompactions === 0
                   ? "Compaction count unknown"
                   : countLabel(first.recordedCompactions, "recorded compaction")}
-                {!sessionCountUnknown && issueGap && (
-                  <small className="work-coverage-note"> · {issueGap}</small>
-                )}
               </output>
             )}
             {first.recordedCompactions !== undefined && compactionCoverageIncomplete && (
@@ -996,19 +1029,16 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               <ActiveEffort
                 receipt={first.receipt}
                 totals={first.totals}
-                issueGap={issueGap}
+                issueNoteId={issueNote}
                 coverageId="timeline-coverage"
                 onOpenCoverage={openCoverage}
               />
             )}
-            <span>
+            <span aria-describedby={sessionCountUnknown ? undefined : issueNote}>
               Classified waiting:{" "}
               {sessionCountUnknown
                 ? "Unknown"
                 : classifiedWaitingLabel(first.totals, issueGap !== undefined)}
-              {!sessionCountUnknown && issueGap && (
-                <small className="work-coverage-note"> · {issueGap}</small>
-              )}
             </span>
             {sessionCoverage.length > 0 && (
               <button
@@ -1120,7 +1150,11 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   )}
                   {densityAvailable && (
                     <span>
-                      <i className="activity-coverage-key" /> Incomplete activity coverage
+                      <i className="activity-coverage-key" />{" "}
+                      {notMeasuredAfterLabel(
+                        first.totals.activityThrough,
+                        first.receipt.window.to
+                      ) ?? "Incomplete activity coverage"}
                     </span>
                   )}
                 </div>

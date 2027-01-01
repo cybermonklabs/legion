@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-
+import { cutHostsSql, cutSessionsSql } from "./cut-guard";
 import {
   createSources,
   droppedMembershipLimit,
@@ -14,6 +14,7 @@ import {
   type Params,
   type StoreReader,
   StoreResponseError,
+  statementLabel,
   UnreadIssuesError,
   UnreadSessionsError,
 } from "./store";
@@ -1970,4 +1971,12 @@ test("given sessions are named in lists of 2,048, each tried again, then named",
     ["list", 6_144, 5],
   ]);
   expect((failure as UnreadSessionsError).sessions).toEqual(keys.slice(4_096, 6_144));
+});
+
+test("a failed read's operator line names each source and cut guard statement by its name", () => {
+  for (const [name, sql] of Object.entries(queries)) expect(statementLabel(sql)).toBe(name);
+  expect(statementLabel(cutHostsSql)).toBe("cutHosts");
+  for (const toolCalls of [false, true])
+    for (const sessionsLatest of [false, true])
+      expect(statementLabel(cutSessionsSql({ toolCalls, sessionsLatest }))).toBe("cutSessions");
 });

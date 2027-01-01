@@ -1,5 +1,39 @@
 [
   {
+    "fingerprint": "018c7a890bc35fe64a96ebccdcc56a872d384fb2f90675a8cbaa021a4f795beb",
+    "params": [
+      [
+        "from",
+        "1900000020000"
+      ],
+      [
+        "hosts",
+        "['fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery']"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000040000"
+      ],
+      [
+        "revisions",
+        "['1','2','1','1','1','1']"
+      ],
+      [
+        "sessions",
+        "['append','covered','future','held','reset','usage']"
+      ],
+      [
+        "to",
+        "1900000030000"
+      ]
+    ],
+    "ndjson": "{\"host\":\"fixture-recovery\",\"sessionId\":\"covered\",\"revision\":\"2\",\"completeThrough\":1900000025000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"usage\",\"revision\":\"1\",\"completeThrough\":1900000021000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"append\",\"revision\":\"1\",\"completeThrough\":1900000021000}\n"
+  },
+  {
     "fingerprint": "0ceed86dfaabf47719d5f73a31fcb69a38e1a7555f9990883d5d8dd603dbc9be",
     "params": [
       [
@@ -670,7 +704,7 @@
     "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"intervals\":1}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"intervals\":1}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"intervals\":2}\n"
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "1ffbe152031a5c48c97bb20ced079fbf74db1915426361de8f2443ddd9991a24",
     "params": [
       [
         "hosts",
@@ -688,7 +722,7 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "1ffbe152031a5c48c97bb20ced079fbf74db1915426361de8f2443ddd9991a24",
     "params": [
       [
         "hosts",
@@ -706,7 +740,7 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "1ffbe152031a5c48c97bb20ced079fbf74db1915426361de8f2443ddd9991a24",
     "params": [
       [
         "hosts",
@@ -724,7 +758,7 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "1ffbe152031a5c48c97bb20ced079fbf74db1915426361de8f2443ddd9991a24",
     "params": [
       [
         "hosts",
@@ -742,11 +776,11 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "1ffbe152031a5c48c97bb20ced079fbf74db1915426361de8f2443ddd9991a24",
     "params": [
       [
         "hosts",
-        "['fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard']"
+        "['fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard']"
       ],
       [
         "observedAt",
@@ -754,13 +788,13 @@
       ],
       [
         "sessions",
-        "['call','committed-reset','first-row','late-call','no-start','reset','reset-empty','session-row','steady','usage']"
+        "['call','committed-reset','first-row','late-call','no-start','reset','reset-empty','reset-then-usage','session-row','steady','usage']"
       ]
     ],
-    "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"call\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"first-row\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"no-start\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-empty\",\"reason\":\"reset\"}\n"
+    "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"call\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"first-row\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"no-start\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-empty\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-then-usage\",\"reason\":\"reset\"}\n"
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "1ffbe152031a5c48c97bb20ced079fbf74db1915426361de8f2443ddd9991a24",
     "params": [
       [
         "hosts",
@@ -778,7 +812,7 @@
     "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"call\",\"reason\":\"unproven_call\"}\n"
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "1ffbe152031a5c48c97bb20ced079fbf74db1915426361de8f2443ddd9991a24",
     "params": [
       [
         "hosts",
@@ -1036,6 +1070,24 @@
     "ndjson": ""
   },
   {
+    "fingerprint": "2e62d03e9cb944c3f9664a1456a6bb2178935bab695ba1ce35f50ab7ca35caed",
+    "params": [
+      [
+        "hosts",
+        "['fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard']"
+      ],
+      [
+        "observedAt",
+        "1900000797000"
+      ],
+      [
+        "sessions",
+        "['call','committed-reset','first-row','late-call','no-start','reset','reset-empty','reset-then-usage','session-row','steady','usage']"
+      ]
+    ],
+    "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"call\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"first-row\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"no-start\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-empty\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-then-usage\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"session-row\",\"reason\":\"newer_session_row\"}\n"
+  },
+  {
     "fingerprint": "3cd2f277881ada6180d1f779da462082d2493d74e99c06dc198e71d3eaec107a",
     "params": [
       [
@@ -1070,6 +1122,74 @@
       ]
     ],
     "ndjson": "{\"run\":\"4\"}\n"
+  },
+  {
+    "fingerprint": "40312f8cf58534aff21246e4d896bb367ec7cb81581b135e0681873f8f52895b",
+    "params": [
+      [
+        "from",
+        "1900000020000"
+      ],
+      [
+        "hosts",
+        "['fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery']"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000040000"
+      ],
+      [
+        "revisions",
+        "['1','2','1','1','1','1']"
+      ],
+      [
+        "sessions",
+        "['append','covered','future','held','reset','usage']"
+      ],
+      [
+        "to",
+        "1900000030000"
+      ]
+    ],
+    "ndjson": "{\"host\":\"fixture-recovery\",\"sessionId\":\"append\",\"from\":1900000020010,\"to\":1900000020110,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"1\",\"classifiedFrom\":1900000020010,\"classifiedTo\":1900000020110,\"completeThrough\":1900000021000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"usage\",\"from\":1900000020010,\"to\":1900000020110,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"1\",\"classifiedFrom\":1900000020010,\"classifiedTo\":1900000020110,\"completeThrough\":1900000021000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"covered\",\"from\":1900000020200,\"to\":1900000020430,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"2\",\"classifiedFrom\":1900000020200,\"classifiedTo\":1900000020430,\"completeThrough\":1900000025000}\n"
+  },
+  {
+    "fingerprint": "40312f8cf58534aff21246e4d896bb367ec7cb81581b135e0681873f8f52895b",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "hosts",
+        "['linux-experiments','fixture-a','fixture-a','fixture-legacy','linux-experiments','linux-experiments','linux-experiments','fixture-a']"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "revisions",
+        "['4','2','3','','','','','']"
+      ],
+      [
+        "sessions",
+        "['fixture-run','same-id','old-comment','fixture-legacy-run','fixture-late-run','fixture-ended-at-from','fixture-started-at-from','stale-link']"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"from\":1900000020010,\"to\":1900000020500,\"state\":\"model\",\"classifier\":\"r-current\",\"revision\":\"3\",\"classifiedFrom\":1900000020010,\"classifiedTo\":1900000020500,\"completeThrough\":1900000145000}\n"
   },
   {
     "fingerprint": "424166e37386774844017c4b17d10057cc1e2e2c9de86c4fc8cd5172aafec11a",
@@ -1350,6 +1470,24 @@
     "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
   },
   {
+    "fingerprint": "475a2fccbd5c3f330051474d93c9436cdb3581321b2b3cab344b5063baaeae80",
+    "params": [
+      [
+        "hosts",
+        "['fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard']"
+      ],
+      [
+        "observedAt",
+        "1900000797000"
+      ],
+      [
+        "sessions",
+        "['call','committed-reset','first-row','late-call','no-start','reset','reset-empty','reset-then-usage','session-row','steady','usage']"
+      ]
+    ],
+    "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"reset\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-empty\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-then-usage\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"session-row\",\"reason\":\"newer_session_row\"}\n"
+  },
+  {
     "fingerprint": "4cf2c2fe8e3c4b4ad33c4c216fc13210e6467955fb73b880ee21a4f2870b1bec",
     "params": [
       [
@@ -1362,24 +1500,6 @@
       ]
     ],
     "ndjson": "{\"host\":\"fixture-revision\",\"sessionId\":\"invalidated-since\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"loaded-in-overlap\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"loaded-since\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"loading\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-4-floor\",\"revision\":\"4\"}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-5-shown-late\",\"revision\":\"5\"}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-6-kept-newest\",\"revision\":\"6\"}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-7\",\"revision\":\"7\"}\n"
-  },
-  {
-    "fingerprint": "51aa54bf2dc539c831882301c1911cd70090aecd54d7f8bb43a2e672afb47807",
-    "params": [
-      [
-        "hosts",
-        "['fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard']"
-      ],
-      [
-        "observedAt",
-        "1900000797000"
-      ],
-      [
-        "sessions",
-        "['call','committed-reset','first-row','late-call','no-start','reset','reset-empty','session-row','steady','usage']"
-      ]
-    ],
-    "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"reset\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-empty\",\"reason\":\"reset\"}\n"
   },
   {
     "fingerprint": "52e3f0ac9283f7df45aae17000945817131bdfd0ccb360076cd3bc8f48719541",
@@ -2144,46 +2264,6 @@
     "ndjson": "{\"key\":\"DEMO-101\",\"parent\":\"DEMO-106\",\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\",\"knownParent\":\"DEMO-106\",\"knownEvent\":\"00190030002001000000000000000000108001900300020010\",\"knownOwner\":\"DEMO-101\"}\n{\"key\":\"DEMO-102\",\"parent\":\"DEMO-107\",\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\",\"knownParent\":\"DEMO-107\",\"knownEvent\":\"00190030002001000000000000000000108001900300020010\",\"knownOwner\":\"DEMO-101\"}\n{\"key\":\"DEMO-106\",\"parent\":\"DEMO-102\",\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\",\"knownParent\":\"DEMO-102\",\"knownEvent\":\"00190030002001000000000000000000108001900300020010\",\"knownOwner\":\"DEMO-101\"}\n{\"key\":\"DEMO-107\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\",\"knownParent\":null,\"knownEvent\":\"00190030002001000000000000000000108001900300020010\",\"knownOwner\":\"DEMO-101\"}\n{\"key\":\"DEMO-111\",\"parent\":\"DEMO-201\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-201\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-201\",\"parent\":\"DEMO-202\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-202\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-202\",\"parent\":\"DEMO-203\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-203\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-203\",\"parent\":\"DEMO-204\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-204\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-204\",\"parent\":\"DEMO-205\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-205\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-205\",\"parent\":\"DEMO-206\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-206\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-206\",\"parent\":\"DEMO-207\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-207\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-207\",\"parent\":\"DEMO-208\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-208\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-208\",\"parent\":\"DEMO-209\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-209\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-209\",\"parent\":\"DEMO-210\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-210\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-210\",\"parent\":\"DEMO-211\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-211\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-211\",\"parent\":\"DEMO-212\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-212\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-212\",\"parent\":\"DEMO-213\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-213\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-213\",\"parent\":\"DEMO-214\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-214\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-214\",\"parent\":\"DEMO-215\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-215\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-215\",\"parent\":\"DEMO-216\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-216\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-216\",\"parent\":\"DEMO-217\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-217\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-217\",\"parent\":\"DEMO-218\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-218\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-218\",\"parent\":\"DEMO-219\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-219\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-219\",\"parent\":\"DEMO-220\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-220\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-220\",\"parent\":\"DEMO-221\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-221\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-221\",\"parent\":\"DEMO-222\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-222\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-222\",\"parent\":\"DEMO-223\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-223\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-223\",\"parent\":\"DEMO-224\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-224\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-224\",\"parent\":\"DEMO-225\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-225\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-225\",\"parent\":\"DEMO-226\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-226\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-226\",\"parent\":\"DEMO-227\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-227\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-227\",\"parent\":\"DEMO-228\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-228\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-228\",\"parent\":\"DEMO-229\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-229\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-229\",\"parent\":\"DEMO-230\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-230\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-230\",\"parent\":\"DEMO-231\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-231\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-231\",\"parent\":\"DEMO-232\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":\"DEMO-232\",\"knownEvent\":\"00190030002002000000000000000000109001900300020020\",\"knownOwner\":\"DEMO-111\"}\n{\"key\":\"DEMO-232\",\"parent\":null,\"parentKnown\":false,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\",\"knownParent\":null,\"knownEvent\":null,\"knownOwner\":null}\n"
   },
   {
-    "fingerprint": "5ad28ca0a002fbf2bfaa84d90eba7e60694b7409d98f09712f53db29c8306abb",
-    "params": [
-      [
-        "previous",
-        "1899999120000"
-      ]
-    ],
-    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"compacted-work\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"corrected\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"deleted\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"future-invalidation\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"invalidated\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"left-edge\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"reset\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future-reset\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-held\",\"sessionId\":\"loading-session\"}\n{\"host\":\"fixture-legacy\",\"sessionId\":\"fixture-legacy-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-late-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\"}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\"}\n"
-  },
-  {
-    "fingerprint": "5ad28ca0a002fbf2bfaa84d90eba7e60694b7409d98f09712f53db29c8306abb",
-    "params": [
-      [
-        "previous",
-        "1899999239999"
-      ]
-    ],
-    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"compacted-work\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"corrected\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"deleted\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"future-invalidation\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"invalidated\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"left-edge\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"reset\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future-reset\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-held\",\"sessionId\":\"loading-session\"}\n{\"host\":\"fixture-legacy\",\"sessionId\":\"fixture-legacy-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-late-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\"}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\"}\n"
-  },
-  {
-    "fingerprint": "5ad28ca0a002fbf2bfaa84d90eba7e60694b7409d98f09712f53db29c8306abb",
-    "params": [
-      [
-        "previous",
-        "1899999240000"
-      ]
-    ],
-    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"compacted-work\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"corrected\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"deleted\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"future-invalidation\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"invalidated\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"left-edge\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"reset\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future-reset\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-held\",\"sessionId\":\"loading-session\"}\n{\"host\":\"fixture-legacy\",\"sessionId\":\"fixture-legacy-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-late-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\"}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\"}\n"
-  },
-  {
-    "fingerprint": "5ad28ca0a002fbf2bfaa84d90eba7e60694b7409d98f09712f53db29c8306abb",
-    "params": [
-      [
-        "previous",
-        "1900099120000"
-      ]
-    ],
-    "ndjson": "{\"host\":\"\",\"sessionId\":\"hostless-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"committed-after-cut\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"deleted-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"invalid-key-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"invalidated-after-cut\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"late-visible-invalidation\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"late-visible-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"late-visible-load\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"linked-after-cut\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"loaded-since\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"loading\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"moved-out-of-window\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"reset-in-late-batch\"}\n"
-  },
-  {
     "fingerprint": "5c80e56db8b0fdde09327046e854cfa96b4097c3044a346982544c09fd779a77",
     "params": [
       [
@@ -2582,74 +2662,6 @@
     "ndjson": "{\"host\":\"fixture-guard-open\",\"state\":\"committed\",\"loads\":1,\"batch\":1,\"at\":1900000720000,\"block\":4,\"hash\":\"17301335877109721283\"}\n{\"host\":\"fixture-guard-open\",\"state\":\"open\",\"loads\":1,\"batch\":2,\"at\":1900000790000,\"block\":0,\"hash\":\"\"}\n"
   },
   {
-    "fingerprint": "6fb1b76a3d968781a81eff86e9b56f2593489d5523e829f4718e15bce43544c6",
-    "params": [
-      [
-        "from",
-        "1900000020000"
-      ],
-      [
-        "hosts",
-        "['fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery']"
-      ],
-      [
-        "issueKeys",
-        "[]"
-      ],
-      [
-        "observedAt",
-        "1900000040000"
-      ],
-      [
-        "revisions",
-        "['1','2','1','1','1','1']"
-      ],
-      [
-        "sessions",
-        "['append','covered','future','held','reset','usage']"
-      ],
-      [
-        "to",
-        "1900000030000"
-      ]
-    ],
-    "ndjson": "{\"host\":\"fixture-recovery\",\"sessionId\":\"append\",\"from\":1900000020010,\"to\":1900000020110,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"1\",\"classifiedFrom\":1900000020010,\"classifiedTo\":1900000020110,\"completeThrough\":1900000021000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"usage\",\"from\":1900000020010,\"to\":1900000020110,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"1\",\"classifiedFrom\":1900000020010,\"classifiedTo\":1900000020110,\"completeThrough\":1900000021000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"covered\",\"from\":1900000020200,\"to\":1900000020430,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"2\",\"classifiedFrom\":1900000020200,\"classifiedTo\":1900000020430,\"completeThrough\":1900000025000}\n"
-  },
-  {
-    "fingerprint": "6fb1b76a3d968781a81eff86e9b56f2593489d5523e829f4718e15bce43544c6",
-    "params": [
-      [
-        "from",
-        "1900000020005"
-      ],
-      [
-        "hosts",
-        "['linux-experiments','fixture-a','fixture-a','fixture-legacy','linux-experiments','linux-experiments','linux-experiments','fixture-a']"
-      ],
-      [
-        "issueKeys",
-        "[]"
-      ],
-      [
-        "observedAt",
-        "1900000150000"
-      ],
-      [
-        "revisions",
-        "['4','2','3','','','','','']"
-      ],
-      [
-        "sessions",
-        "['fixture-run','same-id','old-comment','fixture-legacy-run','fixture-late-run','fixture-ended-at-from','fixture-started-at-from','stale-link']"
-      ],
-      [
-        "to",
-        "1900000140000"
-      ]
-    ],
-    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"from\":1900000020010,\"to\":1900000020500,\"state\":\"model\",\"classifier\":\"r-current\",\"revision\":\"3\",\"classifiedFrom\":1900000020010,\"classifiedTo\":1900000020500,\"completeThrough\":1900000145000}\n"
-  },
-  {
     "fingerprint": "7162e5f47a930a298e5f81fce1cf4b61ea90d9ec01be0deb8757e9b13b67dfeb",
     "params": [
       [
@@ -2954,24 +2966,6 @@
     "ndjson": "{\"experimentId\":\"fixture-late\",\"host\":\"linux-experiments\",\"sessionId\":\"fixture-late-run\",\"title\":null,\"role\":null,\"startedAt\":1900000020100,\"endedAt\":1900000020200,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"fixture-load-edge\",\"host\":\"linux-experiments\",\"sessionId\":\"fixture-at-observation\",\"title\":null,\"role\":null,\"startedAt\":1900000020100,\"endedAt\":1900000020200,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"fixture-edge\",\"host\":\"linux-experiments\",\"sessionId\":\"fixture-started-at-from\",\"title\":null,\"role\":\"runner\",\"startedAt\":1900000020005,\"endedAt\":null,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"fixture-renamed\",\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"title\":\"Replacement title\",\"role\":\"new-role\",\"startedAt\":1900000079100,\"endedAt\":null,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"Trial-Case\",\"host\":\"fixture-legacy\",\"sessionId\":\"fixture-legacy-run\",\"title\":\"Not the trial name\",\"role\":\"runner\",\"startedAt\":1900000020100,\"endedAt\":1900000020200,\"evidence\":\"trial_folder\",\"state\":\"exact\"}\n"
   },
   {
-    "fingerprint": "9bf0591f33695dd095b36edb3bfc07c1bbcc97c4a6fe5e5c219da531db059150",
-    "params": [
-      [
-        "hosts",
-        "['fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard']"
-      ],
-      [
-        "observedAt",
-        "1900000797000"
-      ],
-      [
-        "sessions",
-        "['call','committed-reset','first-row','late-call','no-start','reset','reset-empty','session-row','steady','usage']"
-      ]
-    ],
-    "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"reset\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-empty\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"session-row\",\"reason\":\"newer_session_row\"}\n"
-  },
-  {
     "fingerprint": "a7593b881848b737a2692db5bb4798954f57666a8688b428b32e09c9c7d52ae6",
     "params": [
       [
@@ -3270,58 +3264,6 @@
       ]
     ],
     "ndjson": "{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"revision\":\"4\",\"certified\":0,\"refused\":0}\n"
-  },
-  {
-    "fingerprint": "ab47473bf4b7d2b59ff2a942e5ac274509154034acec5b5136634b9a2954c6d2",
-    "params": [
-      [
-        "from",
-        "1900000020000"
-      ],
-      [
-        "hosts",
-        "['fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery']"
-      ],
-      [
-        "issueKeys",
-        "[]"
-      ],
-      [
-        "observedAt",
-        "1900000040000"
-      ],
-      [
-        "revisions",
-        "['1','2','1','1','1','1']"
-      ],
-      [
-        "sessions",
-        "['append','covered','future','held','reset','usage']"
-      ],
-      [
-        "to",
-        "1900000030000"
-      ]
-    ],
-    "ndjson": "{\"host\":\"fixture-recovery\",\"sessionId\":\"append\",\"revision\":\"1\",\"completeThrough\":1900000021000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"covered\",\"revision\":\"2\",\"completeThrough\":1900000025000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"usage\",\"revision\":\"1\",\"completeThrough\":1900000021000}\n"
-  },
-  {
-    "fingerprint": "ab54f76c337afc17d590f591cb04b4509aea04259ed5d9af62ed04f745c4469f",
-    "params": [
-      [
-        "hosts",
-        "['fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard']"
-      ],
-      [
-        "observedAt",
-        "1900000797000"
-      ],
-      [
-        "sessions",
-        "['call','committed-reset','first-row','late-call','no-start','reset','reset-empty','session-row','steady','usage']"
-      ]
-    ],
-    "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"call\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"first-row\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"no-start\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-empty\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"session-row\",\"reason\":\"newer_session_row\"}\n"
   },
   {
     "fingerprint": "ae27f8fc0289a3353c7ce030d8bfd05a83ce07191fdf15630ad1028b8b820ef1",
@@ -3644,6 +3586,46 @@
       ]
     ],
     "ndjson": "{\"issueKey\":\"DEMO-1\",\"host\":\"fixture-meta\",\"sessionId\":\"issue-link\",\"title\":\"Committed title\",\"sessionRowState\":\"approximate\",\"role\":\"worker\",\"startedAt\":1900000821000,\"endedAt\":1900000865000,\"claimFrom\":1900000821000,\"claimTo\":1900000865000,\"evidence\":[\"claim\"]}\n"
+  },
+  {
+    "fingerprint": "c8b00bba8ec3c4eeeccedfbc6ec3b348c745ff1dbabd8e9f92ffb8f8e1b027b5",
+    "params": [
+      [
+        "previous",
+        "1899999120000"
+      ]
+    ],
+    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"compacted-work\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"corrected\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"deleted\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"future-invalidation\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"invalidated\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"left-edge\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"reset\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future-reset\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-held\",\"sessionId\":\"loading-session\"}\n{\"host\":\"fixture-legacy\",\"sessionId\":\"fixture-legacy-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-late-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\"}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\"}\n"
+  },
+  {
+    "fingerprint": "c8b00bba8ec3c4eeeccedfbc6ec3b348c745ff1dbabd8e9f92ffb8f8e1b027b5",
+    "params": [
+      [
+        "previous",
+        "1899999239999"
+      ]
+    ],
+    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"compacted-work\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"corrected\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"deleted\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"future-invalidation\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"invalidated\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"left-edge\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"reset\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future-reset\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-held\",\"sessionId\":\"loading-session\"}\n{\"host\":\"fixture-legacy\",\"sessionId\":\"fixture-legacy-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-late-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\"}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\"}\n"
+  },
+  {
+    "fingerprint": "c8b00bba8ec3c4eeeccedfbc6ec3b348c745ff1dbabd8e9f92ffb8f8e1b027b5",
+    "params": [
+      [
+        "previous",
+        "1899999240000"
+      ]
+    ],
+    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"compacted-work\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"corrected\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"deleted\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"future-invalidation\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"invalidated\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"left-edge\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"reset\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"future-reset\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\"}\n{\"host\":\"fixture-held\",\"sessionId\":\"loading-session\"}\n{\"host\":\"fixture-legacy\",\"sessionId\":\"fixture-legacy-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-late-run\"}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\"}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\"}\n"
+  },
+  {
+    "fingerprint": "c8b00bba8ec3c4eeeccedfbc6ec3b348c745ff1dbabd8e9f92ffb8f8e1b027b5",
+    "params": [
+      [
+        "previous",
+        "1900099120000"
+      ]
+    ],
+    "ndjson": "{\"host\":\"\",\"sessionId\":\"hostless-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"committed-after-cut\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"deleted-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"invalid-key-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"invalidated-after-cut\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"late-visible-invalidation\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"late-visible-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"late-visible-load\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"linked-after-cut\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"loaded-since\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"loading\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"moved-out-of-window\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"reset-in-late-batch\"}\n"
   },
   {
     "fingerprint": "ca4634ee86bdfcd5c6ce4bfbd50fd7b1d96189c3c66d16cfc1a7d613a721cde5",
@@ -3991,5 +3973,23 @@
       ]
     ],
     "ndjson": "{\"issueKey\":\"DEMO-1\",\"host\":\"fixture-meta\",\"sessionId\":\"issue-link\",\"title\":\"Committed title\",\"sessionRowState\":\"approximate\",\"role\":\"worker\",\"startedAt\":1900000821000,\"endedAt\":1900000865000,\"claimFrom\":1900000821000,\"claimTo\":1900000865000,\"evidence\":[\"claim\"],\"transcriptTo\":1900000865000}\n"
+  },
+  {
+    "fingerprint": "ff19fef8d4b6bab9df187cd5380e7908fb2e3d53787cc595a038abf4aa3340a8",
+    "params": [
+      [
+        "hosts",
+        "['fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard','fixture-guard']"
+      ],
+      [
+        "observedAt",
+        "1900000797000"
+      ],
+      [
+        "sessions",
+        "['call','committed-reset','first-row','late-call','no-start','reset','reset-empty','reset-then-usage','session-row','steady','usage']"
+      ]
+    ],
+    "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"reset\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-empty\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-then-usage\",\"reason\":\"reset\"}\n"
   }
 ]

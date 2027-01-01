@@ -191,10 +191,10 @@ a refresh after a generation that kept a row without one, as an earlier build of
 A chain of 32 ancestors, as many as Dispatch names, can stop before a top-level issue, and an older snapshot names its issue's parent with no ancestor chain.
 Neither says the parent of its last issue.
 An issue whose own snapshot the read model holds takes its parent from the newest snapshot that says it, its own included.
-Any other issue takes its parent from the newest snapshot that names it, and that parent is unknown when that snapshot stops at the issue, even if an older snapshot said one: Activity reads no event of an issue outside the read model, so only a newer snapshot of an issue below it can show where it went.
+Any other issue takes its parent from the newest snapshot that names it, and that parent is unknown when that snapshot stops at the issue, even if an older snapshot said one: Activity reads no event of an issue whose snapshot the read model does not hold, so only a newer snapshot of an issue below it can show where it went.
 A source with no `issueParents` read gives each issue's newest snapshot alone, through `issues`, and there a snapshot with no ancestor chain looks like a chain that ends at a top-level issue.
 A move of an issue shows once the walk reads a snapshot that says the issue's new parent: its own snapshot, or a newer snapshot of an issue below it.
-Until then the issue stays where an older snapshot put it, unless it is outside the read model and a newer snapshot that stops at it makes its parent unknown.
+Until then the issue stays where an older snapshot put it, unless the read model holds no snapshot of it and a newer snapshot that stops at it makes its parent unknown.
 The writer records a complete `issue snapshots` receipt only when it holds the snapshot of every issue it read.
 It records the walk over the parents in its own `issue tree` receipt:
 a loop in the parents that the snapshots read say makes that receipt partial with the count of the issues on and below the loop and the reason, and those issues keep no ancestor links, since going round the loop can name an ancestor that an unread move took away.
@@ -331,7 +331,7 @@ A host with no confirmed transcript cutoff marks each selected session's work in
 Before publishing, the writer compares working hours on each closed UTC day for sessions that belong to the same project in both generations.
 The Timeline reports a warning when project hours fall by more than 0.1% or when a session loses all of its recorded hours for that day.
 The writer records the losing sessions and still publishes.
-The Timeline shows the transcript cutoff once as the time activity is measured through.
+The Timeline shows the transcript cutoff as the time activity is measured through, and when that is before the window's end the chart legend says "Not measured after" that time.
 A host whose newest record and import time are both more than half a day before the window's end leaves "measured through".
 The store records imports that load data, so it infers that this host's newer imports found no records.
 A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.

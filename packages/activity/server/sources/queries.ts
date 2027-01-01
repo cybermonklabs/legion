@@ -58,6 +58,11 @@ const loadingSessions = `SELECT host, session_id FROM events.session_batches
       WHERE (host, batch) NOT IN (SELECT host, batch FROM transcripts.loads)
     )`;
 const invalidatedSessions = `SELECT host, session_id FROM events.session_invalidations WHERE at >= ${previous}`;
+// The recovery, change and replacement reads take every reset row, without FINAL. FINAL merges
+// every reset row of the ranges it reads, and its memory grows with the table, past the store's
+// limit on a large one. The table has no version column, so FINAL only keeps the last row written
+// for a key: every row finds each reset that FINAL finds, and also a full reset that a usage reset
+// of the same file and batch replaced.
 
 /**
  * The transcript row at the cut of each session `keys` names (a subquery of `(host, session_id)`),
@@ -316,7 +321,7 @@ function recoverableWork(withIntervals: boolean) {
       ) AS l ON (b.host, b.batch) = (l.host, l.batch)
       GROUP BY b.host, b.session_id
     ), reset_batches AS (
-      SELECT DISTINCT host, session_id, batch FROM transcripts.resets FINAL
+      SELECT DISTINCT host, session_id, batch FROM transcripts.resets
       WHERE host IN {hosts:Array(String)} AND (host, session_id) IN ${pairs}
         AND ifNull(scope, '') != 'usage'
     ), latest_reset AS (
@@ -571,7 +576,7 @@ export const queries = {
     SELECT b.host AS host, b.session_id AS session_id
     FROM events.session_batches AS b WHERE (b.host, b.batch) IN (SELECT host, batch FROM loaded)
     UNION ALL
-    SELECT host, session_id FROM transcripts.resets FINAL
+    SELECT host, session_id FROM transcripts.resets
     WHERE (host, batch) IN (SELECT host, batch FROM loaded) AND ifNull(scope, '') != 'usage'
     UNION ALL
     ${invalidatedSessions}
@@ -594,7 +599,7 @@ export const queries = {
     WHERE host IN {hosts:Array(String)} AND loaded_at >= ${previous} AND loaded_at < ${observed}
   ), changed AS (
     SELECT r.host AS host, r.session_id AS session_id FROM (
-      SELECT host, session_id, batch FROM transcripts.resets FINAL
+      SELECT host, session_id, batch FROM transcripts.resets
       WHERE (host, batch) IN (SELECT host, batch FROM loaded)
         AND (host, session_id) IN ${pairs} AND ifNull(scope, '') != 'usage'
     ) r INNER JOIN candidates p ON (r.host, r.session_id) = (p.host, p.session_id)

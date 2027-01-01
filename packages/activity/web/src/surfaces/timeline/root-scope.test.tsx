@@ -17,7 +17,9 @@ import {
 import { registerDom } from "../../../test/dom";
 
 const { act, fireEvent, render, within } = await registerDom("http://activity.test/timeline");
+// The page's modules load after registerDom, so that they find the DOM it sets up.
 const { default: timeline, minimapChunk } = await import("./index");
+const { stamp } = await import("./present");
 
 const firstScope: Scope = { kind: "roots", roots: ["SAMPLE-1"] };
 const nextScope: Scope = { kind: "roots", roots: ["SAMPLE-2"] };
@@ -459,8 +461,14 @@ test.each([
         expect(figure?.textContent).toContain(String(coverage("issue links")?.detail));
         expect(figure?.textContent).toMatch(/\bissue links\b/i);
       }
-      if (missingParent && linksComplete && membershipsComplete)
-        expect(figure?.textContent).toContain(String(coverage("issue snapshots")?.detail));
+      // An unknown session count points to the issue count's note for the same reason.
+      if (missingParent && linksComplete && membershipsComplete) {
+        expect(figure?.textContent).not.toContain(String(coverage("issue snapshots")?.detail));
+        expect(figure?.getAttribute("aria-describedby")).toBe("timeline-issue-note");
+        expect(summary.querySelector("#timeline-issue-note")?.textContent).toContain(
+          String(coverage("issue snapshots")?.detail)
+        );
+      }
     }
   } finally {
     client.clear();
@@ -559,14 +567,15 @@ test.each([
       const sessionText = sessions?.textContent ?? "";
       if (fixture.reason !== null) {
         const reason = fixture.reason;
-        expect(sessionText).toMatch(/^Session count unknown · Issue snapshots\. /);
-        expect(sessionText).not.toMatch(/\b0 linked sessions?\b/);
-        const notes = [...(sessions?.querySelectorAll(".work-coverage-note") ?? [])].map((note) =>
-          (note.textContent ?? "").replace(/^ · Issue snapshots\. /, "")
+        // The session count points to the note beside the issue count instead of repeating it.
+        expect(sessionText).toBe("Session count unknown");
+        expect(sessions?.getAttribute("aria-describedby")).toBe("timeline-issue-note");
+        const note = container.querySelector("#timeline-issue-note");
+        expect(figure?.contains(note ?? null)).toBe(true);
+        expect((note?.textContent ?? "").replace(/^ · (?:Issue snapshots\. )?/, "")).toMatch(
+          reason
         );
-        expect(notes.some((note) => reason.test(note))).toBe(true);
-        // The session count states the reason, so the figures of the same sessions beside it
-        // read unknown without repeating it.
+        // The figures of the same sessions beside it read unknown without repeating it.
         expect(summaryFigure(container, "Active effort:")).toBe("Active effort: Unknown");
         expect(summaryFigure(container, "Classified waiting:")).toBe("Classified waiting: Unknown");
       } else if (fixture.count === 0) expect(sessionText).toBe("0 linked sessions");
@@ -999,11 +1008,14 @@ test.each([
   }
 });
 
+/** The one figure of the summary line whose text starts with `label`. */
+const summaryElement = (container: HTMLElement, label: string) =>
+  [...container.querySelectorAll(".scope-summary > *")].find((node) =>
+    (node.textContent ?? "").startsWith(label)
+  );
 /** The text of the one figure of the summary line that starts with `label`. */
 const summaryFigure = (container: HTMLElement, label: string) =>
-  [...container.querySelectorAll(".scope-summary > *")]
-    .map((node) => node.textContent ?? "")
-    .find((text) => text.startsWith(label)) ?? "";
+  summaryElement(container, label)?.textContent ?? "";
 
 const partialSnapshotsReason = "Some selected issue snapshots could not be read.";
 
@@ -1066,23 +1078,30 @@ test.each([
       }
       const reason =
         receipt === "partial" ? partialSnapshotsReason : unverifiedIssueSnapshotsReason;
-      // The issue figure of a tree gives the receipt's own reason.
+      // The issue figure of a tree gives the receipt's own reason, once.
       expect(issues).toContain(reason);
       expect(issues).not.toMatch(/Parent issues unknown/);
+      const summary = container.querySelector(".scope-summary")?.textContent ?? "";
+      expect(summary.split(reason).length).toBe(2);
       const label = (ms: number) => (ms > 0 && !zeroHours ? /^[\d.<]+ h recorded$/ : /^Unknown$/);
       expect(effort).toStartWith("Active effort: ");
       expect(effort.slice("Active effort: ".length).split(" · ")[0]).toMatch(label(parts.work));
-      expect(effort).toContain(` · ${reason}`);
       expect(waiting.slice("Classified waiting: ".length).split(" · ")[0]).toMatch(
         label(parts.waiting)
       );
-      expect(waiting).toContain(` · ${reason}`);
       // The compactions are those of the same sessions: a 0 is unknown, a positive count a
-      // recorded lower bound, each with the reason.
+      // recorded lower bound. Each figure points to the reason beside the issue count.
       expect(compacted.split(" · ")[0]).toBe(
         compactions === 0 ? "Compaction count unknown" : `${compactions} recorded compactions`
       );
-      expect(compacted).toContain(` · ${reason}`);
+      expect(container.querySelector("#timeline-issue-note")?.textContent).toContain(reason);
+      expect(
+        [
+          container.querySelector(".scope-summary output"),
+          summaryElement(container, "Active effort:"),
+          summaryElement(container, "Classified waiting:"),
+        ].map((figure) => figure?.getAttribute("aria-describedby"))
+      ).toEqual(["timeline-issue-note", "timeline-issue-note", "timeline-issue-note"]);
     } finally {
       client.clear();
       fetchMock.mockRestore();
@@ -1114,7 +1133,10 @@ test.each([
         expect(compactions).toBe("0 recorded compactions");
         return;
       }
-      expect(summaryFigure(container, "Session count unknown")).toContain(
+      const sessions = summaryElement(container, "Session count unknown");
+      expect(sessions?.textContent).toBe("Session count unknown");
+      expect(sessions?.getAttribute("aria-describedby")).toBe("timeline-issue-note");
+      expect(container.querySelector("#timeline-issue-note")?.textContent).toContain(
         unverifiedIssueSnapshotsReason
       );
       expect(compactions).toBe("Compaction count unknown");
@@ -1129,3 +1151,106 @@ test.each([
     }
   }
 );
+
+// An 8-hour window, long enough for the chart, whose activity is measured through 03:08.
+const longWindow = { from: "2025-04-06T00:00:00.000Z", to: "2025-04-06T08:00:00.000Z" };
+const measuredThrough = "2025-04-06T03:08:00.000Z";
+const snapshotReason =
+  "1 issue in the read model has no retained snapshot. Its ancestors are unknown.";
+
+/** A page of `scope` over the long window whose issue-snapshot receipt is partial, with 2 sessions. */
+function partialSnapshotPage(scope: Scope, activityThrough: string): Timeline {
+  const base = page(scope, "SAMPLE-10");
+  return {
+    ...base,
+    receipt: {
+      ...base.receipt,
+      window: longWindow,
+      coverage: base.receipt.coverage.map((receipt) =>
+        receipt.source === "issue snapshots"
+          ? { ...receipt, state: "partial", detail: snapshotReason }
+          : receipt
+      ),
+    },
+    totals: { ...base.totals, sessions: 2, activityThrough },
+    recordedCompactions: 3,
+  };
+}
+
+const longQuery = (key: Record<string, string>) => {
+  const params = new URLSearchParams({ ...key, ...longWindow, compactions: "1" });
+  params.sort();
+  return params.toString();
+};
+
+test.each([
+  { scope: firstScope, key: { root: "SAMPLE-1" } as Record<string, string> },
+  {
+    scope: { kind: "project", project: "SAMPLE" } as Scope,
+    key: { project: "SAMPLE" } as Record<string, string>,
+  },
+])(
+  "a Timeline summary of $scope.kind states the issue snapshots' reason once, beside the issue count, and its other figures point to it",
+  async ({ scope, key }) => {
+    const fetchMock = mockTimelineFetch({
+      [longQuery(key)]: () => Response.json(partialSnapshotPage(scope, measuredThrough)),
+    });
+    const chart = spyOn(minimapChunk, "load").mockRejectedValue(
+      new Error("No canvas in this DOM test.")
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { container } = render(view(client, scope, longWindow));
+      await within(container).findByRole("button", { name: "Inspect SAMPLE-10" });
+      const summary = container.querySelector(".scope-summary");
+      // Four times before: beside the issue count, the compactions, Active effort and waiting.
+      expect(summary?.textContent?.split(snapshotReason).length).toBe(2);
+      const note = container.querySelector("#timeline-issue-note");
+      expect(note?.closest(".scope-summary > span:first-child")).not.toBeNull();
+      expect(note?.textContent).toContain(snapshotReason);
+      const pointing = [...(summary?.querySelectorAll("[aria-describedby]") ?? [])];
+      expect(
+        pointing.map((figure) => [
+          figure.getAttribute("aria-describedby"),
+          figure.textContent?.split(" · ")[0],
+        ])
+      ).toEqual([
+        ["timeline-issue-note", "3 recorded compactions"],
+        ["timeline-issue-note", "Active effort: Unknown"],
+        ["timeline-issue-note", "Classified waiting: Unknown"],
+      ]);
+      // Where the data stops comes first after Active effort's figure, before any other note.
+      expect(summaryFigure(container, "Active effort:")).toBe(
+        `Active effort: Unknown · measured through ${stamp(measuredThrough)} UTC`
+      );
+    } finally {
+      client.clear();
+      chart.mockRestore();
+      fetchMock.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { activityThrough: measuredThrough, legend: `Not measured after ${stamp(measuredThrough)} UTC` },
+  { activityThrough: longWindow.to, legend: "Incomplete activity coverage" },
+])("the chart legend names the shading $legend", async ({ activityThrough, legend }) => {
+  const fetchMock = mockTimelineFetch({
+    [longQuery({ root: "SAMPLE-1" })]: () =>
+      Response.json(partialSnapshotPage(firstScope, activityThrough)),
+  });
+  const chart = spyOn(minimapChunk, "load").mockRejectedValue(
+    new Error("No canvas in this DOM test.")
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const { container } = render(view(client, firstScope, longWindow));
+    await within(container).findByRole("button", { name: "Inspect SAMPLE-10" });
+    const shading = container.querySelector(".plot-legend .activity-coverage-key")?.parentElement;
+    expect(shading?.textContent?.trim()).toBe(legend);
+  } finally {
+    client.clear();
+    chart.mockRestore();
+    fetchMock.mockRestore();
+  }
+});

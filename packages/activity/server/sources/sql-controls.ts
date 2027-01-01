@@ -1185,8 +1185,11 @@ const guardRelations = {
     ('fixture-guard-open',1,${time(700_000)},4))`,
   "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
     ('${guardHost}',3,${time(790_000)}), ('fixture-guard-open',2,${time(770_000)}))`,
+  // `reset-then-usage`: a batch wrote a full reset, then a usage reset of the same file. FINAL on
+  // the store would keep only the usage row; the guard reads every row, so it refuses the session.
   "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
     ('${guardHost}',3,'reset',NULL), ('${guardHost}',3,'reset-empty',NULL), ('${guardHost}',3,'usage','usage'),
+    ('${guardHost}',3,'reset-then-usage',NULL), ('${guardHost}',3,'reset-then-usage','usage'),
     ('${guardHost}',1,'committed-reset',NULL))`,
   "transcripts.tool_calls": guardCalls,
   "transcripts.calls": `(SELECT * FROM ${guardCalls} ORDER BY rev DESC LIMIT 1 BY host, session_id, call_id)`,
@@ -1252,6 +1255,7 @@ export async function verifyCutGuard(
     "no-start",
     "reset",
     "reset-empty",
+    "reset-then-usage",
     "session-row",
     "steady",
     "usage",
@@ -1267,6 +1271,7 @@ export async function verifyCutGuard(
       [
         ["reset", "reset"],
         ["reset-empty", "reset"],
+        ["reset-then-usage", "reset"],
       ],
     ],
     [
@@ -1277,6 +1282,7 @@ export async function verifyCutGuard(
         ["no-start", "unproven_call"],
         ["reset", "reset"],
         ["reset-empty", "reset"],
+        ["reset-then-usage", "reset"],
       ],
     ],
     [
@@ -1284,6 +1290,7 @@ export async function verifyCutGuard(
       [
         ["reset", "reset"],
         ["reset-empty", "reset"],
+        ["reset-then-usage", "reset"],
         ["session-row", "newer_session_row"],
       ],
     ],
@@ -1295,6 +1302,7 @@ export async function verifyCutGuard(
         ["no-start", "unproven_call"],
         ["reset", "reset"],
         ["reset-empty", "reset"],
+        ["reset-then-usage", "reset"],
         ["session-row", "newer_session_row"],
       ],
     ],
