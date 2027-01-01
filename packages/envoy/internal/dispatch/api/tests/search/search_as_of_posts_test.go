@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -347,9 +348,9 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 	}
 	ranked := func(at time.Time, project string, change func(string) string) []string {
 		t.Helper()
-		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: core.SearchDefaultLimitForTest,
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: searchkit.SearchDefaultLimitForTest,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-		words, err := core.SearchAsOfHeldWordsForTest(t.Context(), w.database.Pool, change(core.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: at}, 0)), parameters)
+		words, err := searchkit.SearchAsOfHeldWordsForTest(t.Context(), w.database.Pool, change(searchkit.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: at}, 0)), parameters)
 		if err != nil {
 			t.Fatalf("rank the texts of %q at %v: %v", project, at, err)
 		}

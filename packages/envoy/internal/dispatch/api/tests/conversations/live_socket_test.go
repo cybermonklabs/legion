@@ -178,7 +178,7 @@ func TestABearerMayReadTheSocket(t *testing.T) {
 
 // A bearer revoked while its socket is open loses the socket at the next check's resolution, as
 // the document socket does: the request's context ends, and the socket closes with 1008. The
-// resolutions run on the server's clock (whileCallerResolves), a fake the row moves to each one
+// resolutions run on the server's clock (WhileCallerResolves), a fake the row moves to each one
 // once the socket has armed it, so a resolution comes when the row moves there and at no other
 // moment. The socket's read deadline runs on a fake no one moves (liveSocketClock), so no pong the
 // runner holds back ends the socket before the revocation. The revoke runs on the socket's own

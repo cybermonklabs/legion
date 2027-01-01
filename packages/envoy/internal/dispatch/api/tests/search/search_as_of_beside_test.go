@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -463,7 +464,7 @@ func TestASearchAtACutGoesOnWhereItsSecondConnectionFails(t *testing.T) {
 		answersAsBefore(t, func() func() {
 			w.served.MeaningArmsExport = "select pg_export_snapshot_missing()"
 			return func() { w.served.MeaningArmsExport = "" }
-		}, 0, core.MeaningArmsExportFailedLineForTest)
+		}, 0, searchkit.MeaningArmsExportFailedLineForTest)
 	})
 	t.Run("the end of the connection that its page does not need", func(t *testing.T) {
 		var once sync.Once
@@ -573,7 +574,7 @@ func TestTheSecondConnectionOfASearchAtACutGetsTheTimeItsBeginLeft(t *testing.T)
 		}
 	}})()
 	answerOnTwoConnections(t, w.served, w.handler, statements.StatementCounter, target)
-	if whole, _ := w.served.SearchBoundsAtACut(); bound == 0 || bound > whole-slow {
+	if whole, _ := searchkit.Of(w.served.Server).SearchBoundsAtACut(); bound == 0 || bound > whole-slow {
 		t.Errorf("the second connection of a search of %s has a time limit of %s after a BEGIN of %s, want what the BEGIN left", whole, bound, slow)
 	}
 }

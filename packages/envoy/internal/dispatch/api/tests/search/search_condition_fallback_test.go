@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -115,7 +116,7 @@ func (d *firstReadAhead) limitsBetweenReads() []int64 {
 	return slices.Clone(d.limits)
 }
 
-var shareLookups = []string{core.SearchBM25ProjectSharesForTest, core.SearchKeywordListRowsKeptForTest, core.SearchKeywordListRowsReachedForTest}
+var shareLookups = []string{searchkit.SearchBM25ProjectSharesForTest, core.SearchKeywordListRowsKeptForTest, core.SearchKeywordListRowsReachedForTest}
 
 type shareLookupAhead struct {
 	*storetest.StatementRecorder
@@ -399,7 +400,7 @@ func TestABroadenedReadPastItsBoundFailsTheSearch(t *testing.T) {
 	ctx := t.Context()
 	apitest.CreateSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	apitest.DrainSearchItems(t, ctx, w.database)
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	for _, row := range []struct {
 		name      string
 		cut       bool
@@ -416,18 +417,18 @@ func TestABroadenedReadPastItsBoundFailsTheSearch(t *testing.T) {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			read, err := core.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
+			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
 			if !row.broadened {
-				if !core.SearchStatementEnded(err) {
-					t.Fatalf("the read answered %v, error %v; want the error of a statement that ran out of time", core.SearchBM25ReadIdsForTest(&read), err)
+				if !searchkit.SearchStatementEnded(err) {
+					t.Fatalf("the read answered %v, error %v; want the error of a statement that ran out of time", searchkit.SearchBM25ReadIdsForTest(&read), err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("the read failed: %v; want the second read's answer", err)
 			}
-			if !core.SearchBM25ReadBroadenedForTest(&read) || len(core.SearchBM25ReadIdsForTest(&read)) == 0 {
-				t.Fatalf("the read answered %v, broadened %t; want candidates, broadened", core.SearchBM25ReadIdsForTest(&read), core.SearchBM25ReadBroadenedForTest(&read))
+			if !searchkit.SearchBM25ReadBroadenedForTest(&read) || len(searchkit.SearchBM25ReadIdsForTest(&read)) == 0 {
+				t.Fatalf("the read answered %v, broadened %t; want candidates, broadened", searchkit.SearchBM25ReadIdsForTest(&read), searchkit.SearchBM25ReadBroadenedForTest(&read))
 			}
 		})
 	}
@@ -498,12 +499,12 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 			degraded                string
 		}{
 			{"an author, a quick count", "alice", 0, 0, "0", "0", true, ""},
-			{"an author, a count that takes more than half of the time left", "alice", 0, core.SearchStatementBound * 6 / 10, "0", "0", true, ""},
-			{"an author, a count that takes more than the time left", "alice", core.SearchStatementBound * 7 / 10, 0, "60", "0", false, ""},
-			{"an author, a count and a read that fit the time left alone, not together", "alice", 0, core.SearchStatementBound * 8 / 10, "0", "5", false, ""},
+			{"an author, a count that takes more than half of the time left", "alice", 0, searchkit.SearchStatementBound * 6 / 10, "0", "0", true, ""},
+			{"an author, a count that takes more than the time left", "alice", searchkit.SearchStatementBound * 7 / 10, 0, "60", "0", false, ""},
+			{"an author, a count and a read that fit the time left alone, not together", "alice", 0, searchkit.SearchStatementBound * 8 / 10, "0", "5", false, ""},
 			{"no author, a read that takes more than half of the time left", "", 0, 0, "0", "8", true, ""},
-			{"no author, a read that takes more than the time left", "", core.SearchStatementBound * 8 / 10, 0, "0", "60", false, ""},
-			{"no author, a read that takes more than the time left, a fallback that has time", "", core.SearchStatementBound * 8 / 10, 0, "0", "60", true, contracts.SearchDegradedMeaningTimeout},
+			{"no author, a read that takes more than the time left", "", searchkit.SearchStatementBound * 8 / 10, 0, "0", "60", false, ""},
+			{"no author, a read that takes more than the time left, a fallback that has time", "", searchkit.SearchStatementBound * 8 / 10, 0, "0", "60", true, contracts.SearchDegradedMeaningTimeout},
 		} {
 			fallback := time.Nanosecond
 			if row.degraded != "" {
