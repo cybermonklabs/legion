@@ -9,7 +9,6 @@ use crate::dec::Dec;
 use crate::graph::{Edge, Graph, Node};
 use crate::opens::{self, Began};
 use crate::project::{Lib, Module, Project, hex, sha256};
-use crate::service::CAN_STAY;
 use incremental::message::{Answer, Asked, Left, Output, Question};
 use incremental::place::{Below, ROOT};
 use incremental::world::{Object, content};
@@ -195,8 +194,9 @@ impl<'a> Ready<'a> {
 
     /// A line for each file of a module below it: its name there, and the digest that `digests` gives for it, in their order. Most
     /// of these files are of many compiles, so the lines of each module are kept, with the files among them that somebody else
-    /// wrote in this run, by a look after the digests ([`Ready::foreign_of`]).
+    /// wrote in this run, by a look after the digests.
     pub(crate) fn inputs_there(&self, digests: impl Fn(&There) -> Result<Vec<String>>) -> Result<String> {
+        let shared = &self.setup.shared;
         let mut text = String::new();
         for there in self.setup.entries.iter().map(|entry| &entry.there) {
             // Who holds it asks, and the others wait for that.
@@ -206,7 +206,11 @@ impl<'a> Ready<'a> {
                 for ((name, _), digest) in there.files.iter().zip(digests(there)?) {
                     let _ = writeln!(of, "{name}\t{digest}");
                 }
-                *lines = Some((of.into(), self.foreign_of(there)));
+                let meta = |file: &PathBuf| Some((file.display().to_string(), std::fs::metadata(file).ok()?));
+                let metas = there.files.iter().filter_map(|(_, file)| meta(file));
+                let foreign =
+                    metas.filter(|(_, meta)| shared.is_foreign(&look_of(meta), meta.nlink())).map(|(path, _)| path);
+                *lines = Some((of.into(), foreign.collect()));
             }
             if let Some((of, foreign)) = &*lines {
                 text.push_str(of);
@@ -214,22 +218,6 @@ impl<'a> Ready<'a> {
             }
         }
         Ok(text)
-    }
-
-    /// The files of a module below it that somebody else wrote in this run, by a look now, and its note among them: the note
-    /// says the digest of each file that stayed there ([`There::away`]), and another build can put its own note there after
-    /// the import's result came back. A look after the digests were taken finds a write before that.
-    fn foreign_of(&self, there: &There) -> Vec<String> {
-        let shared = &self.setup.shared;
-        let meta = |file: &PathBuf| Some((file.display().to_string(), std::fs::metadata(file).ok()?));
-        let metas = there.files.iter().map(|(_, file)| file).chain([&there.of.1]).filter_map(meta);
-        metas.filter(|(_, meta)| shared.is_foreign(&look_of(meta), meta.nlink())).map(|(path, _)| path).collect()
-    }
-
-    /// Looks at the files of a module below it and its note once more, after their digests were taken again.
-    pub(crate) fn looks_again(&self, there: &There) {
-        let foreign = self.foreign_of(there);
-        self.foreign.lock().unwrap_or_else(PoisonError::into_inner).extend(foreign);
     }
 
     /// Each module below it.
@@ -334,9 +322,6 @@ impl<'a> Ready<'a> {
         for part in &parts {
             let file = files.part(part);
             let new = staged(&file);
-            if *part == THERE {
-                crate::hold::at("a note goes to its place");
-            }
             let digest = left_in(&new).map_err(|error| on(&new, error))?;
             match publish(project, &new, &file)? {
                 Some(meta) => {
@@ -352,15 +337,6 @@ impl<'a> Ready<'a> {
                 // The old files are gone, and the first new one is in its place.
                 crate::hold::at("one file is in place");
             }
-        }
-        // Each side puts its own files in their places first and then takes the other side's away: a compile here takes the note
-        // of the build service, and a compile there the files that stayed there, which a compile here may have put in their
-        // places meanwhile. So in each order of two compiles, no file of another result stays beside the note. A result that
-        // comes back from the store does the same ([`came_back`]).
-        if self.away.is_empty() {
-            gone(&files.part(THERE))?;
-        } else {
-            files.away_go(self.away.iter().map(|(part, _)| *part).filter(|part| !parts.contains(part)))?;
         }
         // The setup file and the times of the commands (`.qtimes`) go with the compile's own directory. Lake keeps them beside
         // the outputs, but nothing reads them there: Lake writes the setup anew for each compile and reads the times from the
@@ -444,22 +420,6 @@ pub fn away(lib: &Lib, module: &Module) -> Vec<(PathBuf, String)> {
 /// The file that says which ones stayed there ([`THERE`]).
 pub fn there_file(lib: &Lib, module: &Module) -> PathBuf {
     Files::of(lib, module).part(THERE)
-}
-
-/// After the result of a module came back from the store, with the outputs `restored`, where `has` says which outputs the result
-/// has: as at the end of a compile ([`Ready::take`]), what says another result goes. Where its note came back, the files here of
-/// the parts that it left on the build service go: each of [`CAN_STAY`] that is not its output. That rests on the result, and not
-/// on the note in its place, which another build can have taken away meanwhile: a file of another result would stay, and a compile
-/// there would take it for this one. Else a note that says that a part which came back stayed there is of another result, and goes.
-pub(crate) fn came_back(lib: &Lib, module: &Module, restored: &[String], has: impl Fn(&str) -> bool) -> Result<()> {
-    let files = Files::of(lib, module);
-    let is_back = |part: &str| restored.iter().any(|name| name == part);
-    if is_back(THERE) {
-        return files.away_go(CAN_STAY.into_iter().filter(|part| !has(part)));
-    }
-    let text = std::fs::read_to_string(files.part(THERE)).unwrap_or_default();
-    let mut away = text.lines().filter_map(|line| Some(line.split_once('\t')?.0));
-    if away.any(is_back) { gone(&files.part(THERE)) } else { Ok(()) }
 }
 
 /// The text of the setup file that a compile of the module at `node` gives `lean` (`--setup`). Lake writes the same text
@@ -573,21 +533,10 @@ impl Files {
         gone(&self.setup)?;
         Ok(())
     }
-
-    /// Takes away the files here of these parts, which stayed on the build service, with the hashes that Lake keeps beside them
-    /// ([`Files::clear`]): one that lies here is of another result.
-    fn away_go<'p>(&self, parts: impl IntoIterator<Item = &'p str>) -> Result<()> {
-        for part in parts {
-            let file = self.part(part);
-            gone(&file)?;
-            gone(Path::new(&format!("{}.hash", file.display())))?;
-        }
-        Ok(())
-    }
 }
 
 /// Removes a file, if it is there.
-pub(crate) fn gone(file: &Path) -> Result<()> {
+fn gone(file: &Path) -> Result<()> {
     match std::fs::remove_file(file) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(on(file, error)),
         _ => Ok(()),
@@ -1382,14 +1331,13 @@ impl Entries {
     /// is decided: each holds as it is now. The store can put back a copy, a new file that nothing tells from one that
     /// somebody else wrote. A file that this run knows already holds as it is now only where its size and the time of a change
     /// of its bytes stayed; else it changed in this run, and is held as written by somebody else. A write between the engine's
-    /// and this look is not seen. The note of what stayed on the build service ([`THERE`]) counts too: a compile there reads
-    /// it in place of the files ([`Ready::foreign_of`]).
+    /// and this look is not seen.
     pub(crate) fn put_back(&self, project: &Project, graph: &Graph, node: usize) {
         let Some(at) = graph.nodes[node].module else { return };
         let module = &project.modules[at];
         let files = Files::of(project.lib(module), module);
         let mut ours = self.ours.lock().unwrap_or_else(PoisonError::into_inner);
-        for part in ["olean", "olean.server", "olean.private", "ir.sig", "ir", THERE] {
+        for part in ["olean", "olean.server", "olean.private", "ir.sig", "ir"] {
             let Ok(meta) = std::fs::symlink_metadata(files.part(part)) else { continue };
             // How long after the file got its last change this look comes, in nanoseconds: the time in which a write is not seen.
             crate::hold::tell("put back", || {
@@ -2232,43 +2180,6 @@ mod tests {
         assert!(why.contains("/none/lean"), "{why}");
         project.lean = "/bin/cat".into();
         assert_eq!(runs(&project, 0).unwrap().stdout, "-- one\n");
-    }
-
-    /// Where a result with a note comes back, the files here of the parts that it left on the build service go by what the result
-    /// names as its outputs, also where another build took the note away meanwhile. Where a result without one comes back, a note
-    /// that names a part that came back goes, and one that names none stays.
-    #[test]
-    fn what_stayed_there_goes_by_the_result_and_not_by_the_note() {
-        let dir = std::env::temp_dir().join(format!("came-back-{}", std::process::id()));
-        let lib = Lib { lib_dir: dir.join("lib"), ir_dir: dir.join("ir"), ..Lib::default() };
-        let module = Module { path: "A".to_owned(), ..Module::default() };
-        let files = Files::of(&lib, &module);
-        let put = |part: &str| {
-            let file = files.part(part);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, part).unwrap();
-        };
-        let is_there = |part: &str| files.part(part).exists();
-        // The note came back and was taken away again; the files of another result stay beside the parts that came back.
-        for part in ["olean", "olean.hash", "ilean", "c", "qcontrib", "log"] {
-            put(part);
-        }
-        let outputs = [THERE, "qcontrib", "qkeys", "reads", "log"];
-        let restored = [THERE.to_owned(), "qcontrib".to_owned(), "log".to_owned()];
-        came_back(&lib, &module, &restored, |part| outputs.contains(&part)).unwrap();
-        let left: Vec<&str> = ["olean", "olean.hash", "ilean", "c", "qcontrib", "log"]
-            .into_iter()
-            .filter(|part| is_there(part))
-            .collect();
-        assert_eq!(left, ["qcontrib", "log"]);
-        // A result without a note, with the note of another one beside it.
-        let has = |part: &str| part != THERE;
-        std::fs::write(files.part(THERE), "olean\tone/1\nc\ttwo/2\n").unwrap();
-        came_back(&lib, &module, &["log".to_owned()], has).unwrap();
-        assert!(is_there(THERE), "it names no part that came back");
-        came_back(&lib, &module, &["olean".to_owned()], has).unwrap();
-        assert!(!is_there(THERE), "it names the .olean that came back");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
