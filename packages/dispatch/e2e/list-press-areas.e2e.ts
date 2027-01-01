@@ -301,6 +301,39 @@ for (const width of WIDTHS) {
   });
 }
 
+// SLOW(>=2s): twelve priorities are seeded, and an issue's Details are opened at two widths.
+test("by touch, each priority's chip in an issue's Details takes a 44 px press that meets no other control, with three of them and with twelve", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const few = await createIssue({ project: "CORE", title: "It advances three priorities" });
+  const many = await createIssue({ project: "CORE", title: "It advances twelve priorities" });
+  const advances: string[] = [];
+  for (const index of TWELVE) {
+    advances.push((await createPriority({ owner: "alice", title: `P ${index}` })).id);
+    await patchIssue(many.key, { advances });
+    if (index <= 2) await patchIssue(few.key, { advances });
+  }
+  for (const width of WIDTHS) {
+    await byTouch(browser, width, async (page) => {
+      for (const { chips, controls, key } of [
+        { chips: 3, controls: 4, key: few.key },
+        { chips: 10, controls: 12, key: many.key },
+      ]) {
+        await page.goto(`/issues/${key}`);
+        await openIssueDetails(page);
+        const line = page.getByTestId("issue-advances");
+        await expect(line.getByRole("link")).toHaveCount(chips);
+        await expectClear(
+          line.locator("a, button"),
+          controls,
+          `the ${chips} chips of an issue at ${width} px`
+        );
+      }
+    });
+  }
+});
+
 // SLOW(>=2s): twelve priorities are seeded, a browser of its own starts, and an issue is read closed and opened.
 besideTouchTest(
   `with a mouse beside touch at 1024 px, "+N", "Show fewer" and Edit priorities in an issue's Details take a 44 px press that meets no other control`,

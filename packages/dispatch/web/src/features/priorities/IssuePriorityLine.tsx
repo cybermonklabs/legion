@@ -16,8 +16,8 @@ import {
   pageInkText,
   pageMutedText,
   pageQuietText,
-  pressClearanceMore,
-  pressClearanceMoreAcross,
+  pressClearance,
+  pressClearanceAcross,
 } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -48,7 +48,7 @@ export function savingPriorityTriggerName(
 }
 
 const PRIORITY_TRIGGER_AFTER_CHIP =
-  "max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2";
+  "max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2";
 
 interface Draft {
   readonly ids: string[];
@@ -216,7 +216,7 @@ export function IssuePriorityLine({
       // biome-ignore lint/a11y/useSemanticElements: the chips are links and a picker's trigger, which no form's fieldset holds; the group names them for a screen reader, since no word on the row does.
       <div
         aria-label="Advances"
-        className={`flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3 any-pointer-coarse:gap-x-3 ${pressClearanceMore} ${pressClearanceMoreAcross}`}
+        className={`flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3 any-pointer-coarse:gap-x-3 max-md:any-pointer-coarse:gap-x-5 ${pressClearance} ${pressClearanceAcross}`}
         data-testid="issue-advances"
         role="group"
       >
