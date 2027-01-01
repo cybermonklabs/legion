@@ -6,7 +6,7 @@ import { useReadButton } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useUserPreference } from "../shell/userPreference";
 
-const folded = (stored: string | null) => stored === "true";
+const asStored = (text: string | null) => text;
 
 export function NavSection({
   children,
@@ -27,10 +27,10 @@ export function NavSection({
   region?: RefObject<HTMLElement | null>;
   next?: RefObject<HTMLElement | null>;
 }) {
-  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, folded, String);
-  const [unstored, setUnstored] = useState<{ closed: boolean; over: boolean }>();
-  if (unstored !== undefined && unstored.over !== stored) setUnstored(undefined);
-  const closed = unstored?.closed ?? stored;
+  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, asStored, String);
+  const [unstored, setUnstored] = useState<{ closed: boolean; over: string | null }>();
+  if (unstored !== undefined && (empty || unstored.over !== stored)) setUnstored(undefined);
+  const closed = unstored?.closed ?? stored === "true";
   const local = useRef<HTMLElement>(null);
   const section = region ?? local;
   const foldButton = () =>
@@ -47,7 +47,7 @@ export function NavSection({
 
   function fold(next: boolean) {
     try {
-      store(next);
+      store(String(next));
       setUnstored(undefined);
     } catch {
       setUnstored({ closed: next, over: stored });

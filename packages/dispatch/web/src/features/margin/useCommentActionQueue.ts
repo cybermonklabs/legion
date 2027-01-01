@@ -11,7 +11,8 @@ import type { ReadHold } from "../../api/query-client";
 import type { Comment } from "../../api/types";
 import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { stoppedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
@@ -34,34 +35,17 @@ export function alreadyDecided(error: Error | null): boolean {
   return apiErrorCodeIn(error, decidedRefusals);
 }
 
-const permanentRefusals = new Set([
-  "CAP_EXCEEDED",
-  "INVALID_ASK_BLOCK",
-  "INVALID_MARKDOWN",
-  "INVALID_OP",
-]);
-
 function actionFailure(
   { id, kind }: CommentActionInput,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
+  const fail = (reason: string, final?: string) =>
+    writeFailure(action, "this action", "saved", reason, final);
   if (alreadyDecided(action.error)) {
-    return {
-      decided: true,
-      id,
-      kind,
-      message: "This suggestion was already decided.",
-      retryable: false,
-    };
+    const words = "This suggestion was already decided.";
+    return { decided: true, id, kind, ...fail(words, words) };
   }
-  return {
-    id,
-    kind,
-    message:
-      stoppedNote(action, "this action", "saved") ??
-      apiErrorMessage(action.error, "Could not save this action."),
-    retryable: !apiErrorCodeIn(action.error, permanentRefusals),
-  };
+  return { id, kind, ...fail(apiErrorMessage(action.error, "Could not save this action.")) };
 }
 
 interface QueuedAction {

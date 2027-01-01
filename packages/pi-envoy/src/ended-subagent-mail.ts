@@ -517,9 +517,7 @@ export class EndedSubagentMail {
     let messages = [...mail.waiting.values()];
     const repeated = messages.filter(
       ({ identity, key }) =>
-        this.#copiesOf(key) > 0 ||
-        this.#atSubagent.has(key) ||
-        this.#host.mayBeRepeat?.(identity)
+        this.#copiesOf(key) > 0 || this.#atSubagent.has(key) || this.#host.mayBeRepeat?.(identity)
     );
     if (repeated.length > 0) messages = repeated;
     mail.card = new Set(messages.map(({ key }) => key));

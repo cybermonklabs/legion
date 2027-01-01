@@ -244,25 +244,8 @@ test.each([
   }
 );
 
-test("an unavailable external credential directory remains UNKNOWN and exits 3 without a hit", () => {
-  const work = works.missing;
-  const run = runIn(work, {});
-  const provider = path.join(work, "provider");
-  const missing = path.join(provider, "unavailable");
-  mkdirSync(provider);
-  writeFileSync(path.join(provider, "readable"), "synthetic-readable-value\n");
-  symlinkSync("unavailable", path.join(provider, "link"));
-  viewFile(work, run, [provider]);
-  const { code, out, err } = search(run);
-  expect(code).toBe(3);
-  expect(out).toContain(`UNKNOWN credentials: cannot inspect source ${missing}`);
-  expect(coverageOf(out)).toContainEqual(
-    expect.objectContaining({ source: missing, bytesRead: 0, complete: false })
-  );
-  expect(out).toContain("hits: 0");
-  expect(out + err).not.toContain("synthetic-readable-value");
-}, 5_000);
-
+// The first case that runs the search also builds the program, so the one with a limit of its own
+// comes after it.
 test("sensitive matches reject without contents through duplicate binds and file aliases", () => {
   const run = runIn(works.aliases, {});
   const provider = path.join(works.aliases, "provider");
@@ -293,6 +276,25 @@ test("sensitive matches reject without contents through duplicate binds and file
   expect(out).not.toMatch(/^(tree|command|plugins|credentials)\t.*\tprofiles\/head\t/m);
   expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
 });
+
+test("an unavailable external credential directory remains UNKNOWN and exits 3 without a hit", () => {
+  const work = works.missing;
+  const run = runIn(work, {});
+  const provider = path.join(work, "provider");
+  const missing = path.join(provider, "unavailable");
+  mkdirSync(provider);
+  writeFileSync(path.join(provider, "readable"), "synthetic-readable-value\n");
+  symlinkSync("unavailable", path.join(provider, "link"));
+  viewFile(work, run, [provider]);
+  const { code, out, err } = search(run);
+  expect(code).toBe(3);
+  expect(out).toContain(`UNKNOWN credentials: cannot inspect source ${missing}`);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({ source: missing, bytesRead: 0, complete: false })
+  );
+  expect(out).toContain("hits: 0");
+  expect(out + err).not.toContain("synthetic-readable-value");
+}, 5_000);
 
 test.each(["directory", "symlink"] as const)(
   "an in-run credential %s is inspected without exposing its contents",
@@ -1393,3 +1395,18 @@ withViewAndGit.test(
     expect(out).not.toContain("linked mentions retro-thread");
   }
 );
+
+test("a mapped run whose case is absent from the tables makes the scan UNKNOWN", () => {
+  const missingCase = "owner-cases-infra9999-h-claude-head-1";
+  const uncased = "tester-proof-head-2";
+  const work = path.join(works.missing, "unknown-run-case");
+  const run = runIn(work, {}, [
+    [missingCase, "0123456789abcdef"],
+    [uncased, "fedcba9876543210"],
+  ]);
+  const { code, out } = search(run);
+  expect(out).toContain(`UNKNOWN map: ${missingCase} `);
+  expect(out).not.toContain(`UNKNOWN map: ${uncased} `);
+  expect(out).toContain("hits: 0");
+  expect(code).toBe(3);
+}, 5_000);

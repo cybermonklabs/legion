@@ -1,13 +1,13 @@
-import { CLEARANCE_FOR_28, Field, Input } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_28, Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { usePageRead } from "../../api/page-error";
 import { projectDocumentsQuery } from "../../api/queries";
 import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { heldPress } from "../../components/held-press";
+import { armAcceptedPress, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
@@ -19,7 +19,6 @@ import {
   borderStrong,
   linkHoverText,
   linkText,
-  surfaceBg,
   surfaceMutedBg,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
@@ -99,6 +98,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   const options = projectDocumentsQuery(project);
   const documents = useQuery(options);
   const read = usePageRead(options.queryKey, documents);
+  const choose = useRef<HTMLButtonElement>(null);
 
   if (read.replaced) {
     return <PageError message="Could not load documents." reads={[read]} />;
@@ -119,20 +119,27 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           />
         </Field>
         <ArtifactDropZone upload={upload}>
-          <button
-            className={`w-full rounded-xl border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
-            {...heldPress(false, upload.openPicker)}
-            type="button"
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: the whole dashed area stays pressable and gives the focus to Choose file, which is its only tab stop */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: a keyboard reaches Choose file inside this area, and its press comes here */}
+          <div
+            className={`w-full rounded-lg border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
+            onClick={() => {
+              if (choose.current !== null) {
+                focusNoScroll(choose.current);
+                armAcceptedPress(choose.current);
+              }
+              upload.openPicker();
+            }}
           >
             <span className={`block text-sm ${textSecondaryOnSurface}`}>
               Drop a file here, or choose one to upload.
             </span>
-            <span
-              className={`mt-3 inline-block rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${surfaceBg} ${textSecondaryOnSurface}`}
-            >
-              Choose file
+            <span className="mt-3 inline-block">
+              <Button data-acts-at-once="" ref={choose} variant="secondary">
+                Choose file
+              </Button>
             </span>
-          </button>
+          </div>
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>
