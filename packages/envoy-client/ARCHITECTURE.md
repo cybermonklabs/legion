@@ -1297,6 +1297,9 @@ The judge (`test/harness-invariants.ts`) sees what the user did, the listener's 
 A crash or a stop can cut an act off, and the judge then settles it by what was saved when the next process started, or at that end where none did.
 Each follow, unfollow and removal in its schedule carries the names it was asked for (`named`).
 So a removal of a wide form ends its base topic in the judge's reading only where nobody asked for that topic by its own name.
+Each follow and unfollow also says how many entries the schedule had when it ended (`entriesAtEnd`).
+So another process's unfollow excuses a lost follow only where it was asked for after that follow, or was still open when the follow was asked for.
+A Dispatch removal has no such end, so one that another process got always excuses.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.
