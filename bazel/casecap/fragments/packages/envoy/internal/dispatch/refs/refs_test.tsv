@@ -133,7 +133,6 @@
 ["TestInnermostBlocksPicksTheTightestRangeHoldingEachStart"]	900
 ["TestIssueBacklinkCountReadsInProportionToItsSources"]	900
 ["TestIssueCountReadsCommentBlockVisibilityAsASet"]	900
-["TestIssueCountReadsCommentBlocksAsASet"]	900
 ["TestIssueDescendantsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestIssueInheritingDescendantRowsStopBelowAnOwnPriority"]	900
 ["TestIssuePriorityTermsReadNonePastTheDepthCap"]	900

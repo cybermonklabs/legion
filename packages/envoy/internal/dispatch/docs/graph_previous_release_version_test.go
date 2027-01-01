@@ -533,7 +533,7 @@ func oweTheNewerRule(t *testing.T, database *store.Store, document string) {
 	}
 }
 
-func tickStart(t *testing.T, database *store.Store, tick BlockIndexTick) int64 {
+func tickStart(t *testing.T, database *store.Store, tick rollTick) int64 {
 	t.Helper()
 	var start int64
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -858,12 +858,32 @@ func requireCensusReadsZero(t *testing.T, database *store.Store, when string) {
 	}
 }
 
-func awaitedBlockIndexTick(t *testing.T, service *Service) BlockIndexTick {
+type rollTick struct {
+	BlockIndexTick
+	ObjectNodesTick
+}
+
+func awaitedBlockIndexTick(t *testing.T, service *Service) rollTick {
 	t.Helper()
 	if _, err := service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
-	return reconcileBlockIndex(t, service, "")
+	return tickWithObjectPass(t, service)
+}
+
+func tickWithObjectPass(t *testing.T, service *Service) rollTick {
+	t.Helper()
+	tick := reconcileBlockIndex(t, service, "")
+	return rollTick{tick, reconcileObjectNodes(t, service)}
+}
+
+func reconcileObjectNodes(t *testing.T, service *Service) ObjectNodesTick {
+	t.Helper()
+	tick, err := service.ReconcileObjectNodes(context.Background())
+	if err != nil {
+		t.Fatalf("object pass: %v", err)
+	}
+	return tick
 }
 
 func blockIndexEventCursor(t *testing.T, database *store.Store, commit string) int64 {
