@@ -16,6 +16,10 @@ const QUEUED =
   "Queued for this session. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.";
 const DEFERRED =
   "Queued for role:reviewer. No live session is its holder. The listener defers the message for its next holder, for one hour.";
+const DEFERRED_AT_SERVICE =
+  "Queued for role:reviewer. No live session is its holder. The role service defers the message for its next holder, for 72 hours.";
+const DEFERRED_UNRECORDED =
+  "Queued for role:reviewer. No live session is its holder. The listener defers the message for its next holder.";
 const UNACCEPTED = "Sent to this session (Send), not yet accepted";
 const ACCEPTED = "Accepted by this session (Send), not yet confirmed in its conversation";
 const RUNS_TWICE = "Sending it again may run it twice.";
@@ -210,13 +214,43 @@ test.each([
     {},
   ],
   [
-    "an attempt kept for a role nobody holds",
-    [attempt({ session_id: "", state: "queued" })],
+    "an attempt the listener kept for a role nobody holds",
+    [attempt({ deferred_by: "listener", session_id: "", state: "queued" })],
     ended,
     { sendStatus: DEFERRED },
   ],
   [
-    "an attempt kept for a role nobody holds, an hour after it opened",
+    "an attempt the listener kept for a role nobody holds, an hour after it opened",
+    [attempt({ deferred_by: "listener", session_id: "", state: "queued" })],
+    { listed: false, now: Date.parse(SENT) + HOUR },
+    {},
+  ],
+  [
+    "an attempt the role service kept for a role nobody holds",
+    [attempt({ deferred_by: "role_service", session_id: "", state: "queued" })],
+    ended,
+    { sendStatus: DEFERRED_AT_SERVICE },
+  ],
+  [
+    "an attempt the role service kept for a role nobody holds, an hour after it opened",
+    [attempt({ deferred_by: "role_service", session_id: "", state: "queued" })],
+    { listed: false, now: Date.parse(SENT) + HOUR },
+    { sendStatus: DEFERRED_AT_SERVICE },
+  ],
+  [
+    "an attempt the role service kept for a role nobody holds, 72 hours after it opened",
+    [attempt({ deferred_by: "role_service", session_id: "", state: "queued" })],
+    { listed: false, now: Date.parse(SENT) + 72 * HOUR },
+    {},
+  ],
+  [
+    "an attempt kept for a role nobody holds by a path that is not recorded",
+    [attempt({ session_id: "", state: "queued" })],
+    ended,
+    { sendStatus: DEFERRED_UNRECORDED },
+  ],
+  [
+    "an attempt kept for a role nobody holds by a path that is not recorded, an hour after it opened",
     [attempt({ session_id: "", state: "queued" })],
     { listed: false, now: Date.parse(SENT) + HOUR },
     {},
@@ -381,7 +415,19 @@ test.each([
     [30_000, 72 * HOUR],
   ],
   [
-    "an attempt kept for a role",
+    "an attempt the listener kept for a role",
+    [attempt({ deferred_by: "listener", session_id: "", state: "queued" })],
+    "role:reviewer",
+    [HOUR],
+  ],
+  [
+    "an attempt the role service kept for a role",
+    [attempt({ deferred_by: "role_service", session_id: "", state: "queued" })],
+    "role:reviewer",
+    [72 * HOUR],
+  ],
+  [
+    "an attempt kept for a role by a path that is not recorded",
     [attempt({ session_id: "", state: "queued" })],
     "role:reviewer",
     [HOUR],

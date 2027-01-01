@@ -2199,11 +2199,13 @@ test("a delivery fact links its session only once the delivery found it or Dispa
   }
 });
 
-test("a queued mention deferred for a role reads as deferred for the role's next holder", async () => {
+test("a queued mention deferred for a role reads as deferred for the role's next holder, by the component that keeps it", async () => {
   const facts = drawCommentFacts(
     bobsComment("comment-2", {
       deliveries: [
-        attempt("role:legion-p-core-1-reviewer", { state: "queued" }),
+        attempt("role:legion-p-core-1-reviewer", { deferred_by: "role_service", state: "queued" }),
+        attempt("role:legion-p-core-1-planner", { deferred_by: "listener", state: "queued" }),
+        attempt("role:legion-p-core-1-implementer", { state: "queued" }),
         attempt("role:legion-p-core-1-tester", { session_id: "tester-7", state: "queued" }),
       ],
     })
@@ -2211,18 +2213,27 @@ test("a queued mention deferred for a role reads as deferred for the role's next
   try {
     await facts.landed();
     await waitFor(() =>
-      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(2)
+      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(4)
     );
-    const [deferred, stored] = [
+    const [atService, atListener, unrecorded, stored] = [
       ...document.querySelectorAll<HTMLElement>("[data-deliveries] > li"),
     ];
-    expect(deferred?.textContent).toContain(
-      `Queued for role:legion-p-core-1-reviewer. ${deferredForRoleWait}`
+    expect(atService?.textContent).toContain(
+      "Queued for role:legion-p-core-1-reviewer. No live session is its holder. The role service defers the message for its next holder, for 72 hours."
     );
-    expect(deferred?.textContent).not.toContain(queuedWait);
+    expect(atListener?.textContent).toContain(
+      `Queued for role:legion-p-core-1-planner. ${deferredForRoleWait}`
+    );
+    expect(unrecorded?.textContent).toContain(
+      "Queued for role:legion-p-core-1-implementer. No live session is its holder. The listener defers the message for its next holder."
+    );
+    expect(unrecorded?.textContent).not.toContain(deferredForRoleWait);
+    for (const deferred of [atService, atListener, unrecorded]) {
+      expect(deferred?.textContent).not.toContain(queuedWait);
+    }
     expect(stored?.textContent).toContain("Queued for ");
     expect(stored?.textContent).toContain(queuedWait);
-    expect(stored?.textContent).not.toContain(deferredForRoleWait);
+    expect(stored?.textContent).not.toContain("defers the message");
   } finally {
     facts.unmount();
   }

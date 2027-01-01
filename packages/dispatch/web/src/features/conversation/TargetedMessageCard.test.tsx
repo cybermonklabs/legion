@@ -557,22 +557,33 @@ test("a duplicate BTW still reads as waiting on an answer", () => {
 
 test("a queued attempt deferred for a role reads as deferred for the role's next holder, with no Retry", () => {
   const role = "role:legion-infra-infra-204-planner";
-  const view = render(
-    card({
-      attempts: [attempt({ delivery: "aside", deferredForRole: true, state: "queued" })],
-      targetName: role,
-    })
-  );
-  try {
-    expect(
-      screen.getByText(
-        `Queued for ${role}. No live session is its holder. The listener defers the message for its next holder, for one hour.`
-      )
-    ).toBeTruthy();
-    expect(screen.queryByText(/agent is not running/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  } finally {
-    view.unmount();
+  for (const [deferredBy, wait] of [
+    ["listener", "The listener defers the message for its next holder, for one hour."],
+    ["role_service", "The role service defers the message for its next holder, for 72 hours."],
+    [undefined, "The listener defers the message for its next holder."],
+  ] as const) {
+    const view = render(
+      card({
+        attempts: [
+          attempt({
+            delivery: "aside",
+            deferredForRole: true,
+            ...(deferredBy && { deferredBy }),
+            state: "queued",
+          }),
+        ],
+        targetName: role,
+      })
+    );
+    try {
+      expect(
+        screen.getByText(`Queued for ${role}. No live session is its holder. ${wait}`)
+      ).toBeTruthy();
+      expect(screen.queryByText(/agent is not running/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    } finally {
+      view.unmount();
+    }
   }
 });
 
@@ -580,7 +591,13 @@ test("a queued attempt stored for a session reads the session wording, beside an
   const view = render(
     card({
       attempts: [
-        attempt({ attempt: 1, deferredForRole: true, state: "queued", targetName: "role:planner" }),
+        attempt({
+          attempt: 1,
+          deferredBy: "listener",
+          deferredForRole: true,
+          state: "queued",
+          targetName: "role:planner",
+        }),
         attempt({ attempt: 2, state: "queued" }),
       ],
     })

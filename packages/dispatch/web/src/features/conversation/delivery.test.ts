@@ -84,11 +84,22 @@ test("a queued role attempt with no session reads as deferred for the role's nex
   expect(deferredForRole(role, "s1")).toBe(false);
   expect(deferredForRole("session:s1", "")).toBe(false);
   expect(deferredForRole(null, "")).toBe(false);
-  expect(deferredForRoleParts(role)).toEqual([
+  expect(deferredForRoleParts(role, "listener")).toEqual([
     "Queued for ",
     role,
     ". No live session is its holder. The listener defers the message for its next holder, for one hour.",
   ]);
+  expect(deferredForRoleParts(role, "role_service")).toEqual([
+    "Queued for ",
+    role,
+    ". No live session is its holder. The role service defers the message for its next holder, for 72 hours.",
+  ]);
+  expect(deferredForRoleParts(role, undefined)).toEqual([
+    "Queued for ",
+    role,
+    ". No live session is its holder. The listener defers the message for its next holder.",
+  ]);
+  expect(deferredForRoleParts(role, null)).toEqual(deferredForRoleParts(role, undefined));
 });
 
 test("an attempt's state is read as one of the four, a queued one as queued", () => {

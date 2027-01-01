@@ -439,6 +439,26 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		rig.requireEventTold(t, event, rig.now(), notDelivered, sendAgain)
 	})
 
+	t.Run("expired, in the role service's words", func(t *testing.T) {
+		t.Parallel()
+		rig := newServedRig(t, true)
+		want := "The role service deferred the message for 72 hours, and no live session was the holder of role:" + rig.mention + " in that time."
+		for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			rig.told.tell(stored)
+			post := write(t)
+			rig.pass(t)
+			copies := keptLane(t, rig.client, rig.mention)
+			if len(copies) == 0 {
+				t.Fatalf("the role's kept lane holds no copy of the %s", post.kind)
+			}
+			expire(t, rig.client, rig.mention, copies[len(copies)-1])
+			rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+			if state, failure := lastAttemptEnd(t, rig.database, post); state != model.DeliveryStateFailed || failure != want {
+				t.Errorf("the %s's attempt whose copy the role service kept ended %s with %q, want failed with %q", post.kind, state, failure, want)
+			}
+		}
+	})
+
 	t.Run("no-answer, an event waits on", func(t *testing.T) {
 		t.Parallel()
 		registry := metrics.New()
@@ -1029,4 +1049,16 @@ func TestAnUnsentPostsWindowIsNotAWaitForTheRoleService(t *testing.T) {
 	if stored.State != model.IntentPending || stored.FirstTriedAt != nil || stored.AttemptCount != 0 || stored.LastError != nil {
 		t.Errorf("the unsent post is %+v, want it pending with no first try or retry counted", stored)
 	}
+}
+
+func lastAttemptEnd(t *testing.T, database *store.Store, post sentPost) (state, failure string) {
+	t.Helper()
+	read := `select state, coalesce(error, '') from comment_deliveries where comment_id = $1 order by attempt desc limit 1`
+	if post.kind == "message" {
+		read = `select state, coalesce(error, '') from message_deliveries where message_id = $1 order by attempt desc limit 1`
+	}
+	if err := database.Pool.QueryRow(t.Context(), read, post.id).Scan(&state, &failure); err != nil {
+		t.Fatalf("read the last attempt of the %s %s: %v", post.kind, post.id, err)
+	}
+	return state, failure
 }

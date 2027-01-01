@@ -12,7 +12,7 @@ import type {
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { buildActivityItems, dayLabel } from "../activity/activity-model";
-import { deferredForRoleWait, queuedWait } from "../conversation/delivery";
+import { queuedWait } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { stepRecord } from "../steps/step-record-fixture";
@@ -1024,10 +1024,17 @@ test("a delivery deferred for a role names the role by its address, never an age
   const role = "role:legion-p-core-1-tester";
   const among = comment("among", "2026-11-15T09:00:00Z", AGENT);
   const daemon = message("daemon", "2026-11-15T09:00:00Z", DAEMON, { target: role });
-  const mention = (at: string, target: string, sessionId: string | null, state: string) =>
+  const mention = (
+    at: string,
+    target: string,
+    sessionId: string | null,
+    state: string,
+    deferredBy?: string
+  ) =>
     event("comment.delivery", at, {
       attempt: 1,
       comment_id: "among",
+      ...(deferredBy === undefined ? {} : { deferred_by: deferredBy }),
       delivery: "btw",
       duplicate: false,
       ...(state === "failed" ? { error: "no live session" } : {}),
@@ -1038,9 +1045,10 @@ test("a delivery deferred for a role names the role by its address, never an age
     });
   const events = [
     event("comment.created", "2026-11-15T09:00:00Z", { id: "among" }),
-    mention("2026-11-15T09:01:00Z", role, null, "queued"),
+    mention("2026-11-15T09:01:00Z", role, null, "queued", "listener"),
     event("message.delivery", "2026-11-15T09:02:00Z", {
       attempt: 1,
+      deferred_by: "role_service",
       delivery: "steer",
       message_id: "daemon",
       session_id: "",
@@ -1048,6 +1056,7 @@ test("a delivery deferred for a role names the role by its address, never an age
       target: role,
       title: "",
     }),
+    mention("2026-11-15T09:02:30Z", role, null, "queued"),
     mention("2026-11-15T09:03:00Z", "session:reviewer", "reviewer", "queued"),
     mention("2026-11-15T09:04:00Z", role, null, "failed"),
   ];
@@ -1061,8 +1070,21 @@ test("a delivery deferred for a role names the role by its address, never an age
       { sessionId: "reviewer", storedTitle: undefined },
       `. ${queuedWait}`,
     ],
-    ["queued a message for ", role, `. ${deferredForRoleWait}`],
-    ["queued a comment mention for ", role, `. ${deferredForRoleWait}`],
+    [
+      "queued a comment mention for ",
+      role,
+      ". No live session is its holder. The listener defers the message for its next holder.",
+    ],
+    [
+      "queued a message for ",
+      role,
+      ". No live session is its holder. The role service defers the message for its next holder, for 72 hours.",
+    ],
+    [
+      "queued a comment mention for ",
+      role,
+      ". No live session is its holder. The listener defers the message for its next holder, for one hour.",
+    ],
   ]);
   for (const deferred of lines.slice(2)) {
     expect(deferred, "a deferred attempt's line does not name its role").toContain(role);
