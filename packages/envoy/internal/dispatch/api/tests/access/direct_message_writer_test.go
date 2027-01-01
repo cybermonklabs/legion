@@ -156,15 +156,15 @@ func (d *directMessages) setVisibility(visibility string) {
 // /api/v1, so no row asks for them there.
 func TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1(t *testing.T) {
 	t.Parallel()
-	readDirectMessagesOfAHiddenAgent(t, "v1", "/api/v1/messages/", "/api/v1/events/log", "/blocks", "/history")
+	readDirectMessagesOfAHiddenAgent(t, "v1", "/api/v1/messages/", "/messages", "/api/v1/events/log", "/blocks", "/history")
 }
 
 func TestADirectMessageIsHiddenWithTheAgentThatWroteItByV2(t *testing.T) {
 	t.Parallel()
-	readDirectMessagesOfAHiddenAgent(t, "v2", "/api/v2/comments/", "/api/v2/events", "?include=blocks", "/corrections")
+	readDirectMessagesOfAHiddenAgent(t, "v2", "/api/v2/comments/", "/comments", "/api/v2/events", "?include=blocks", "/corrections")
 }
 
-func readDirectMessagesOfAHiddenAgent(t *testing.T, version, item, events string, below ...string) {
+func readDirectMessagesOfAHiddenAgent(t *testing.T, version, item, list, events string, below ...string) {
 	t.Helper()
 	d := newDirectMessages(t)
 	f, member, outsider, limited, hidden, visible := d.f, d.member, d.outsider, d.limited, d.hidden, d.visible
@@ -464,7 +464,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, item, events string
 		if changes, _ := answersOf(reader, "v1", "?after="+url.QueryEscape(cursors[reader.who])); strings.Contains(changes, "The last one here.") != reads || strings.Contains(changes, asked) {
 			t.Errorf("%s reads what changed since the hidden agent alone wrote: %s, want its words: %t, and never the message that it answered", reader.who, changes, reads)
 		}
-		path := "/api/" + version + "/agents/" + visibleAgent + "/messages"
+		path := "/api/" + version + "/agents/" + visibleAgent + list
 		response := serve(reader.request(t, http.MethodGet, path, nil))
 		body := response.Body.String()
 		first, second := strings.Index(body, `"id":"`+asked+`"`), strings.Index(body, `"id":"`+newer+`"`)
