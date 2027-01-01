@@ -2,7 +2,8 @@ import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { PATH_ANOTHER_LIST } from "@legion/cipher-client/wire";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
-import { brokerRedialWaitMs } from "../nats-connection";
+import type { PathServers } from "../envoy-settings";
+import { brokerRedialWaitMs, type NatsServers } from "../nats-connection";
 import { type NatsToken, type NatsTokenFunctions, untilReplaced } from "../nats-credential";
 import type { TakeOrder } from "./session-mail";
 
@@ -50,13 +51,28 @@ function nativeUnavailable(capabilities: NativePathCapabilities): string | undef
   return undefined;
 }
 
+const NO_NATIVE_SERVER =
+  "this host has no server for Envoy's native path (envoy.nativeNatsUrls, ENVOY_NATIVE_NATS_URL)";
+
+function nativeServers(
+  capabilities: NativePathCapabilities,
+  { native }: PathServers
+): NatsServers | { readonly unavailable: string } {
+  const unavailable = nativeUnavailable(capabilities);
+  if (unavailable !== undefined) return { unavailable };
+  return native ?? { unavailable: NO_NATIVE_SERVER };
+}
+
 export function tokenPathRequest(input: {
   readonly capabilities: NativePathCapabilities;
+  readonly servers: PathServers;
   readonly firstConnectionStands: boolean;
   readonly replaced: readonly TokenReplacement[];
 }): TokenPathRequest {
   const paths: TokenPathRequest["paths"] =
-    nativeUnavailable(input.capabilities) === undefined ? ["legacy", "native"] : ["legacy"];
+    "unavailable" in nativeServers(input.capabilities, input.servers)
+      ? ["legacy"]
+      : ["legacy", "native"];
   if (input.firstConnectionStands) return { paths };
   const replaces: string[] = [];
   for (const replacement of input.replaced) {
@@ -82,6 +98,7 @@ export interface TransportBroker extends NatsTokenFunctions {
 }
 
 export interface TransportFactoryInput<Context> {
+  readonly servers: NatsServers;
   readonly signal: AbortSignal;
   readonly tokens: NatsTokenFunctions | undefined;
   readonly context: Context;
@@ -106,6 +123,7 @@ export type TransportPathStatus =
 export interface TransportPathOptions<Context> {
   readonly context: Context;
   readonly capabilities: NativePathCapabilities;
+  readonly servers: PathServers;
   readonly firstConnectionStands: boolean;
   readonly deliveryModes: DeliveryModes;
   readonly broker?: TransportBroker;
@@ -141,8 +159,14 @@ interface TransportSilence {
   cancel: (() => void) | undefined;
 }
 
+interface PathChoice {
+  readonly kind: "path";
+  readonly path: TransportPath;
+  readonly servers: NatsServers;
+}
+
 type Choice =
-  | { readonly kind: "path"; readonly path: TransportPath }
+  | PathChoice
   | Extract<TransportPathStatus, { readonly kind: "waiting-modes" | "unknown" | "unavailable" }>;
 
 const SHORT_REASON = /^[a-z0-9_]{1,32}$/;
@@ -178,7 +202,8 @@ function scheduleTimer(delayMs: number, run: () => void): () => void {
 export function createTransportPath<Context>(
   options: TransportPathOptions<Context>
 ): TransportPathController {
-  const unavailable = nativeUnavailable(options.capabilities);
+  const relay: PathChoice = { kind: "path", path: "relay", servers: options.servers.relay };
+  const native = nativeServers(options.capabilities, options.servers);
   let takes = options.deliveryModes.kind === "known" ? options.deliveryModes.takes : undefined;
   let active: ActiveConnection | undefined;
   let newest: NatsToken | undefined;
@@ -199,15 +224,13 @@ export function createTransportPath<Context>(
 
   function choiceOf(answer: NatsToken): Choice {
     const { path, pathProblem, authority } = answer.token;
-    if (path === "legacy" || (path === "" && pathProblem === "")) {
-      return { kind: "path", path: "relay" };
-    }
+    if (path === "legacy" || (path === "" && pathProblem === "")) return relay;
     if (path !== "native") return unusable("on which path this session is", pathProblem);
     if (authority === null) return unusable("what this session may see", pathProblem);
-    if (unavailable !== undefined) return { kind: "unavailable", reason: unavailable };
+    if ("unavailable" in native) return { kind: "unavailable", reason: native.unavailable };
     return takes === undefined
       ? { kind: "waiting-modes", path: "native" }
-      : { kind: "path", path: "native" };
+      : { kind: "path", path: "native", servers: native };
   }
 
   function selects(answer: NatsToken, path: TransportPath | undefined): boolean {
@@ -368,9 +391,10 @@ export function createTransportPath<Context>(
     };
   }
 
-  async function open(current: ActiveConnection): Promise<void> {
+  async function open(current: ActiveConnection, servers: NatsServers): Promise<void> {
     const input: TransportFactoryInput<Context> = {
       context: options.context,
+      servers,
       signal: current.life.signal,
       tokens: options.broker && functionsFor(current, options.broker),
       takes: () => takes ?? [],
@@ -393,7 +417,7 @@ export function createTransportPath<Context>(
     }
   }
 
-  function connect(path: TransportPath): void {
+  function connect({ path, servers }: PathChoice): void {
     if (path === "relay" && silence?.told === false) endSilence();
     const current: ActiveConnection = {
       path,
@@ -404,7 +428,7 @@ export function createTransportPath<Context>(
       closeFailed: false,
     };
     active = current;
-    current.opening = open(current);
+    current.opening = open(current, servers);
   }
 
   async function leave(current: ActiveConnection): Promise<void> {
@@ -425,12 +449,12 @@ export function createTransportPath<Context>(
   async function reconcile(): Promise<void> {
     while (!life.signal.aborted) {
       const choice: Choice | undefined =
-        options.broker === undefined ? { kind: "path", path: "relay" } : newest && choiceOf(newest);
+        options.broker === undefined ? relay : newest && choiceOf(newest);
       if (choice === undefined) return;
       if (active === undefined) {
         if (choice.kind === "path") {
           clearRetry();
-          connect(choice.path);
+          connect(choice);
           return;
         }
         retry(PATH_ASK_EVERY_MS);
