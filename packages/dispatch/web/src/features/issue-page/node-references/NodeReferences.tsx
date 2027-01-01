@@ -1,3 +1,4 @@
+import { shortDay, Time } from "@legion/design/forms";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -16,7 +17,6 @@ import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
 import { useMarginDrawer } from "../margin-slot";
-import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
@@ -206,9 +206,11 @@ function ReferenceList({
                     <span {...pageChrome}> · </span>
                   </>
                 ) : null}
-                <span data-reference-time="" {...authorText}>
-                  {shortDay(row.at)}
-                </span>
+                <Time
+                  {...authorText}
+                  data-reference-time=""
+                  value={{ dateTime: row.at, relative: shortDay(row.at) }}
+                />
               </span>
             </li>
           );

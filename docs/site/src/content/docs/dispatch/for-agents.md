@@ -182,8 +182,6 @@ Every `dispatch config set` and `unset` needs the `settings` scope, which the sh
 Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's four project settings, `default-assignee`, `proven-sessions`, `architecture-sources` and `spec-sources`, without it.
 It writes no other setting without it, and no setting of the whole deployment.
 `dispatch config set new-issue '{"label":"new","session":"sess-1"}'` sets the deployment's new-issue defaults; `unset` restores the environment defaults.
-`dispatch config get delivery` reads the deployment's delivery settings, and `dispatch config set delivery '<JSON object>'` replaces them.
-Read the current delivery record first: the replacement clears optional fields it omits.
 A setting Dispatch cannot clear or write is refused.
 
 The dashboard's List is a live table over a project's issues, not a separate search index.

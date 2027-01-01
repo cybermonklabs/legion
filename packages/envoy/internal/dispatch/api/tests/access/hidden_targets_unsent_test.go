@@ -100,7 +100,6 @@ var sendsNothing = []string{
 	"GET /api/v2/settings/credential-broker",
 	"GET /api/v2/settings/new-issue",
 	"GET /api/v2/settings/text-model",
-	"GET /api/v2/source-maps/{file}",
 	"GET /api/v2/users",
 	"GET /api/v2/words",
 	"GET /api/v2/workflow-changes",

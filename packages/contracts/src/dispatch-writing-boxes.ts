@@ -26,10 +26,7 @@ export type DispatchWritingBox =
   | "architecture-reason"
   | "priority-description"
   | "priority-title"
-  | "issue-title"
-  | "delivery-production-jobs"
-  | "delivery-population-authors"
-  | "delivery-excluded-repos";
+  | "issue-title";
 
 export type DispatchWriting =
   | "comment"
@@ -48,7 +45,6 @@ export type DispatchWriting =
   | "priority-description"
   | "priority-title"
   | "issue-title"
-  | "delivery-settings"
   | "rewrite-instructions";
 
 export interface DispatchWritingBoxRow {
@@ -93,9 +89,6 @@ export const DISPATCH_WRITINGS: readonly DispatchWritingBoxRow[] = [
   { box: "priority-description", delivers: false, write: "priority-description" },
   { box: "priority-title", delivers: false, write: "priority-title" },
   { box: "issue-title", delivers: false, write: "issue-title" },
-  { box: "delivery-production-jobs", delivers: false, write: "delivery-settings" },
-  { box: "delivery-population-authors", delivers: false, write: "delivery-settings" },
-  { box: "delivery-excluded-repos", delivers: false, write: "delivery-settings" },
 ];
 
 export function dispatchWritingBox(

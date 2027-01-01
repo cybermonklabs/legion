@@ -66,11 +66,6 @@ var bootRepairJobs = [...]bootRepairJob{
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
 		return bootRepairOutcome{finished: err == nil && (failed == 0 || !deps.canRevoke)}
 	}},
-	{name: "fill-review-content-hashes", run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
-		result, err := docs.FillReviewContentHashes(ctx, deps.Store.Pool)
-		return bootRepairOutcome{finished: logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
-			err, "filled", result.Filled, "unhashable", result.Unhashable)}
-	}},
 	{name: "fill-task-run-starts", run: runTaskRunStartsFill},
 	{name: "seed-event-delivery-state", run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		horizon := events.NewHorizon(deps.Store.Pool)

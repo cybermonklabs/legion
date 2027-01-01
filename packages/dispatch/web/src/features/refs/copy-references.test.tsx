@@ -10,6 +10,7 @@ import type { CommentRead, IssueReferenceSummary } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";
+import { Avatar } from "./AgentName";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -591,6 +592,34 @@ test("a reference a row's own pass drew is copied as its address in the text, an
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe(COMMENT_PAGE);
     expect(links[0]?.textContent).toBe(CITATION);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the letters of an author's badge stay out of both clipboard formats when the selection also holds a reference", async () => {
+  const view = page(
+    <section>
+      <Avatar actor={{ id: "alice", kind: "user" }} size="small" />
+      <span>alice</span>
+      <MarkdownBody markdown={`See ${COMMENT} first.`} taskComments={WHOLE_TEXT} />
+    </section>
+  );
+  try {
+    await waitFor(() =>
+      expect(paragraph(view.container).textContent).toBe(`See ${CITATION} first.`)
+    );
+    const section = view.container.querySelector("section");
+    if (section === null) {
+      throw new Error("The page drew no section.");
+    }
+    expect(section.textContent).toBe(`AaliceSee ${CITATION} first.`);
+    const copied = copy(whole(section));
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toContain("alice");
+    expect(copied.text).toContain(`See ${COMMENT} first.`);
+    expect(copied.text).not.toContain("A");
+    expect(markup(copied.html).textContent).toBe(`aliceSee ${CITATION} first.`);
   } finally {
     view.unmount();
   }

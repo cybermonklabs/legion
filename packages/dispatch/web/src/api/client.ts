@@ -2520,14 +2520,6 @@ export class DispatchApiClient {
     return this.read("/api/v1/references/questions", {}, { id, kind });
   }
 
-  getDeliverySettings() {
-    return this.read("/api/v2/settings/delivery", {});
-  }
-
-  putDeliverySettings(input: Body<"/api/v2/settings/delivery", "put">, bounds: WriteBounds) {
-    return this.put("/api/v2/settings/delivery", {}, input, bounds);
-  }
-
   getLegionDaemon(project: string) {
     return this.read("/api/v1/projects/{key}/legion/daemon", { key: project });
   }

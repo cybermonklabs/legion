@@ -14,9 +14,6 @@ import (
 
 const (
 	PassMovedPostsCopy              = "moved-posts-copy"
-	PassIssueLastEventFill          = "issue-last-event-fill"
-	PassVersionCountsFill           = "version-counts-fill"
-	PassPersonAnswersFill           = "person-answers-fill"
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
 	PassParentStatusRepair          = "parent-status-repair"
@@ -124,15 +121,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	}{
 		{name: PassMovedPostsCopy, table: "moved_posts_copy",
 			query: `select exists (select 1 from public.moved_posts_copy where done)`},
-		{name: PassIssueLastEventFill, table: "release_pass_receipts",
-			query: releasePassReceiptQuery,
-			args:  []any{PassIssueLastEventFill, build.ReleaseBuild}},
-		{name: PassVersionCountsFill, table: "release_pass_receipts",
-			query: releasePassReceiptQuery,
-			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
-		{name: PassPersonAnswersFill, table: "release_pass_receipts",
-			query: releasePassReceiptQuery,
-			args:  []any{PassPersonAnswersFill, build.ReleaseBuild}},
 		{name: PassWorkflowStepOrderFill, table: "workflow_step_fill",
 			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
 		{name: PassWorkflowTaskAttemptKeysFill, table: "workflow_task_attempt_keys_fill",

@@ -43,8 +43,8 @@ type depthOfLists struct {
 var depthsOfLists = map[searchkit.SearchKeywordListsForTest]depthOfLists{
 	kindLists: {crowd: contracts.SearchKindDepth + 1, past: contracts.SearchKindDepth + 10,
 		reachable: map[string]int{hiddenRowsWide: contracts.SearchKindDepth, hiddenRowsNarrow: contracts.SearchKindDepth}},
-	oneList: {crowd: searchkit.SearchKeywordListScanForTest + 1, past: core.SearchKeywordListRows + 1,
-		reachable: map[string]int{hiddenRowsWide: core.SearchKeywordListRows, hiddenRowsNarrow: contracts.SearchKindDepth}},
+	oneList: {crowd: searchkit.SearchKeywordListScanForTest + 1, past: searchkit.SearchKeywordListRows + 1,
+		reachable: map[string]int{hiddenRowsWide: searchkit.SearchKeywordListRows, hiddenRowsNarrow: contracts.SearchKindDepth}},
 }
 
 type depthWorld struct {

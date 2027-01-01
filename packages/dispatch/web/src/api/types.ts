@@ -261,8 +261,6 @@ export type {
   AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
-  DeliverySettings,
-  DeliverySettingsInput,
   DirectPostInput,
   Member,
   PageOfArtifactV2,
