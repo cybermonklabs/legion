@@ -211,10 +211,13 @@ var searchResultsProjects = [2]string{"ANSA", "BETA"}
 
 func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
-	embedder := searchResultsEmbedder()
-	database := storetest.OpenFilled(t, searchResultsFilled(t))
+	return readSearchResultsFixture(t, storetest.OpenFilled(t, searchResultsFilled(t)))
+}
+
+func readSearchResultsFixture(t *testing.T, database *store.Store) searchResultsFixture {
+	t.Helper()
 	fixture := searchResultsFixture{
-		database: database, embedder: embedder, projects: searchResultsProjects,
+		database: database, embedder: searchResultsEmbedder(), projects: searchResultsProjects,
 		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
 	}
 	var issue, document, comment, ask, message string
@@ -535,7 +538,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywo
 
 func drainedSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
-	fixture := newSearchResultsFixture(t)
+	database := storetest.Open(t)
+	writeSearchResultsCorpus(t, database, searchResultsEmbedder())
+	fixture := readSearchResultsFixture(t, database)
 	apitest.DrainSearchItems(t, t.Context(), fixture.database)
 	return fixture
 }
