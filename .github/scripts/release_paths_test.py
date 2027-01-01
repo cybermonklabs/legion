@@ -5,13 +5,16 @@ asks go for its paths.
 """
 
 import ast
+from collections import namedtuple
 import fnmatch
 from functools import lru_cache
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -85,10 +88,19 @@ def tracked_paths():
     path of each source file of the //:tree aggregate, the files alone and none of their contents."""
     listing = runfile("LEGION_TREE_PATHS", None)
     if listing:
-        paths = Path(listing).read_text().split("\n")
+        text = Path(listing).read_bytes()
+        paths = frozenset(path for path in text.decode().split("\n") if path)
+        print(f"{listing}: {len(paths)} paths, sha256 {hashlib.sha256(text).hexdigest()}", file=sys.stderr)
+        # The listing answers for the files the test reads from its checkout, so it must hold them all: each
+        # file under .github and the root package.json and BUILD.bazel.
+        read = [path.relative_to(ROOT).as_posix() for path in (ROOT / ".github").rglob("*")
+                if path.is_file() and "__pycache__" not in path.parts]
+        read += [name for name in ("package.json", "BUILD.bazel") if (ROOT / name).is_file()]
+        if not read or set(read) - paths:
+            raise AssertionError(f"{listing} lacks files the test reads from the checkout: {sorted(set(read) - paths) or 'none read'}")
     else:
-        paths = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout.split("\0")
-    paths = frozenset(path for path in paths if path)
+        listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout
+        paths = frozenset(path for path in listed.split("\0") if path)
     if not paths:
         raise AssertionError(f"no file listed in {listing or 'git ls-files'}: the test would read an empty checkout")
     return paths
@@ -179,6 +191,509 @@ def pull_request_paths(test):
     literal = re.compile(r"[\w.-]+(?:/[\w.-]+)*")
     test.assertEqual([pattern for pattern in patterns if not literal.fullmatch(pattern.removesuffix("/**"))], [])
     return patterns
+
+
+# The build-input test reads the steps that build and check the CLI packages: each step of the two composite
+# actions and of the build and ship_check jobs of release-legion-cli.yaml. It names the files each `with:` and
+# `env:` value and each word of each `run:` names, and it refuses, as a step it does not read, a word in a
+# path position that it cannot resolve to a tracked file, a directory or a place outside the checkout.
+CLI_ACTIONS = (".github/actions/legion-cli-release", ".github/actions/setup-bun")
+CLI_JOBS = ("build", "ship_check")
+# The two files those steps name that no CLI release is built from, each with the reason: a change to one
+# releases nothing. The test fails when no step names one of them any more.
+NOT_RELEASE_INPUTS = {
+    ".github/scripts/release-push.sh": "the no-credential tripwire, which reads no build input and writes no file",
+    ".github/scripts/ci-tools.sh": "setup-bun's digest check of the Bun that .bun-version pins, which installs "
+                                   "that Bun or fails: the Bun is the same whatever this script says",
+}
+
+# A `run:` as the test reads it. A word is a tuple of parts:
+#   Lit(text, glob): a literal character or string; glob is true for an unquoted *, ? or [,
+#   Var(name, values): a parameter expansion, with the words it can put in place of the parameter
+#     (${name:-word} and the like), Sub(commands): a command substitution, $(...) or `...`,
+#   Expr(text): a GitHub expression ${{ ... }}, which GitHub replaces before the shell runs.
+Lit = namedtuple("Lit", "text glob")
+Var = namedtuple("Var", "name values")
+Sub = namedtuple("Sub", "commands")
+Expr = namedtuple("Expr", "text")
+# A simple command: its words, and its redirections as (operator, word).
+Command = namedtuple("Command", "words redirections")
+
+OPERATORS = ("<<<", "&&", "||", ";;", ">>", ">&", "<&", "&>", ">|", "<<", ";", "&", "|", "(", ")", "<", ">", "\n")
+REDIRECTIONS = {"<<<", ">>", ">&", "<&", "&>", ">|", "<<", "<", ">"}
+KEYWORDS = {"if", "then", "elif", "else", "fi", "do", "done", "while", "until", "!", "{", "}"}
+OUTSIDE, TEXT = "outside the checkout", "text"
+# Variables the runner sets to places outside the checkout.
+OUTSIDE_VARIABLES = {"RUNNER_TEMP", "HOME", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY"}
+
+
+class Unread(AssertionError):
+    """A step the model does not read: the test refuses it rather than guess what it reads."""
+
+
+def lex(text, i=0, close=None):
+    """bash's tokens of text from i, to close (the `)` or backtick that ends a command substitution) or the
+    end: ("word", parts) and ("op", operator). Returns the tokens and the index after close."""
+    tokens, parts, quoted, depth = [], [], False, 0
+
+    def end_word():
+        if parts:
+            tokens.append(("word", tuple(part for part in parts if part != Lit("", False)) or (Lit("", False),)))
+            parts.clear()
+
+    while i < len(text):
+        char = text[i]
+        if not quoted:
+            if close == "`" and char == "`" or close == ")" and char == ")" and depth == 0:
+                end_word()
+                return tokens, i + 1
+            if char in " \t":
+                end_word()
+                i += 1
+                continue
+            if char == "#" and not parts:
+                i = text.find("\n", i) if "\n" in text[i:] else len(text)
+                continue
+            if char == "\\":
+                if text[i + 1:i + 2] != "\n":
+                    parts.append(Lit(text[i + 1:i + 2], False))
+                i += 2
+                continue
+            if char == "'":
+                end = text.find("'", i + 1)
+                if end < 0:
+                    raise Unread("an unclosed single quote")
+                parts.append(Lit(text[i + 1:end], False))
+                i = end + 1
+                continue
+            if char == '"':
+                quoted = True
+                parts.append(Lit("", False))
+                i += 1
+                continue
+            redirection = None if parts else re.match(r"[0-9]*(<<<|<<|>>|>&|<&|&>|>\||<|>)", text[i:])
+            if redirection:
+                tokens.append(("op", redirection[1]))
+                i += redirection.end()
+                continue
+            operator = next((operator for operator in OPERATORS if text.startswith(operator, i)), None)
+            if operator:
+                end_word()
+                depth += operator == "("
+                depth -= operator == ")"
+                tokens.append(("op", operator))
+                i += len(operator)
+                continue
+            if char == "~" and not parts:
+                parts.append(Var("HOME", ()))
+                i += 1
+                continue
+        else:
+            if char == '"':
+                quoted = False
+                i += 1
+                continue
+            if char == "\\" and text[i + 1:i + 2] in ("$", "`", '"', "\\", "\n"):
+                if text[i + 1] != "\n":
+                    parts.append(Lit(text[i + 1], False))
+                i += 2
+                continue
+        if text.startswith("${{", i):
+            end = text.find("}}", i)
+            if end < 0:
+                raise Unread("an unclosed ${{")
+            parts.append(Expr(text[i + 3:end].strip()))
+            i = end + 2
+        elif text.startswith("$((", i) or text.startswith("$'", i) or text.startswith('$"', i):
+            raise Unread(f"the expansion {text[i:i + 3]}")
+        elif text.startswith("$(", i):
+            inner, i = lex(text, i + 2, ")")
+            parts.append(Sub(commands(inner)))
+        elif text.startswith("${", i):
+            level, end = 0, i + 1
+            while True:
+                if end >= len(text):
+                    raise Unread("an unclosed ${")
+                level += {"{": 1, "}": -1}.get(text[end], 0)
+                if level == 0:
+                    break
+                end += 1
+            parts.append(parameter(text[i + 2:end]))
+            i = end + 1
+        elif char == "$" and (name := re.match(r"\$([A-Za-z_][A-Za-z0-9_]*|[0-9]|[@*#?$!-])", text[i:])):
+            parts.append(Var(name[1], ()))
+            i += name.end()
+        elif char == "`":
+            inner, i = lex(text, i + 1, "`")
+            parts.append(Sub(commands(inner)))
+        else:
+            parts.append(Lit(char, not quoted and char in "*?["))
+            i += 1
+    if quoted or close:
+        raise Unread("an unclosed quote or command substitution")
+    end_word()
+    return tokens, i
+
+
+def parameter(body):
+    """${body}: its name, and the words it can put in the parameter's place: the word of ${name:-word},
+    ${name=word} and the like, and the replacement of ${name/pattern/replacement}. A pattern (#, %, /) is no
+    value, and a form the model does not read is refused."""
+    name = re.match(r"[#!]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])", body)
+    if not name:
+        raise Unread(f"the parameter expansion ${{{body}}}")
+    rest = body[name.end():]
+    if not rest:
+        return Var(name[1], ())
+    if value := re.match(r":?[-=+?]", rest):
+        rest = rest[value.end():]
+    elif rest.startswith("/"):
+        pattern = re.match(r"/?/?((?:\\.|[^/\\])*)/?", rest)
+        rest = rest[pattern.end():]
+    elif re.match(r"(##?|%%?)", rest):
+        return Var(name[1], ())
+    else:
+        raise Unread(f"the parameter expansion ${{{body}}}")
+    return Var(name[1], tuple(value for kind, value in lex(rest)[0] if kind == "word"))
+
+
+def commands(tokens):
+    """The simple commands of tokens, with `case` patterns and the keywords before a command dropped, and a
+    `for` loop's word list kept as the loop's `for NAME in` command."""
+    result, words, redirections, pending, cases = [], [], [], None, []
+
+    def flush():
+        if words or redirections:
+            result.append(Command(tuple(words), tuple(redirections)))
+        words.clear()
+        redirections.clear()
+
+    for kind, value in tokens:
+        if cases and cases[-1] == "pattern":
+            if kind == "op" and value == ")":
+                cases[-1] = "body"
+            elif kind == "word" and joined(value) == "esac":
+                cases.pop()
+            continue
+        if kind == "op" and value in REDIRECTIONS:
+            if pending:
+                raise Unread(f"a {pending} redirection with no target")
+            pending = value
+        elif kind == "word" and pending:
+            redirections.append((pending, value))
+            pending = None
+        elif kind == "op":
+            if pending:
+                raise Unread(f"a {pending} redirection with no target")
+            flush()
+            if value == ";;" and cases:
+                cases[-1] = "pattern"
+        elif not words and joined(value) in KEYWORDS:
+            continue
+        elif not words and joined(value) == "esac" and cases:
+            cases.pop()
+        else:
+            words.append(value)
+            if joined(words[0]) == "case" and len(words) == 3 and joined(value) == "in":
+                flush()
+                cases.append("pattern")
+    if pending:
+        raise Unread(f"a {pending} redirection with no target")
+    flush()
+    return result
+
+
+def joined(word):
+    """A word's text, when every part of it is literal; None otherwise."""
+    return "".join(part.text for part in word) if all(isinstance(part, Lit) for part in word) else None
+
+
+def shown(word):
+    return "".join(part.text if isinstance(part, Lit) else f"${part.name}" if isinstance(part, Var)
+                   else f"${{{{ {part.text} }}}}" if isinstance(part, Expr) else "$(...)" for part in word)
+
+
+def value_words(value):
+    """A with: or env: value's words: split at whitespace outside ${{ }}, no shell quoting, and an unquoted
+    *, ? or [ a glob, as the actions that take patterns read it."""
+    words, parts, i, text = [], [], 0, str(value).lower() if isinstance(value, bool) else str(value)
+    while i < len(text):
+        if text.startswith("${{", i):
+            end = text.find("}}", i)
+            if end < 0:
+                raise Unread(f"an unclosed ${{{{ in {text}")
+            parts.append(Expr(text[i + 3:end].strip()))
+            i = end + 2
+        elif text[i].isspace():
+            if parts:
+                words.append(tuple(parts))
+                parts = []
+            i += 1
+        else:
+            parts.append(Lit(text[i], text[i] in "*?["))
+            i += 1
+    if parts:
+        words.append(tuple(parts))
+    return words
+
+
+def split_assignment(word):
+    """(name, value word) of an assignment word NAME=value; None for any other word."""
+    name = ""
+    for index, part in enumerate(word):
+        if not isinstance(part, Lit) or part.glob:
+            return None
+        if part.text == "=" and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            return name, word[index + 1:]
+        name += part.text
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            return None
+    return None
+
+
+class Shell:
+    """One step's shell: where its words resolve (the step's directory and the action it is a step of), and
+    the local variables every assignment of which puts outside the checkout."""
+
+    def __init__(self, base, action, outside=frozenset()):
+        self.base, self.action, self.outside = base, action, outside
+
+    def entries(self, directory):
+        prefix = "" if directory == "." else directory + "/"
+        return {path[len(prefix):].split("/", 1)[0] for path in tracked_paths() if path.startswith(prefix)}
+
+    def checkout(self, base, relative):
+        path = os.path.normpath(os.path.join(base, relative))
+        if path in (".", "..") or path.startswith("../") or path.startswith("/"):
+            raise Unread(f"{relative} from {base} is the checkout's root or outside it")
+        if path not in tracked_paths() and path not in tracked_directories():
+            raise Unread(f"{path} is no tracked file or directory")
+        return path
+
+    def root(self, part):
+        """Where a word that starts with part starts: OUTSIDE, a checkout directory, or None."""
+        if isinstance(part, Var):
+            if part.name in OUTSIDE_VARIABLES or part.name in self.outside:
+                return OUTSIDE if all(self.place(value) == OUTSIDE for value in part.values) else None
+            if part.name == "GITHUB_WORKSPACE" and not part.values:
+                return "."
+            if part.name == "GITHUB_ACTION_PATH" and self.action and not part.values:
+                return self.action
+        if isinstance(part, Expr):
+            if part.text == "runner.temp":
+                return OUTSIDE
+            if part.text == "inputs.source-directory" and self.action:
+                return "."
+        if isinstance(part, Sub) and len(part.commands) == 1 and not part.commands[0].redirections:
+            words = [joined(word) for word in part.commands[0].words]
+            if len(words) == 3 and words[:2] == ["command", "-v"] and words[2]:
+                return OUTSIDE
+            if len(words) == 3 and words[:2] == ["dirname", "--"] and self.place(part.commands[0].words[2]) == OUTSIDE:
+                return OUTSIDE
+        return None
+
+    def place(self, word, target=False, base=None):
+        """Where a word points: OUTSIDE, TEXT (no path), or the tracked path it names."""
+        base = self.base if base is None else base
+        literal = "".join(part.text for part in word if isinstance(part, Lit))
+        if any(character.isspace() for character in literal):
+            return TEXT
+        text = joined(word)
+        if text is not None:
+            if re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", text) or text.startswith("/"):
+                return OUTSIDE
+            if any(part.glob for part in word):
+                if "/" in text or any(fnmatch.fnmatchcase(entry, text) for entry in self.entries(base)):
+                    raise Unread(f"the glob {text}")
+                return TEXT
+            if text in (".", ".."):
+                raise Unread(f"the word {text}, the checkout or a directory above it")
+            if target or "/" in text:
+                return self.checkout(base, text)
+            path = os.path.normpath(os.path.join(base, text))
+            return path if path in tracked_paths() or path in tracked_directories() else TEXT
+        start = self.root(word[0])
+        tail = joined(word[1:])
+        if start == OUTSIDE:
+            return OUTSIDE
+        if start is not None and tail is not None and tail.startswith("/"):
+            return self.checkout(start, tail[1:])
+        if target or "/" in literal or start is not None:
+            raise Unread(f"the path {shown(word)}")
+        return TEXT
+
+
+def every_command(program):
+    """Each command of program and of the command substitutions in its words, at any depth."""
+    for command in program:
+        yield command
+        for word in [*command.words, *(target for _, target in command.redirections)]:
+            for part in word:
+                for inner in [part] + ([] if not isinstance(part, Var) else [value for value in part.values]):
+                    if isinstance(inner, Sub):
+                        yield from every_command(inner.commands)
+                    elif isinstance(inner, tuple) and not isinstance(inner, (Lit, Var, Sub, Expr)):
+                        for nested in inner:
+                            if isinstance(nested, Sub):
+                                yield from every_command(nested.commands)
+
+
+def assignments(command):
+    """(name, value word) for each variable the command sets: NAME=value words before its name, `for NAME in
+    words`, and None as the value of each variable `read` sets."""
+    words = list(command.words)
+    while words and (assignment := split_assignment(words[0])):
+        yield assignment
+        words.pop(0)
+    name = joined(words[0]) if words else None
+    if name == "for" and len(words) >= 3 and joined(words[2]) == "in":
+        for value in words[3:]:
+            yield joined(words[1]), value
+    elif name == "read":
+        for word in words[1:]:
+            if not (joined(word) or "-").startswith("-"):
+                yield joined(word), None
+
+
+def shell_reads(run, base, action):
+    """The tracked paths a `run:` names, each word of it placed; Unread for a word the model cannot place."""
+    program = commands(lex(run)[0])
+    values = {}
+    for command in every_command(program):
+        for name, value in assignments(command):
+            values.setdefault(name, []).append(value)
+    outside = frozenset()
+    while True:
+        shell = Shell(base, action, outside)
+
+        def outside_value(value):
+            try:
+                return value is not None and (value == () or shell.place(value) == OUTSIDE)
+            except Unread:
+                return False
+
+        grown = frozenset(name for name, assigned in values.items() if all(outside_value(value) for value in assigned))
+        if grown == outside:
+            break
+        outside = grown
+    reads = []
+    for command in every_command(program):
+        reads += command_reads(command, shell)
+    return reads
+
+
+def command_reads(command, shell):
+    """The tracked paths one command names."""
+    reads, words, base = [], list(command.words), shell.base
+
+    def read(word, target=False):
+        for part in word:
+            for value in part.values if isinstance(part, Var) else ():
+                read(value)
+        where = shell.place(word, target, base)
+        if where not in (OUTSIDE, TEXT):
+            reads.append(where)
+        return where
+
+    while words and (assignment := split_assignment(words[0])):
+        read(assignment[1])
+        words.pop(0)
+    name = joined(words[0]) if words else None
+    if name in (".", "source"):
+        if len(words) < 2 or read(words[1]) == TEXT:
+            raise Unread(f"{name} of {shown(words[1]) if len(words) > 1 else 'nothing'}")
+        words = words[2:]
+    elif name == "for" and len(words) >= 3 and joined(words[2]) == "in":
+        words = words[3:]
+    elif name == "jq":
+        arguments, words, program = words[1:], [], None
+        while arguments:
+            option = joined(arguments[0]) or ""
+            if option in ("--arg", "--argjson"):
+                words += arguments[2:3]
+                arguments = arguments[3:]
+            elif option.startswith("-") and option != "-" and program is None:
+                if option in ("-f", "--from-file", "-L", "--args", "--jsonargs", "--slurpfile", "--rawfile") or \
+                        re.fullmatch(r"-[a-zA-Z]*[fL][a-zA-Z]*", option):
+                    raise Unread(f"jq {option}")
+                arguments = arguments[1:]
+            elif program is None:
+                program, arguments = arguments[0], arguments[1:]
+            else:
+                words.append(arguments[0])
+                arguments = arguments[1:]
+    elif name == "go" and len(words) >= 3 and joined(words[1]) == "-C":
+        base = shell.place(words[2], target=True)
+        if base in (OUTSIDE, TEXT):
+            raise Unread(f"go -C {shown(words[2])}, no directory of the checkout")
+        words = words[3:]
+    elif name == "command" and len(words) == 3 and joined(words[1]) == "-v":
+        words = []
+    for word in words:
+        read(word)
+    github_path = False
+    for operator, target in command.redirections:
+        if operator == "<<":
+            raise Unread("a here-document")
+        if operator == "<<<" or operator in (">&", "<&") and joined(target) and re.fullmatch(r"[0-9]+|-", joined(target)):
+            continue
+        if target == (Var("GITHUB_ENV", ()),):
+            raise Unread("a write to $GITHUB_ENV, which sets later steps' variables")
+        github_path |= target == (Var("GITHUB_PATH", ()),)
+        where = read(target, target=True)
+        if operator != "<" and where not in (OUTSIDE,):
+            raise Unread(f"a write into the checkout: {shown(target)}")
+    if github_path:
+        added = [shown(word) for word in command.words[1:]
+                 if shell.place(word) != OUTSIDE and not (joined(word) and "/" not in joined(word))]
+        if added:
+            raise Unread(f"$GITHUB_PATH takes {added}, not a directory outside the checkout")
+    return reads
+
+
+def cli_step_reads(test):
+    """(where, path) for each tracked path the CLI build and check steps name; the steps the model refuses
+    fail the test. Also the with: keys of the file-valued inputs (*-file, *-path) that named no path."""
+    found, silent = [], []
+
+    def step_reads(where, step, action, env_base):
+        test.assertEqual(sorted(set(step) - {"id", "name", "if", "uses", "with", "env", "run", "shell",
+                                             "working-directory", "continue-on-error", "timeout-minutes"}), [], where)
+        shell = Shell(".", action)
+        uses = step.get("uses", "")
+        if uses.startswith("./"):
+            test.assertIn(uses[2:], CLI_ACTIONS, f"{where} uses a local action the test does not read")
+        else:
+            test.assertFalse(uses.startswith("docker://"), where)
+        for key, value in {**env_base, **step.get("env", {})}.items():
+            for word in value_words(value):
+                found.extend((where, path) for path in [shell.place(word)] if path not in (OUTSIDE, TEXT))
+        for key, value in step.get("with", {}).items():
+            named = [path for word in value_words(value) for path in [shell.place(word)] if path not in (OUTSIDE, TEXT)]
+            found.extend((where, path) for path in named)
+            if re.search(r"-(file|path)$", key) and not named and value_words(value):
+                silent.append(f"{where} with.{key}")
+        if "run" in step:
+            test.assertEqual(step.get("shell", "bash"), "bash", f"{where} runs a shell the test does not read")
+            directory = step.get("working-directory")
+            test.assertIn(directory, (None, "${{ inputs.source-directory }}" if action else None), where)
+            found.extend((where, path) for path in shell_reads(step["run"], ".", action))
+
+    for action in CLI_ACTIONS:
+        document = yaml.safe_load((ROOT / action / "action.yml").read_text())
+        test.assertEqual(document["runs"]["using"], "composite")
+        for index, step in enumerate(document["runs"]["steps"], 1):
+            step_reads(f"{action} step {index}", step, action, {})
+    workflow = yaml.safe_load((SCRIPTS.parent / "workflows/release-legion-cli.yaml").read_text())
+    test.assertNotIn("defaults", workflow)
+    for job in CLI_JOBS:
+        definition = workflow["jobs"][job]
+        test.assertEqual([key for key in ("defaults", "container", "services", "uses") if key in definition], [], job)
+        for index, step in enumerate(definition["steps"], 1):
+            step_reads(f"release-legion-cli.yaml {job} step {index}", step, None,
+                       {**workflow.get("env", {}), **definition.get("env", {})})
+    return found, silent
+
 
 
 class ReleasePathsTest(unittest.TestCase):
@@ -279,6 +794,28 @@ class ReleasePathsTest(unittest.TestCase):
         for paths in (release, sorted(built)):
             unmatched = [path for path in paths if not trigger_matches(patterns, path)]
             self.assertEqual(unmatched[:20], [], f"{len(unmatched)} files no pull_request.paths pattern matches")
+
+    def test_cli_paths_cover_the_files_the_release_build_reads(self):
+        # Each tracked file the CLI build and check steps name (in a with: or env: value or a run: word; a
+        # directory names each tracked file below it) must be one the pull request trigger matches, and, but
+        # for NOT_RELEASE_INPUTS, one git sees through each legion_cli list: a change to it starts the check
+        # and releases the CLI. A word the model cannot place fails the test (cli_step_reads).
+        self.assertEqual([path for path in tracked_paths() if any(character.isspace() for character in path)], [])
+        found, silent = cli_step_reads(self)
+        self.assertEqual(silent, [], "file inputs that named no tracked file")
+        where = {}
+        for step, path in found:
+            below = [path] if path in tracked_paths() else sorted(file for file in tracked_paths() if file.startswith(path + "/"))
+            self.assertNotEqual(below, [], path)
+            for file in below:
+                where.setdefault(file, step)
+        self.assertEqual(sorted(set(NOT_RELEASE_INPUTS) - set(where)), [], "NOT_RELEASE_INPUTS that no step names")
+        patterns = pull_request_paths(self)
+        self.assertEqual([(file, step) for file, step in sorted(where.items()) if not trigger_matches(patterns, file)], [])
+        inputs = sorted(set(where) - set(NOT_RELEASE_INPUTS))
+        keys = ("paths", "patch_paths")
+        for key, missed in zip(keys, missed_by_git_each(inputs, [FAMILIES["legion_cli"][key] for key in keys])):
+            self.assertEqual([(file, where[file]) for file in missed], [], f"files the build reads outside legion_cli {key}")
 
     def test_no_exclude_cancels_a_path_its_list_names(self):
         # release-bump.sh hands each list to `git log --`, so git answers, over a scratch index, whether a
