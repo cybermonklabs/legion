@@ -136,6 +136,7 @@ type outbox struct {
 	controllerLaunched    bool
 	marks                 runtime.GatewayClassWriter
 	callers               callerNotes
+	agentRuns             *taskwayRuns
 	runs                  func(record.OutboxLane) bool
 	mu                    sync.Mutex
 	running               bool

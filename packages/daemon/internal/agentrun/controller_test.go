@@ -70,6 +70,9 @@ func TestCompactionIsATurnThatTheProgramConfirms(t *testing.T) {
 		if len(states) != 2 || states[0].Turn == "" || states[1].Turn != "" || r.daemon.ends()[0].Turn != states[0].Turn {
 			t.Fatalf("the daemon got the states %+v, want the start and the end of the compaction's turn", states)
 		}
+		if !states[0].Compacting || states[1].Compacting || !r.daemon.ends()[0].Compaction {
+			t.Errorf("the daemon got the states %+v and the end %+v, want that both say it is a compaction while it is one", states, r.daemon.ends()[0])
+		}
 	})
 }
 

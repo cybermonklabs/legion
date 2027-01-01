@@ -374,6 +374,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		return err
 	}
 	definition := attempt.Definition
+	_, waitingAttempts := taskWaitStanding(source, attempt.TeamRun)
 	unselectedPlan := slot.Key == "@plan" && source.Plan == nil &&
 		definition.Role != "implementer" && definition.Type != "implementation"
 	facts := taskgraph.Issue{
@@ -384,7 +385,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		TeamRun:  attempt.TeamRun,
 		Slots: []taskgraph.Slot{{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
-			LaunchReady: attempt.Report == nil && (slot.LaunchReady || unselectedPlan),
+			LaunchReady: attempt.Report == nil && (slot.LaunchReady || unselectedPlan) && !waitingAttempts[slot.Attempt],
 		}},
 	}
 	for _, action := range taskgraph.Decide(facts) {
