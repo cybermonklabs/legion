@@ -181,6 +181,9 @@ snapshot_adopt() {
       | .snapshot = {name: .from_snapshot, ready: true}
       | .steps = (["load", "copy", "snapshot"] | map({key: ., value: {ended_at: $t, from_snapshot: true}}) | from_entries)' \
     --argjson r "$json" --arg t "$(utc_now)"
+  note "up: reading graph_nodes into memory, since a disk made from a snapshot answers its first reads slowly and the migrate step's object read has 340 s"
+  psql_maintenance dispatch "set max_parallel_workers_per_gather = 8; set enable_indexscan = off; set enable_indexonlyscan = off; set enable_bitmapscan = off; select count(state) from public.graph_nodes" >/dev/null ||
+    die "up: reading graph_nodes of the snapshot's database failed"
 }
 
 cmd_snapshot() {
@@ -307,7 +310,7 @@ held_step_end() {
 
 held_wait() {
   local why=$1 repeat=${2:-} end="" since=$EPOCHSECONDS look=0 word request=() outside=""
-  local commands="copy ... | snapshot ... | release | down [--discard-copy]" idle="once a snapshot of the copy is ready, the hold ends" kept="has a snapshot"
+  local commands="copy ... | snapshot ... | release | down [--discard-copy]" idle="once a snapshot that this run took of the copy is ready, the hold ends" kept="has a snapshot"
   HELD_NEXT=""
   if held_outside; then
     outside=1 commands="start ... | replay-mix ... | release | down" kept="stays in the instance $(state .cloudsql.instance)"
@@ -338,7 +341,7 @@ held_wait() {
       snapshot_ready || true
       look=$((EPOCHSECONDS + SNAPSHOT_LOOK_SECONDS))
     fi
-    if ((EPOCHSECONDS - since >= HOLD_IDLE_SECONDS)) && { [ -n "$outside" ] || [ "$(state '.snapshot.ready // false')" = true ]; }; then
+    if ((EPOCHSECONDS - since >= HOLD_IDLE_SECONDS)) && { [ -n "$outside" ] || [ "$(state '.snapshot | .ready == true and .taken_at != null')" = true ]; }; then
       HELD_KEEP=""
       die "tenfold: no command came in $HOLD_IDLE_SECONDS s, and the copy $kept, so the hold ends and run $RUN goes down"
     fi

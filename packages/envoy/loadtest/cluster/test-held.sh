@@ -37,7 +37,7 @@ held_args() {
 }
 
 held_start() {
-  bash "$cluster" tenfold "${HELD_FLAGS[@]}" "$@" >"$tmp/held-out" 2>&1 &
+  bash "${HELD_CLUSTER:-$cluster}" tenfold "${HELD_FLAGS[@]}" "$@" >"$tmp/held-out" 2>&1 &
   HELD_PID=$!
 }
 
@@ -683,8 +683,12 @@ role=$(cat "$fake/snapshot-role")
 ! grep -qF "${BASH_REMATCH[1]}" "$fake/kubectl.log" || fail "a recorded command line holds the run's Postgres password"
 pass "tenfold --from-snapshot makes the claim from a ready snapshot that cluster.sh took, at its restore size, gives its database the run's password on standard input, reads the copy's records back from the disk, runs --migrate-image where its own migrate Job met the object read's limit, and runs its window with no load and no multiply; it refuses any other snapshot before it takes the lock"
 
-FAKE_MIGRATE=carries FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch held_start --from-snapshot "$name" --hold-before-window
+HELD_CLUSTER=$tmp/cluster-override.sh CLUSTER_TEST_OVERRIDE='HOLD_IDLE_SECONDS=1 HOLD_POLL_SECONDS=1' FAKE_MIGRATE=carries FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch \
+  held_start --from-snapshot "$name" --hold-before-window
 held_until
+sleep 3
+{ kill -0 "$HELD_PID" 2>/dev/null && ! grep -qF 'no command came' "$tmp/held-out"; } ||
+  fail "a hold on a copy from an earlier run's snapshot took its run down after an hour without a command: $(tail -n 3 "$tmp/held-out")"
 grep -qF 'HOLD: step start failed with status 1' "$tmp/held-out" || fail "a start from a snapshot whose migrate Job failed is not held: $(tail -n 5 "$tmp/held-out")"
 run_cluster next --namespace "$ns" -- go-on
 wait_for "the failed step to be passed over and the hold before the window, or the end" grep -qE 'HOLD: the copy is ready, and --hold-before-window|exiting with status' "$tmp/held-out"
