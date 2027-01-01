@@ -169,14 +169,12 @@ const TABLES = {
       keymap: { ...ISSUE_TABLE_NAMES.keymap, select: undefined },
     },
     pager: { pageSizes: DONE_PAGE_SIZES, testId: ISSUE_TABLE_PAGER.testId },
-    prioritySource: "hover",
     stackColumns: undefined,
   },
   open: {
     cells: undefined,
     names: ISSUE_TABLE_NAMES,
     pager: ISSUE_TABLE_PAGER,
-    prioritySource: "row",
     stackColumns: STACKED_ON_A_PHONE,
   },
 } as const;
@@ -369,15 +367,13 @@ export function IssuesTable({
     openFilter,
     view,
   });
-  const { allItems, doneLoaded, everyIssue, issues, listingError, registry } = useIssueTableItems(
-    listing,
-    {
+  const { allItems, awaitsNames, doneLoaded, everyIssue, issues, listingError, registry } =
+    useIssueTableItems(listing, {
       openRead: done.read ?? openRead,
       readsNames: usesAgentNames(view, openFilter),
       readsRegistry,
       wantsDone,
-    }
-  );
+    });
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
@@ -450,7 +446,6 @@ export function IssuesTable({
     {
       cells: drawn.cells,
       priorityTitles,
-      prioritySource: drawn.prioritySource,
       wrapTitles: ownLayout?.wrapTitles,
     }
   );
@@ -846,7 +841,9 @@ export function IssuesTable({
                         !flags.needsYou &&
                         !flags.unread
                       ? empty
-                      : "No issues match these filters."
+                      : awaitsNames
+                        ? "Reading the agents' names…"
+                        : "No issues match these filters."
                 }
                 filterCounted={filterCounted}
                 filterCounts={openFacets}

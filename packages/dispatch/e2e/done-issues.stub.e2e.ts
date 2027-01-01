@@ -78,7 +78,7 @@ const facts: NonNullable<Row["plan_facts"]> = {
 const rows = [
   done("WAREHOUSES-10498", {
     created_by: { id: AUTHOR, kind: "session" },
-    labels: ["legion"],
+    labels: ["experiment:a-long-name", "type:proof", "legion"],
     open_asks: 2,
     parent: "WAREHOUSES-10508",
     priority_from: "WAREHOUSES-10508",
@@ -136,7 +136,13 @@ const drawnRows = (page: Page) =>
       const style = getComputedStyle(cell);
       const dot = link.nextElementSibling?.getBoundingClientRect();
       const keyBox = words.getBoundingClientRect();
+      const foot = title.parentElement?.getBoundingClientRect().bottom ?? 0;
+      const counts = [...row.querySelectorAll("[data-testid^=issue-progress-]")];
       return {
+        countsWhole: counts.every((count) => {
+          const { bottom, top } = count.getBoundingClientRect();
+          return top >= foot || bottom <= foot;
+        }),
         dotBeside: dot !== undefined && dot.top < keyBox.bottom && dot.bottom > keyBox.top,
         edges:
           Number.parseFloat(style.paddingTop) +
@@ -178,6 +184,7 @@ for (const view of ["Done", "Open"] as const) {
         const name = `${row.key} at ${size.width} px`;
         expect.soft(row, name).toMatchObject({ dotBeside: true, keyLines: 1, whole: true });
         if (view === "Done") {
+          expect.soft(row.countsWhole, `${name}: no count is cut`).toBe(true);
           const target = size.width < 768 ? TOUCH_TARGET : 0;
           expect
             .soft(row.height, name)

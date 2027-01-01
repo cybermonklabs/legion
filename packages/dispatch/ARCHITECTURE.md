@@ -51,7 +51,6 @@ Each concern goes through one module (paths under `web/src/`):
 - A project's done issues: `api/done-issues.ts`, which `features/project/done-issues-data.ts` reads in one of two ways.
   In the view's own order, newest close first with no narrowing but a Closed window, the server pages, and each row brings the facts of its plan.
   In any other order, and with any other filter, the browser sorts and filters one whole list, and reads the facts by key for the rows of the table's page, because the whole list has no facts and a project can have thousands of done issues.
-  For the same reason the table, in Done and in Open, reads the names of the agents that it draws, and of every issue's agent only while the view searches, filters, groups or orders by them.
   The page asks for the newer values of the route only while one build serves (`readDeployment`), its own or another, since a server of the build before refuses them; until then it lists the whole and leaves the facts empty.
   After a rollback the one build that serves can be such a server: its first refusal stands until a reload, because each further try would take the rows away while it waits.
   `GET /api/v2/issues` answers a project that the reader lost with an empty list, as it answers a project with no done issue.
@@ -278,6 +277,8 @@ Each concern goes through one module (paths under `web/src/`):
   From then on the page counts as drawn for that load, whatever it reads later, so a press anywhere ends the hold, as the line says.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
+  The issues table, in Done and in Open, reads the names of the agents that it draws, because a project can have thousands of issues.
+  It reads the names of every issue's agents only while the view searches, filters, groups or orders by them, or while the list of a filter by them is open.
 
 - The address of a file that a stored text holds: `fileAtVersion` in `features/refs/file-address.ts`, so a picture or a link at an old file route is drawn by the address that the page itself uses for a file.
   The stored text keeps its address: a drawn link carries it in `data-dispatch-href`, which a quote, a copy and a click read.

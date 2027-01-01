@@ -1,4 +1,7 @@
+import { LabelsGroup } from "../../components/list/labels";
+import { PriorityControl } from "../../components/list/priority";
 import type { LayoutColumns } from "../../components/table-layout";
+import { issuePriority } from "../issue/issue-priority";
 import { FACT_COLUMNS, TwoLineAuthor, TwoLineTitle } from "./done-issues-columns";
 import { issueTableLayout, type useIssueTableColumns } from "./issues-table-columns";
 import { ALL_ROWS, PAGE_SIZES } from "./issues-table-model";
@@ -41,6 +44,21 @@ export const DONE_LAYOUT = doneLayout();
 
 export const DONE_CELLS: Parameters<typeof useIssueTableColumns>[4]["cells"] = {
   author: ({ row }) => <TwoLineAuthor issue={row.original.issue} />,
+  labels: ({ row }) => (
+    <LabelsGroup
+      className="flex min-w-0 items-center gap-1 data-layout-open:flex-wrap [&>span]:shrink"
+      issue={row.original.issue}
+      max={1}
+    />
+  ),
+  priority: ({ row }) => (
+    <PriorityControl
+      disabled={row.original.issue.status === "done"}
+      issueKey={row.original.issue.key}
+      priority={issuePriority(row.original.issue)}
+      source="hover"
+    />
+  ),
   title: ({ row }) => <TwoLineTitle issue={row.original.issue} />,
 };
 

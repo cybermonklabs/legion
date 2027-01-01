@@ -204,18 +204,28 @@ test("another order reads the whole list once, and then the facts of the rows on
   expect(await within(rowOf("CORE-1")).findByText("30m")).toBeVisible();
 });
 
-const createdByAgents = (count: number) => {
+const agentOf = (number: number) => ({ id: `agent-of-${number}`, kind: "session" }) as const;
+const byAgents = (
+  count: number,
+  {
+    held,
+    overrides = (number) => ({ created_by: agentOf(number) }),
+  }: {
+    held?: Promise<void>;
+    overrides?: (number: number) => Parameters<typeof doneIssue>[1];
+  } = {}
+) => {
   const issues = Array.from({ length: count }, (_, index) =>
-    doneIssue(index + 1, { created_by: { id: `agent-of-${index + 1}`, kind: "session" } })
+    doneIssue(index + 1, overrides(index + 1))
   );
   const agents = issues.map((_, index) =>
     listed(`agent-of-${index + 1}`, index === 2 ? "Aardvark" : `Worker ${index + 1}`)
   );
-  return { issues, named: answerStatesRequests(agents).named };
+  return { issues, named: answerStatesRequests(agents, held).named };
 };
 
 test("another order reads the names of the agents on screen, not of every issue", async () => {
-  const { issues, named } = createdByAgents(120);
+  const { issues, named } = byAgents(120);
   const server = answerDoneReads({ issues });
   openProject();
   const user = userEvent.setup();
@@ -240,7 +250,7 @@ test.each([
   ["an order", "sort=author"],
   ["a group", "group=author"],
 ])("%s by the name of its creator finds an issue that is not on screen", async (_, params) => {
-  const { issues } = createdByAgents(120);
+  const { issues } = byAgents(120);
   answerDoneReads({ issues });
   openProject();
   await waitFor(() => expect(keysShown()[0]).toBe("CORE-120"));
@@ -250,8 +260,47 @@ test.each([
   await waitFor(() => expect(keysShown()[0]).toBe("CORE-3"));
 });
 
+test.each([
+  ["a filter", "f.claim=Aardvark"],
+  ["an order", "sort=claim"],
+  ["a group", "group=claim"],
+])(
+  "%s of Open by the name of the holder finds an issue that is not on screen",
+  async (_, params) => {
+    const { issues } = byAgents(120, {
+      overrides: (number) => ({
+        claim: { actor: agentOf(number), at: "2026-12-01T10:00:00Z" },
+        closed_at: null,
+        rank: String(121 - number).padStart(3, "0"),
+        status: "in_progress",
+      }),
+    });
+    answerDoneReads({ issues });
+    openProject("/projects/CORE/issues?view=list");
+    await waitFor(() => expect(keysShown()).toContain("CORE-120"));
+    expect(keysShown()).not.toContain("CORE-3");
+
+    act(() => goTo(`/projects/CORE/issues?view=list&${params}`));
+    await waitFor(() => expect(keysShown()[0]).toBe("CORE-3"));
+  }
+);
+
+test("a search for the name of an agent says that the names are still being read", async () => {
+  const answer = Promise.withResolvers<void>();
+  const { issues } = byAgents(120, { held: answer.promise });
+  answerDoneReads({ issues });
+  openProject("/projects/CORE/issues?view=done&q=aardvark");
+  expect(await screen.findByText("Reading the agents' names…")).toBeVisible();
+
+  answer.resolve();
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-3"]));
+
+  act(() => goTo("/projects/CORE/issues?view=done&q=zebra"));
+  expect(await screen.findByText("No issues match these filters.")).toBeVisible();
+});
+
 test("the list of creators to filter by names an agent whose issue is not on screen", async () => {
-  const { issues } = createdByAgents(120);
+  const { issues } = byAgents(120);
   answerDoneReads({ issues });
   openProject();
   const user = userEvent.setup();
@@ -260,6 +309,23 @@ test("the list of creators to filter by names an agent whose issue is not on scr
   await user.click(screen.getByRole("button", { name: /Created by/, expanded: false }));
   await user.click(await screen.findByRole("option", { name: /Aardvark/ }));
   await waitFor(() => expect(keysShown()).toEqual(["CORE-3"]));
+});
+
+test("Done draws one label and the number of the others, whose names are on hover", async () => {
+  answerDoneReads({ issues: [doneIssue(1, { labels: ["type:proof", "legion", "infra"] })] });
+  openProject();
+  const row = within(await rowShown("CORE-1"));
+  const more = row.getByRole("button", { name: "+2, show all 3 labels" });
+  expect(more).toHaveAccessibleDescription("type:proof, legion, infra");
+  expect(row.getByText("type:proof").closest("[title]")).toHaveAttribute(
+    "title",
+    "type:proof, legion, infra"
+  );
+  expect(row.queryByText("legion")).toBeNull();
+
+  await userEvent.click(more);
+  expect(row.getByText("legion")).toBeVisible();
+  expect(row.getByText("infra")).toBeVisible();
 });
 
 test("Done names the level of an inherited priority alone, and its source on hover", async () => {

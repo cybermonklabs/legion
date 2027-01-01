@@ -7,7 +7,15 @@ import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
-import { buildItems } from "./issues-table-model";
+import { buildItems, createdBy } from "./issues-table-model";
+
+const agentsOf = (issues: readonly IssueSummary[]): readonly string[] => [
+  ...issues.flatMap((issue) => {
+    const creator = createdBy(issue);
+    return creator?.kind === "session" ? [creator.id] : [];
+  }),
+  ...claimHolders(issues),
+];
 
 export type IssueListing = { readonly project: string } | AdvancesListing;
 
@@ -102,6 +110,8 @@ export function useIssueTableItems(
   const all = useMemo(() => issues.data ?? [], [issues.data]);
   const text = useAgentText(all, readsNames);
   const label = readsNames ? text.label : actorLabelText;
+  const agents = useMemo(() => (readsNames ? agentsOf(all) : []), [all, readsNames]);
+  const names = useAgentRegistry({ sessions: agents }, readsNames);
   const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
   const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
   const allItems = useMemo(
@@ -117,6 +127,7 @@ export function useIssueTableItems(
   );
   return {
     allItems,
+    awaitsNames: !names.known && !names.isError,
     doneLoaded,
     everyIssue,
     issues,
