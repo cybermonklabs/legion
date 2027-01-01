@@ -66,6 +66,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: IssueRuns{}},
 		AbsentFields: issueRunsAbsentFields(),
 		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
-		RefusalForm:  routing.RefusalProblem,
 	}
 })
