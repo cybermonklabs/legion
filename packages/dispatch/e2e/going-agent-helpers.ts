@@ -45,7 +45,7 @@ export function cardReply(answer: string): string {
 }
 
 export async function openedSteps(run: Locator): Promise<string> {
-  const steps = run.locator("[data-plan-steps]");
+  const steps = run.locator("[data-plan-steps]").last();
   const fold = steps.getByRole("button").first();
   await expect(fold, "the steps, folded once the run has its answer").toHaveAttribute(
     "aria-expanded",
