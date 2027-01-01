@@ -1,0 +1,12 @@
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file words2.py 340168ee7799fdb75af549f9920f7eec604847ec1d3b484df7d6f1b288266bca
+file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
+file words-halves.py 6c82f84e585269b6d7eee761c50063a76d7614efb9fd0ae744a91daf5ba5955d
+file words-longest.py 76874295b06ef99a5c71e07d1f54dcac755033c90c3ca880ad7a085bc44c77a5
+file words-step3.py f42bfabe8de1c6c8ac5b77aee0d5cf97f37ae7c8f193a63fb44072c69f09e5d0
+file words-either.py 7f73f8a901d758607e5eb09b0afec63f1411012692be6a6caa36495fcfa4fa3a
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_ends
+step script words2.py halves db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 then=words-halves.py halves=159,142,134,82,146,144
+step script words-longest.py longest db=z_own_ends made=80000 true=20000,80000
+step script words2.py either db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 then=words-either.py load=F documents=6 most=35
