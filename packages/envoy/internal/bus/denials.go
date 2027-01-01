@@ -665,7 +665,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		if denial := refusalOn(ctx, owner, nc); denial != nil {
 			return none, denial
 		}
-		if ctx.Err() != nil || endedUnanswered(got.err) {
+		if !errors.Is(got.err, errNoDefiniteAnswer) && (ctx.Err() != nil || endedUnanswered(got.err)) {
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
 		}
 		return got.value, got.err
@@ -674,7 +674,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 	case <-refused:
 		calls := (<-chan answer)(answered)
 		flushed := make(chan error, 1)
-		go func(verdict chan<- error) { verdict <- refusalOn(ctx, owner, nc) }(flushed)
+		go func(verdict chan<- error) { verdict <- flushedRefusal(ctx, owner, nc) }(flushed)
 		for calls != nil || flushed != nil {
 			select {
 			case got := <-calls:
@@ -713,18 +713,31 @@ func endedUnanswered(err error) bool {
 }
 
 func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn) error {
-	denial, _ := readWithin(ctx, func() error {
-		owner.beforeDefiniteFlushForTest(nc)
-		if nc.FlushWithContext(ctx) != nil {
-			return nil
-		}
-		last := nc.LastError()
-		if subject, ok := publishRefusalOf(last); ok {
-			return deniedPublishError(subject, last)
-		}
+	verdict := make(chan error, 1)
+	go func() { verdict <- flushedRefusal(ctx, owner, nc) }()
+	select {
+	case denial := <-verdict:
+		return denial
+	case <-ctx.Done():
+	}
+	select {
+	case denial := <-verdict:
+		return denial
+	default:
 		return nil
-	})
-	return denial
+	}
+}
+
+func flushedRefusal(ctx context.Context, owner *Client, nc *nats.Conn) error {
+	owner.beforeDefiniteFlushForTest(nc)
+	if nc.FlushWithContext(ctx) != nil {
+		return nil
+	}
+	last := nc.LastError()
+	if subject, ok := publishRefusalOf(last); ok {
+		return deniedPublishError(subject, last)
+	}
+	return nil
 }
 
 var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")
@@ -773,7 +786,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	}
 	replies, err := nc.SubscribeSync(reply)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
 	defer func() { _ = replies.Unsubscribe() }()
 	if err := ctx.Err(); err != nil {
@@ -788,10 +801,10 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	err = nc.PublishMsg(&nats.Msg{Subject: msg.Subject, Reply: reply, Header: msg.Header, Data: msg.Data})
 	written()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
 	if err := nc.FlushWithContext(ctx); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
 	if last := nc.LastError(); last != nil {
 		if subject, ok := publishRefusalOf(last); ok {
@@ -800,8 +813,11 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	}
 	for {
 		answer, err := replies.NextMsgWithContext(ctx)
-		if err != nil {
+		if errors.Is(err, nats.ErrNoResponders) {
 			return nil, err
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 		}
 		if answer.Subject == reply {
 			return answer, nil

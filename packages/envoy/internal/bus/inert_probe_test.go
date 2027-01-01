@@ -280,9 +280,11 @@ func TestADefiniteCallReturnsWithinItsBudgetWhileItsCloseIsHeld(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it changes readFloor, which every readWithin in the process reads.
 func TestADefiniteCallReturnsWithinItsBudgetWhileItsFallbackFlushIsHeld(t *testing.T) {
-	t.Parallel()
-	const budget, slack = 2 * time.Second, 3 * time.Second
+	const budget, slack, raisedFloor = 2 * time.Second, 3 * time.Second, 10 * time.Second
+	floor := readFloor.Swap(int64(raisedFloor))
+	t.Cleanup(func() { readFloor.Store(floor) })
 	client := connectRefused(t, refusingGrant())
 	flushing, release := make(chan struct{}, 1), make(chan struct{})
 	defer close(release)
@@ -313,6 +315,54 @@ func TestADefiniteCallReturnsWithinItsBudgetWhileItsFallbackFlushIsHeld(t *testi
 	case <-flushing:
 	default:
 		t.Fatal("the definite call never flushed after its call, so the row held no flush")
+	}
+}
+
+func TestALocalRefusalOfTheDefiniteRepeatLeavesTheSendUncertain(t *testing.T) {
+	t.Parallel()
+	client := connectRefused(t, refusingGrant())
+	const subject = "notifications.oversized"
+	oversized := func(nc *nats.Conn) *nats.Msg {
+		return &nats.Msg{Subject: subject, Data: make([]byte, nc.MaxPayload()+1)}
+	}
+	admitted := func() (func(), error) { return func() {}, nil }
+	for _, row := range []struct {
+		name   string
+		repeat func(context.Context, *nats.Conn) (any, error)
+	}{
+		{"stored publish", func(ctx context.Context, nc *nats.Conn) (any, error) {
+			ack, err := publishDefinitely(ctx, nc, oversized(nc))
+			return ack, err
+		}},
+		{"request", func(ctx context.Context, nc *nats.Conn) (any, error) {
+			reply, err := askDefinitely(ctx, nc, oversized(nc), nil)
+			return reply, err
+		}},
+		{"window send", func(ctx context.Context, nc *nats.Conn) (any, error) {
+			reply, err := askAdmitted(ctx, nc, oversized(nc), nil, admitted)
+			return reply, err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var refused atomic.Pointer[error]
+			repeat := func(ctx context.Context, nc *nats.Conn) (any, error) {
+				answer, err := row.repeat(ctx, nc)
+				refused.Store(&err)
+				return answer, err
+			}
+			_, err := answeredDefinitely(testnats.Context(t), client, any(nil), probeUncertainty(subject), repeat)
+			seen := refused.Load()
+			if seen == nil {
+				t.Fatalf("the %s's repeat never ran", row.name)
+			}
+			if !errors.Is(*seen, nats.ErrMaxPayload) {
+				t.Fatalf("the %s's repeat ended with %v, want nats.ErrMaxPayload from the isolated connection, so the row tested no local refusal", row.name, *seen)
+			}
+			if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, nats.ErrMaxPayload) {
+				t.Fatalf("the %s whose repeat the isolated connection refused before sending = %v, want the send's uncertainty, as the repeat gave no verdict", row.name, err)
+			}
+		})
 	}
 }
 
