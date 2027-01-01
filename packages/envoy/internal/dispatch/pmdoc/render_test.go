@@ -290,24 +290,25 @@ func TestRenderTableEscapedPipeMapsToFlattenedText(t *testing.T) {
 
 func TestRenderEscapesLiteralMarkdownText(t *testing.T) {
 	t.Parallel()
-	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{
-		Type: "text",
-		Text: "literal **not bold** and `not code` and [not link](x) < & |",
-	}}}}}
-	markdown, err := Render(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "literal \\*\\*not bold\\*\\* and \\`not code\\` and \\[not link]\\(x) < & |\n"
-	if markdown != want {
-		t.Fatalf("Render() = %q, want %q", markdown, want)
-	}
-	back, err := Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !back.Equal(doc) {
-		t.Fatalf("Parse(Render()) = %#v, want %#v", back, doc)
+	for text, want := range map[string]string{
+		"literal **not bold** and `not code` and [not link](x) < & |": "literal \\*\\*not bold\\*\\* and \\`not code\\` and \\[not link]\\(x) < & |\n",
+		"one typed <b> tag": "one typed \\<b> tag\n",
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: text}}}}}
+		markdown, err := Render(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if markdown != want {
+			t.Fatalf("Render() = %q, want %q", markdown, want)
+		}
+		back, err := Parse(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !back.Equal(doc) {
+			t.Fatalf("Parse(Render()) = %#v, want %#v", back, doc)
+		}
 	}
 }
 
@@ -385,23 +386,27 @@ func TestRenderBareURLLinkAsAutolinkLiteral(t *testing.T) {
 
 func TestRenderKeepsNonAutolinkURLAsExplicitLink(t *testing.T) {
 	t.Parallel()
-	const url = "https://example.com/a b"
-	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{
-		Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}}},
-	}}}}}
-	markdown, err := Render(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if markdown != "[https://example.com/a b](<https://example.com/a b>)\n" {
-		t.Fatalf("Render() = %q", markdown)
-	}
-	back, err := Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !back.Equal(doc) {
-		t.Fatalf("Parse(Render()) = %#v, want %#v", back, doc)
+	for url, want := range map[string]string{
+		"https://example.com/a b": "[https://example.com/a b](<https://example.com/a b>)\n",
+		"www.example.com":         "[www.example.com](www.example.com)\n",
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{
+			Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}}},
+		}}}}}
+		markdown, err := Render(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if markdown != want {
+			t.Fatalf("Render() = %q, want %q", markdown, want)
+		}
+		back, err := Parse(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !back.Equal(doc) {
+			t.Fatalf("Parse(Render()) = %#v, want %#v", back, doc)
+		}
 	}
 }
 
