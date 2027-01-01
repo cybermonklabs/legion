@@ -1,4 +1,4 @@
--- 20270101184648_kept_delivery_forwards_keys.up.sql: a row of kept_delivery_forwards takes the keys of its post, as a row
+-- 20270101220545_kept_delivery_forwards_keys.up.sql: a row of kept_delivery_forwards takes the keys of its post, as a row
 -- of kept_delivery_expiries does. The row names a comment or a message, and a reader who may not read that post reads no
 -- forward of it.
 --
@@ -6,7 +6,7 @@
 -- write or from the key fill.
 --
 -- The stamp of the table comes first, because it locks no table. A comment and a message pass their keys on to the table
--- from 20270101184649_kept_delivery_forwards_passes, since 20270101125500_insert_pass and
+-- from 20270101220546_kept_delivery_forwards_passes, since 20270101125500_insert_pass and
 -- 20270101140020_direct_post_stamps, files that main holds, write their functions again without it. The rest locks
 -- kept_delivery_forwards alone, which the outbox writes when it reads a forward notice, so the outbox waits no longer
 -- than the lock_timeout. It ends with the table's row security, which 20261229080407_content_policy_other, a file that

@@ -1,4 +1,4 @@
--- 20270101184649_kept_delivery_forwards_passes.up.sql: a comment and a message pass their keys on to their rows of
+-- 20270101220546_kept_delivery_forwards_passes.up.sql: a comment and a message pass their keys on to their rows of
 -- kept_delivery_forwards, which files that main holds leave out of their functions: 20270101125500_insert_pass out of
 -- both, and 20270101140020_direct_post_stamps out of the comment's. A row of the table is written after its post, so an
 -- insert passes nothing on to it, and an update of the post passes the keys on. This changes the text of two functions.

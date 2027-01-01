@@ -1,4 +1,4 @@
--- 20270101184650_comment_deliveries_deferred_by.up.sql
+-- 20270101220547_comment_deliveries_deferred_by.up.sql
 --
 -- comment_deliveries.deferred_by: the component that keeps the attempt for the next holder of its
 -- role, which no live session held when Dispatch sent it. 'listener' is the Envoy listener, which
@@ -8,7 +8,7 @@
 -- and the failure of its expiry by it. Null on every other attempt, and on one that a build before
 -- this one kept: that build does not know the column, so the dashboard names no keep time for it.
 --
--- Its own migration, apart from message_deliveries' (20270101184651): GET /api/v1/agents/known
+-- Its own migration, apart from message_deliveries' (20270101220548): GET /api/v1/agents/known
 -- reads message_deliveries and then comment_deliveries in one statement, so a migration that held
 -- one of the two ACCESS EXCLUSIVE while it waited for the other could deadlock with it. This one
 -- locks comment_deliveries alone.
