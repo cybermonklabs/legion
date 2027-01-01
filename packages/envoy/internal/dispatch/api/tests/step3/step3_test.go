@@ -9,8 +9,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"net/http"
@@ -27,8 +29,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -56,6 +60,9 @@ func step3Chosen(names string, fold int) (plan step3Plan) {
 		return f.form != nil && names != "" && !slices.Contains(strings.Split(names, ","), f.name)
 	})
 	plan.fold, plan.into = fold, "proof."
+	if fold > 127 {
+		panic("a span holds 7 bits for each version")
+	}
 	for _, one := range step3Forms {
 		switch {
 		case one.form == nil:
@@ -67,6 +74,31 @@ func step3Chosen(names string, fold int) (plan step3Plan) {
 		}
 	}
 	return plan
+}
+
+// step3Where names the step that an error belongs to. Its words are this program's own.
+type step3Where struct {
+	where string
+	err   error
+}
+
+func (w step3Where) Error() string { return w.where + ": " + w.err.Error() }
+func (w step3Where) Unwrap() error { return w.err }
+
+// step3Told says where a step failed and with which code. It leaves out the error's own words: PostgreSQL repeats a
+// statement's values in them, and a search's words are such values.
+func step3Told(err error) string {
+	said, last := []string{}, err
+	for ; err != nil; err = errors.Unwrap(err) {
+		if where, is := err.(step3Where); is {
+			said = append(said, where.where)
+		}
+		last = err
+	}
+	if pg, is := last.(*pgconn.PgError); is {
+		return strings.Join(append(said, "PostgreSQL's code "+pg.Code+" from "+pg.Routine), ": ")
+	}
+	return strings.Join(append(said, fmt.Sprintf("an error of type %T", last)), ": ")
 }
 
 type step3Search struct {
@@ -88,6 +120,7 @@ type step3Run struct {
 	ms            float64
 	status        int
 	answer        string
+	same          string
 	members       map[string]any
 	text          []byte
 	total         int
@@ -109,6 +142,7 @@ type step3Bench struct {
 	shown    map[string]int
 	unsteady int
 	texts    map[[2]any][]byte
+	first    map[int]string
 	runs     []step3Run
 }
 
@@ -116,7 +150,7 @@ func (b *step3Bench) exec(what, sql string, args ...any) {
 	b.t.Helper()
 	started := time.Now()
 	if _, err := b.pool.Exec(b.t.Context(), sql, args...); err != nil {
-		b.t.Fatalf("%s: %v", what, err)
+		b.t.Fatalf("%s: %v", what, step3Told(err))
 	}
 	if took := time.Since(started); took > 10*time.Second {
 		b.t.Logf("%s: %.0f s", what, took.Seconds())
@@ -127,7 +161,7 @@ func step3One[V any](b *step3Bench, what, sql string, args ...any) V {
 	b.t.Helper()
 	var value V
 	if err := b.pool.QueryRow(b.t.Context(), sql, args...).Scan(&value); err != nil {
-		b.t.Fatalf("%s: %v", what, err)
+		b.t.Fatalf("%s: %v", what, step3Told(err))
 	}
 	return value
 }
@@ -136,11 +170,11 @@ func step3List[V any](b *step3Bench, what, sql string, args ...any) []V {
 	b.t.Helper()
 	rows, err := b.pool.Query(b.t.Context(), sql, args...)
 	if err != nil {
-		b.t.Fatalf("%s: %v", what, err)
+		b.t.Fatalf("%s: %v", what, step3Told(err))
 	}
 	values, err := pgx.CollectRows(rows, pgx.RowTo[V])
 	if err != nil {
-		b.t.Fatalf("%s: %v", what, err)
+		b.t.Fatalf("%s: %v", what, step3Told(err))
 	}
 	return values
 }
@@ -161,7 +195,7 @@ const step3PieceTables = `
 	end $$`
 
 const step3SectionTables = `
-	create unlogged table proof.sect_@ (artifact_id uuid not null, section int not null, lexeme text collate "C" not null, first smallint not null, last smallint not null, at int[] not null);
+	create unlogged table proof.pack_@ (artifact_id uuid not null, section int not null, word text collate "C" not null, words text[] collate "C" not null, spans smallint[] not null, starts smallint[] not null, at int[] not null);
 	create unlogged table proof.lists_@ (artifact_id uuid not null, number int not null, pieces smallint[] not null, starts smallint[] not null)`
 
 const step3Words = `
@@ -187,7 +221,7 @@ func (b *step3Bench) build(workers int) {
 	started := time.Now()
 	count, err := step3Build(b.t.Context(), b.pool, workers, b.plan)
 	if err != nil {
-		b.t.Fatalf("cut the stored vectors: %v", err)
+		b.t.Fatalf("cut the stored vectors: %v", step3Told(err))
 	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
@@ -198,7 +232,7 @@ func (b *step3Bench) build(workers int) {
 		keys = append(keys, fmt.Sprintf(`alter table proof.piece_%d add primary key (artifact_id, piece)`, cut), fmt.Sprintf(`alter table proof.list_%d add primary key (artifact_id, number)`, cut))
 	}
 	for _, cut := range b.plan.folded {
-		keys = append(keys, fmt.Sprintf(`alter table proof.sect_%d add primary key (artifact_id, section, lexeme)`, cut), fmt.Sprintf(`alter table proof.lists_%d add primary key (artifact_id, number)`, cut))
+		keys = append(keys, fmt.Sprintf(`alter table proof.pack_%d add primary key (artifact_id, section, word)`, cut), fmt.Sprintf(`alter table proof.lists_%d add primary key (artifact_id, number)`, cut))
 	}
 	for _, key := range keys {
 		b.exec(key, `set maintenance_work_mem = '1GB'; `+key+`; reset maintenance_work_mem`)
@@ -234,9 +268,11 @@ func step3Filled(sql, into string, cut, fold int) string {
 
 // step3Reread makes version v again from every word row of its section and from its list.
 const step3Reread = `(select coalesce(string_agg('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || ''':' || t.at, ' ') filter (where t.at is not null), '')::tsvector
-			from #sect_@ w cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
-			  from unnest(w.at) e(at) join (select unnest(pieces) as piece, unnest(starts) as start from #lists_@ where artifact_id = v.artifact_id and number = v.number) u on u.piece = (e.at >> 16)) t
-			where w.artifact_id = v.artifact_id and w.section = (v.number - 1) / % * % + 1 and v.number - w.section between w.first and w.last)`
+			from #pack_@ p cross join lateral unnest(p.words) with ordinality w(lexeme, i)
+			cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
+			  from unnest(p.at[p.starts[w.i] + 1 : coalesce(p.starts[w.i + 1], cardinality(p.at))]) e(at)
+			  join (select unnest(pieces) as piece, unnest(starts) as start from #lists_@ where artifact_id = v.artifact_id and number = v.number) u on u.piece = (e.at >> 16)) t
+			where p.artifact_id = v.artifact_id and p.section = (v.number - 1) / % * % + 1 and v.number - p.section between p.spans[w.i] >> 7 and p.spans[w.i] & 127)`
 
 func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
 	b.t.Helper()
@@ -249,7 +285,7 @@ func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
 	}
 	answer := map[string]any{}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-		b.t.Errorf("search %d in %s: %v", search.n, form.name, err)
+		b.t.Errorf("search %d in %s: %v", search.n, form.name, step3Told(err))
 		return run
 	}
 	for _, member := range []string{"took_ms", "search_id"} {
@@ -265,15 +301,26 @@ func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
 	return run
 }
 
-// keep writes each run into the log at once, so that the runs so far outlive an early end.
+// keep writes each run into the log at once, so that the runs so far outlive an early end. Of the answer it says only
+// whether it is the same as the first one to this search, in whichever form that was.
 func (b *step3Bench) keep(run step3Run) {
 	of := [2]any{run.n, run.form}
 	if _, is := b.texts[of]; !is && run.status == http.StatusOK {
 		b.texts[of] = run.text
 	}
+	switch first, is := b.first[run.n]; {
+	case run.status != http.StatusOK:
+		run.same = "none"
+	case !is:
+		b.first[run.n], run.same = run.answer, "first"
+	case first == run.answer:
+		run.same = "same"
+	default:
+		run.same = "other"
+	}
 	run.members, run.text = nil, nil
 	b.runs = append(b.runs, run)
-	line := fmt.Sprintf("%d,%s,%t,%s,%t,%d,%d,%t,%.2f,%d,%s,%d,%d,%.1f", run.n, run.row, run.failed, run.form, run.cold, run.together, run.turn, run.again, run.ms, run.status, run.answer, run.total, run.read, run.readMS)
+	line := fmt.Sprintf("%d,%s,%t,%s,%t,%d,%d,%t,%.2f,%d,%s,%d,%d,%.1f", run.n, run.row, run.failed, run.form, run.cold, run.together, run.turn, run.again, run.ms, run.status, run.same, run.total, run.read, run.readMS)
 	fmt.Fprintln(b.out, line)
 	b.t.Log("RUN," + line)
 }
@@ -309,7 +356,7 @@ func (b *step3Bench) others() {
 func (b *step3Bench) disk() (read int64, ms float64) {
 	b.t.Helper()
 	if err := b.pool.QueryRow(b.t.Context(), `select blks_read, blk_read_time from pg_stat_database where datname = current_database()`).Scan(&read, &ms); err != nil {
-		b.t.Fatalf("the pages read from disk: %v", err)
+		b.t.Fatalf("the pages read from disk: %v", step3Told(err))
 	}
 	return read, ms
 }
@@ -373,7 +420,7 @@ func step3Mixed(searches []step3Search) (mixed []step3Search) {
 	return mixed
 }
 
-// alone asks each search of the forms two times, warm, after one that isn't counted; a failed one once, and today only in the first round.
+// alone asks each search of the forms two times, warm, after one that isn't counted; a failed one once.
 func (b *step3Bench) alone(searches []step3Search, forms []step3Form, round int) {
 	b.t.Helper()
 	started := time.Now()
@@ -384,10 +431,7 @@ func (b *step3Bench) alone(searches []step3Search, forms []step3Form, round int)
 				turns = []int{2 * round, 2*round + 1}
 			}
 			if search.failed {
-				turns = turns[:1]
-				if form.form == nil && round > 0 {
-					continue
-				}
+				turns = []int{round}
 			}
 			searchkit.UseStep3Form(form.form)
 			if !search.failed {
@@ -408,11 +452,7 @@ func (b *step3Bench) aloneCold(searches []step3Search, forms []step3Form, round 
 	started := time.Now()
 	for at, search := range searches {
 		for _, form := range step3Turned(forms, at) {
-			if form.form != nil {
-				b.cold(search, form, 0, false)
-			} else if round == 0 || !search.failed {
-				b.cold(search, form, round, false)
-			}
+			b.cold(search, form, round, false)
 		}
 	}
 	b.t.Logf("one at a time, cold, round %d: %.0f s", round, time.Since(started).Seconds())
@@ -472,7 +512,7 @@ func (b *step3Bench) together(searches []step3Search, form step3Form, turn int, 
 }
 
 // differing names the searches that answer otherwise in one of the forms than in today's.
-// step3Apart names the places where two answers differ, with the numbers there and never a text.
+// step3Apart names the places where two answers differ, and never what stands there.
 func step3Apart(path string, one, other any) []string {
 	switch one := one.(type) {
 	case map[string]any:
@@ -498,10 +538,6 @@ func step3Apart(path string, one, other any) []string {
 				out = append(out, step3Apart(fmt.Sprintf("%s[%d]", path, i), one[i], other[i])...)
 			}
 			return out
-		}
-	case float64:
-		if other, is := other.(float64); is && one != other {
-			return []string{fmt.Sprintf("%s is %v and %v", path, one, other)}
 		}
 	}
 	if !reflect.DeepEqual(one, other) {
@@ -579,6 +615,7 @@ func (b *step3Bench) judge() {
 		return cmp.Or(a.together-b.together, strings.Compare(fmt.Sprint(a.cold, a.failed, a.row), fmt.Sprint(b.cold, b.failed, b.row)))
 	})
 	for _, k := range keys {
+		rounds := 0
 		middle, slowest, spread := map[string]float64{}, map[string]float64{}, map[string][2]float64{}
 		line := fmt.Sprintf("cold=%-5t together=%d failed=%-5t %-14s", k.cold, k.together, k.failed, k.row)
 		for _, form := range step3Forms {
@@ -607,12 +644,16 @@ func (b *step3Bench) judge() {
 						middles, slows = append(middles, step3Middle(own)), append(slows, step3Slowest(own))
 					}
 				}
-				spread["today"] = [2]float64{slices.Max(middles) - slices.Min(middles), slices.Max(slows) - slices.Min(slows)}
-				line += fmt.Sprintf(" | today, %d searches: middle %.0f (+-%.0f) ms, three slowest %.0f (+-%.0f), no answer %d", len(each), middle["today"], spread["today"][0], slowest["today"], spread["today"][1], ended)
+				if rounds = len(middles); rounds > 0 {
+					spread["today"] = [2]float64{slices.Max(middles) - slices.Min(middles), slices.Max(slows) - slices.Min(slows)}
+				}
+				line += fmt.Sprintf(" | today, %d searches, %d times: middle %.0f (+-%.0f) ms, three slowest %.0f (+-%.0f), no answer %d", len(each), rounds, middle["today"], spread["today"][0], slowest["today"], spread["today"][1], ended)
 				continue
 			}
 			mark := ""
-			if middle[form.name] > middle["today"]+spread["today"][0] || slowest[form.name] > slowest["today"]+spread["today"][1] {
+			if rounds < 2 {
+				mark = " no verdict"
+			} else if middle[form.name] > middle["today"]+spread["today"][0] || slowest[form.name] > slowest["today"]+spread["today"][1] {
 				mark = " SLOWER"
 			}
 			line += fmt.Sprintf(" | %s: %.0f, %.0f, no answer %d, of them today answers %d%s", form.name, middle[form.name], slowest[form.name], ended, lost, mark)
@@ -628,7 +669,7 @@ func (b *step3Bench) judge() {
 				for _, run := range runs {
 					own = append(own, math.Round(run.ms))
 				}
-				if len(today) > 0 && slices.Min(own) > slices.Max(today)+max(1, slices.Max(today)-slices.Min(today)) {
+				if len(today) > 1 && slices.Min(own) > slices.Max(today)+max(1, slices.Max(today)-slices.Min(today)) {
 					b.t.Logf("  slower: search %d in %s takes %v ms, today %.0f to %.0f", n, form.name, own, slices.Min(today), slices.Max(today))
 				}
 			}
@@ -689,7 +730,7 @@ func (b *step3Bench) grow(versions int) {
 
 const step3Live = `
 	drop schema if exists live cascade; create schema live;
-	create table live.sect_@ (like proof.sect_@ including all); create table live.lists_@ (like proof.lists_@ including all);
+	create table live.pack_@ (like proof.pack_@ including all); create table live.lists_@ (like proof.lists_@ including all);
 	create table live.whole (artifact_id uuid not null, number int not null, search tsvector, primary key (artifact_id, number));
 	create table live.drawn as select artifact_id, section, row_number() over (order by md5(artifact_id::text || section)) as turn
 	  from (select artifact_id, (number - 1) / % * % + 1 as section from proof.lists_@ group by 1, 2 having count(*) = %) s order by turn limit $1;
@@ -704,7 +745,7 @@ type step3Seen struct{ versions, folded, wrong int }
 func (b *step3Bench) seen(cut int) (seen step3Seen) {
 	b.t.Helper()
 	if err := b.pool.QueryRow(b.t.Context(), step3Filled(step3LiveRead, "live.", cut, b.plan.fold)).Scan(&seen.versions, &seen.folded, &seen.wrong); err != nil {
-		b.t.Errorf("read while versions are folded: %v", err)
+		b.t.Errorf("read while versions are folded: %v", step3Told(err))
 	}
 	return seen
 }
@@ -724,11 +765,11 @@ func (b *step3Bench) folds(cut, sections int) {
 	}
 	rows, err := b.pool.Query(b.t.Context(), `select artifact_id::text, artifact_id, section from live.drawn order by turn`)
 	if err != nil {
-		b.t.Fatal(err)
+		b.t.Fatal(step3Told(err))
 	}
 	drawn, err := pgx.CollectRows(rows, pgx.RowToStructByPos[section])
 	if err != nil {
-		b.t.Fatal(err)
+		b.t.Fatal(step3Told(err))
 	}
 	if len(drawn) < 2 {
 		b.t.Errorf("%d sections to fold", len(drawn))
@@ -736,26 +777,28 @@ func (b *step3Bench) folds(cut, sections int) {
 	}
 	conn, err := b.pool.Acquire(b.t.Context())
 	if err != nil {
-		b.t.Fatal(err)
+		b.t.Fatal(step3Told(err))
 	}
 	defer conn.Release()
 	ctx, plan := b.t.Context(), step3Plan{folded: []int{cut}, fold: b.plan.fold, into: "live."}
 	log := func() (at int64) {
 		if err := conn.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint`).Scan(&at); err != nil {
-			b.t.Fatal(err)
+			b.t.Fatal(step3Told(err))
 		}
 		return at
 	}
 	free := func(tx pgx.Tx, one section) {
 		if _, err := tx.Exec(ctx, `update live.whole set search = null where artifact_id = $1 and number between $2 and $3`, one.ID, one.First, one.First+plan.fold-1); err != nil {
-			b.t.Fatalf("set the whole versions free: %v", err)
+			b.t.Fatalf("set the whole versions free: %v", step3Told(err))
 		}
 	}
+	raw := []float64{}
 	write := func(tx pgx.Tx, one section) (cutting time.Duration) {
 		var copied bytes.Buffer
 		if _, err := tx.Conn().PgConn().CopyTo(ctx, &copied, fmt.Sprintf(`copy (select number, search from public.artifact_versions where artifact_id = '%s' and number between %d and %d order by number) to stdout (format binary)`, one.ID, one.First, one.First+plan.fold-1)); err != nil {
-			b.t.Fatalf("read the whole versions: %v", err)
+			b.t.Fatalf("read the whole versions: %v", step3Told(err))
 		}
+		raw = append(raw, float64(copied.Len())/1024)
 		started, cutter := time.Now(), newStep3Cutter(plan)
 		type version struct {
 			number int
@@ -766,7 +809,7 @@ func (b *step3Bench) folds(cut, sections int) {
 			versions = append(versions, version{number, raw})
 			return nil
 		}); err != nil {
-			b.t.Fatal(err)
+			b.t.Fatal(step3Told(err))
 		}
 		if err := cutter.document(ctx, tx.Conn(), one.Raw[:], one.First+plan.fold, func() (int, []byte, error) {
 			if len(versions) == 0 {
@@ -777,21 +820,21 @@ func (b *step3Bench) folds(cut, sections int) {
 			versions = versions[1:]
 			return next.number, next.raw, nil
 		}); err != nil {
-			b.t.Fatalf("fold: %v", err)
+			b.t.Fatalf("fold: %v", step3Told(err))
 		}
 		if err := cutter.flush(ctx, tx.Conn(), 0); err != nil {
-			b.t.Fatal(err)
+			b.t.Fatal(step3Told(err))
 		}
 		return cutting
 	}
 	within := func(do func(tx pgx.Tx)) {
 		tx, err := conn.Begin(ctx)
 		if err != nil {
-			b.t.Fatal(err)
+			b.t.Fatal(step3Told(err))
 		}
 		do(tx)
 		if err := tx.Commit(ctx); err != nil {
-			b.t.Fatal(err)
+			b.t.Fatal(step3Told(err))
 		}
 	}
 	done, reads, group := make(chan struct{}), []step3Seen{}, sync.WaitGroup{}
@@ -820,8 +863,8 @@ func (b *step3Bench) folds(cut, sections int) {
 	at := func(values []float64, share float64) float64 {
 		return slices.Sorted(slices.Values(values))[min(len(values)-1, int(share*float64(len(values))))]
 	}
-	b.t.Logf("%d folds of %d versions, %d bytes aimed at: ms, middle %.1f, slowest 5%% from %.1f, most %.1f; of them cutting %.1f, %.1f, %.1f; kB of log %.0f, %.0f, %.0f", len(took), plan.fold, cut,
-		at(took, 0.5), at(took, 0.95), slices.Max(took), at(cutting, 0.5), at(cutting, 0.95), slices.Max(cutting), at(logged, 0.5), at(logged, 0.95), slices.Max(logged))
+	b.t.Logf("%d folds of %d versions, %d bytes aimed at: ms, middle %.1f, slowest 5%% from %.1f, most %.1f; of them cutting %.1f, %.1f, %.1f; kB of log %.0f, %.0f, %.0f; kB of the %d versions, not compressed, %.0f, %.0f, %.0f", len(took), plan.fold, cut,
+		at(took, 0.5), at(took, 0.95), slices.Max(took), at(cutting, 0.5), at(cutting, 0.95), slices.Max(cutting), at(logged, 0.5), at(logged, 0.95), slices.Max(logged), plan.fold, at(raw, 0.5), at(raw, 0.95), slices.Max(raw))
 	wrong, between := 0, 0
 	for _, read := range reads {
 		wrong += read.wrong
@@ -878,13 +921,13 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 	for _, query := range queries {
 		vectors[query] = apitest.QueryVector()
 	}
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CutStatementBound: 66 * time.Second, Embedder: &apitest.FakeEmbedder{Vectors: vectors}})
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CutStatementBound: 66 * time.Second, Logger: slog.New(slog.DiscardHandler), Embedder: &apitest.FakeEmbedder{Vectors: vectors}})
 	apitest.CreateTestProject(t, handler, "STPA", "STPB", "STPC")
 	ctx := t.Context()
 	run := func(what, sql string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("%s: %v", what, err)
+			t.Fatalf("%s: %v", what, step3Told(err))
 		}
 	}
 	for i, statement := range strings.SplitAfter(step3Text, ";\n") {
@@ -940,7 +983,7 @@ func step3Recorded(b *step3Bench) []step3Search {
 		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told)
 		select row_number() over (order by turn, how, failed)::int, how, failed, words, filters, keywords_only, page_limit, page_offset from turns where turn <= case when failed then 10 else 30 end order by 1`)
 	if err != nil {
-		b.t.Fatalf("read the recorded searches: %v", err)
+		b.t.Fatalf("read the recorded searches: %v", step3Told(err))
 	}
 	searches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (search step3Search, err error) {
 		var filters searchkit.SearchRecordFilters
@@ -966,7 +1009,7 @@ func step3Recorded(b *step3Bench) []step3Search {
 		return search, nil
 	})
 	if err != nil {
-		b.t.Fatalf("read the recorded searches: %v", err)
+		b.t.Fatalf("read the recorded searches: %v", step3Told(err))
 	}
 	return searches
 }
@@ -976,20 +1019,20 @@ func (b *step3Bench) fits(path string) {
 	b.t.Helper()
 	lines, err := os.ReadFile(path)
 	if err != nil {
-		b.t.Fatal(err)
+		b.t.Fatal(step3Told(err))
 	}
 	rows := [][]any{}
 	for line := range strings.Lines(string(lines)) {
 		fields := strings.Split(strings.TrimSpace(line), ",")
 		number, err := strconv.Atoi(fields[1])
 		if err != nil {
-			b.t.Fatal(err)
+			b.t.Fatal(step3Told(err))
 		}
 		rows = append(rows, []any{fields[0], number, fields[2]})
 	}
 	b.exec("the fit's table", `drop table if exists public.step3_fit; create table public.step3_fit (id text, number int, sum text)`)
 	if _, err := b.pool.CopyFrom(b.t.Context(), pgx.Identifier{"public", "step3_fit"}, []string{"id", "number", "sum"}, pgx.CopyFromRows(rows)); err != nil {
-		b.t.Fatal(err)
+		b.t.Fatal(step3Told(err))
 	}
 	b.t.Log("the fit: " + step3One[string](b, "the fit", `select format('%s versions of production, %s found here, %s the same', count(*), count(v.number), count(*) filter (where md5(tsvectorsend(v.search)) = f.sum))
 		from public.step3_fit f left join public.artifact_versions v on v.artifact_id = f.id::uuid and v.number = f.number`))
@@ -997,6 +1040,8 @@ func (b *step3Bench) fits(path string) {
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultDecorators(asof.Decorate)
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	accesslog.SetOutput(io.Discard)
 	os.Exit(storetest.Main(m))
 }
 
@@ -1008,7 +1053,7 @@ func (b *step3Bench) bound(database *store.Store, searches []step3Search) {
 	later := step3One[bool](b, "versions after the earliest moment", `select exists (select from public.artifact_versions where created_at > $1)`, moment)
 	var seen bool
 	if err := database.Pool.QueryRow(asof.WithCut(b.t.Context(), asof.CutAt(moment)), `select exists (select from artifact_versions where created_at > $1)`, moment).Scan(&seen); err != nil {
-		b.t.Fatalf("read the versions at %s: %v", moment, err)
+		b.t.Fatalf("read the versions at %s: %v", moment, step3Told(err))
 	}
 	if !later || seen {
 		b.t.Fatalf("versions made after %s: %t; a read at that moment sees them: %t; want true and false", moment, later, seen)
@@ -1036,29 +1081,29 @@ func TestStep3(t *testing.T) {
 	setting := func(name string, otherwise int) int {
 		value, err := strconv.Atoi(cmp.Or(os.Getenv(name), strconv.Itoa(otherwise)))
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(step3Told(err))
 		}
 		return value
 	}
-	b, address := &step3Bench{t: t, shown: map[string]int{}, texts: map[[2]any][]byte{}}, os.Getenv("STEP3_DSN")
+	b, address := &step3Bench{t: t, shown: map[string]int{}, texts: map[[2]any][]byte{}, first: map[int]string{}}, os.Getenv("STEP3_DSN")
 	var searches []step3Search
 	var database *store.Store
 	if address == "" {
 		b.handler, database, searches = step3MadeUp(t)
 		var name string
 		if err := database.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&name); err != nil {
-			t.Fatal(err)
+			t.Fatal(step3Told(err))
 		}
 		server, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL"))
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(step3Told(err))
 		}
 		server.Path = "/" + name
 		address = server.String()
 	}
 	config, err := pgxpool.ParseConfig(address)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(step3Told(err))
 	}
 	workers := setting("STEP3_WORKERS", 2)
 	b.plan = step3Chosen(os.Getenv("STEP3_FORMS"), setting("STEP3_FOLD", 20))
@@ -1068,7 +1113,7 @@ func TestStep3(t *testing.T) {
 		return err
 	}
 	if b.pool, err = pgxpool.NewWithConfig(t.Context(), config); err != nil {
-		t.Fatal(err)
+		t.Fatal(step3Told(err))
 	}
 	t.Cleanup(b.pool.Close)
 	super := step3One[bool](b, "the login", `select rolsuper from pg_roles where rolname = current_user`)
@@ -1088,10 +1133,10 @@ func TestStep3(t *testing.T) {
 	if os.Getenv("STEP3_DSN") != "" {
 		database, err = store.Open(t.Context(), address, store.WithDecorator(asof.Decorate))
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(step3Told(err))
 		}
 		t.Cleanup(func() { database.Pool.Close() })
-		b.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, CutStatementBound: time.Duration(setting("STEP3_BOUND", 15)) * time.Second})
+		b.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, CutStatementBound: time.Duration(setting("STEP3_BOUND", 15)) * time.Second, Logger: slog.New(slog.DiscardHandler)})
 		searches = step3Recorded(b)
 	}
 	b.bound(database, searches)
@@ -1099,7 +1144,7 @@ func TestStep3(t *testing.T) {
 	t.Log("rows at the start: " + before)
 	directory := cmp.Or(os.Getenv("STEP3_OUT"), t.TempDir())
 	if b.out, err = os.Create(filepath.Join(directory, "runs.csv")); err != nil {
-		t.Fatal(err)
+		t.Fatal(step3Told(err))
 	}
 	defer b.out.Close()
 	t.Logf("%d searches, %d of them failed in production", len(searches), len(slices.DeleteFunc(slices.Clone(searches), func(s step3Search) bool { return !s.failed })))
@@ -1152,6 +1197,7 @@ func TestStep3(t *testing.T) {
 	judged("the warm runs of today and " + likely[1].name)
 	if b.quick || b.slow {
 		b.aloneCold(cold, rest, 1)
+		b.aloneCold(cold, step3Forms[:1], 2)
 		b.coldAgain(cold)
 		judged("all cold runs, one at a time")
 	}
@@ -1163,15 +1209,19 @@ func TestStep3(t *testing.T) {
 				continue
 			}
 			asked := finished
-			if turn == 0 {
+			if turn == 0 || form.form == nil && turn == 1 {
 				asked = searches
 			}
 			b.together(asked, form, turn, false)
 		}
 	}
 	if b.quick || b.slow {
-		for _, form := range step3Forms {
-			b.together(searches, form, 0, true)
+		for turn := range 3 {
+			for _, form := range step3Turned(step3Forms, turn) {
+				if form.form == nil || turn == 0 {
+					b.together(searches, form, turn, true)
+				}
+			}
 		}
 	}
 	t.Logf("all searches in %.0f s", time.Since(started).Seconds())
@@ -1245,8 +1295,8 @@ func (b *step3Bench) controls(searches []step3Search) {
 		}
 	}
 	lost := step3Vocabulary()[200]
-	b.exec("keep the word's rows", with(fmt.Sprintf(`create table proof.kept as select * from proof.sect_@ where lexeme = '%s'`, lost)))
-	b.exec("lose one word", strings.ReplaceAll(`delete from proof.sect_@ where lexeme = '`+lost+`'`, "@", strconv.Itoa(cut)))
+	b.exec("keep the word's rows", with(fmt.Sprintf(`create table proof.kept as select * from proof.pack_@ where words @> array['%s']`, lost)))
+	b.exec("lose one word", strings.ReplaceAll(`update proof.pack_@ set words = array_replace(words, '`+lost+`', '') where '`+lost+`' = any (words)`, "@", strconv.Itoa(cut)))
 	different, _ := b.differing(searches, step3Forms[1:2])
 	asked := []int{}
 	for _, search := range searches {
@@ -1259,7 +1309,7 @@ func (b *step3Bench) controls(searches []step3Search) {
 	} else {
 		b.t.Logf("control 3: without one word's rows, %d of the %d searches for it answer otherwise, and no other search", len(different), len(asked))
 	}
-	b.exec("put the word back", with(`insert into proof.sect_@ select * from proof.kept; drop table proof.kept`))
+	b.exec("put the word back", with(`delete from proof.pack_@ p using proof.kept k where p.artifact_id = k.artifact_id and p.section = k.section and p.word = k.word; insert into proof.pack_@ select * from proof.kept; drop table proof.kept`))
 	if different, _ := b.differing(searches, step3Forms[1:]); len(different) > 0 {
 		b.t.Errorf("after the controls, searches %v answer otherwise", different)
 	}

@@ -205,7 +205,15 @@ func step3Array(oid, width int, values []int) []byte {
 	return out
 }
 
-type step3Count struct{ documents, versions, uncut, pieces, listed, sections, words int }
+func step3Texts(values []string) []byte {
+	out := slices.Concat(step3Int(1), step3Int(0), step3Int(pgtypeText), step3Int(len(values)), step3Int(1))
+	for _, value := range values {
+		out = append(append(out, step3Int(len(value))...), value...)
+	}
+	return out
+}
+
+type step3Count struct{ documents, versions, uncut, pieces, listed, sections, packed, words int }
 
 // step3Plan is what the cutter writes: P's pieces, lists and word rows of whole histories for some cuts, and the folded
 // form's sections for some cuts, into the tables whose names begin with into.
@@ -305,7 +313,7 @@ func newStep3Cutter(plan step3Plan) *step3Cutter {
 		c.lists = append(c.lists, &step3Table{name: fmt.Sprintf("%slist_%d (artifact_id, number, pieces, starts)", plan.into, cut)})
 	}
 	for _, cut := range plan.folded {
-		c.sections = append(c.sections, &step3Table{name: fmt.Sprintf("%ssect_%d (artifact_id, section, lexeme, first, last, at)", plan.into, cut)})
+		c.sections = append(c.sections, &step3Table{name: fmt.Sprintf("%spack_%d (artifact_id, section, word, words, spans, starts, at)", plan.into, cut)})
 		c.listed = append(c.listed, &step3Table{name: fmt.Sprintf("%slists_%d (artifact_id, number, pieces, starts)", plan.into, cut)})
 	}
 	return c
@@ -314,7 +322,7 @@ func newStep3Cutter(plan step3Plan) *step3Cutter {
 func (c *step3Cutter) flush(ctx context.Context, conn *pgx.Conn, least int) error {
 	for _, table := range append(slices.Concat(c.pieces, c.lists, c.sections, c.listed), c.words) {
 		if err := table.flush(ctx, conn, least); err != nil {
-			return fmt.Errorf("write %s: %w", table.name, err)
+			return step3Where{"write " + table.name, err}
 		}
 	}
 	return nil
@@ -344,20 +352,34 @@ func (c *step3Cutter) cut(words []step3Word) map[int][]step3Piece {
 	return cuts
 }
 
+// step3PackAim is how many bytes of words and places a packed row aims at: four such rows fill a page, and none is stored aside.
+const step3PackAim = 1800
+
+// close writes a section, with its words in order and many of them in one row: each word's first and last version stand
+// together in a span, and starts says where its places begin.
 func (c *step3Cutter) close(id []byte, section *step3Section) error {
 	if section == nil {
 		return nil
 	}
 	c.count.sections++
-	for _, lexeme := range slices.Sorted(maps.Keys(section.spans)) {
-		span := section.spans[lexeme]
-		for i, table := range c.sections {
-			table.add(id, step3Int(section.first), []byte(lexeme), step3Small(span[0]-section.first), step3Small(span[1]-section.first), step3Array(pgtypeInt4, 4, section.places[i][lexeme]))
+	lexemes := slices.Sorted(maps.Keys(section.spans))
+	for i, table := range c.sections {
+		var words []string
+		var spans, starts, at []int
+		size := 0
+		for turn, lexeme := range lexemes {
+			span, places := section.spans[lexeme], section.places[i][lexeme]
+			words, spans, starts, at = append(words, lexeme), append(spans, (span[0]-section.first)<<7|(span[1]-section.first)), append(starts, len(at)), append(at, places...)
+			if size += len(lexeme) + 8 + 4*len(places); size >= step3PackAim || turn == len(lexemes)-1 {
+				table.add(id, step3Int(section.first), []byte(words[0]), step3Texts(words), step3Array(pgtypeInt2, 2, spans), step3Array(pgtypeInt2, 2, starts), step3Array(pgtypeInt4, 4, at))
+				c.count.packed++
+				words, spans, starts, at, size = nil, nil, nil, nil, 0
+			}
 		}
 	}
 	for i := range section.known {
 		if section.known[i].made > math.MaxInt16 {
-			return fmt.Errorf("a section with %d pieces", section.known[i].made)
+			return step3Where{fmt.Sprintf("a section with %d pieces", section.known[i].made), errors.ErrUnsupported}
 		}
 	}
 	return nil
@@ -450,6 +472,7 @@ func (c *step3Cutter) document(ctx context.Context, conn *pgx.Conn, id []byte, n
 
 const (
 	pgtypeInt4 = 23
+	pgtypeText = 25
 	pgtypeInt2 = 21
 )
 
@@ -521,7 +544,7 @@ func step3Build(ctx context.Context, pool *pgxpool.Pool, workers int, plan step3
 			mu.Lock()
 			defer mu.Unlock()
 			for to, from := range map[*int]int{&total.documents: cutter.count.documents, &total.versions: cutter.count.versions, &total.uncut: cutter.count.uncut,
-				&total.pieces: cutter.count.pieces, &total.listed: cutter.count.listed, &total.sections: cutter.count.sections, &total.words: cutter.count.words} {
+				&total.pieces: cutter.count.pieces, &total.listed: cutter.count.listed, &total.sections: cutter.count.sections, &total.packed: cutter.count.packed, &total.words: cutter.count.words} {
 				*to += from
 			}
 		})
@@ -557,7 +580,7 @@ func step3Worker(ctx context.Context, pool *pgxpool.Pool, cutter *step3Cutter, w
 		}
 		if err := step3CutOne(ctx, read.Conn(), write.Conn(), cutter, document, fmt.Sprintf(`select number, search from public.artifact_versions
 			where artifact_id = '%s' and number <= %d order by number`, document.id, last)); err != nil {
-			return fmt.Errorf("document %s: %w", document.id, err)
+			return step3Where{"document " + document.id, err}
 		}
 	}
 	return cutter.flush(ctx, write.Conn(), 0)

@@ -9,8 +9,8 @@ import (
 )
 
 // Step3Form is how the search at a cut reads the words of a document that changed after the cut: empty is today's way.
-// With Fold, each Fold old versions that have come together stand in a section of word rows, written once, and the
-// newest old ones stay whole. Without it, the pieces of proof.piece_<Cut> are put together.
+// With Fold, each Fold old versions that have come together stand in a section of packed word rows, written once, and
+// the newest old ones stay whole. Without it, the pieces of proof.piece_<Cut> are put together.
 type Step3Form struct {
 	Cut        int
 	Fold       int
@@ -43,16 +43,21 @@ const step3Read = `(select (select coalesce(string_agg('''' || replace(replace(t
 const step3Held = `coalesce(coalesce((select array_to_tsvector(array_agg(w.lexeme::text)) from proof.words w
                                        where w.lexeme = any (@LEX@) and w.artifact_id = a.id and o.number between w.first and w.last), '') @@ @LOOSE@, true)`
 
-const step3SectionRows = `proof.sect_@CUT@ w where w.artifact_id = a.id and w.section = (o.number - 1) / @FOLD@ * @FOLD@ + 1 and w.lexeme = any (@LEX@)
-                         and o.number - w.section between w.first and w.last`
+// step3Packed finds each word of the query in the one row of the section that can hold it: the last one whose first word isn't after it.
+const step3Packed = ` from unnest(@LEX@) x(word)
+                       cross join lateral (select p.words, p.spans, p.starts, p.at from proof.pack_@CUT@ p
+                                            where p.artifact_id = a.id and p.section = (o.number - 1) / @FOLD@ * @FOLD@ + 1 and p.word <= x.word collate "C" order by p.word desc limit 1) p
+                       cross join lateral (select array_position(p.words, x.word collate "C") as i offset 0) f`
 
-const step3SectionHeld = `coalesce(coalesce((select array_to_tsvector(array_agg(w.lexeme::text)) from ` + step3SectionRows + `), '') @@ @LOOSE@, true)`
+const step3PackedSpan = `
+                      where (o.number - 1) % @FOLD@ between p.spans[f.i] >> 7 and p.spans[f.i] & 127`
 
-const step3SectionRead = `(select (select coalesce(string_agg('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || ''':' || w.places, ' '), '')::tsvector
-                       from (select w.lexeme, (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',')
-                                                 from unnest(w.at) e(at) join @LISTED@ on u.piece = (e.at >> 16)) as places
-                               from ` + step3SectionRows + ` offset 0) w where w.places is not null)
-                      from proof.lists_@CUT@ l where l.artifact_id = a.id and l.number = o.number)`
+const step3SectionHeld = `coalesce(coalesce((select array_to_tsvector(array_agg(x.word))` + step3Packed + step3PackedSpan + `), '') @@ @LOOSE@, true)`
+
+const step3SectionRead = `(select coalesce(string_agg('''' || replace(replace(x.word, '\', '\\'), '''', '''''') || ''':' || t.at, ' '), '')::tsvector` + step3Packed + `
+                       cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
+                                             from unnest(p.at[p.starts[f.i] + 1 : coalesce(p.starts[f.i + 1], cardinality(p.at))]) e(at)
+                                             join (select u.piece, u.start from proof.lists_@CUT@ l cross join lateral @LISTED@ where l.artifact_id = a.id and l.number = o.number) u on u.piece = (e.at >> 16)) t` + step3PackedSpan + ` and t.at is not null)`
 
 const step3Stored = `artifact_version_search(o.stored)`
 
