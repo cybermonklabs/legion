@@ -166,6 +166,7 @@ go_test(
         "closure_shape_fixture_test.go",
         "closure_summary_test.go",
         "closure_test.go",
+        "zz_f_test.go",
         "decision_nodes_test.go",
         "decisions_document_test.go",
         "derived_test.go",
