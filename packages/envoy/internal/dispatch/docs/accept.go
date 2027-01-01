@@ -53,7 +53,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, acceptSpliceRefusal(err)
 		}
 	}
-	backs := blockReadBacks{}
+	backs := newBlockReadBacks()
 	if code {
 		if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
 			return nil, err
@@ -132,11 +132,11 @@ func insideAsk(at pmdoc.TextblockAt) bool {
 	return false
 }
 
-func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
+func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs *blockReadBacks) error {
 	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(before.Node(), after, found).read)
 }
 
-func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
+func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs *blockReadBacks) error {
 	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(before.Node(), after, found).shape)
 }
 
@@ -233,7 +233,7 @@ func acceptSpliceRefusal(err error) error {
 	return err
 }
 
-func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs blockReadBacks) error {
+func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs *blockReadBacks) error {
 	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).shape)
 	if err != nil || reshaped == nil {
 		return err
@@ -290,7 +290,14 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 	return max(m.first, m.last+len(after.Children)-m.blocks)
 }
 
-type blockReadBacks map[readBackKey]pmdoc.BlockReadBack
+type blockReadBacks struct {
+	read  map[readBackKey]pmdoc.BlockReadBack
+	pairs pmdoc.PairReads
+}
+
+func newBlockReadBacks() *blockReadBacks {
+	return &blockReadBacks{read: map[readBackKey]pmdoc.BlockReadBack{}}
+}
 
 type readBackKey struct{ block, beside *pmdoc.Node }
 
@@ -300,27 +307,27 @@ func (read blockReader) read(block *pmdoc.Node) error { return read(block).Read 
 
 func (read blockReader) shape(block *pmdoc.Node) error { return read(block).Shape }
 
-func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
+func (backs *blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
 	key := readBackKey{block: block}
-	if back, read := backs[key]; read {
+	if back, read := backs.read[key]; read {
 		return back
 	}
 	back := pmdoc.ReadBackBlock(block)
 	countBlockReadBack()
-	backs[key] = back
+	backs.read[key] = back
 	return back
 }
 
-func (backs blockReadBacks) ofPair(pair pmdoc.TablePair) (pmdoc.BlockReadBack, pmdoc.BlockReadBack) {
+func (backs *blockReadBacks) ofPair(pair pmdoc.TablePair) (pmdoc.BlockReadBack, pmdoc.BlockReadBack) {
 	before := readBackKey{block: pair.Before, beside: pair.After}
 	after := readBackKey{block: pair.After, beside: pair.Before}
-	if _, read := backs[before]; !read {
-		backs[before], backs[after] = pmdoc.ReadBackBlockPair(pair.Before, pair.After, backs.of)
+	if _, read := backs.read[before]; !read {
+		backs.read[before], backs.read[after] = pmdoc.ReadBackBlockPair(pair.Before, pair.After, &backs.pairs, backs.of)
 	}
-	return backs[before], backs[after]
+	return backs.read[before], backs.read[after]
 }
 
-func (backs blockReadBacks) across(pairs ...pmdoc.TablePair) blockReader {
+func (backs *blockReadBacks) across(pairs ...pmdoc.TablePair) blockReader {
 	paired := make(map[*pmdoc.Node]pmdoc.TablePair, 2*len(pairs))
 	for _, pair := range pairs {
 		paired[pair.Before], paired[pair.After] = pair, pair
@@ -338,18 +345,18 @@ func (backs blockReadBacks) across(pairs ...pmdoc.TablePair) blockReader {
 	}
 }
 
-func (backs blockReadBacks) replaced(before, after *pmdoc.Node, found matchBlocks) blockReader {
+func (backs *blockReadBacks) replaced(before, after *pmdoc.Node, found matchBlocks) blockReader {
 	if found.first != found.last || len(after.Children) != found.blocks {
 		return backs.of
 	}
 	pair := pmdoc.TablePair{Before: before.Children[found.first], After: after.Children[found.first]}
-	if pair.Before.Type != "table" || pair.After.Type != "table" {
+	if pair.Before.Type != pair.After.Type || pair.After.Type != "table" && !pmdoc.IsTypedBlock(pair.After.Type) {
 		return backs.of
 	}
 	return backs.across(pair)
 }
 
-func (backs blockReadBacks) edited(before, after *pmdoc.Node, distinct bool) blockReader {
+func (backs *blockReadBacks) edited(before, after *pmdoc.Node, distinct bool) blockReader {
 	return backs.across(pmdoc.TablePairs(before, after, distinct)...)
 }
 
