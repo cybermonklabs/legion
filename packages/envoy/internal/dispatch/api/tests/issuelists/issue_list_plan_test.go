@@ -17,7 +17,7 @@ import (
 	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,7 +39,7 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 		err := tx.SendBatch(t.Context(), batch).Close()
 		for _, part := range issues.IssueRunPartsForTest(&run) {
 			for _, facts := range part {
-				most = max(most, len(core.IssueFactRowsRowsForTest(&facts)))
+				most = max(most, len(issues.IssueFactRowsRowsForTest(&facts)))
 			}
 		}
 		return err

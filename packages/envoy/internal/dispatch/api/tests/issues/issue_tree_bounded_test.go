@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
@@ -93,11 +94,11 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", wantLabels: labels},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			parsed, err := core.ReadFootnoteParseForTest(test.document, true, true)
+			parsed, err := graphkit.ReadFootnoteParseForTest(test.document, true, true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			sources := core.FootnotesCalledInForTest(parsed, map[int]core.DrawnText{
+			sources := graphkit.FootnotesCalledInForTest(parsed, map[int]graphkit.DrawnText{
 				0: {Block: refs.DocumentBlock{BlockID: test.blockID}, Text: test.markdown},
 			})
 			source := sources[0]

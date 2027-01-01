@@ -20,11 +20,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -150,7 +151,7 @@ func (c cvSeed) place(kind, id, toKind, toID string) {
 func (c cvSeed) constraint(standard string, at time.Time) string {
 	c.t.Helper()
 	id := uuid.NewString()
-	testserver.WriteReasoningAs(c.t, c.database, c.issue, model.BrowserActor("alice"), *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
+	testserver.WriteReasoningAs(c.t, c.database, c.issue, model.BrowserActor("alice"), *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
 		Kind: graphstore.KindConstraint, Id: id, ParentKind: graphstore.KindIssue, ParentID: c.issue,
 		Attributes: graphstore.ConstraintAttributes{Standard: standard, Reference: "the date and time format"},
 	}))
@@ -397,7 +398,7 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 	if got, want := cvIDs(page.Nodes), cvNamed(f.ids, cvFixtureOrder...); !slices.Equal(got, want) {
 		t.Fatalf("nodes = %v, want %v", cvNames(f.ids, got), cvFixtureOrder)
 	}
-	if page.View != api.ConversationViewForTest || page.Cursor != nil || page.Remaining != nil {
+	if page.View != requestkit.ConversationViewForTest || page.Cursor != nil || page.Remaining != nil {
 		t.Fatalf("view=%q cursor=%v remaining=%v, want conversation on one page", page.View, page.Cursor, page.Remaining)
 	}
 	byName := map[string]displaymodel.IssueTreeNode{}

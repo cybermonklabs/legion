@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -91,7 +92,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	if !commitid.Valid(head) {
 		return mergebot.IssueResults{}, core.Errorf(apicode.InvalidQuery, "the head must be a commit of "+commitid.Words)
 	}
-	if err := g.S.RequireIssueExists(ctx, issueKey); err != nil {
+	if err := checkkit.Of(g.S).RequireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
 	plan, err := workflowstore.NewestPlan(ctx, g.S.Deps.Store.Pool, issueKey)
@@ -108,7 +109,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, err := g.S.ReadIssueChecks(counted, issueKey, head, false, gate, nil)
+	body, _, err := Of(g.S).ReadIssueChecks(counted, issueKey, head, false, gate, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -125,7 +126,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	return results, nil
 }
 
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, body core.IssueCheckResults, claims *core.GateOpenHeads, ciOKAbsent map[string]bool, workflow *workflowstore.TaskWorkflow) (mergebot.IssueResults, error) {
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, body checkkit.IssueCheckResults, claims *checkkit.GateOpenHeads, ciOKAbsent map[string]bool, workflow *workflowstore.TaskWorkflow) (mergebot.IssueResults, error) {
 	row, err := g.storedGateHead(ctx, issueKey, repo, number, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
@@ -139,7 +140,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		if !known {
 			stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}
 		}
-		applicable = checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
+		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
 	}
 	var taskResult taskGateResult
 	if workflow != nil {
@@ -198,7 +199,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		if admit && taskResult.joinedProof != nil {
 			taskResult.verificationBasis = checkapply.VerificationBasis{
 				Artifact: body.VerificationArtifactID, Branch: row.ApplicabilityBranch(),
-				Checks: checkapply.RequiredWordsFor(core.CheckapplyChecks(atHead), applicable),
+				Checks: checkapply.RequiredWordsFor(checkkit.CheckapplyChecks(atHead), applicable),
 			}
 			for _, check := range atHead {
 				if check.When == docs.CheckWhenBeforeMerge && slices.Contains(applicable, check.BlockID) &&
@@ -304,7 +305,7 @@ func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, h
 			continue
 		}
 		delete(observed, prior)
-		previous, _, err := g.S.ReadIssueChecks(ctx, issue, prior, false, &core.CiGate{}, nil)
+		previous, _, err := Of(g.S).ReadIssueChecks(ctx, issue, prior, false, &checkkit.CiGate{}, nil)
 		if err != nil {
 			return err
 		}
@@ -377,7 +378,7 @@ func (g *GateReader) forwardTaskParent(ctx context.Context, repo, base, head str
 	return topic, nil
 }
 
-func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *core.GateOpenHeads) (delivery.AttributedHead, error) {
+func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *checkkit.GateOpenHeads) (delivery.AttributedHead, error) {
 	heads, err := g.S.Deps.Attributor.HeadsAttributedTo(ctx, g.S.Deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil, nil)
 	if err == nil {
 		heads, err = claims.Heads(ctx, g.S, issueKey, heads)
@@ -484,10 +485,10 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, repo string) (mergebot.IssueResults, []core.GateUnread) {
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, repo string) (mergebot.IssueResults, []GateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
-	var unread []core.GateUnread
+	var unread []GateUnread
 	for _, check := range atHead {
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
 			continue
@@ -500,9 +501,9 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
-			unread = append(unread, core.GateUnread{Check: check.BlockID, Block: check})
+			unread = append(unread, GateUnread{Check: check.BlockID, Block: check})
 		}
-		if answer == model.PassStandsUnknown && reason == core.PassStandsReasonRecordUndecided {
+		if answer == model.PassStandsUnknown && reason == checkkit.PassStandsReasonRecordUndecided {
 			results.RecordUndecided = append(results.RecordUndecided, check.BlockID)
 		}
 		if answer != model.PassStandsYes {
@@ -518,7 +519,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}
 			if interim && readable && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
-				(check.CI == nil || check.CI.Case == core.CiCaseAbsent && ciOKAbsent[check.BlockID]) {
+				(check.CI == nil || check.CI.Case == checkkit.CiCaseAbsent && ciOKAbsent[check.BlockID]) {
 				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
 			}
 		}
@@ -527,7 +528,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 }
 
 func restsOnCI(check displaymodel.CheckBlock) bool {
-	return core.ValidCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+	return checkkit.ValidCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
 		return !result.CIAbsent && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
 	}))
 }
@@ -571,4 +572,40 @@ func newestResultFailed(check displaymodel.CheckBlock, pullHeads map[string]bool
 		}
 	}
 	return newest != nil && newest.Verdict == "fail"
+}
+
+type GateUnread struct {
+	Check string                  `json:"-" dispatch:"private"`
+	Block displaymodel.CheckBlock `json:"-" dispatch:"private"`
+}
+
+func (u GateUnread) Cause() string {
+	var causes []string
+	subjects := u.Block.PassStands.Subjects
+	for _, subject := range subjects {
+		if subject.Reason != model.PassSubjectReasonReadFailed {
+			continue
+		}
+		pull := "no pull request"
+		if subject.Basis.PullRequest != nil {
+			pull = fmt.Sprintf("#%d", *subject.Basis.PullRequest)
+		}
+		cause := fmt.Sprintf("subject %s %s at %s", subject.Basis.Kind, pull, subject.Basis.Commit)
+		if subject.CI != nil {
+			cause += fmt.Sprintf(": ci %s %s", subject.CI.Case, subject.CI.Detail)
+		}
+		causes = append(causes, cause)
+	}
+	if ci := u.Block.CI; ci != nil && ci.Case == string(checkkit.CiCaseReadFailed) {
+		causes = append(causes, fmt.Sprintf("ci %s at %s: %s", ci.Case, ci.Commit, ci.Detail))
+	}
+	for _, result := range u.Block.Results {
+		if stands := result.CommitStands; stands != nil && stands.Reason == model.ReasonReadFailed {
+			causes = append(causes, fmt.Sprintf("result %s: its commit's place %s", result.ID, stands.Reason))
+		}
+	}
+	if len(causes) == 0 {
+		return "no failed read named"
+	}
+	return strings.Join(causes, "; ")
 }

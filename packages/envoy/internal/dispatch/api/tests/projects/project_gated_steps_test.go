@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -142,8 +144,8 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", read.Code, read.Body.String())
 	}
-	documents := apitest.DecodeBody[core.IssueDetailForTest](t, read).Artifacts
-	stepDocument := func(step string) (core.ArtifactReadForTest, bool) {
+	documents := apitest.DecodeBody[issues.IssueDetailForTest](t, read).Artifacts
+	stepDocument := func(step string) (documentkit.ArtifactReadForTest, bool) {
 		for _, document := range documents {
 			switch step {
 			case model.GatedStepSpec:
@@ -156,7 +158,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 				}
 			}
 		}
-		return core.ArtifactReadForTest{}, false
+		return documentkit.ArtifactReadForTest{}, false
 	}
 	state := map[string]string{}
 	for _, step := range apitest.ListedGatedSteps(t, handler, "GATED") {
@@ -168,7 +170,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		if answered.Code != http.StatusOK {
 			t.Fatalf("read the %s step's document %s: status=%d body=%s", step, document.Name, answered.Code, answered.Body.String())
 		}
-		approval := apitest.DecodeBody[core.ArtifactReadForTest](t, answered).Approval
+		approval := apitest.DecodeBody[documentkit.ArtifactReadForTest](t, answered).Approval
 		if approval == nil {
 			t.Fatalf("the %s step's document %s carries no approval", step, document.Name)
 		}

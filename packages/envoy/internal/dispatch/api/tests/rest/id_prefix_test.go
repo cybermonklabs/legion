@@ -838,7 +838,7 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 }
 
 // The id the question map takes arrives in the query string, which the prefix layer never
-// touches: that layer rewrites path values alone (resolveIDPrefixes), so the canonical
+// touches: that layer rewrites path values alone (ResolveIDPrefixes), so the canonical
 // spelling of one written another of uuid.Parse's ways is the read's own to bind
 // (refs.ScopeOf, canonicalUUID), the one place it is canonicalized. Without it,
 // `urn:uuid:<uuid>` reaches a uuid column as written, Postgres refuses it ("invalid input
