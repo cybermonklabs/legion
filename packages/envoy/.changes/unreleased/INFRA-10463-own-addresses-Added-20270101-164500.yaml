@@ -9,7 +9,8 @@ body: |-
   still answer.
 
   The document of `/api/v2` no longer lists the refusal codes `NO_TASK_READY` and `TASK_LAUNCH_TAKEN`, which no route there can
-  answer. The page of the problem types says which codes no route of `/api/v2` answers.
+  answer. The page of the problem types says which codes only a call under
+  `/api/internal` answers.
 time: 2027-01-01T16:45:00Z
 custom:
   Issue: INFRA-10463

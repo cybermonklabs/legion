@@ -36,11 +36,12 @@ const (
 
 const maxCodeBytes = 64
 
-// Name is the code /api/v2 answers, and "" for a code /api/v2 never answers.
+// Name is the code that /api/v2 and the calls under /api/internal answer, and "" for a code that neither
+// ever answers.
 func (c Code) Name() string { return c.name }
 
-// Status is the status /api/v2 answers the code with, and 0 for a code /api/v2 never answers or
-// one whose status is the call's.
+// Status is the status that /api/v2 and the calls under /api/internal answer the code with, and 0 for a
+// code that neither ever answers or one whose status is the call's.
 func (c Code) Status() int { return c.status }
 
 // V1Name is the code /api/v1 answers, and "" for a code /api/v1 never answers.

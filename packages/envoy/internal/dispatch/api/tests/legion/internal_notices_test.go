@@ -48,10 +48,7 @@ func TestANoticeCountsOnceAtBothItsAddresses(t *testing.T) {
 			if comments := apitest.CountRows(t, tour.Database, `select count(*) from comments where issue_key = $1`, issue.Key); comments != 1 {
 				t.Errorf("the notice left %d comments, want one", comments)
 			}
-			reused := tour.Serve(post(daemon, 8, key)(other))
-			if code, _ := testserver.RefusalOf(t, reused); code != apicode.KeyReused.Name() {
-				t.Errorf("another notice under the key answered %d %s, want %s", reused.Code, reused.Body.String(), apicode.KeyReused.Name())
-			}
+			apitest.RequireRefused(t, tour.Serve(post(daemon, 8, key)(other)), apicode.KeyReused.Status(), apicode.KeyReused.Name())
 			callers.requireSame(t, issueTarget{issue.Key, public, internal, []addressedRequest{
 				{"a person", http.StatusForbidden, apicode.NoticeDaemonRequired.Name(), post(callers.person, 9, "")},
 			}}, issueTarget{missingIssueBeside(issue.Key), public, internal, []addressedRequest{

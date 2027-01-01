@@ -56,10 +56,7 @@ func TestAVerdictCountsOnceAtBothItsAddresses(t *testing.T) {
 				later["entry"] = 2
 				recorded := apitest.WantStatus(t, what+" of a later entry", tour.Serve(record(later, key)(first)), http.StatusOK)
 				callers.requireRepeated(t, "its repeat at the other address", recorded, record(later, key)(other))
-				reused := tour.Serve(record(verdict("pass"), key)(other))
-				if code, _ := testserver.RefusalOf(t, reused); code != apicode.KeyReused.Name() {
-					t.Errorf("another verdict under the key answered %d %s, want %s", reused.Code, reused.Body.String(), apicode.KeyReused.Name())
-				}
+				apitest.RequireRefused(t, tour.Serve(record(verdict("pass"), key)(other)), apicode.KeyReused.Status(), apicode.KeyReused.Name())
 				callers.requireSame(t, issueTarget{missingIssueBeside(issue.Key), of, of, []addressedRequest{
 					{"the daemon, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), record(verdict("pass"), "")},
 				}})

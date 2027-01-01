@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
@@ -699,20 +701,24 @@ func TestAnUnsubscribeReportCountsOnceAtBothItsAddresses(t *testing.T) {
 			rig.Broker.Says(token, says)
 			topic := contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")
 			request := seedAgentUnsubscribeRequest(t, rig, apitest.BrokerTestSession, core.IssueOwnerForTest(fixture.Issue), topic)
-			report := func(version, request string) *httptest.ResponseRecorder {
-				return rig.Serve(caller.Presenting(t, http.MethodPut, version+"/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests/"+request+"/report", token, nil))
+			key := uuid.NewString()
+			report := func(version, request, key string) *httptest.ResponseRecorder {
+				sent := caller.Presenting(t, http.MethodPut, version+"/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests/"+request+"/report", token, nil)
+				sent.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(sent)
 			}
 			reports := func() int64 {
 				return apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and payload -> 'reported' = 'true'::jsonb`, fixture.Issue)
 			}
-			for _, version := range addresses {
-				apitest.WantStatus(t, "the report at "+version, report(version, request), http.StatusNoContent)
-				if stored := reports(); stored != 1 {
-					t.Errorf("after the report at %s there are %d, want one", version, stored)
-				}
+			reported := apitest.WantStatus(t, "the report at "+addresses[0], report(addresses[0], request, key), http.StatusNoContent)
+			apitest.RequireAnswerAgain(t, "its repeat at "+addresses[1], reported, report(addresses[1], request, key))
+			apitest.WantStatus(t, "a second report at "+addresses[1], report(addresses[1], request, uuid.NewString()), http.StatusNoContent)
+			if stored := reports(); stored != 1 {
+				t.Errorf("the three reports left %d events, want one", stored)
 			}
-			public, internal := report("/api/v2", "no-such-request"), report(core.InternalPrefix, "no-such-request")
-			if public.Code != http.StatusNotFound || internal.Code != public.Code || internal.Body.String() != public.Body.String() {
+			public, internal := report("/api/v2", "no-such-request", uuid.NewString()), report(core.InternalPrefix, "no-such-request", uuid.NewString())
+			if public.Code != http.StatusNotFound || internal.Code != public.Code || internal.Body.String() != public.Body.String() ||
+				internal.Header().Get("Content-Type") != public.Header().Get("Content-Type") {
 				t.Errorf("a request that does not exist answered %d %s at the internal address, want the public one's %d %s",
 					internal.Code, internal.Body.String(), public.Code, public.Body.String())
 			}

@@ -8,9 +8,10 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 )
 
-// ProblemType is the entry of one name /api/v2 answers in the list of problem types: its code,
-// status, title, type URI (dispatchwire.ProblemType) and meaning. Every field is a string: Status
-// is "*" for a code whose status is the call's (StatusFromCall).
+// ProblemType is the entry of one name in the list of problem types, which /api/v2 and the calls
+// under /api/internal answer: its code, status, title, type URI (dispatchwire.ProblemType) and
+// meaning. Every field is a string: Status is "*" for a code whose status is the call's
+// (StatusFromCall).
 type ProblemType struct {
 	Code    string `json:"code"`
 	Status  string `json:"status"`

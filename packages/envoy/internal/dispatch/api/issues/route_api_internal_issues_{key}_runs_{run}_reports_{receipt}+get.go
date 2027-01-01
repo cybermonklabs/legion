@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The receipt latest is the run's newest accepted, returned or applied report if it has one, or its newest historical report. " +
 			"Only the issue's own proven daemon or the report's proven worker can read it. " +
 			"A run with no report answers latest with 404 RUN_HAS_NO_REPORT, and a receipt that the run does not hold is 404 RUN_REPORT_NOT_FOUND: " +
-			"both to a caller who sees the project or is its daemon. Another caller gets 403, and 404 ISSUE_NOT_FOUND for an issue that it does not see. " +
+			"both to a caller who sees the project or is its daemon. A person gets 403. Another session gets 403, and 404 ISSUE_NOT_FOUND for an issue that it does not see. " +
 			"For an issue that the caller sees, a token that does not cover its project gets 403, whether or not the run has a report. " +
 			"With Dispatch-Trees: 1, field_trees holds the display trees of the body.",
 		Handler: (&Server{Server: s}).getNamedOrLatestRunReport, Resource: "reports", Kind: routing.KindItem, Key: "{run}/{receipt}",

@@ -106,7 +106,7 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 			},
 		} {
 			want, got := send(public), send(core.InternalPrefix+"/projects/"+project+"/privacy")
-			if got.Code != want.Code || got.Body.String() != want.Body.String() {
+			if got.Code != want.Code || got.Body.String() != want.Body.String() || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") {
 				t.Errorf("%s reads %s's state at the internal address: %d %s, want the public address's answer %d %s",
 					who, project, got.Code, got.Body.String(), want.Code, want.Body.String())
 			}
