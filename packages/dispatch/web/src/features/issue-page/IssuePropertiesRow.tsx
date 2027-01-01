@@ -67,7 +67,7 @@ export function IssuePropertiesRow({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-2 md:any-pointer-coarse:pb-2 ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {}
@@ -148,7 +148,7 @@ function WaitingCount({ count, issueKey }: { count: number; issueKey: string }):
   return (
     <PaletteScope name="page">
       <span
-        className={`inline-flex min-h-9 max-w-full shrink-0 rounded-full border text-xs font-semibold md:min-h-7 any-pointer-coarse:my-1 ${pageWaitingChip}`}
+        className={`inline-flex min-h-9 max-w-full shrink-0 rounded-full border text-xs font-semibold md:min-h-7 ${pageWaitingChip}`}
       >
         <TextButton
           corner="full"

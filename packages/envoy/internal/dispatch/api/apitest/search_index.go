@@ -13,10 +13,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -304,13 +305,13 @@ type ReportedPlans struct {
 	faults []string
 }
 
-var statementParameter = regexp.MustCompile(`\$[0-9]+`)
+var StatementParameter = regexp.MustCompile(`\$[0-9]+`)
 
 // SentText is a statement's text between its parameters: the simple protocol sends each value in
 // its parameter's place.
 type SentText []string
 
-func SentAs(statement string) SentText { return statementParameter.Split(statement, -1) }
+func SentAs(statement string) SentText { return StatementParameter.Split(statement, -1) }
 
 // Is reports whether text is the statement, with each parameter's value in its place.
 func (s SentText) Is(text string) bool {
@@ -360,28 +361,31 @@ func (p *ReportedPlans) Take(t *testing.T) []json.RawMessage {
 
 func ExplainedStore(t *testing.T, ctx context.Context, database *store.Store, notice pgconn.NoticeHandler, settings ...string) *store.Store {
 	t.Helper()
-	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = notice
-	})
-	conn, err := explaining.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the connection the plans are read on: %v", err)
-	}
-	defer conn.Release()
-	for _, statement := range append([]string{
-		"load 'auto_explain'",
-		"set auto_explain.log_min_duration = 0",
-		"set auto_explain.log_analyze = on",
-		"set auto_explain.log_timing = off",
-		"set auto_explain.log_format = json",
-		"set auto_explain.log_level = notice",
-	}, settings...) {
-		if _, err := conn.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
+		afterConnect := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if afterConnect != nil {
+				if err := afterConnect(ctx, conn); err != nil {
+					return err
+				}
+			}
+			for _, statement := range append([]string{
+				"load 'auto_explain'",
+				"set auto_explain.log_min_duration = 0",
+				"set auto_explain.log_analyze = on",
+				"set auto_explain.log_timing = off",
+				"set auto_explain.log_format = json",
+				"set auto_explain.log_level = notice",
+			}, settings...) {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s on the connection the plans are read on: %w", statement, err)
+				}
+			}
+			return nil
 		}
-	}
-	return explaining
+	})
 }
 
 func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.RawMessage) {
@@ -392,7 +396,7 @@ func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 		if read.Relation != "search_items" || read.Node.Type == "Bitmap Heap Scan" {
 			continue
 		}
-		if read.Node.Type == "Bitmap Index Scan" && read.Node.Index == core.SearchBM25CountIndexForTest {
+		if read.Node.Type == "Bitmap Index Scan" && read.Node.Index == searchkit.SearchBM25CountIndexForTest {
 			probes++
 			continue
 		}
@@ -403,7 +407,7 @@ func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 	}
 	if probes == 0 || len(others) > 0 {
 		t.Errorf("%s reads search_items by %d probes of %s and %d other reads %v, want its rows read by those probes alone:\n%s",
-			what, probes, core.SearchBM25CountIndexForTest, len(others), others, explaintest.Outline(t, plan))
+			what, probes, searchkit.SearchBM25CountIndexForTest, len(others), others, explaintest.Outline(t, plan))
 	}
 }
 
