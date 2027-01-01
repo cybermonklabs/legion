@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -51,16 +50,17 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 		return nil
 	}
 	p, facts := mountedPolicy(route), routeFactsOf(route)
-	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
+	handlerRefusals := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
+	handlerCodes := apicode.NewSet(append(handlerRefusals, apicode.DatabaseUnavailable, apicode.ShuttingDown)...)
+	layerRefusals := operationCodesWithRefusals(p, facts, nil, nil)
+	layerRefusals = append(layerRefusals, apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid)
+	layerRefusals = append(layerRefusals, platform.SlowWriteLayerCodes()...)
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown)...),
-		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
-			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
-			apicode.ShuttingDown,
-		}, platform.SlowWriteLayerCodes())...),
-		CheckLayer: true,
-		Hooks:      routePolicyHooks(),
+		HandlerCodes: handlerCodes,
+		LayerCodes:   handlerCodes.With(layerRefusals...),
+		CheckLayer:   true,
+		Hooks:        routePolicyHooks(),
 	}
 }
 

@@ -922,8 +922,16 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 }
 
 func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
-	codes := append([]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8},
-		routeOwnRefusalCodes(p, facts)...)
+	own := routeOwnRefusalCodes(p, facts)
+	var handlerOnly []apicode.Code
+	if facts.Problem {
+		handlerOnly = handlerOnlyRefusalCodes(p, facts)
+	}
+	return operationCodesWithRefusals(p, facts, own, handlerOnly)
+}
+
+func operationCodesWithRefusals(p core.Policy, facts RouteFacts, own, handlerOnly []apicode.Code) []apicode.Code {
+	codes := append([]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8}, own...)
 	if !p.CallerIntrospection {
 		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
@@ -1033,7 +1041,8 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 			apicode.RequestBodyUnreadable)
 	}
 	if facts.Problem {
-		codes = slices.Concat(codes, handlerOnlyRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})
+		codes = append(codes, handlerOnly...)
+		codes = append(codes, apicode.ReadOnlyToken)
 		if core.CallerKindFactsOf(p.Caller.Kind).NoCredential {
 			codes = append(codes, apicode.Unauthorized)
 		}
