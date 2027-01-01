@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -43,11 +44,13 @@ func (r backfillRequest) String() string {
 }
 
 type fakeInstallation struct {
-	id      int64
-	limit   int
-	answers int
-	omit    map[int]string
-	low     map[int]time.Duration
+	id          int64
+	limit       int
+	answers     int
+	omit        map[int]string
+	low         map[int]time.Duration
+	usedPercent int
+	usedUntil   time.Time
 }
 
 type fakeHead struct {
@@ -98,6 +101,13 @@ var tokenPattern = regexp.MustCompile(`^Bearer ghs_([a-z]+)$`)
 
 func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	request := backfillRequest{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, agent: r.Header.Get("User-Agent"), at: g.clock.Now()}
+	if r.URL.Path == "/graphql" {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			g.t.Errorf("read the GraphQL request: %v", err)
+		}
+		request.query = string(body)
+	}
 	g.mu.Lock()
 	var inst *fakeInstallation
 	if match := tokenPattern.FindStringSubmatch(r.Header.Get("Authorization")); match != nil {
@@ -136,8 +146,8 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	case inst == nil:
 		githubtest.Unexpected(g.t, w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
-		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":1,"remaining":%d}}}`, inst.limit, inst.limit-1)
+	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+		g.writeRollups(w, request.query)
 	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits":
 		head := g.heads[parts[4]]
 		if head == nil {
@@ -168,8 +178,11 @@ func (g *backfillGitHub) rateHeaders(header http.Header, inst *fakeInstallation,
 	limit, remaining, reset := 5000, 4999, request.at.Add(time.Hour)
 	if inst != nil {
 		limit, remaining = inst.limit, inst.limit-1
+		if request.at.Before(inst.usedUntil) {
+			remaining, reset = inst.limit*(100-inst.usedPercent)/100, inst.usedUntil
+		}
 		if ahead, low := inst.low[request.n]; low {
-			remaining, reset = inst.limit*60/100, request.at.Add(ahead)
+			remaining, reset = inst.limit*50/100, request.at.Add(ahead)
 		}
 	}
 	header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
@@ -210,6 +223,57 @@ func (g *backfillGitHub) writeStatusPage(w http.ResponseWriter, r *http.Request,
 		statuses = head.statuses[first:last]
 	}
 	_ = json.NewEncoder(w).Encode(statuses)
+}
+
+func (g *backfillGitHub) writeRollups(w http.ResponseWriter, body string) {
+	var asked struct {
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.Unmarshal([]byte(body), &asked); err != nil {
+		g.t.Errorf("decode the GraphQL request: %v", err)
+	}
+	first, _ := asked.Variables["first"].(float64)
+	data := map[string]any{}
+	for i := 0; ; i++ {
+		index := strconv.Itoa(i)
+		sha, named := asked.Variables["s"+index].(string)
+		if !named {
+			break
+		}
+		after, _ := asked.Variables["a"+index].(string)
+		data["h"+index] = map[string]any{"object": map[string]any{"oid": sha, "statusCheckRollup": g.heads[sha].rollup(int(first), after)}}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+func (h *fakeHead) rollup(first int, after string) any {
+	if h == nil || len(h.runs)+len(h.statuses) == 0 {
+		return nil
+	}
+	upper := func(value any) any {
+		if text, ok := value.(string); ok {
+			return strings.ToUpper(text)
+		}
+		return nil
+	}
+	nodes := []map[string]any{}
+	for _, run := range h.runs {
+		nodes = append(nodes, map[string]any{
+			"__typename": "CheckRun", "databaseId": run["id"], "name": run["name"],
+			"status": upper(run["status"]), "conclusion": upper(run["conclusion"]),
+			"checkSuite": map[string]any{"databaseId": run["check_suite"].(map[string]any)["id"], "status": upper(run["status"])},
+		})
+	}
+	for _, status := range h.statuses {
+		nodes = append(nodes, map[string]any{
+			"__typename": "StatusContext", "context": status["context"], "state": upper(status["state"]), "createdAt": status["created_at"],
+		})
+	}
+	begin, _ := strconv.Atoi(after)
+	end := min(begin+first, len(nodes))
+	return map[string]any{"contexts": map[string]any{
+		"pageInfo": map[string]any{"hasNextPage": end < len(nodes), "endCursor": strconv.Itoa(end)}, "nodes": nodes[begin:end],
+	}}
 }
 
 func fakeCheckRun(id, suite int64, sha, name, status, conclusion string) map[string]any {
@@ -430,19 +494,9 @@ func headRequests(requests []backfillRequest, sha string) []backfillRequest {
 	return named
 }
 
-func countedRequests(requests []backfillRequest) []backfillRequest {
-	var counted []backfillRequest
-	for _, request := range requests {
-		if request.path != "/rate_limit" {
-			counted = append(counted, request)
-		}
-	}
-	return counted
-}
-
 func tokenCalls(requests []backfillRequest, owner string) []backfillRequest {
 	var calls []backfillRequest
-	for _, request := range countedRequests(requests) {
+	for _, request := range requests {
 		if request.owner == owner {
 			calls = append(calls, request)
 		}
@@ -579,9 +633,8 @@ func (r *backfillRig) awaitCIAck(stream, durable string, seq uint64) {
 	})
 }
 
-func (r *backfillRig) recordLaneGap() time.Time {
+func (r *backfillRig) recordLaneGap(now time.Time) time.Time {
 	r.t.Helper()
-	now := time.Now().UTC()
 	var to time.Time
 	if err := r.db.Pool.QueryRow(context.Background(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where durable = $3 and worker = 0
@@ -619,8 +672,8 @@ func (r *backfillRig) storeRunAt(sha string, id, suite int64, name string, creat
 func (r *backfillRig) storeStatusAt(sha, name, state string, id int64, created time.Time) {
 	r.t.Helper()
 	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
-			first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, $3, $4, $5, $6, $7, $7, $7, 1, 1, $8)`,
+			first_stored_at, last_delivery_at, last_message_at, newer_at, stream_seq, stream_epoch, delivery)
+		values ($1, 1, $2, $3, $4, $5, $6, $7, $7, $7, $7, 1, 1, $8)`,
 		backfillRepo, sha, name, id, state, created, time.Now().UTC(), "seeded-"+name)
 }
 

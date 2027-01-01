@@ -62,7 +62,7 @@ func (s *Server) retractCheckResultAs(
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
 	person := s.CallerHoldsScope(r, model.ScopePerson)
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
@@ -70,26 +70,21 @@ func (s *Server) retractCheckResultAs(
 	if !s.RequireCallerReads(w, r, missingResultV1(resultID), core.ProjectPathResultForAPI) {
 		return model.CheckResultRetraction{}, false
 	}
-	tx, err := s.Begin(r.Context())
+	var result retractedResult
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if result, err = ReadRetractedResult(ctx, tx, resultID); err != nil {
+			return err
+		}
+		if err := RefuseRetractionOfUncoveredCheck(ctx, tx, callerProject, result.CheckIssueKey); err != nil {
+			return err
+		}
+		return store.LockOwner(ctx, tx, store.IssueOwner(result.CheckIssueKey))
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
 	defer tx.Rollback(r.Context())
-
-	result, err := ReadRetractedResult(r.Context(), tx, resultID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
-	}
-	if err := RefuseRetractionOfUncoveredCheck(r.Context(), tx, callerProject, result.CheckIssueKey); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
-	}
-	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
-	}
 	if err := s.RefuseRetractionBy(r.Context(), tx, actor, person, result); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
@@ -228,8 +223,8 @@ func missingResultV1(string) error {
 
 // refuseRetractionOfUncoveredCheck asks again, in the transaction that appends a retraction to
 // does not name already (withinProjectScope, projectOfRetractedCheck), so this one refuses it
-func RefuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssue string) error {
-	if caller == "" {
+func RefuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue string) error {
+	if !caller.Tied() {
 		return nil
 	}
 	project, private, err := core.CheckIssueProject(ctx, q, caller, checkIssue)

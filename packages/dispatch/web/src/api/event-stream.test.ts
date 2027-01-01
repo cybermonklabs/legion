@@ -11,7 +11,7 @@ function decodeAll(pieces: readonly string[]): StreamEvent[] {
   return events;
 }
 
-const rewritePath = "/api/v1/asks/a/rewrites/stream";
+const rewritePath = "/api/v2/asks/a/rewrites/stream";
 const goingPath = "/api/v2/going-requests/r1/stream";
 
 const draftFrames =

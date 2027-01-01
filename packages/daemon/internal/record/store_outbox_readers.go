@@ -17,19 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind) (bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return false, err
-	}
-	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
-		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2)`,
-		project, string(kind)).Scan(&pending); err != nil {
-		return false, fmt.Errorf("read whether %s has a %s controller notice pending: %w", project, kind, err)
-	}
-	return pending, nil
-}
-
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $2
@@ -143,14 +130,6 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 		return false, fmt.Errorf("read whether a %s row of %s is still queued: %w", kind, issue, err)
 	}
 	return queued, nil
-}
-
-// HeldRefreshPending reports whether the issue's architect still owes the refresh notice.
-func (s *Postgres) HeldRefreshPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	var pending bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1
-		and kind = $2 and payload->>'kind' = $3)`, issue, string(OutboxKindNotice), string(RefreshHeldNotice)).Scan(&pending)
-	return pending, err
 }
 
 func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {

@@ -3,8 +3,12 @@
 package legion_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -12,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -29,7 +34,7 @@ func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 		rig.Call(t, http.MethodPut, "/plans/"+taskID, rig.Daemon, map[string]any{
 			"source": "default", "generation": 2, "tasks": []map[string]any{{"id": "work", "role": "implementer"}},
 		}), http.StatusOK)
-	snapshot := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and custody",
+	snapshot := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and custody",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if snapshot.Plan == nil || snapshot.Plan.ID != taskID || snapshot.PlanCustody != nil && snapshot.PlanCustody.Attempt != "" {
 		t.Fatalf("fixture must hold the structured plan before custody: plan=%+v custody=%+v", snapshot.Plan, snapshot.PlanCustody)
@@ -51,7 +56,7 @@ func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 				http.StatusBadRequest, "PLAN_INPUT")
 		})
 	}
-	after := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan after legacy requests",
+	after := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan after legacy requests",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if after.Plan == nil || after.Plan.ID != taskID || after.Revision != snapshot.Revision {
 		t.Fatalf("legacy requests replaced selected work: %+v", after)
@@ -61,7 +66,7 @@ func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	testserver.ActivateTaskTeam(t, rig)
-	before := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current plan custody",
+	before := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current plan custody",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if before.Plan != nil || before.PlanCustody == nil || before.PlanCustody.Attempt == "" {
 		t.Fatalf("fixture must hold a plan attempt with nothing selected: %+v", before)
@@ -72,13 +77,13 @@ func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 			"holders": []map[string]any{{"role": "architect", "session": newSession}},
 		}), http.StatusOK)
 	body := map[string]any{"source": "default", "generation": 1, "plan_attempt": before.PlanCustody.Attempt,
-		"tasks": []map[string]any{{"id": "work", "role": "implementer"}}}
+		"tasks": []map[string]any{{"id": "work", "role": "implementer"}, apitest.GraphTester("check", "work")}}
 	apitest.WantStatus(t, "the daemon's plan attempt alone does not authorize the relay",
 		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, body), http.StatusForbidden)
 	apitest.WantStatus(t, "the daemon cannot relay a replaced architect's plan",
 		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
 			apitest.WithFields(body, map[string]any{"architect_session": oldSession})), http.StatusForbidden)
-	refused := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read after both refused relays",
+	refused := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read after both refused relays",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if refused.Plan != nil || len(refused.Tasks) != 0 {
 		t.Fatalf("refused relays selected work: %+v", refused)
@@ -86,10 +91,251 @@ func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 	id := uuid.NewString()
 	apitest.WantStatus(t, "relay the current architect's plan for the same attempt", rig.Call(t, http.MethodPut, "/plans/"+id,
 		rig.Daemon, apitest.WithFields(body, map[string]any{"architect_session": newSession})), http.StatusOK)
-	after := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and its original custody",
+	after := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected plan and its original custody",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if after.Plan == nil || after.Plan.ID != id || after.PlanCustody == nil || after.PlanCustody.Attempt != before.PlanCustody.Attempt {
 		t.Fatalf("the accepted relay did not keep the plan attempt: %+v", after)
+	}
+}
+
+func TestGeneratedDefaultNeedsAnAttestationUnderHeldPlanCustody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, role, kind string
+	}{
+		{name: "implementer testing", role: "implementer", kind: "testing"},
+		{name: "implementer reviewing", role: "implementer", kind: "review"},
+		{name: "built-in reviewer", role: "reviewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			testserver.ActivateTaskTeam(t, rig)
+			custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read held plan task",
+				rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
+			if custody == nil || custody.Attempt == "" {
+				t.Fatalf("fixture does not hold the plan task: %+v", custody)
+			}
+			work := map[string]any{"id": "implementer", "role": "implementer", "type": "implementation"}
+			accept := map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}}
+			body := map[string]any{"source": "default", "plan_group": "default", "generation": 1,
+				"plan_attempt": custody.Attempt, "architect_session": "session-architect", "production_check_role": "",
+				"tasks": []map[string]any{work, accept}}
+			path := "/plans/" + uuid.NewString()
+			denied := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
+			apitest.RequireRefused(t, denied, http.StatusBadRequest, "PLAN_INPUT")
+			if !strings.Contains(denied.Body.String(), "no task checks implementer. Add a task whose attests names implementer.") {
+				t.Fatalf("the refusal did not explain the generated plan's missing check: %s", denied.Body)
+			}
+			check := map[string]any{"id": "reviewer", "role": tc.role, "needs": []string{"implementer"}, "attests": []string{"implementer"}}
+			tasks := []map[string]any{work, check}
+			if tc.kind != "" {
+				check["type"] = tc.kind
+				tasks = append(tasks, apitest.GraphTester("check-the-checker", "reviewer"))
+			}
+			accept["needs"] = []string{"reviewer"}
+			body["tasks"] = append(tasks, accept)
+			apitest.WantStatus(t, "select the default with the named checker", rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK)
+		})
+	}
+}
+
+func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
+	t.Parallel()
+	for _, relay := range []bool{false, true} {
+		name := "architect_session"
+		if relay {
+			name = "daemon_relay"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			const work = ":::plan_task{#work}\nBuild the widget.\n:::\n"
+			const review = "\n:::plan_task{#review}\nReview the widget.\n:::\n"
+			const follow = "\n:::plan_task{#follow}\nBuild another widget.\n:::\n"
+			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", work, work+review, work+review+follow)
+			team := testserver.ActivateTaskTeam(t, rig)
+			architect := rig.Worker(t, "session-architect")
+			custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read held plan task",
+				rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
+			if custody == nil || custody.Attempt == "" || custody.TeamRun != team {
+				t.Fatalf("plan task has no current custody for the architect's team: %+v", custody)
+			}
+			path := "/plans/" + uuid.NewString()
+			selectVersion := func(version int, tasks ...map[string]any) *httptest.ResponseRecorder {
+				t.Helper()
+				body := map[string]any{"source": "owner", "plan_group": "owner", "generation": 1,
+					"artifact_id": artifact, "version": version, "tasks": tasks}
+				caller := architect
+				if relay {
+					body["plan_attempt"], body["architect_session"] = custody.Attempt, architect.Token
+					caller = rig.Daemon
+				}
+				return rig.Call(t, http.MethodPut, path, caller, body)
+			}
+			build := map[string]any{"id": "work", "role": "implementer", "type": "implementation", "merges": false}
+			check := map[string]any{"id": "review", "role": "repo-checker", "attests": []string{"work"}}
+			more := map[string]any{"id": "follow", "role": "implementer", "type": "implementation", "merges": false}
+			read := func() workflowstore.TaskWorkflow {
+				t.Helper()
+				snapshot, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return *snapshot
+			}
+			logSnapshot := func(when string) workflowstore.TaskWorkflow {
+				t.Helper()
+				state := read()
+				var graph, ready []string
+				version := 0
+				if state.Plan != nil {
+					for _, task := range state.Plan.Tasks {
+						graph = append(graph, fmt.Sprintf("%s:%s attests=%v", task.ID, task.Role, task.Attests))
+					}
+					if state.Plan.Document != nil {
+						version = state.Plan.Document.Version
+					}
+				}
+				for _, slot := range state.Tasks {
+					if slot.Ready || slot.LaunchReady {
+						ready = append(ready, slot.ID)
+					}
+				}
+				t.Logf("%s version=%d plan-attempt=%s graph=%v ready-or-launchable=%v attempts=%d", when, version, custody.Attempt, graph, ready, len(state.Attempts))
+				return state
+			}
+			requireUnchecked := func(task string, answer *httptest.ResponseRecorder) {
+				t.Helper()
+				apitest.RequireRefused(t, answer, http.StatusBadRequest, "PLAN_INPUT")
+				if !strings.Contains(answer.Body.String(), "no task checks "+task+". Add a task whose attests names "+task+".") {
+					t.Fatalf("refusal does not name unchecked task %s and what to add: %s", task, answer.Body)
+				}
+			}
+			empty := logSnapshot("before first selection")
+			requireUnchecked("work", selectVersion(1, build))
+			producingCheck := apitest.WithFields(check, map[string]any{"type": "implementation"})
+			unchecked := selectVersion(2, build, producingCheck)
+			requireUnchecked("review", unchecked)
+			if strings.Contains(unchecked.Body.String(), "no task checks work.") {
+				t.Fatalf("the declared implementation task's attests did not count: %s", unchecked.Body)
+			}
+			if !relay {
+				requireUnchecked("work", rig.Call(t, http.MethodPut, path, architect, map[string]any{
+					"source": "default", "generation": 1, "tasks": []map[string]any{build},
+				}))
+			}
+			first := logSnapshot("after first refusal")
+			if first.Plan != nil || first.Revision != empty.Revision || len(first.Tasks) != 0 {
+				t.Fatalf("refused first version changed the workflow: before %+v, after %+v", empty, first)
+			}
+			apitest.WantStatus(t, "select the version with a repository checker", selectVersion(2, build, check), http.StatusOK)
+			attempt := testserver.TakeDispositionTask(t, rig, apitest.TaskSlotIn(t, read(), "work"), team)
+			binding := rig.Confirm(t, attempt, team, rig.Worker(t, "session-running-plan-comparison"))
+			readBinding := func() string {
+				t.Helper()
+				var saved string
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select binding_id::text from workflow_run_launches
+					where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, attempt).Scan(&saved); err != nil {
+					t.Fatal(err)
+				}
+				return saved
+			}
+			beforeBinding := readBinding()
+			before := logSnapshot("before amendment")
+			requireUnchecked("follow", selectVersion(3, build, check, more))
+			after := logSnapshot("after amendment refusal")
+			running := apitest.TaskAttemptIn(t, after, attempt)
+			afterBinding := readBinding()
+			if !reflect.DeepEqual(before.Plan, after.Plan) || before.Plan.Document.Version != 2 || before.Revision != after.Revision ||
+				!running.Current || len(running.Launches) != 1 || beforeBinding != binding || afterBinding != binding ||
+				len(after.Tasks) != len(before.Tasks) || len(after.Attempts) != len(before.Attempts) {
+				t.Fatalf("refusal changed the selected plan, slots or running binding: before %+v, after %+v", before, after)
+			}
+			role := "architect"
+			if relay {
+				role = "planner"
+			}
+			checker := apitest.WithFields(check, map[string]any{"role": role, "attests": []string{"work", "follow"}})
+			apitest.WantStatus(t, "select the version with the named checker", selectVersion(3, build, checker, more), http.StatusOK)
+		})
+	}
+}
+
+// A child with its own architect holds its own plan: the daemon cannot relay the child's architect's
+// version of the parent's plan, nor the parent's architect's version of the child's.
+func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
+	parent := testserver.NewTaskWorkflowRig(t)
+	person := testserver.TourPerson("alice")
+	child := parent
+	child.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the nested issue",
+		apitest.DispatchRequest(t, parent.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": core.LegionProjectOfForTest(parent.Issue.Key), "title": "The nested work", "force": true,
+		}, "alice"), http.StatusCreated))
+	apitest.WantStatus(t, "nest the child under the parent", child.Call(t, http.MethodPatch, "", person,
+		map[string]any{"parent": parent.Issue.Key}), http.StatusOK)
+	const parentArchitect, childArchitect = "session-parent-architect", "session-child-architect"
+	activate := func(rig testserver.TaskWorkflowRig, session string) string {
+		t.Helper()
+		apitest.WantStatus(t, "start "+rig.Issue.Key, rig.Call(t, http.MethodPatch, "", person,
+			map[string]any{"labels_add": []string{"legion"}, "status": "in_progress"}), http.StatusOK)
+		apitest.WantStatus(t, "publish the architect of "+rig.Issue.Key, rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
+			map[string]any{"holders": []map[string]any{{"role": "architect", "session": session}}}), http.StatusOK)
+		state := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan task of "+rig.Issue.Key,
+			rig.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
+		if state.PlanCustody == nil || !state.PlanCustody.Ready {
+			t.Fatalf("the plan task of %s is missing or unready: %+v", rig.Issue.Key, state.PlanCustody)
+		}
+		take := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the plan task of "+rig.Issue.Key,
+			rig.Call(t, http.MethodPost, "/tasks/@plan/take", rig.Daemon,
+				apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), state.PlanCustody.ReadinessRevision)), http.StatusOK))
+		return take.Attempt
+	}
+	parentAttempt, childAttempt := activate(parent, parentArchitect), activate(child, childArchitect)
+	relay := func(rig testserver.TaskWorkflowRig, attempt, session string, generation int, tasks ...map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+			"source": "default", "generation": generation, "plan_attempt": attempt, "architect_session": session, "tasks": tasks,
+		})
+	}
+	f, g, h := apitest.GraphTask("f"), apitest.GraphTask("g"), apitest.GraphTask("h", "f")
+	f["child_issue"] = child.Issue.Key
+	f1, f2 := apitest.GraphTask("f1"), apitest.GraphTask("f2")
+	parentCheck, childCheck := apitest.GraphTester("check", "g", "h"), apitest.GraphTester("check", "f1", "f2")
+	apitest.WantStatus(t, "the parent's architect selects its plan", relay(parent, parentAttempt, parentArchitect, 1, f, g, h, parentCheck), http.StatusOK)
+	apitest.WantStatus(t, "the child's architect selects its plan", relay(child, childAttempt, childArchitect, 1, f1, f2, childCheck), http.StatusOK)
+	selected := func(rig testserver.TaskWorkflowRig) string {
+		t.Helper()
+		state := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan of "+rig.Issue.Key,
+			rig.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
+		if state.Plan == nil {
+			t.Fatalf("%s has no selected plan", rig.Issue.Key)
+		}
+		return state.Plan.ID
+	}
+	parentPlan, childPlan := selected(parent), selected(child)
+	changedH := apitest.WithFields(h, map[string]any{"role": "reviewer"})
+	const refusal = "only the plan holder's current architect can write the plan"
+	for _, tc := range []struct {
+		name, want string
+		response   *httptest.ResponseRecorder
+	}{
+		{"the child's architect changes task h of the parent's plan", refusal + ", so this version cannot change or remove task h of " + parent.Issue.Key,
+			relay(parent, parentAttempt, childArchitect, 2, f, g, changedH, parentCheck)},
+		{"the parent's architect removes task f1 of the child's plan", refusal + ", so this version cannot change or remove task f1 of " + child.Issue.Key,
+			relay(child, childAttempt, parentArchitect, 2, f2, childCheck)},
+		{"the child's architect gives the parent's plan unchanged", refusal, relay(parent, parentAttempt, childArchitect, 2, f, g, h, parentCheck)},
+	} {
+		apitest.RequireRefused(t, tc.response, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+		if _, text := testserver.RefusalOf(t, tc.response); text != tc.want {
+			t.Fatalf("%s: the refusal says %q, want %q", tc.name, text, tc.want)
+		}
+	}
+	if selected(parent) != parentPlan || selected(child) != childPlan {
+		t.Fatal("a refused version replaced a selected plan")
+	}
+	apitest.WantStatus(t, "the parent's own architect changes task h", relay(parent, parentAttempt, parentArchitect, 2, f, g, changedH, parentCheck), http.StatusOK)
+	apitest.WantStatus(t, "the child's own architect removes task f1", relay(child, childAttempt, childArchitect, 2, f2, apitest.GraphTester("check", "f2")), http.StatusOK)
+	if selected(parent) == parentPlan || selected(child) == childPlan {
+		t.Fatal("the own architects' versions were not selected")
 	}
 }
 
@@ -164,4 +410,68 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// While the implementer's task runs, the owner selects a version that changes that task and then a
+// version that adds a task needing it. Neither version ends or starts a step of the running task:
+// its attempt stays current with the definition it was granted, its one launch stays bound, and the
+// added task cannot start while the task it needs runs.
+func TestVersionsThatChangeAndAddTasksEndOrStartNoStepOfTheRunningTask(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const firstText, changedText, followText = "Build the widget.", "Build the widget and its manual.", "Document the widget."
+	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work}\n"+firstText+"\n:::\n",
+		":::plan_task{#work}\n"+changedText+"\n:::\n",
+		":::plan_task{#work}\n"+changedText+"\n:::\n\n:::plan_task{#follow}\n"+followText+"\n:::\n")
+	plan := "/plans/" + uuid.NewString()
+	work := func(agent, model, text string) map[string]any {
+		return map[string]any{"id": "work", "role": "implementer", "agent": agent, "model": model, "text": text}
+	}
+	selectVersion := func(n int, tasks ...map[string]any) {
+		t.Helper()
+		selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select a plan version", rig.Call(t, http.MethodPut, plan, rig.Daemon,
+			map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": n, "tasks": tasks}), http.StatusOK))
+		if selected.Version == nil || *selected.Version != n {
+			t.Fatalf("the selected plan = %+v, want version %d", selected, n)
+		}
+	}
+	read := func() workflowstore.TaskWorkflow {
+		t.Helper()
+		return apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the workflow",
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	selectVersion(1, work("impl-a", "model-a", firstText))
+	team := uuid.NewString()
+	attempt := testserver.TakeDispositionTask(t, rig, apitest.TaskSlotIn(t, read(), "work"), team)
+	worker := rig.Worker(t, "session-running-work")
+	rig.Confirm(t, attempt, team, worker)
+	requireUntouched := func(when string) {
+		t.Helper()
+		now := read()
+		running := apitest.TaskAttemptIn(t, now, attempt)
+		launch := running.LatestLaunch()
+		definition := running.Definition
+		if apitest.TaskSlotIn(t, now, "work").Attempt != attempt || !running.Current ||
+			definition.Agent != "impl-a" || definition.Model != "model-a" || definition.Text != firstText {
+			t.Fatalf("%s the running task holds attempt %s, current=%t, agent %q, model %q, text %q; want attempt %s current with version 1's task",
+				when, apitest.TaskSlotIn(t, now, "work").Attempt, running.Current, definition.Agent, definition.Model, definition.Text, attempt)
+		}
+		if len(now.Attempts) != 1 || len(running.Launches) != 1 || launch == nil || launch.Retired || launch.EndedAt != nil || launch.Session != worker.Token {
+			t.Fatalf("%s the workflow holds attempts %+v and launches %+v; want the one attempt with its one launch bound to %s",
+				when, now.Attempts, running.Launches, worker.Token)
+		}
+	}
+
+	selectVersion(2, work("impl-b", "model-b", changedText))
+	requireUntouched("after the version that changes the running task")
+	selectVersion(3, work("impl-b", "model-b", changedText), map[string]any{"id": "follow", "role": "implementer", "text": followText, "needs": []string{"work"}})
+	requireUntouched("after the version that adds a task needing it")
+	follow := apitest.TaskSlotIn(t, read(), "follow")
+	if follow.Ready || follow.Attempt != "" {
+		t.Fatalf("the added task is ready=%t with attempt %q while the task it needs runs, want it waiting", follow.Ready, follow.Attempt)
+	}
+	apitest.WantStatus(t, "the added task cannot start while the task it needs runs", rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(follow.Key)+"/take",
+		rig.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), max(follow.ReadinessRevision, 1))), http.StatusConflict)
+	requireUntouched("after the refused take of the added task")
 }

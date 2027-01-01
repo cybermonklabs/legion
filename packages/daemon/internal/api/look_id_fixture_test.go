@@ -121,12 +121,11 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	github := newHandoffGitHub(t)
 	opened := checkOpenedAt.UTC().Truncate(time.Microsecond)
 	cfg := workflow.Config{
-		Project:              testDispatchProject,
-		Repositories:         testRepositories,
-		Steps:                config.DesignGateRootIssues.Steps(),
-		ProductionCheckRole:  claim.RoleTester,
-		ProductionCheckBound: 48 * time.Hour,
-		Clock:                func() time.Time { return opened },
+		Project:             testDispatchProject,
+		Repositories:        testRepositories,
+		Steps:               config.DesignGateRootIssues.Steps(),
+		ProductionCheckRole: claim.RoleTester,
+		Clock:               func() time.Time { return opened },
 	}
 	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	src := projectedLookState{st: h.store, records: record.NewStore()}

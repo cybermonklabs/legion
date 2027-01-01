@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
@@ -50,7 +50,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
-	listed, ok := s.RosterSessions(w, r)
+	roster, ok := s.AnsweredRoster(w, r)
 	if !ok {
 		return
 	}
@@ -59,13 +59,13 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		named[id] = struct{}{}
 	}
 	ids := make([]string, 0, len(named))
-	for _, session := range listed {
+	for _, session := range roster.Sessions {
 		if _, ok := named[session.SessionID]; ok {
 			ids = append(ids, session.SessionID)
 			delete(named, session.SessionID)
 		}
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), ids, true)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -91,6 +91,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
+	httpanswer.DeclareReadBound(w, core.PodViewReadBound)
 	readings, err := s.Deps.PodView.Read(r.Context(), sessions)
 	if err != nil {
 		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series",
@@ -134,7 +135,7 @@ func podReadTime(at time.Time) *string {
 
 var agentPodsDescription = "The pod of each named session that runs in one, for the Agents page: each session whose id an id " +
 	"parameter names, 1 to " + strconv.Itoa(contracts.KnownSessionsMax) + " values, that the copy of the Envoy listener's session list " +
-	"GET /api/v1/agents lists for the caller. " + apiMoveCore.AgentRosterScope + " The protected Sandbox metric must record " +
+	"GET /api/v1/agents lists for the caller. " + core.AgentRosterScope + " The protected Sandbox metric must record " +
 	"that exact session id and name one pod in DISPATCH_POD_VIEW_LOCATIONS. " +
 	"A missing, ambiguous or unreadable-to-the-caller session has no item. Items are ordered by session_id. " +
 	"Each item holds session_id, pod and state, one of running, restarting " +

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerconn/listenerconntest"
 )
@@ -101,18 +102,63 @@ func TestTheListenerClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testi
 	})
 }
 
-func TestAReadTheTransportEndsAtItsWindowNamesTheWindow(t *testing.T) {
+func namedWindow(err error) (string, bool) {
+	fields := apirefusal.LogFields(err)
+	for i := 0; i+1 < len(fields); i += 2 {
+		if fields[i] == "call_window" {
+			window, ok := fields[i+1].(string)
+			return window, ok
+		}
+	}
+	return "", false
+}
+
+func TestAReadItsWindowEndsNamesTheWindowInItsLogFields(t *testing.T) {
 	const reads, window = 20, 20 * time.Millisecond
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-	}))
-	t.Cleanup(listener.Close)
-	client := New(listener.URL, WithTimeout(window))
-	t.Cleanup(client.httpClient.CloseIdleConnections)
-	for read := range reads {
-		_, err := client.Sessions(context.Background())
-		if named, ok := EndedWindow(err); !ok || named != window.String() {
-			t.Fatalf("read %d, which its %v window ended, = %v, and EndedWindow reads %q, %v from it; want %q, true", read+1, window, err, named, ok, window)
+	for _, row := range []struct {
+		name   string
+		answer func(w http.ResponseWriter)
+	}{
+		{"a listener that answers nothing", func(http.ResponseWriter) {}},
+		{"a listener that stops inside its answer", func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, "[")
+			w.(http.Flusher).Flush()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				row.answer(w)
+				<-r.Context().Done()
+			}))
+			t.Cleanup(listener.Close)
+			client := New(listener.URL, WithTimeout(window))
+			t.Cleanup(client.httpClient.CloseIdleConnections)
+			for read := range reads {
+				_, err := client.Sessions(context.Background())
+				if named, ok := namedWindow(err); !errors.Is(err, ErrUnavailable) || !ok || named != window.String() {
+					t.Fatalf("read %d, which its %v window ended, = %v, whose log fields name the window %q, %v; want %q, true", read+1, window, err, named, ok, window)
+				}
+			}
+		})
+	}
+}
+
+func TestTheDefaultListenerClientBoundsEachTransportStepAtFiveSeconds(t *testing.T) {
+	client := New("http://listener.invalid")
+	transport, ok := client.httpClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("the default client's transport is a %T, want *http.Transport", client.httpClient.Transport)
+	}
+	for _, step := range []struct {
+		name string
+		got  time.Duration
+	}{
+		{"dial", client.listenerDialer().Timeout},
+		{"TLS handshake", transport.TLSHandshakeTimeout},
+		{"response header", transport.ResponseHeaderTimeout},
+	} {
+		if step.got != 5*time.Second {
+			t.Errorf("the default client's %s timeout is %v, want 5s", step.name, step.got)
 		}
 	}
 }
@@ -168,8 +214,8 @@ func TestAWrittenSendWhoseCallerEndedItIsNoWindowEnd(t *testing.T) {
 			if err == nil || errors.Is(err, ErrReceiptTimeout) || errors.Is(err, ErrCallWindow) || !errors.Is(err, ErrUnreachable) {
 				t.Fatalf("a written send whose caller ended it = %v, want ErrUnreachable and neither ErrReceiptTimeout nor ErrCallWindow", err)
 			}
-			if window, ended := EndedWindow(err); ended {
-				t.Fatalf("EndedWindow reads the window %q from a send whose caller ended it: %v", window, err)
+			if window, ended := namedWindow(err); ended {
+				t.Fatalf("the log fields name the window %q of a send whose caller ended it: %v", window, err)
 			}
 		})
 	}

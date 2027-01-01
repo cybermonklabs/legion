@@ -11,9 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
@@ -71,8 +73,7 @@ func querySources(ctx context.Context, q core.Queryer, tail string, args ...any)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) {
 		source, err := architecture.ScanSource(row)
-		source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
-		return source, err
+		return shownSource(ctx, source), err
 	})
 }
 
@@ -133,7 +134,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	tx, err := s.beginSourceWrite(r.Context(), key, owner+"/"+name)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -170,6 +171,16 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	}
 	s.Publish(r.Context(), event)
 	core.WriteJSON(w, http.StatusOK, source)
+}
+
+func (s *Server) beginSourceWrite(ctx context.Context, project, repo string) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+			return err
+		}
+		_, err := store.LockRows(ctx, tx, `select 1 from architecture_sources where project_key = $1 and repo = $2 for update`, project, repo)
+		return err
+	})
 }
 
 func (s *Server) CheckSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
@@ -225,7 +236,7 @@ func (s *Server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.Begin(r.Context())
+	tx, err := s.beginSourceWrite(r.Context(), key, repo)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -271,6 +282,7 @@ func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	}
 	repo := owner + "/" + name
 	source, err := s.Deps.Architecture.Sync(r.Context(), key, repo)
+	source = shownSource(r.Context(), source)
 	switch {
 	case err == nil:
 		core.WriteJSON(w, http.StatusOK, source)
@@ -327,9 +339,14 @@ func (s *Server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 			s.WriteHandlerError(w, r, result.Err)
 			return nil, false
 		}
-		sources = append(sources, result.Source)
+		sources = append(sources, shownSource(r.Context(), result.Source))
 	}
 	return sources, true
+}
+
+func shownSource(ctx context.Context, source model.ArchitectureSource) model.ArchitectureSource {
+	source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
+	return source
 }
 
 func ProjectSourceMissingError(key string) *apicode.Refused {
@@ -341,5 +358,5 @@ func sourceNotFoundError(key, repo string) *apicode.Refused {
 }
 
 func sourcePathRepo(r *http.Request) (owner, name string, err error) {
-	return core.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
+	return checkkit.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }

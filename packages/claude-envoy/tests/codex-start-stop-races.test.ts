@@ -1,15 +1,29 @@
 import { expect, jest, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { DIRECT_POST, directReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import {
+  DIRECT_POST,
+  type DirectReplyStandIn,
+  directReplyStandIn,
+} from "@legion/envoy-client/test/direct-reply-stand-in"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import { ANSWER, heldResponses, SESSION, useAnsweringSessions } from "./answering-session"
 import { FakeNats, noInterest, recordingClient } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 
-const { machineOf, machineThatOpens, machineWithHeldSave, pass, passThrough, passUntil, start } =
-  useAnsweringSessions()
+const {
+  machineOf,
+  machineThatOpens,
+  machineWithHeldSave,
+  pass,
+  passThrough,
+  passUntil,
+  start,
+  storeCallsAreOver,
+} = useAnsweringSessions()
 
 const post = (body: string, mode: "steer" | "btw" = "steer"): string =>
   personPostFrame({
@@ -196,10 +210,10 @@ test("a stop of a Codex session posts an answer whose save does not come in time
   expect(standIn.tries).toHaveLength(1)
   expect(Date.now() - began).toBeLessThanOrEqual(3_000)
 
-  release()
-  await turnsUntil("the late save", () => order.length > 1, throughTheLock)
-  expect(order[1]).toBe("committed")
   jest.useRealTimers()
+  release()
+  await turnsUntil("the late save", () => order.length > 1)
+  expect(order[1]).toBe("committed")
   const next = await start(machine, posts.standIn)
   const answers = next.relay(post("/compact"), 1, 2)
   await passUntil("the relay's done", () => answers().includes("done"))
@@ -231,19 +245,30 @@ test("a stop of a Codex session waits for the record of a command that its route
 })
 
 const REPLIES_PATH = "/direct-replies"
-const throughTheLock = { each: () => jest.advanceTimersByTime(5) }
+const LATE_ROW_GUARD_MS = 20_000
 
-async function recordOf(
-  machine: Awaited<ReturnType<typeof machineOf>>,
-  kind: string,
+async function lateAnswer(
+  { completions }: Awaited<ReturnType<typeof machineOf>>,
+  { tries }: DirectReplyStandIn,
+  recorded: string,
+  release: () => void,
 ): Promise<void> {
-  let isRecorded = false
-  const reading = (async () => {
-    while (!(await machine.completions()).includes(kind)) await turn()
-    isRecorded = true
-  })()
-  await turnsUntil(`the record of ${kind}`, () => isRecorded, throughTheLock)
-  await reading
+  let kinds: readonly string[] = []
+  const state = (): string => Bun.inspect({ tries, kinds })
+  jest.useRealTimers()
+  try {
+    release()
+    await turnsUntil("the late answer", () => tries.length === 1, { state })
+    await turnsUntil(`the record of ${recorded}`, () => kinds.includes(recorded), {
+      state,
+      turn: async () => {
+        kinds = await completions()
+      },
+    })
+    await turnsUntil("each store call to end", storeCallsAreOver, { state })
+  } finally {
+    jest.useFakeTimers()
+  }
 }
 
 for (const { answer, body, mode, recorded } of [
@@ -312,11 +337,17 @@ for (const { answer, body, mode, recorded } of [
 }
 
 test.each([
-  ["before", ["answered-side-question"]],
-  ["after", ["passed-over", "answered-side-question"]],
+  ["before", "stays hidden", ["answered-side-question"], []],
+  [
+    "after",
+    "shows once as a possible repeat",
+    ["conversation", "answered-side-question"],
+    [{ as: "turn", text: expect.stringContaining(MAY_BE_A_REPEAT) }],
+  ],
 ] as const)(
-  "a stop of a Codex session does not wait for a side question that still runs, and its late answer, %s the session opens again, is posted once and recorded",
-  async (order, recorded) => {
+  "a stop of a Codex session does not wait for a side question that still runs, and its late answer, %s the session opens again, is posted once and recorded, and the question %s",
+  async (order, _, recorded, shown) => {
+    useRowGuard(LATE_ROW_GUARD_MS)
     const raw = post("what blocks it?", "btw")
     const machine = await machineOf("Codex")
     const standIn = directReplyStandIn(() => "stored")
@@ -329,11 +360,8 @@ test.each([
     expect(Date.now() - began).toBeLessThanOrEqual(1_000)
     expect(standIn.tries).toEqual([])
 
-    const answered = async () => {
-      asking.resolve(ANSWER)
-      await turnsUntil("the late answer", () => standIn.tries.length === 1, throughTheLock)
-      await recordOf(machine, "answered-side-question")
-    }
+    const answered = () =>
+      lateAnswer(machine, standIn, "answered-side-question", () => asking.resolve(ANSWER))
     if (order === "before") await answered()
     jest.useRealTimers()
     const next = await start(machine, standIn)
@@ -342,6 +370,7 @@ test.each([
     if (order === "after") await answered()
     expect(standIn.tries).toEqual([expect.objectContaining({ body: ANSWER })])
     expect(next.asked()).toBe(0)
+    expect(next.shown).toEqual([...shown])
     expect(await machine.completions()).toEqual([...recorded])
   },
 )
@@ -362,6 +391,7 @@ test.each([
 ] as const)(
   "a command that Dispatch accepts after a Codex session's stop is refused once, by %s, and never shown when the session opens again",
   async (by, body, outcome, recorded) => {
+    useRowGuard(LATE_ROW_GUARD_MS)
     const machine = await machineOf("Codex")
     const standIn = directReplyStandIn(() => "stored", "/compact")
     const held = heldResponses(standIn, "/state")
@@ -376,9 +406,7 @@ test.each([
     expect(Date.now() - began).toBeLessThanOrEqual(1_000)
     expect(standIn.tries).toEqual([])
     if (by === "the stopped session") {
-      held.release()
-      await turnsUntil("the late refusal", () => standIn.tries.length === 1, throughTheLock)
-      await recordOf(machine, "refused")
+      await lateAnswer(machine, standIn, "refused", held.release)
     }
 
     jest.useRealTimers()

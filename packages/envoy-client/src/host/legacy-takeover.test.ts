@@ -203,6 +203,7 @@ describe("legacy takeover computation", () => {
         follows: {
           kind: "replace",
           topics: ["Y"],
+          asked: ["Y"],
           unfollowed: ["Z"],
           unreleasedShortKeys: ["a1"],
         },
@@ -216,6 +217,7 @@ describe("legacy takeover computation", () => {
     const restored = found(projectRecords(BINDING, [...first, ...records]));
     expect(savedFollows(restored).state).toEqual({
       topics: ["Y"],
+      asked: ["Y"],
       unfollowed: ["Z"],
       unreleasedShortKeys: ["a1"],
     });

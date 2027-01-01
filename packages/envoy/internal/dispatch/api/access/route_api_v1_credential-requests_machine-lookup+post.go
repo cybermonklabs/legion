@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -13,8 +13,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerPersonApproveForAPI},
 	Sight:       core.SightOpenOnlyForAPI,
 	Description: "Resolve a pending machine login by its typed confirmation code, returning its facts.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).lookupMachineCredential(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).lookupMachineCredential(arg0, arg1)
 	},
 	GoingExempt:       core.GoingWriteNoToolYet,
 	Successor:         core.SuccessorIs(http.MethodPost, "/machine-login-lookups"),
@@ -22,6 +22,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ApproveOnly:       true,
 	CreatesCredential: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: wire.RecordResponse{}, Request: wire.MachineLookupRequest{},
+		Status: http.StatusOK, Response: cipherwire.RecordResponse{}, Request: cipherwire.MachineLookupRequest{},
 	},
 })

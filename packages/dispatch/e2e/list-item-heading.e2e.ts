@@ -191,7 +191,7 @@ async function openDescription(
   ).toBe(HEADING_ITEMS);
   const priority = await createPriority({ description: ENTRY.markdown, owner: "alice", title });
   const stored = async () =>
-    (await listPriorities()).priorities?.find((one) => one.id === priority.id)?.description ?? "";
+    (await listPriorities()).find((one) => one.id === priority.id)?.description ?? "";
   await page.setViewportSize(WIDE);
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });

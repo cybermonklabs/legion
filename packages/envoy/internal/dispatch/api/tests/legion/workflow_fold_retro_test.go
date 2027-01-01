@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -49,7 +50,7 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 			parentRig.Issue = parent
 			apitest.WantStatus(t, "the daemon publishes the parent's proven architect",
 				parentRig.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon, map[string]any{
-					"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
+					"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
 				}), http.StatusOK)
 			testserver.SetDefaultRepository(t, f.Handler, project, apitest.SettlementRepo)
 			apitest.SeedExec(t, f.Database, "attribute the source pull to the child", `update pull_request_heads set attribution_complete = true

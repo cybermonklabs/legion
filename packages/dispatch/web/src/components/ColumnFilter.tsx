@@ -37,6 +37,7 @@ export function ColumnFilter<TData>({
     return (
       <PanelTrigger
         align="right"
+        childrenAtOnce
         appearance={{ kind: "bar", look: { icon: "funnel", tinted: value !== "" } }}
         control={CONTROL.columnFilter}
         label={named}

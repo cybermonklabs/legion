@@ -272,18 +272,16 @@ func LockDeliverySessionGroups() Take {
 
 func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
 
-// DrainDeliveryChanges calls delivery_changes_drain(limit), which takes the change log's lock in
-// SQL, untimed, and answers how many pending delivery changes it moved into the log.
-func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64, error) {
-	var moved int64
-	err := q.QueryRow(ctx, deliveryChangesDrainSQL, limit).Scan(&moved)
-	return moved, err
-}
+// TryDeliveryChangeLog is the try of the change log's key as an SQL expression, which the statement
+// that moves the waiting changes reads through Fragment (delivery.ChangeMover). That statement
+// tries the key only while a change waits, and its answer does not say whether it tried, so the
+// registry does not time it.
+func TryDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Tried, Transaction, "") }
 
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
-// untimed, as DrainDeliveryChanges' call does, and logs one delivery change. Each argument is an SQL
-// expression for the function's parameter in that position. A statement embeds the call to log a change
-// as a write of the changed row would log it.
+// untimed, and logs one delivery change. Each argument is an SQL expression for the function's
+// parameter in that position. A statement embeds the call to log a change as a write of the changed
+// row would log it.
 func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) string {
 	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
@@ -302,8 +300,8 @@ func LockIndexRetirement() Take {
 	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
 }
 
-func LockConditionalEditQueue(artifact string) Take {
-	return take(&ConditionalEditQueue, Exclusive, Transaction, artifact, ConditionalEditQueueNamespace, artifact)
+func LockOwedIndexBuild() Take {
+	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
 }
 
 func LockProjectCopies(project string) Take {
@@ -316,14 +314,6 @@ func LockProjectCopies(project string) Take {
 // under a room: one refused the try starts again and takes LockProjectCopies before the room.
 func TryProjectCopies(project string) Take {
 	return take(&ProjectCopies, Tried, Transaction, project, ProjectCopiesNamespace, project)
-}
-
-func LockDecisionStep(mode Mode) Take {
-	return take(&DecisionStep, mode, Session, "", DecisionStepKey)
-}
-
-func LockDecisionRestore(mode Mode) Take {
-	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
 }
 
 func LockProjectArtifacts(project string) Take {
@@ -373,6 +363,10 @@ func LockClickHouseMigration() Take {
 
 func LockDeferredIndexBuild() Take {
 	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
+}
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 }
 
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
@@ -546,6 +540,20 @@ func LockCILoss(receipt string) Take {
 	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
 }
 
+// LockCILosses takes the locks of receipts in one statement, each key once and in the order of the
+// keys.
+func LockCILosses(receipts []string) Take {
+	return Take{row: &CILoss, statement: CILoss.Statements[1], args: []any{receipts},
+		keys: distinctKeys(append([]string{}, receipts...))}
+}
+
+// TryCILosses tries the lock of each of receipts once. Its rows name the receipts whose key it was
+// granted, one for each place of receipts. Read them through Query; it goes out alone, never in a
+// batch.
+func TryCILosses(receipts []string) Take {
+	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
+}
+
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
 	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
@@ -586,12 +594,16 @@ func TryBacklinkCountsExpansion() Take {
 // it was granted, and read the select through Query: it goes out alone, never in a batch. The
 // registry times, holds and records only the keys of the asks the select answers, and a select
 // that answers no row observes no wait.
-func TryBacklinkCountsMarkedAsks() Take { return answeringGrants(BacklinkCountsAsk.Statements[0]) }
+func TryBacklinkCountsMarkedAsks() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[0])
+}
 
-func TryBacklinkCountsAsksToFill() Take { return answeringGrants(BacklinkCountsAsk.Statements[1]) }
+func TryBacklinkCountsAsksToFill() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[1])
+}
 
-func answeringGrants(statement Statement) Take {
-	return Take{row: &BacklinkCountsAsk, statement: statement, keys: []string{}, answersGrants: true}
+func answeringGrants(row *Row, statement Statement, args ...any) Take {
+	return Take{row: row, statement: statement, args: args, keys: []string{}, answersGrants: true}
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements

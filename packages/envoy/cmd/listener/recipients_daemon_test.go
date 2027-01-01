@@ -70,8 +70,7 @@ func countedPublishOf(t *testing.T, rig *brokerRig, handler http.Handler, token,
 		defer mu.Unlock()
 		visited = append(visited, sessionID)
 	}))
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, request)
+	recorder := answeredByTheGiveUp(t, handler, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("publish on %s: status %d, body %s; want 200", topic, recorder.Code, recorder.Body.String())
 	}

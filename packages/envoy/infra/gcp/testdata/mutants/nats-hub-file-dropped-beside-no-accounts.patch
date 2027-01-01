@@ -1,0 +1,14 @@
+# nats-hub-file-dropped-beside-no-accounts: the setting is taken on a hub without accounts, whose servers read the old place.
+# package: ./infra/gcp/
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -31,7 +31,7 @@
+ 
+ func refuseClusteredHubFile(s clusteredHubSettings, rule natsversion.HubRule) error {
+ 	if s.fileConfigMap == "" {
+-		if s.dropSharedAuthConf {
++		if s.dropSharedAuthConf && s.name == "" {
+ 			return core.InputErrorf("dropSharedAuthConf", "dropSharedAuthConf takes %s out of the ConfigMap %s, and the servers of a hub without accounts read it there: unset it, or set accountLayout",
+ 				clusteredHubAuthConf, hubfile.SharedConfigMapName(s.name))
+ 		}

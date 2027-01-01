@@ -171,6 +171,7 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 		case running:
 			return nil
 		case suspended:
+			recordVolumes(a.record)
 			slot = s.chooseWorker(a)
 			if slot == nil {
 				return status.Error(codes.ResourceExhausted, "no active worker matches both selectors")
@@ -234,12 +235,22 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 		}
 		st.WorkerAssignment.WorkerEpoch, st.WorkerAssignment.ActorActivationUid = 1, activation
 		a.activation = activation
-		if len(st.ExternalVolumes) == 0 {
-			st.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: "volume", ExternalVolume: &ateapi.ObjectRef{Atespace: a.record.Metadata.Atespace, Name: a.record.Metadata.Uid}}}
-		}
 		a.setState(running)
 		return &ateapi.ResumeActorResponse{Actor: proto.CloneOf(a.record), Resumed: true}, nil
 	})
+}
+
+func recordVolumes(a *ateapi.Actor) {
+	recorded := false
+	for _, v := range a.Status.ExternalVolumes {
+		if v.ExternalVolume == nil {
+			v.ExternalVolume = &ateapi.ObjectRef{Atespace: a.Metadata.Atespace, Name: a.Metadata.Uid}
+			recorded = true
+		}
+	}
+	if recorded {
+		bump(a.Metadata)
+	}
 }
 
 func (s *Server) validateAssignedWorker(a *localActor) (*worker, error) {

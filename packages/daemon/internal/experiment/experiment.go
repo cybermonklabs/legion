@@ -74,6 +74,10 @@ func GroupOf(rows []record.Assignment) record.Assignment {
 	return record.Assignment{}
 }
 
+func TakesNoPlan(group record.Assignment) bool {
+	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
+}
+
 func Draw(experiment config.Experiment, key string, source func(uint64) (uint64, error)) (string, error) {
 	switch experiment.Mode {
 	case config.ExperimentOff:

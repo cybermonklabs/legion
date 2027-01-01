@@ -39,7 +39,7 @@ func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 	own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin()+5*time.Second))
 	defer cancel()
 	go func() {
-		kept, err := storeKeptRoleCopy(own, cfg, role, item, keptRoleMsgID(role, item), client.PublishStoredAckKeptFor, bus.Keep{})
+		kept, err := storeKeptRoleCopy(own, cfg, role, item, keptRoleIdentity(role, item), client.PublishStoredAckKeptFor, bus.Keep{})
 		answered <- answer{kept, err}
 	}()
 	testwait.Receive(t, "the hold to withhold the acknowledgement of the keep's publish", held.Withheld())

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes again go-test-long-output.jsonl, which ci-report-long-output.live.test.ts hands ci-report:
-# a real run of Go 1.27.3, the Go that packages/envoy/go.mod names, of the package in cases/, in a
+# a real run of Go 1.27.5, the Go that packages/envoy/go.mod names, of the package in cases/, in a
 # scratch module example.com/acc, `go test -json -count=1 -trimpath ./output/`, which exits 1,
 # since both of its tests fail: TestThreeK after printing 3000 "k" between its markers, and
 # TestSeventyK after 70 lines of 1023 "s". The report holds the package's start and end events,
@@ -10,7 +10,7 @@
 # the script refuses, and writes nothing, when the report names the scratch module, GOROOT or
 # HOME all the same.
 set -euo pipefail
-version=go1.27.3
+version=go1.27.5
 here=$(cd "$(dirname "$0")" && pwd)
 out="$here/go-test-long-output.jsonl"
 module=$(mktemp -d)

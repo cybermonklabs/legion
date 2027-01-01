@@ -74,7 +74,7 @@ driver=internal/dispatch/store/cmd/baselinedriver
 build() (
   local kind=$1 commit=$2 main=$3 tree="$work/$1-$2"
   mkdir -p "$tree"
-  "$git" -C "$work/repo" -c tar.umask=0002 archive --format=tar "$commit" -- packages/envoy |
+  "$git" -C "$work/repo" --attr-source="$commit" -c tar.umask=0002 archive --worktree-attributes --format=tar "$commit" -- packages/envoy |
     "$tar" -xf - -C "$tree" --strip-components=2
   cd "$tree"
   mkdir -p "$driver"

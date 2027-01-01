@@ -20,7 +20,7 @@ const STILL_FRAMES = 4;
 const STILL_PX = 1;
 const AFTER_END_MS = 3_000;
 const DRAWING_MS = 9_000;
-const SIDE_MS = 300;
+const SIDE_US = 300_000;
 const FRAME_MS = 16.7;
 
 const PARAGRAPHS = [
@@ -297,33 +297,35 @@ function distinctLengths(samples: readonly Sample[], from: number, to: number): 
   return lengths.size;
 }
 
-function sideBefore(samples: readonly Sample[], saved: number): number {
-  const until = (samples[saved]?.t ?? 0) - SIDE_MS;
+function sideBefore(timesUs: readonly number[], saved: number): number {
+  const until = (timesUs[saved] ?? 0) - SIDE_US;
   let index = saved;
-  while (index > 0 && (samples[index]?.t ?? Number.POSITIVE_INFINITY) > until) index -= 1;
+  while (index > 0 && (timesUs[index] ?? Infinity) > until) index -= 1;
   return index;
 }
 
-function sideAfter(samples: readonly Sample[], saved: number): number {
-  const until = (samples[saved]?.t ?? 0) + SIDE_MS;
+function sideAfter(timesUs: readonly number[], saved: number): number {
+  const until = (timesUs[saved] ?? 0) + SIDE_US;
   let index = saved;
-  while (index + 1 < samples.length && (samples[index]?.t ?? Infinity) < until) index += 1;
+  while (index + 1 < timesUs.length && (timesUs[index] ?? Infinity) < until) index += 1;
   return index;
 }
 
 function stationaryWindow(samples: readonly Sample[], applied: number): { lo: number; hi: number } {
   const firstWords = firstWordsAt(samples);
   const saved = savedWordingAt(samples, firstWords);
-  const lo = sideBefore(samples, saved);
-  const hi = sideAfter(samples, saved);
+  // Frame timestamps are exposed as fractional milliseconds. Compare their integer microseconds.
+  const timesUs = samples.map(({ t }) => Math.round(t * 1_000));
+  const lo = sideBefore(timesUs, saved);
+  const hi = sideAfter(timesUs, saved);
   expect(
-    (samples[saved]?.t ?? 0) - (samples[lo]?.t ?? 0),
+    (timesUs[saved] ?? 0) - (timesUs[lo] ?? 0),
     "the interval before the saved wording spans at least 300 ms"
-  ).toBeGreaterThanOrEqual(SIDE_MS);
+  ).toBeGreaterThanOrEqual(SIDE_US);
   expect(
-    (samples[hi]?.t ?? 0) - (samples[saved]?.t ?? 0),
+    (timesUs[hi] ?? 0) - (timesUs[saved] ?? 0),
     "the interval after the saved wording spans at least 300 ms"
-  ).toBeGreaterThanOrEqual(SIDE_MS);
+  ).toBeGreaterThanOrEqual(SIDE_US);
   expect(applied, "the badge reached Rewritten within the window").toBeGreaterThanOrEqual(
     firstWords
   );
@@ -431,7 +433,7 @@ async function pressRewrite(page: Page, askId: string): Promise<void> {
   const answered = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
   );
   await page.keyboard.press("r");
   expect((await answered).status()).toBe(202);
@@ -442,7 +444,7 @@ function countStreams(page: Page, askId: string): () => number {
   page.on("request", (request) => {
     if (
       request.method() === "GET" &&
-      new URL(request.url()).pathname === `/api/v1/asks/${askId}/rewrites/stream`
+      new URL(request.url()).pathname === `/api/v2/asks/${askId}/rewrites/stream`
     )
       reads += 1;
   });
@@ -510,6 +512,21 @@ test("the per-frame rule passes a smooth draft and fails a shrink or a jump", ()
   expect(() => expectStationary(drawnSamples(0), 115)).not.toThrow();
   expect(() => expectStationary(shrunkSamples(), 115)).toThrow(/question's top moves/);
   expect(() => expectStationary(jumpedSamples(24), 115)).toThrow(/below the question moves/);
+  const boundaryTimes = [7_680, 7_692.3, 7_992.3, 8_292.3, 8_309] as const;
+  const draft = drawnSamples(0);
+  const boundary = boundaryTimes.map((t, index) => {
+    const sample = draft[index + 9];
+    if (sample === undefined) throw new Error("missing a synthetic Rewrite frame");
+    return { ...sample, t, wording: index < 2 ? "shown" : "saved" };
+  });
+  expect(stationaryWindow(boundary.slice(0, -1), 2)).toEqual({ lo: 1, hi: 3 });
+  expect(stationaryWindow(boundary, 2)).toEqual({ lo: 1, hi: 3 });
+  const short = boundary
+    .slice(0, 4)
+    .map((sample, index) => (index === 3 ? { ...sample, t: 8_291.3 } : sample));
+  expect(() => stationaryWindow(short, 2)).toThrow(
+    /the interval after the saved wording spans at least 300 ms/
+  );
 });
 
 test("one change of the drawing's height starts one ease, not two", () => {

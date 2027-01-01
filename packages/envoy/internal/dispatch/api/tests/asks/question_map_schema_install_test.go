@@ -19,18 +19,18 @@ import (
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAQuestionMapTagFromBeforeAnInstallIsNotAnswered304(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{BuildCommit: "build-v1"})
-	issue := qmCreateIssue(t, srv.handler, srv.database, "QMS", "A question map across an install", "# Spec\n\n"+apitest.QuestionBlockText("q1", "First question?"))
-	apitest.AwaitIndexedAskBlock(t, srv.handler, issue.PrimaryArtifactID, "q1", "First question?")
-	ask := apitest.BlockAskID(t, srv.handler, issue.Key, "q1")
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{BuildCommit: "build-v1"})
+	issue := testserver.QmCreateIssue(t, srv.Handler, srv.Database, "QMS", "A question map across an install", "# Spec\n\n"+apitest.QuestionBlockText("q1", "First question?"))
+	apitest.AwaitIndexedAskBlock(t, srv.Handler, issue.PrimaryArtifactID, "q1", "First question?")
+	ask := apitest.BlockAskID(t, srv.Handler, issue.Key, "q1")
 	tag, _ := requireFreshTag(t, srv, "alice", "ask", ask, "the question map before the install")
-	if res, _ := srv.poll(t, "alice", "ask", ask, tag); res.Code != http.StatusNotModified {
+	if res, _ := srv.Poll(t, "alice", "ask", ask, tag); res.Code != http.StatusNotModified {
 		t.Fatalf("the question map polled again before the install: status=%d body=%s, want 304", res.Code, res.Body.String())
 	}
 	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
 		t.Fatalf("install the schema that makes a callout's kind creatable: %v", err)
 	}
-	if res, _ := srv.poll(t, "alice", "ask", ask, tag); res.Code != http.StatusOK {
+	if res, _ := srv.Poll(t, "alice", "ask", ask, tag); res.Code != http.StatusOK {
 		t.Errorf("the question map polled with its tag from before the install answered %d, want 200", res.Code)
 	}
 }
@@ -43,12 +43,12 @@ func TestAQuestionMapReadAcrossAnInstallCarriesNoTag(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	harness := newQuestionMapSnapshotHarness(t)
 	srv := harness.srv
-	issue := qmCreateIssue(t, srv.handler, srv.database, "QMR", "A question map read across an install", "# Spec\n\n"+apitest.QuestionBlockText("q1", "First question?"))
-	apitest.AwaitIndexedAskBlock(t, srv.handler, issue.PrimaryArtifactID, "q1", "First question?")
-	message := seedMapMessage(t, srv.database, issue.Key)
-	want := qmIssueMap(issue.PrimaryArtifactID, issue.Key, "q1", apitest.BlockAskID(t, srv.handler, issue.Key, "q1"))
+	issue := testserver.QmCreateIssue(t, srv.Handler, srv.Database, "QMR", "A question map read across an install", "# Spec\n\n"+apitest.QuestionBlockText("q1", "First question?"))
+	apitest.AwaitIndexedAskBlock(t, srv.Handler, issue.PrimaryArtifactID, "q1", "First question?")
+	message := seedMapMessage(t, srv.Database, issue.Key)
+	want := qmIssueMap(issue.PrimaryArtifactID, issue.Key, "q1", apitest.BlockAskID(t, srv.Handler, issue.Key, "q1"))
 	overtaken := harness.pause(t, &harness.hooks.AfterScope, func() *httptest.ResponseRecorder {
-		res, _ := srv.poll(t, "alice", "message", message)
+		res, _ := srv.Poll(t, "alice", "message", message)
 		return res
 	}, func() {
 		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
@@ -63,7 +63,7 @@ func TestAQuestionMapReadAcrossAnInstallCarriesNoTag(t *testing.T) {
 		t.Errorf("the question map read across an install carries the tag %q, want none", tag)
 	}
 	tag, _ := requireFreshTag(t, srv, "alice", "message", message, "the question map after the install")
-	if res, _ := srv.poll(t, "alice", "message", message, tag); res.Code != http.StatusNotModified {
+	if res, _ := srv.Poll(t, "alice", "message", message, tag); res.Code != http.StatusNotModified {
 		t.Errorf("the question map polled again after the install answered %d, want 304", res.Code)
 	}
 }

@@ -41,7 +41,6 @@ readonly -A sha
 readonly key_commits=(X1 X2 X3 X4 X5 N1 G1 P1) fork_commits=(F1 F2)
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 [[ -z "$evidence" ]] || mkdir -p "$evidence"
 baseline_signin_key="$(openssl rand -hex 32)"
 
@@ -305,7 +304,7 @@ for pair in "RCP $repo" "RCF $fork_repo"; do
   pass setup "created the project $project, whose default repository is $project_repo"
 done
 checked() {
-  on a POST /api/v1/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
+  on a POST /api/v2/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
     '{project: $p, title: "The held commits driver", spec: "Results whose commits GitHub is asked about.", force: true, actor: $a}')"
   want_status 201 setup "create an issue in $1"
   checked="$(jq -er '.key' "$work/body")" || fail setup "create an issue in $1" "no key: $(body)"

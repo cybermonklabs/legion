@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { expectInsideTheWindow, SCHEMES, type Scheme } from "./rows";
+import { expectInsideTheWindow, SCHEMES, type Scheme, windowOfThePage } from "./rows";
 
 const WIDTHS = [1440, 1024, 390] as const;
 const COPY_TEXT = "dispatch://CORE-72";
@@ -21,6 +21,12 @@ async function box(locator: Locator) {
   if (value === null || value.width <= 0 || value.height <= 0)
     throw new Error(`No drawn box for ${locator}`);
   return value;
+}
+
+async function boxInPage(locator: Locator) {
+  const scrolled = await locator.page().evaluate(() => window.scrollY);
+  const inWindow = await box(locator);
+  return { ...inWindow, y: inWindow.y + scrolled };
 }
 
 function paintWitness(target: Locator, property: "color" | "stroke") {
@@ -365,13 +371,14 @@ test("the row keeps its words and first action still when its status changes", a
   for (const scheme of SCHEMES) {
     for (const width of WIDTHS) {
       await openRows(page, width, scheme);
+      await windowOfThePage(page, width);
       const row = page.getByTestId("general-row");
       const words = part(row, "words");
       const action = row.getByRole("button", { name: "Edit requirement" });
       const edits = page.getByTestId("general-action-result");
       await expect(edits, `${scheme}/${width}: initial edit count`).toHaveText("Edits: 0");
-      const titleAt = await box(words);
-      const actionAt = await box(action);
+      const titleAt = await boxInPage(words);
+      const actionAt = await boxInPage(action);
       const changes = [
         ["Pending", "Pending"],
         ["Saving", "Saving…"],
@@ -389,7 +396,7 @@ test("the row keeps its words and first action still when its status changes", a
           [words, titleAt],
           [action, actionAt],
         ] as const) {
-          const after = await box(element);
+          const after = await boxInPage(element);
           for (const axis of ["x", "y", "width", "height"] as const) {
             expect(
               Math.abs(after[axis] - before[axis]),

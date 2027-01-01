@@ -226,6 +226,16 @@ describe("unstoredAnswerNotice", () => {
   });
 });
 
+test("the outcome of a command that its person wrote by an edit is told as lost, though the message came with other words", () => {
+  const edited = message({ body: "Look at this.", mode: "steer" });
+  const outcome = { body: "/compact: its result is not known", followUp: true };
+
+  expect(unstoredAnswerNotice(edited, outcome, new Error("no"))).toStartWith(
+    "Dispatch did not store the outcome of this command"
+  );
+  expect(unstoredAnswerNotice(edited, { body: outcome.body }, new Error("no"))).toBeUndefined();
+});
+
 describe("lostAnswers", () => {
   test("a post whose answer and whose error reply are both lost brings the answer's notice alone", async () => {
     const shown: { readonly notice: string; readonly session: string }[] = [];

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -15,14 +16,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Page a project document's event log. " + core.OwnerLogText + " " + core.EventDocumentsText +
 			" 404 ARTIFACT_NOT_FOUND for a document that " +
 			"does not exist; a document of an issue is 400 ARTIFACT_LINKED, its events being its issue's log, and a file of " +
-			"an agent's conversation 400 ARTIFACT_AGENT_OWNED." + core.LimitedEventAudience,
+			"an agent's conversation 400 ARTIFACT_AGENT_OWNED." + issuekit.LimitedEventAudience,
 		Handler:  (&Server{Server: s}).listArtifactEventsV2,
 		Resource: "events", Kind: core.KindLogForAPI, Position: core.SeqPosition,
 		Query:       core.OwnerEventsV2Query{},
 		List:        core.ListBoundsForAPI{Default: core.MaxEventPage, Max: core.MaxEventPage},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
 		IDs:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.PositionRefusal, core.EventIDsPastCapRefusal)...),
+		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.PositionRefusal, core.EventIDsPastCapRefusal, core.EventTypesInvalidRefusal)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

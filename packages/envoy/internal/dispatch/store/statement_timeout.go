@@ -131,8 +131,8 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // (RestoreStatementTimeout) after sql runs. A lock keeps the function names that earlier builds
 // write, such as hashtext with no schema: search_path resolves them, so the same call pinned to
 // pg_catalog can take another key while two builds run. The lock's holder may
-// rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
-// document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
+// rightly hold it past the role's default (RoleStatementTimeout) - a statement that writes a whole
+// document version has a longer bound of its own - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
 // transaction that set a bound of its own keeps it for the wait, which that bound ends with
 // SQLSTATE 57014 as it ends any of the transaction's statements. The wait still ends with ctx,
@@ -200,9 +200,7 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 // statement_timeout, so after an error the caller rolls back tx or its savepoint.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	queued := b.batch.QueuedQueries
-	for _, query := range queued {
-		watchWait(tx, query.SQL)
-	}
+	watchWaits(tx, queued)
 	measured, bytes := -1, 0
 	size := func(index int) (int, error) {
 		if index != measured {

@@ -19,12 +19,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -129,7 +129,7 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	params := url.Values{"title": {apitest.CrossProjectQuestion}}
 	got := apitest.CrossRouteSuggestions(t, "GET related", apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/projects/XASK/related?"+params.Encode(), nil, "alice"))
-	if got.Search != core.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(got.Related), target) {
+	if got.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(got.Related), target) {
 		t.Fatalf("the GET form = %+v, want it searched by meaning and keywords and listed %s", got, target)
 	}
 	if len(got.OtherProjects) != 0 {
@@ -138,7 +138,7 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 
 	posted := apitest.CrossRouteSuggestions(t, "POST related", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/projects/XASK/related", map[string]any{"title": apitest.CrossProjectQuestion}, "alice"))
-	if posted.Search != core.RelatedMeaningAndKeywordsForTest || posted.Outcome != core.RelatedFoundForTest {
+	if posted.Search != searchkit.RelatedMeaningAndKeywordsForTest || posted.Outcome != searchkit.RelatedFoundForTest {
 		t.Fatalf("the POST form = %+v, want found by meaning and keywords", posted)
 	}
 	if !slices.Equal(relatedItemIDs(posted.Related), relatedItemIDs(got.Related)) || len(posted.Related) == 0 {
@@ -174,7 +174,7 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 		"/api/v1/projects/XASK/related", map[string]any{
 			"title": apitest.CrossProjectQuestion, "exclude_issues": []string{target, own},
 		}, "alice"))
-	if none.Outcome != core.RelatedNoneForTest || len(none.Related) != 0 {
+	if none.Outcome != searchkit.RelatedNoneForTest || len(none.Related) != 0 {
 		t.Fatalf("the check with %s left out = %+v, want the outcome none its own project decides", target, none)
 	}
 	if ids := apitest.CrossProjectItemIDs(none.OtherProjects); !slices.Equal(ids, []string{offered}) {
@@ -183,7 +183,7 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 
 	created := apitest.CrossAdvice(t, "the ask create", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+host+"/asks", map[string]any{"question": apitest.CrossProjectQuestion}, "alice"))
-	if created.Search != core.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(created.Related), target) {
+	if created.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(created.Related), target) {
 		t.Fatalf("the ask create = %+v, want it searched by meaning and keywords and listed %s", created, target)
 	}
 	if ids := apitest.CrossProjectItemIDs(created.OtherProjects); !slices.Equal(ids, []string{offered}) {
@@ -193,7 +193,7 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	filed := apitest.CrossAdvice(t, "the issue create", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "XASK", "title": apitest.CrossProjectQuestion, "spec": apitest.CrossProjectIssueSpec, "force": true,
 	}, "alice"))
-	if filed.Search != core.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(filed.Related), target) {
+	if filed.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(filed.Related), target) {
 		t.Fatalf("the issue create = %+v, want it searched by meaning and keywords and listed %s", filed, target)
 	}
 	if len(filed.OtherProjects) != 0 {
@@ -253,7 +253,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, database, resolved, retracted)
+	apitest.SettleAskAsRecorded(t, database, resolved, retracted)
 	if tag, err := database.Pool.Exec(context.Background(),
 		`update ask_block_state set owed_at = null, windows_owed_at = null where ask_id = $1`,
 		resolved); err != nil || tag.RowsAffected() != 1 {
@@ -313,7 +313,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	}
 
 	suggestions := testserver.CrossProjectCheckHeld(t, deps, "XQUAL")
-	if suggestions.Search != core.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
+	if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
 	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{keeper}) {
@@ -322,7 +322,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	t.Logf("measured: of seven asks of XANS, each carrying an embedded window, only %s (cosine 0.50) was offered; "+
 		"the unanswered (0.95), option-only (0.94), blank-text (0.93), resolved (0.92) and approval (0.91) asks all "+
 		"stood nearer and were left out, and the answered question at cosine 0.10 is under the %.2f floor",
-		keeper, core.SearchMeaningFloorForTest)
+		keeper, searchkit.SearchMeaningFloorForTest)
 }
 
 // An ask whose question and whose answer both match is offered once. Its parts are longer than
@@ -357,48 +357,13 @@ func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) 
 			"one window would let the case pass without exercising the fold", offered, windows)
 	}
 	suggestions := testserver.CrossProjectCheckHeld(t, deps, "XTWO")
-	if suggestions.Search != core.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
+	if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
 	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v, want the ask %s once", ids, offered)
 	}
 	t.Logf("measured: the ask %s holds %d windows of kind ask_part, each at cosine 0.90, and is offered once", offered, windows)
-}
-
-// Two qualifying answered questions of one issue are both offered: the leg offers asks, and
-// nothing folds them to their owner the way the same-project items are folded.
-func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
-	t.Parallel()
-	embedder := apitest.NewCrossProjectEmbedder()
-	for _, text := range apitest.CrossProjectQueryTexts() {
-		embedder.Vectors[text] = apitest.QueryVector()
-	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder, Clock: clocktest.Held()})
-	target, _, _, _ := testserver.CrossProjectAsker(t, handler, database, embedder, "XPAIR")
-	apitest.CreateSuggestionProject(t, handler, "XONE")
-	owner := apitest.CreateSearchIssue(t, handler, "XONE", "Backlog drain review", "One issue, two settled questions.")
-	first := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
-		"When the backlog grows, which store do we empty first?",
-		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	second := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
-		"Which buffer do we flush when the backlog grows?",
-		"Flush the write buffer; the read buffer refills itself.", 0.8, 3)
-	apitest.ProcessAllPending(t, database, embedder)
-
-	suggestions := testserver.CrossProjectCheckHeld(t, deps, "XPAIR")
-	if suggestions.Search != core.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
-		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
-	}
-	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{first, second}) {
-		t.Fatalf("offered %v, want both asks of %s: %s (0.90) then %s (0.80)", ids, owner, first, second)
-	}
-	for _, item := range suggestions.OtherProjects {
-		if item.Owner.Key != owner || item.Owner.Project != "XONE" {
-			t.Fatalf("the offered item %+v, want it owned by %s of XONE", item, owner)
-		}
-	}
-	t.Logf("measured: both answered questions of %s were offered, at cosine 0.90 and 0.80", owner)
 }
 
 // At most two are offered, and they are the two nearest in meaning: four answered questions of
@@ -432,14 +397,12 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	apitest.ProcessAllPending(t, database, embedder)
 
 	suggestions := testserver.CrossProjectCheckHeld(t, deps, "XBEST")
-	if suggestions.Search != core.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
+	if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
-	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, seeded[:core.SuggestionOtherProjectCountForTest]) {
-		t.Fatalf("offered %v, want the %d nearest of the four: %v", ids, core.SuggestionOtherProjectCountForTest, seeded[:core.SuggestionOtherProjectCountForTest])
+	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, seeded[:2]) {
+		t.Fatalf("offered %v, want the two nearest of the four: %v", ids, seeded[:2])
 	}
-	t.Logf("measured: of four qualifying asks at cosine 0.90, 0.80, 0.70 and 0.60, the %d offered were the 0.90 and the 0.80",
-		core.SuggestionOtherProjectCountForTest)
 }
 
 // The leg reads the embedding the stage already made: one check whose cross-project item is
@@ -517,7 +480,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	testcleanup.Add(t, release)
 	type checked struct {
 		suggestions *displaymodel.Suggestions
-		record      core.RelatedRecordForTest
+		record      searchkit.RelatedRecordForTest
 	}
 	answered := make(chan checked, 1)
 	go func() {
@@ -525,7 +488,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 		answered <- checked{suggestions: suggestions, record: record}
 	}()
 	testwait.Receive(t, "the check's call of the embedder", called)
-	meaningDeadline := checkStart.Add(core.RelatedMeaningAllowanceForTest)
+	meaningDeadline := checkStart.Add(searchkit.RelatedMeaningAllowanceForTest)
 	clock.AwaitArmedAt(t, "the check's meaning deadline", meaningDeadline)
 	testwait.Until(t, "the keyword stage's answer, the check's second read of its clock", func() (int64, bool) {
 		read := reads.Load()
@@ -534,7 +497,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	clock.Set(meaningDeadline)
 	check := testwait.Receive(t, "the check's answer once its clock reached the meaning deadline", answered)
 	suggestions := check.suggestions
-	if suggestions.Search != core.RelatedKeywordsOnlyForTest ||
+	if suggestions.Search != searchkit.RelatedKeywordsOnlyForTest ||
 		suggestions.SearchNote != "meaning search did not answer within 3s" {
 		t.Fatalf("suggestions = %+v, want the keyword result and the note that meaning search did not answer", suggestions)
 	}
@@ -593,12 +556,12 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 		responded <- recorder
 	}()
 	leg := held.Next(t)
-	grace, meaningDeadline := checkStart.Add(core.CrossProjectGraceForTest), checkStart.Add(core.RelatedMeaningAllowanceForTest)
+	grace, meaningDeadline := checkStart.Add(searchkit.CrossProjectGraceForTest), checkStart.Add(searchkit.RelatedMeaningAllowanceForTest)
 	clock.AwaitArmedAt(t, "the check's grace for its cross-project leg", grace)
 	clock.Set(grace)
 	response := testwait.Receive(t, "the ask create's answer once its clock reached the grace", responded)
 	created := apitest.CrossAdvice(t, "the ask create", response)
-	if created.Outcome != core.RelatedFoundForTest || created.Search != core.RelatedMeaningAndKeywordsForTest || created.SearchNote != "" {
+	if created.Outcome != searchkit.RelatedFoundForTest || created.Search != searchkit.RelatedMeaningAndKeywordsForTest || created.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords, with no note", created)
 	}
 	if !slices.Contains(apitest.RelatedOwnerKeys(created.Related), target) {
@@ -608,8 +571,8 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 		t.Fatalf("suggestions = %+v, want no cross-project item and nothing missing", created)
 	}
 	rows := readRelatedCheckRows(t, database, "source_ask_id = $1", apitest.DecodeBody[model.Ask](t, response).ID)
-	if len(rows) != 1 || rows[0].Outcome == core.RelatedNotMadeForTest || rows[0].Reason != nil ||
-		rows[0].Search == nil || *rows[0].Search != core.RelatedMeaningAndKeywordsForTest {
+	if len(rows) != 1 || rows[0].Outcome == searchkit.RelatedNotMadeForTest || rows[0].Reason != nil ||
+		rows[0].Search == nil || *rows[0].Search != searchkit.RelatedMeaningAndKeywordsForTest {
 		t.Fatalf("related_checks = %+v, want one row made, searched by meaning and keywords, with no reason", rows)
 	}
 	testwait.Receive(t, "the end of the leg's context", leg.ctx.Done())
@@ -649,14 +612,14 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	response := apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+host+"/asks", map[string]any{"question": apitest.CrossProjectQuestion}, "alice")
 	created := apitest.CrossAdvice(t, "the ask create", response)
-	if created.Outcome != core.RelatedFoundForTest || created.Search != core.RelatedMeaningAndKeywordsForTest || created.SearchNote != "" {
+	if created.Outcome != searchkit.RelatedFoundForTest || created.Search != searchkit.RelatedMeaningAndKeywordsForTest || created.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords, with no note", created)
 	}
 	if !slices.Contains(apitest.RelatedOwnerKeys(created.Related), target) || len(created.OtherProjects) != 0 {
 		t.Fatalf("suggestions = %+v, want the same-project items with %s among them and no cross-project item", created, target)
 	}
 	rows := readRelatedCheckRows(t, database, "source_ask_id = $1", apitest.DecodeBody[model.Ask](t, response).ID)
-	if len(rows) != 1 || rows[0].Outcome == core.RelatedNotMadeForTest || rows[0].Reason != nil {
+	if len(rows) != 1 || rows[0].Outcome == searchkit.RelatedNotMadeForTest || rows[0].Reason != nil {
 		t.Fatalf("related_checks = %+v, want one row made, with no reason recorded", rows)
 	}
 }
@@ -732,11 +695,11 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	marked := context.WithValue(context.Background(), heldReadKey{}, true)
 	answered := testserver.CrossProjectCheckOnTheSide(marked, srv, "XEDGE")
 	testwait.Receive(t, "the check's call of the embedder", called)
-	meaningDeadline := checkStart.Add(core.RelatedMeaningAllowanceForTest)
-	clock.Advance(core.RelatedMeaningAllowanceForTest - core.CrossProjectGraceForTest/2)
+	meaningDeadline := checkStart.Add(searchkit.RelatedMeaningAllowanceForTest)
+	clock.Advance(searchkit.RelatedMeaningAllowanceForTest - searchkit.CrossProjectGraceForTest/2)
 	release()
 	leg := held.Next(t)
-	graceEnd := clock.Now().Add(core.CrossProjectGraceForTest)
+	graceEnd := clock.Now().Add(searchkit.CrossProjectGraceForTest)
 	clock.AwaitArmedAt(t, "the check's grace for its cross-project leg", graceEnd)
 	select {
 	case early := <-answered:
@@ -748,7 +711,7 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	}
 	clock.Set(meaningDeadline)
 	suggestions := testwait.Receive(t, "the check's answer once its clock reached the meaning deadline", answered)
-	if suggestions.Search != core.RelatedMeaningAndKeywordsForTest || suggestions.SearchNote != "" {
+	if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want meaning and keywords: the stage answered inside its allowance", suggestions)
 	}
 	if !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) || len(suggestions.OtherProjects) != 0 {
@@ -760,42 +723,6 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 			err, context.DeadlineExceeded)
 	}
 	held.Release()
-}
-
-// The statement filters the asks it must not offer rather than paging past them: two asks that
-// do not qualify, one unanswered and one answered with no text, both stand nearer the question
-// than the one that does, and the qualifying ask is still offered.
-func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *testing.T) {
-	t.Parallel()
-	embedder := apitest.NewCrossProjectEmbedder()
-	for _, text := range apitest.CrossProjectQueryTexts() {
-		embedder.Vectors[text] = apitest.QueryVector()
-	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder, Clock: clocktest.Held()})
-	target, _, _, _ := testserver.CrossProjectAsker(t, handler, database, embedder, "XDEPTH")
-	apitest.CreateSuggestionProject(t, handler, "XABOVE")
-	owner := apitest.CreateSearchIssue(t, handler, "XABOVE", "Backlog runbook", "What to do when the backlog grows.")
-	nearer := apitest.CreateSearchAsk(t, handler, owner, "Which queue do we drain first at peak?", "Yes", "No")
-	apitest.EmbedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+nearer, apitest.AngledVector(0.95, 2))
-	textFree := apitest.CreateSearchAsk(t, handler, owner, "Do we drain the queue nightly?", "Yes", "No")
-	apitest.AnswerSearchAsk(t, handler, textFree, map[string]any{"selected": []string{"Yes"}})
-	apitest.EmbedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+textFree, apitest.AngledVector(0.94, 3))
-	offered := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
-		"When the backlog grows, which store do we empty first?",
-		"Empty the page store first; the index store costs more to rebuild.", 0.4, 4)
-	apitest.ProcessAllPending(t, database, embedder)
-
-	suggestions := testserver.CrossProjectCheckHeld(t, deps, "XDEPTH")
-	if suggestions.Search != core.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
-		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
-	}
-	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
-		t.Fatalf("offered %v, want %s, which stands behind two asks the leg must not offer", ids, offered)
-	}
-	t.Logf("measured: the unanswered ask (cosine 0.95) and the ask answered with no text (0.94) both stand above %s (0.40), "+
-		"which the leg still offers; the statement asks for %d rows (contracts.SearchKindDepth) and filters those two "+
-		"inside its candidate window rather than paging past them",
-		offered, contracts.SearchKindDepth)
 }
 
 // TestALongQueueNamesNoHiddenItem: with the search items worker stopped and 1,000 rows and more

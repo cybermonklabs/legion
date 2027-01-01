@@ -98,7 +98,8 @@ function stubDispatch(reads: boolean, writes = reads) {
           status: 201,
         });
       }
-      if (pathname === "/api/v1/projects/ACME/architecture-sources") return Response.json([]);
+      if (pathname === "/api/v2/projects/ACME/architecture-sources")
+        return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
       if (pathname === "/api/v1/references") {
         return Response.json({ node: { kind: "issue", id: "ACME-1" }, edges: [], members: [] });
       }

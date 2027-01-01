@@ -9,10 +9,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
-	"net/textproto"
-	"path/filepath"
 	"strings"
 )
 
@@ -27,16 +25,14 @@ type artifactMultipartReader struct {
 }
 
 type artifactMultipartPart struct {
-	header            textproto.MIMEHeader
-	headerSize        int64
-	reader            *artifactMultipartReader
-	disposition       string
-	dispositionParams map[string]string
-	content           io.Reader
-	n                 int
-	total             int64
-	err               error
-	readErr           error
+	names      multipart.Part
+	headerSize int64
+	reader     *artifactMultipartReader
+	content    io.Reader
+	n          int
+	total      int64
+	err        error
+	readErr    error
 }
 
 func newArtifactMultipartReader(r io.Reader, boundary string) *artifactMultipartReader {
@@ -69,8 +65,7 @@ func (r *artifactMultipartStickyReader) Read(p []byte) (n int, err error) {
 func (r *artifactMultipartReader) nextPart(memory int64, counts *artifactMultipartCount) (*artifactMultipartPart, error) {
 	if r.currentPart != nil {
 		_, _ = io.Copy(io.Discard, r.currentPart)
-		r.currentPart.header = nil
-		r.currentPart.dispositionParams = nil
+		r.currentPart.names = multipart.Part{}
 		r.currentPart = nil
 	}
 	if string(r.dashBoundary) == "--" {
@@ -97,7 +92,7 @@ func (r *artifactMultipartReader) nextPart(memory int64, counts *artifactMultipa
 			if err != nil {
 				return nil, err
 			}
-			part := &artifactMultipartPart{header: header, headerSize: size, reader: r}
+			part := &artifactMultipartPart{names: multipart.Part{Header: header}, headerSize: size, reader: r}
 			part.content = artifactMultipartPartReader{part}
 			if strings.EqualFold(header.Get("Content-Transfer-Encoding"), "quoted-printable") {
 				header.Del("Content-Transfer-Encoding")
@@ -123,35 +118,6 @@ func (r *artifactMultipartReader) nextPart(memory int64, counts *artifactMultipa
 			continue
 		}
 		return nil, fmt.Errorf("multipart: unexpected line in Next(): %q", line)
-	}
-}
-
-func (p *artifactMultipartPart) formName() string {
-	if p.dispositionParams == nil {
-		p.parseContentDisposition()
-	}
-	if p.disposition != "form-data" {
-		return ""
-	}
-	return p.dispositionParams["name"]
-}
-
-func (p *artifactMultipartPart) fileName() string {
-	if p.dispositionParams == nil {
-		p.parseContentDisposition()
-	}
-	filename := p.dispositionParams["filename"]
-	if filename == "" {
-		return ""
-	}
-	return filepath.Base(filename)
-}
-
-func (p *artifactMultipartPart) parseContentDisposition() {
-	var err error
-	p.disposition, p.dispositionParams, err = mime.ParseMediaType(p.header.Get("Content-Disposition"))
-	if err != nil {
-		p.dispositionParams = map[string]string{}
 	}
 }
 

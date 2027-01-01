@@ -167,3 +167,51 @@ func TestALateSessionTodoClearsNoNewerStop(t *testing.T) {
 		t.Fatalf("the session's todo at 3, delivered after the notice at 4, cleared the person's stop of the root: the child stands at %s/%s", got.Phase, got.Status)
 	}
 }
+
+// TestASessionsParkOfARootAtWorkEndsItsWorkingChildsWork: a session's backlog of a root at work,
+// which Dispatch accepted, stops the root and, at the child's own notice of that stop, ends the work
+// of its open child (R36). A session's title edit of the root is the control: it stops nothing.
+func TestASessionsParkOfARootAtWorkEndsItsWorkingChildsWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status, changed string
+		hint                  func(string, int64) intake.IssueHint
+		stops                 bool
+	}{
+		{name: "a session's backlog", status: "backlog", changed: "status", hint: nativeLifecycleHint, stops: true},
+		{name: "control: a session's title edit", status: "in_progress", changed: "title", hint: func(key string, seq int64) intake.IssueHint {
+			return intake.IssueHint{Issue: key, Kind: "issue.updated", Event: 1000 + seq, Revision: seq}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const root, child = "LEGION-450", "LEGION-451"
+			under := root
+			r := newStopProofRig(t, record.Issue{Key: root, Tree: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true},
+				record.Issue{Key: child, Tree: root, Parent: &under, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1, HandedOver: true})
+			r.event(child, "issue.created", stopProofPerson, "in_progress", "status", map[string]any{"parent": root})
+			r.board.children[root] = []dispatch.IssueSummary{{Key: child, Status: "in_progress", Parent: &under}}
+			r.event(root, "issue.updated", stopProofPerson, "in_progress", "title", nil)
+			r.event(root, "issue.updated", stopProofSession, tc.status, tc.changed, nil)
+			r.shows(root, tc.status, "")
+			r.deliver(tc.name, tc.hint(root, 2))
+			if tc.stops {
+				if err := r.queue.applyStopNotice(t.Context(), 5002, intake.StopReached{Issue: child, By: root, BySeq: 2, Seq: 2, Cause: record.StopBacklog}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parent, got := r.state("after "+tc.name, root, root), r.state("after "+tc.name, child, root)
+			if !tc.stops {
+				if parent.StoppedBy != "" || got.StoppedBy != "" || !record.InWorkflow(*got) {
+					t.Fatalf("a session's title edit of %s left it stopped by %q and the child at %s/%s stopped by %q; want both at work",
+						root, parent.StoppedBy, got.Phase, got.Status, got.StoppedBy)
+				}
+				return
+			}
+			if parent.StoppedBy != root || got.StoppedBy != root || record.InWorkflow(*got) {
+				t.Fatalf("a session's backlog of %s left it stopped by %q and the child at %s/%s stopped by %q; want both stopped by %s, the child's work ended",
+					root, parent.StoppedBy, got.Phase, got.Status, got.StoppedBy, root)
+			}
+		})
+	}
+}

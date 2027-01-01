@@ -13,7 +13,7 @@ test("a press on a row's checkbox or on the padding around it marks the row once
       marked={false}
       name="CORE-1: Which owner?"
       onMark={(id, range) => marks.push([id, range])}
-      pressSquare
+      pressLabel
     />
   );
   const box = screen.getByRole("checkbox", { name: "Select CORE-1: Which owner?" });

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -644,7 +645,7 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 			values ($1, 'session:' || $2, 'steer', $2)
 		)
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-		values ($1, 'session:' || $2, 1, 'steer', $2, 'pending')
+		values ($1, 'session:' || $2, 1, 'steer', $2, 'sent')
 	`, callbackComment.ID, v1MemberSession)
 	callback := map[string]any{"actor": map[string]string{"kind": "session", "id": v1MemberSession}, "attempt": 1,
 		"body": "The comment callback answer.", "reply_to_block": "b1"}
@@ -655,7 +656,7 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	f.bind(callbackMessage.ID, "CALLBACK_MESSAGE")
 	apitest.SeedExec(t, database, "the callback's message delivery", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 1, 'steer', $2, 'pending')
+		values ($1, 1, 'steer', $2, 'sent')
 	`, callbackMessage.ID, v1MemberSession)
 	messageCallback := map[string]any{"actor": map[string]string{"kind": "session", "id": v1MemberSession}, "attempt": 1,
 		"body": "The message callback answer.", "in_reply_to_block": "b1"}
@@ -726,6 +727,7 @@ func v1MemberSeedGraph(t *testing.T, f *v1MemberFixture) {
 
 func v1MemberSeedPrefixes(t *testing.T, f *v1MemberFixture) {
 	t.Helper()
+	facts.LetRowsDiffer(t, f.database.Pool)
 	for nth := 1; nth <= 2; nth++ {
 		comment := f.bind(apitest.ChosenID("c7292001", nth), fmt.Sprintf("PREFIX_COMMENT_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous comment", `

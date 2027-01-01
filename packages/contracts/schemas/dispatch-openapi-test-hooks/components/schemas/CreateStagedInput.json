@@ -1,13 +1,7 @@
 {
   "properties": {
-    "image_links_only": {
-      "type": "boolean"
-    },
     "on": {
-      "type": [
-        "null",
-        "boolean"
-      ]
+      "type": "boolean"
     }
   },
   "required": [

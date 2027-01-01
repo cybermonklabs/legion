@@ -18,6 +18,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal,
 			{Condition: apicode.GoingPlanMissing, Code: apicode.GoingPlanNotFound}},
-		RefusalForm: core.RefusalProblem,
 	}
 })

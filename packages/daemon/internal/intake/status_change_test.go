@@ -2,6 +2,7 @@ package intake
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -308,5 +309,78 @@ func TestStatusChangedAfterRefusesAnEventItCannotDecode(t *testing.T) {
 	_, err := statusChangedAfter([]json.RawMessage{approvalLogEvent(9), payloadlessLogEvent(10, "issue.updated")}, 9)
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("statusChangedAfter error = %v, want one containing %q", err, want)
+	}
+}
+
+// An issue event past the scan's upper bound whose payload is no JSON object stops no scan of the
+// events up to that bound: Dispatch's event reads answer events past the reading the caller holds.
+func TestStatusReachedBetweenDecodesNoEventPastItsUpperBound(t *testing.T) {
+	t.Parallel()
+	event := func(seq int64, payload string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"ACME-1","seq":%d,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"payload":%s}`,
+			seq, seq, payload))
+	}
+	events := []json.RawMessage{event(3, `{"status":"triage"}`), event(4, `{"status":"todo"}`), event(5, `"not an object"`)}
+	if reached, err := StatusReachedBetween(events, 2, 4, "todo"); err != nil || reached != 4 {
+		t.Fatalf("StatusReachedBetween(after 2, up to 4, todo) = %d, %v; want 4 and no error", reached, err)
+	}
+	if reached, err := StatusReachedBetween(events, 2, 3, "todo"); err != nil || reached != 0 {
+		t.Fatalf("StatusReachedBetween(after 2, up to 3, todo) = %d, %v; want 0 and no error: events 4 and 5 are past the bound", reached, err)
+	}
+	if _, err := StatusReachedBetween(events, 2, 5, "done"); err == nil {
+		t.Fatal("StatusReachedBetween(after 2, up to 5, done) read past the malformed event at 5 within its bound, want its decode error")
+	}
+}
+
+// The scan reads each event's sequence before it decodes the event. It decodes no event at or before
+// its lower bound, and it ends at the first event past its upper bound, so a malformed event at the
+// lower bound, or one after the first event past the upper bound, stops no scan.
+func TestStatusReachedBetweenEndsAtTheFirstEventPastItsUpperBound(t *testing.T) {
+	t.Parallel()
+	event := func(seq int64, status string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"ACME-1","seq":%d,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"payload":{"status":%q}}`,
+			seq, seq, status))
+	}
+	for _, tc := range []struct {
+		name    string
+		events  []json.RawMessage
+		reached int64
+	}{
+		{name: "a malformed event at the lower bound", reached: 3,
+			events: []json.RawMessage{json.RawMessage(`{"id":2,"issue_key":"ACME-1","seq":2,"type":7}`), event(3, "todo")}},
+		{name: "a malformed event after the first event past the upper bound",
+			events: []json.RawMessage{event(3, "triage"), event(5, "todo"), json.RawMessage(`{"id":6,"issue_key":"ACME-1","seq":"six"}`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if reached, err := StatusReachedBetween(tc.events, 2, 4, "todo"); err != nil || reached != tc.reached {
+				t.Fatalf("StatusReachedBetween(after 2, up to 4, todo) = %d, %v; want %d and no error", reached, err, tc.reached)
+			}
+		})
+	}
+}
+
+// A scan that cannot decode an event within its bounds names the event's place in Dispatch's answer
+// and its sequence, and wraps the decode error. An event whose sequence it cannot read has no sequence.
+func TestStatusReachedBetweenNamesTheEventItCannotDecode(t *testing.T) {
+	t.Parallel()
+	triage := json.RawMessage(`{"id":3,"issue_key":"ACME-1","seq":3,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"payload":{"status":"triage"}}`)
+	for _, tc := range []struct {
+		name  string
+		event json.RawMessage
+		seq   int64
+	}{
+		{name: "an event whose type is no string", event: json.RawMessage(`{"id":4,"issue_key":"ACME-1","seq":4,"type":7}`), seq: 4},
+		{name: "an event whose sequence is no number", event: json.RawMessage(`{"id":4,"issue_key":"ACME-1","seq":"four","type":"issue.updated"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := StatusReachedBetween([]json.RawMessage{triage, tc.event}, 2, 4, "todo")
+			var logErr *dispatch.EventLogError
+			var typeErr *json.UnmarshalTypeError
+			if !errors.As(err, &logErr) || logErr.Event != 2 || logErr.Seq != tc.seq || !errors.As(err, &typeErr) {
+				t.Fatalf("StatusReachedBetween error = %#v; want an EventLogError for event 2 at sequence %d that wraps the JSON type error", err, tc.seq)
+			}
+		})
 	}
 }

@@ -3,12 +3,12 @@
 # must fail: TestNoClientsGrantPublishesACatchupSession
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -625,7 +625,9 @@
+@@ -752,7 +752,9 @@
  }
  
  func SessionPattern() Permissions {
--	return session("*", inboxes)
-+	grant := session("*", inboxes)
+-	return session("*", liveView("*", inboxes))
++	grant := session("*", liveView("*", inboxes))
 +	grant.Publish = append(grant.Publish, bus.CatchupSessionSubjects)
 +	return grant
  }

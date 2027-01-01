@@ -1,0 +1,10 @@
+# nats-mailrules-gap-ignores-open-loss: a higher noted number hides an uncovered lower loss.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALowerLossIsNotCoveredByAHigherNotedNumber
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -75,3 +75,3 @@
+-			if noted.From <= through+1 && noted.To > next {
++			if noted.To > next {
+ 				next = noted.To
+ 			}

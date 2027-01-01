@@ -366,7 +366,9 @@ func TestAWriteMayWaitForAReadBehindTheHeadUntilTheLimitOfALoad(t *testing.T) {
 			t.Errorf("%s that passed its limit failed the document's room", read)
 		}
 	}
-	reader.beforeRowsBehindDecode = func(string) { time.Sleep(coldReadTimeout) }
+	reader.beforeRowsBehindDecode = func(string) {
+		testwait.Span(t, coldReadTimeout, "the read must pass the limit of a load, whose context ends on the real clock")
+	}
 	requirePassesItsLimit("a read that has its rows")
 	reader.beforeRowsBehindDecode = nil
 
@@ -451,6 +453,47 @@ func TestAReadBesideAnUnpublishedWriteShowsBothCommits(t *testing.T) {
 	}
 	if text := liveMarkdownOf(t, pair.reader, pair.artifactID); !strings.Contains(text, held) || !strings.Contains(text, other) {
 		t.Errorf("the room = %q at the head, want both commits", text)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAPlainTextReadBesideAnUnpublishedWriteAnswersItsCommit(t *testing.T) {
+	for _, installs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after an install=%t", installs), func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			service, id := newResidentReadService(t, calloutsDocument)
+			settleCurrentGeneration(t, service, id)
+			publish := holdPublish(t, service, id)
+			written := make(chan error, 1)
+			go func() {
+				_, err := joinedApplyOps(service, id, []model.EditOp{
+					{Op: "replace", Find: "Last paragraph.", With: "Last paragraph, committed and not yet in the room."},
+				}, reuseAgent, nil)
+				written <- err
+			}()
+			testwait.Receive(t, "the write to commit", publish.committed)
+			if installs {
+				installRespellingSchema(t)
+			}
+
+			markdown, token, err := service.TextWithToken(t.Context(), id)
+
+			publish.release()
+			if err := testwait.Receive(t, "the write to publish", written); err != nil {
+				t.Fatalf("the write: %v", err)
+			}
+			if err != nil {
+				t.Fatalf("the read beside the unpublished write: %v", err)
+			}
+			published, publishedToken, err := service.TextWithToken(t.Context(), id)
+			if err != nil || !strings.Contains(published, "committed and not yet in the room") {
+				t.Fatalf("the read of the published write answered %q (%v), want its text", published, err)
+			}
+			if markdown != published || token != publishedToken {
+				t.Errorf("the read beside the unpublished write answered (token %s)\n%s\nwant what the read after the publish answers (token %s)\n%s",
+					token, markdown, publishedToken, published)
+			}
+		})
 	}
 }
 
