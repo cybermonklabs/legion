@@ -74,7 +74,15 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				Scan(&pending, &ready, &complete); err != nil {
 				t.Fatal(err)
 			}
-			if pending == nil || pending.Head != "head-7" || pending.Conflict != "UNKNOWN" || pending.MergeCommit != "" ||
+			if kind == "stale_test_merge" {
+				// A test merge of the head on an older commit of the default branch is GitHub's conflict
+				// result there (TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere).
+				if pending == nil || pending.Head != "head-7" || pending.Conflict != "MERGEABLE" || pending.Base != "previous-base" ||
+					pending.MergeCommit != "test-merge" || pending.MergeabilityPending || pending.MergeChecks == nil ||
+					pending.HeadChecks == nil || pending.Rules == nil || pending.Review != "APPROVED" {
+					t.Fatalf("the read did not keep the conflict result of the older test merge: %+v", pending)
+				}
+			} else if pending == nil || pending.Head != "head-7" || pending.Conflict != "UNKNOWN" || pending.MergeCommit != "" ||
 				pending.MergeabilityPending != wantComplete || pending.MergeChecks != nil || pending.HeadChecks == nil ||
 				pending.Rules == nil || pending.Review != "APPROVED" {
 				t.Fatalf("pending pull request did not retain its independent observations: %+v", pending)

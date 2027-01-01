@@ -472,3 +472,18 @@ func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere(t *
 		})
 	}
 }
+
+// Another base branch than the default one counts only a read at its tip, so there a test merge of
+// an older commit stays a pending conflict result.
+func TestATestMergeOfAnOlderCommitOfAnotherBaseBranchStaysPending(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("MERGEABLE", "older-base")
+	pull["baseRefName"], pull["baseRefOid"] = "release", "older-base"
+	fake.pulls = []map[string]any{pull}
+	primeReadiness(t, r)
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "UNKNOWN" || got["mergeability_pending"] != true ||
+		got["base"] != "base" || got["merge_commit"] != nil {
+		t.Fatalf("a test merge of an older commit of release counted as a conflict result: %v", got)
+	}
+}

@@ -164,7 +164,9 @@ A repair owed again during the read, one of a pull request that the read passed 
 The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
 The window uses a conflict result only at the pull request’s current head and base commit, with one exception.
 After a push to the default branch, the last result of a pull request into it counts, with the checks of its test merge, until a newer read replaces it.
+A `MERGEABLE` answer whose test merge joins the current head to an older commit of the default branch is GitHub's result at that commit, and the read keeps it there: where the default branch moves faster than GitHub computes test merges, GitHub shows test merges hours older than the branch, and the same exception counts them.
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the head of the default branch, where the readiness repair reads it at once.
+On another base branch, a test merge of an older commit leaves the conflict result unread, as an `UNKNOWN` answer does.
 An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
 Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.

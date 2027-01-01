@@ -288,12 +288,21 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	mergeRead := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
 		merge.Parents.Nodes[0].OID != "" && merge.Parents.Nodes[1].OID != ""
 	mergeMatches := mergeRead && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
+	// Where the default branch moves faster than GitHub computes test merges, GitHub answers
+	// MERGEABLE with a test merge of the head on an older commit of the branch, for hours. That is
+	// its conflict result at that commit, as a read there would have stored it, so the facts keep it
+	// at that commit: the window counts it outside a landing as it counts its last answer after a
+	// push (ReadinessBeforePush), and a landing's member is read again at the head it lands on.
+	mergeOfOlderTrunk := mergeRead && !mergeMatches && merge.Parents.Nodes[1].OID == p.Head &&
+		repo.trunk != "" && p.BaseRef == repo.trunk
 	if mergeMatches {
 		out.MergeCommit = merge.OID
 	}
 	switch {
 	case p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches:
 		out.Conflict = p.Mergeable
+	case p.Mergeable == "MERGEABLE" && mergeOfOlderTrunk:
+		out.Conflict, out.Base, out.MergeCommit = p.Mergeable, merge.Parents.Nodes[0].OID, merge.OID
 	case p.Mergeable == "UNKNOWN":
 		out.MergeabilityPending = true
 	case p.Mergeable == "MERGEABLE":
@@ -328,7 +337,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	} else if err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil {
 		cost.leftUnreadError(repo.full, p.Number, "could not read the Apps of the readiness head check runs", err, "github_readiness_head_checks")
 	}
-	if mergeMatches && !out.NonCandidate {
+	if out.MergeCommit != "" && !out.NonCandidate {
 		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.Required)
 		if err != nil {
 			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness merge checks", err, "github_readiness_merge_checks")
